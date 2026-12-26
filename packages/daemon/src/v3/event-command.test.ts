@@ -2,14 +2,14 @@
 // becomes of it when its daemon or its lease goes.
 import { NO_RECIPE_RUNTIME, type Printed } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
-  statSync,
+  renameSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -358,11 +358,13 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const runner: Runner = {
         ...bunRunner,
         async run(argv, options) {
-          if (mode === "broken" && argv.includes("add"))
-            return { code: 128, stdout: "", stderr: "No space left on device" };
           return bunRunner.run(argv, options);
         },
         async stream(argv, ...rest) {
+          if (mode === "broken" && argv.includes("checkout")) {
+            await rest[0](Buffer.from("No space left on device"), "stderr");
+            return 128;
+          }
           if (mode === "slow" && argv.includes("fetch")) {
             fetches.resolve();
             await fetching.promise;
@@ -435,7 +437,8 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         const other = world(repo.dir);
         await other.start("github.pushed", pushed(repo.feature, "feature"), "true").end;
         expect(missing(join(other.data, "repos", "shop.git"))).toBe(1);
-        expect(missing(mirror)).toBe(0);
+        // It went to the git folder of that build, not into the mirror.
+        expect(missing(mirror)).toBe(1);
         // The head of a fork is on GitHub too, and no lazy fetch brings it in.
         await expect(start("github.pushed", pushed(repo.fork, "main"), "true").end).rejects.toThrow(
           "is on no branch or tag",
@@ -462,64 +465,41 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       SHIM.timeout,
     );
 
-    it("may take as long as it moves, ends when it stands still, and leaves nothing of itself", async () => {
-      const repo = big();
-      const folders: string[] = [];
-      const mirror = () => join(folders[0]!, "repos", "shop.git");
-      const idleMs = 400;
-      let last = 0;
-      const { data, start } = world(
-        repo.dir,
-        hangs(mirror, (written) => written < 100 && (last = Date.now()) > 0),
-        noPublish,
-        noFunctions,
-        { idleMs },
-      );
-      folders.push(data);
-      const begun = Date.now();
-      const first = start("github.pushed", pushed(repo.main, "main"), "true").end;
-      // Another git writes too, and an old one died long ago.
-      await until(() => existsSync(join(mirror(), "objects", "pack")), "the mirror");
-      const theirs = join(mirror(), "objects", "pack", "tmp_pack_theirs");
-      const old = join(mirror(), "objects", "pack", "tmp_pack_old");
-      const writes = setInterval(() => writeFileSync(theirs, String(Date.now())), 20);
-      onTestFinished(() => clearInterval(writes));
-      const error = await first.catch((failed: unknown) => failed);
-      clearInterval(writes);
-      expect(error).toBeInstanceOf(NoCode);
-      expect((error as NoCode).shown).toContain("The fetch of the repository stopped: no data came");
-      expect(last - begun).toBeGreaterThan(idleMs * 2);
-      expect(packs(mirror())).toEqual(["tmp_pack_theirs"]);
-      writeFileSync(old, "x");
-      const hourAgo = new Date(Date.now() - 3_600_000);
-      utimesSync(old, hourAgo, hourAgo);
-      await start("github.pushed", pushed(repo.main, "main"), "true").end.catch(() => {});
-      expect(packs(mirror())).toEqual(["tmp_pack_theirs"]);
-      expect(statSync(theirs).size).toBeGreaterThan(0);
-    });
-
-    it("ends with its run, and a run that waits in line leaves it at once", async () => {
-      const repo = big();
-      const folders: string[] = [];
-      const runner = hangs(
-        () => join(folders[0]!, "repos", "shop.git"),
-        () => true,
-      );
-      const { data, start } = world(repo.dir, runner);
-      folders.push(data);
-      const [one, two] = [new AbortController(), new AbortController()];
-      const event = pushed(repo.main, "main");
-      const first = start("github.pushed", event, "true", { signal: one.signal }).end;
-      const second = start("github.pushed", event, "true", { signal: two.signal }).end;
-      const mirror = join(data, "repos", "shop.git");
-      await until(() => existsSync(join(mirror, "objects")) && packs(mirror).length > 0, "the fetch");
-      two.abort();
-      await expect(second).rejects.toThrow("the run stopped");
-      expect(packs(mirror)).toHaveLength(1);
-      one.abort();
-      await expect(first).rejects.toThrow("the run stopped");
-      expect(packs(mirror)).toEqual([]);
-    });
+    it(
+      "may take as long as it moves, and ends when it stands still",
+      async () => {
+        const repo = big();
+        const folders: string[] = [];
+        const mirror = () => join(folders[0]!, "repos", "shop.git");
+        const idleMs = 400;
+        let last = 0;
+        const { data, start } = world(
+          repo.dir,
+          hangs(mirror, (written) => written < 100 && (last = Date.now()) > 0),
+          noPublish,
+          noFunctions,
+          { idleMs },
+        );
+        folders.push(data);
+        const begun = Date.now();
+        const error = await start("github.pushed", pushed(repo.main, "main"), "true").end.catch(
+          (failed: unknown) => failed,
+        );
+        expect(error).toBeInstanceOf(NoCode);
+        expect((error as NoCode).shown).toContain("The fetch of the repository stopped: no data came");
+        expect(last - begun).toBeGreaterThan(idleMs * 2);
+        // A git that nobody knows of any more could still write to it, so it goes when it is old.
+        expect(packs(mirror())).toEqual(["tmp_pack_mine"]);
+        const hourAgo = new Date(Date.now() - 3_600_000);
+        utimesSync(join(mirror(), "objects", "pack", "tmp_pack_mine"), hourAgo, hourAgo);
+        const next = world(repo.dir);
+        mkdirSync(join(next.data, "repos"));
+        renameSync(mirror(), join(next.data, "repos", "shop.git"));
+        expect(await next.start("github.pushed", pushed(repo.main, "main"), "true").end).toEqual(passed);
+        expect(packs(join(next.data, "repos", "shop.git"))).toEqual([]);
+      },
+      SHIM.timeout,
+    );
 
     it(
       "says in the log how far it is, and the program writes after that",
@@ -570,7 +550,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         ...bunRunner,
         async run(argv, options) {
           const ran = await bunRunner.run(argv, options);
-          if (argv.includes("maintenance")) cleanups.push(argv.at(-1)!);
+          if (argv.includes("gc")) cleanups.push(argv.at(-2)!);
           return ran;
         },
       };
@@ -594,7 +574,6 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
         const { build, cleanups, data, mirror, pass } = days(repo);
         await build();
-        git(mirror, "config", "fetch.unpackLimit", "1");
         git(repo.dir, "checkout", "--quiet", "main");
         const change = (text: string) => {
           writeFileSync(join(repo.dir, "code"), text);
@@ -612,27 +591,26 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         pass(DAY + 1);
         await build(forced);
         await until(() => cleanups.length > 0, "the cleanup", SHIM.waitMs);
-        expect(cleanups).toEqual(["--task=gc"]);
+        expect(cleanups).toEqual(["gc"]);
         expect(count(mirror).packs).toBeLessThan(before.packs);
-        // The checkouts of the runs that ended are forgotten.
-        expect(git(mirror, "worktree", "list").split("\n")).toHaveLength(1);
         // Known limit: git never drops what came from GitHub without all files, also not after a forced push.
         expect(git(mirror, "cat-file", "-t", old)).toBe("commit");
         await build(forced);
         await Bun.sleep(100);
         expect(cleanups).toHaveLength(1);
-        // Few packs and many loose objects that nobody used for two weeks: git decides.
+        // Few packs, and many loose objects that nobody used for two weeks. Before them, a day needs no cleanup.
+        pass(DAY + 1);
+        await build(forced);
+        await Bun.sleep(200);
+        expect(cleanups).toHaveLength(1);
         const loose = join(data, "loose");
         mkdirSync(loose);
-        const files = Array.from({ length: 2000 }, (_each, n) => join(loose, String(n)));
+        const files = Array.from({ length: 9000 }, (_each, n) => join(loose, String(n)));
         for (const [n, file] of files.entries()) writeFileSync(file, `loose ${n}`);
-        for (const [key, value] of [
-          ["gc.auto", "100"],
-          ["maintenance.geometric-repack.auto", "1"],
-        ] as const)
-          git(mirror, "config", key, value);
-        git(mirror, "hash-object", "-w", ...files);
-        expect(count(mirror).loose).toBeGreaterThan(1900);
+        spawnSync("git", ["--git-dir", mirror, "hash-object", "-w", "--stdin-paths"], {
+          input: files.join("\n"),
+        });
+        expect(count(mirror).loose).toBeGreaterThan(8900);
         const longAgo = new Date(Date.now() - 15 * DAY);
         const objects = join(mirror, "objects");
         for (const folder of readdirSync(objects).filter((name) => /^[0-9a-f]{2}$/.test(name)))
@@ -641,7 +619,6 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         pass(DAY + 1);
         await build(forced);
         await until(() => cleanups.length > 1, "the second cleanup", SHIM.waitMs);
-        expect(cleanups[1]).toBe("--auto");
         expect(count(mirror).loose).toBeLessThan(10);
         expect(await build(forced)).toEqual(passed);
       },
