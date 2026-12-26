@@ -13269,6 +13269,23 @@ describe("an event on approvals, step by step", () => {
         expect(await send("6", B)).toMatchObject({ ok: true });
         expect(f.requests()).toEqual(["stale", "consumed", null]);
       });
+      scenario("a request that somebody took back stops only its own app in a restarted run", async (f) => {
+        ready(f);
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        const send = (name: string) => {
+          const specs = [{ ...fn(name, A), recipe: { source: "acme/shop", name } }];
+          const input = { source: "acme/shop", expected: [], keep: [], specs };
+          return f.run("5", undefined, { name: "subscriptions.replace", input });
+        };
+        const { askId } = await send("web");
+        await both(f, askId);
+        await f.settle();
+        expect(f.github.started).toEqual(["5"]);
+        expect(await f.op("owner", "ask.cancel", { askId })).toMatchObject({ ok: true });
+        expect((await send("web")).error?.message).toContain("This request was cancelled.");
+        expect(await send("api")).toMatchObject(asks);
+      });
       scenario("an ordinary create, and one of somebody without a share, wait for nothing", async (f) => {
         ready(f);
         const prepares = slowly();

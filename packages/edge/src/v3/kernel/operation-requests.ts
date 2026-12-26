@@ -363,7 +363,13 @@ const targetOf = (
  * Whether kitshn started this attempt of a workflow run on approvals for the same thing that somebody took back since.
  * A person who starts the run again makes another attempt, and that one asks as usual.
  */
-const startedOnTakenBack = (sql: SqlStorage, { repoId, runId, attempt }: Run, op: string, target: string) =>
+const startedOnTakenBack = (
+  sql: SqlStorage,
+  { repoId, runId, attempt }: Run,
+  op: string,
+  target: string,
+  part: RecipePart | undefined,
+) =>
   attempt !== undefined &&
   sql
     .exec<{ projection: string }>(
@@ -376,8 +382,10 @@ const startedOnTakenBack = (sql: SqlStorage, { repoId, runId, attempt }: Run, op
     )
     .toArray()
     .some(({ projection }) => {
-      const { review } = JSON.parse(projection) as Projection;
-      return review.op === op && targetOf(review.spec, review.app) === target;
+      const { review, recipe } = JSON.parse(projection) as Projection;
+      // Two apps of one recipe can have the same target, such as the machine of their functions.
+      const another = part && recipe && !(part.key === recipe.key && sameNames(recipe, part));
+      return !another && review.op === op && targetOf(review.spec, review.app) === target;
     });
 
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
@@ -505,7 +513,11 @@ export function gateSeveral(
         caller.repeats || caller.ask?.repeats,
       );
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
-      if (started.state === "pending" && asks && startedOnTakenBack(sql, asks, op, targetOf(call, app)))
+      if (
+        started.state === "pending" &&
+        asks &&
+        startedOnTakenBack(sql, asks, op, targetOf(call, app), call.recipe)
+      )
         throw cancelled();
       if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
@@ -829,8 +841,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 export type DeployRequests = ReturnType<typeof deployRequests>;
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */
-const sameNames = (part: string, { names }: RecipePart) =>
-  (JSON.parse(part) as RecipePart).names.some((name) => names.includes(name));
+const sameNames = (one: RecipePart, other: RecipePart) =>
+  one.names.some((name) => other.names.includes(name));
 /** The other open requests of this caller that change the same part of this recipe. */
 const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, except: string) =>
   sql
@@ -842,7 +854,7 @@ const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, exc
       except,
     )
     .toArray()
-    .filter(({ part }) => sameNames(part, recipe))
+    .filter(({ part }) => sameNames(JSON.parse(part) as RecipePart, recipe))
     .map(({ id }) => id);
 
 /** Whether an open request for this Card, or for this part of a recipe, comes from a later run of the same repository. */
@@ -860,7 +872,7 @@ const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: Rec
       recipe?.key ?? null,
     )
     .toArray()
-    .filter(({ part }) => recipe === null || sameNames(part!, recipe))
+    .filter(({ part }) => recipe === null || sameNames(JSON.parse(part!) as RecipePart, recipe))
     .some((row) => {
       const other = JSON.parse(row.run) as Run;
       return other.runId !== run.runId && newerRun(other, run);
