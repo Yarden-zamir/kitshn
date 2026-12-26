@@ -2041,7 +2041,8 @@ test("approval holds after sign-out but stops at Pause, lockdown or loss of shar
   expect(await send()).toMatchObject({ ok: true });
   const holds = () => deployRequests(f.hooks).holds(allOf(id));
   expect(holds()).toBe(true);
-  f.hooks.sessions.end(f.hooks.sessions.live(login.sessionRef));
+  const { sessions } = f.hooks;
+  sessions.end([sessions.live(login.sessionRef)], [sessions.starter(login.sessionRef).login]);
   expect(holds()).toBe(true);
   for (const mode of ["pause", "lockdown"]) {
     store.putMeta(f.sql, "pause_mode", mode);

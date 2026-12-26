@@ -166,6 +166,7 @@ function Disown({
   device,
   open,
   ahead,
+  running,
   shared,
   act,
   onKeep,
@@ -174,6 +175,8 @@ function Disown({
   readonly open: boolean;
   /** It did something, which stays. */
   readonly ahead: boolean;
+  /** Its command did not end yet. */
+  readonly running: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -189,7 +192,9 @@ function Disown({
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
         {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-        {ahead && " This does not take back what the request did."}
+        {" This also closes what it has open, such as a terminal."}
+        {ahead && " It does not take back what the request did."}
+        {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">
@@ -316,7 +321,8 @@ function Review(props: RequestPromptProps) {
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
       ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
       : null;
-  const outcome = ended && request.disowned && ahead ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
+  const outcome =
+    ended && request.disowned && !ended.includes(NOT_THEIRS) ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
   const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"
@@ -551,11 +557,12 @@ function Review(props: RequestPromptProps) {
         <p className="decision-note request-line">
           {!verifies ? (
             "Another login of yours started this request" +
-            (ahead
-              ? ", and it went ahead. Signing that login out does not take it back."
-              : request.login?.ended && !open
-                ? ". It is signed out."
-                : ".")
+            (ahead ? ", and it went ahead." : ".") +
+            (request.login?.ended && !open
+              ? " That login is signed out."
+              : ahead
+                ? " Signing that login out does not take it back."
+                : "")
           ) : request.login?.minutes ? (
             <span>
               For {request.login.minutes} minutes after this,{" "}
@@ -580,6 +587,7 @@ function Review(props: RequestPromptProps) {
           device={request.originDevice ?? "that login"}
           open={open}
           ahead={ahead}
+          running={request.ran === "runs" || request.ran === "starts"}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}

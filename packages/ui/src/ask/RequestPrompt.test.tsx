@@ -645,7 +645,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
   await screen.findByText("The person whose name it has did not send it, so nothing happened.");
-  await screen.findByText(/It is signed out\.$/);
+  await screen.findByText(/That login is signed out\.$/);
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 
@@ -672,7 +672,8 @@ it.each([
   fireEvent.click(button);
   const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
   expect(question).toMatch(/^Sign out Chrome on a Mac\?/);
-  expect(question.includes("This does not take back what the request did.")).toBe(ahead);
+  expect(question).toContain("This also closes what it has open, such as a terminal.");
+  expect(question.includes("It does not take back what the request did.")).toBe(ahead);
   click("Sign it out");
   await screen.findByText(/^Chrome on a Mac is signed out\. If you don't know/);
   expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
@@ -680,6 +681,48 @@ it.each([
   source.load.mockResolvedValue({ ...account, requests: [own] });
   render(<RequestInbox source={source} opened="one" />);
   await screen.findByRole("button", { name: /Back|Close/ });
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it.each([
+  { state: "denied" },
+  { state: "expired" },
+  { state: "stale" },
+  { state: "cancelled", takenBackBy: "Dana" },
+  { state: "consumed", ran: "refused" },
+  { state: "consumed", ran: "unused" },
+] as const)("tells everybody that the person did not send a request that ended: %j", (more) => {
+  const { login: _, ...theirs } = foreign({ ...more, disowned: true });
+  render(<RequestPrompt request={theirs} onRespond={async () => {}} onClose={() => {}} />);
+  expect(document.body.textContent).toContain("The person whose name it has did not send it.");
+});
+
+const shownTo = (ran: NonNullable<RequestView["ran"]>, more: object = {}, login: object = {}) =>
+  render(
+    <RequestPrompt
+      request={foreign({ state: "consumed", ran, ...more }, login)}
+      onRespond={async () => {}}
+      onClose={() => {}}
+      onDisown={async () => {}}
+    />,
+  );
+
+it.each(["waits", "unsure"] as const)("does not say that a command went ahead: %s", (ran) => {
+  shownTo(ran);
+  expect(document.body.textContent).not.toContain("it went ahead");
+});
+
+it("says that a command that runs goes on, and where to stop it", () => {
+  shownTo("runs");
+  click("This wasn’t me");
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "A command that runs goes on. You can stop it in the Jobs of its card.",
+  );
+});
+
+it("says that the login behind a request that ran is signed out", () => {
+  shownTo("well", { disowned: true }, { ended: true });
+  expect(document.body.textContent).toContain("and it went ahead. That login is signed out.");
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 

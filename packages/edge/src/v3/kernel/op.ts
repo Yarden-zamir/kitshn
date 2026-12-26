@@ -416,6 +416,8 @@ export interface Caller {
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
    */
   readonly machineClient?: string;
+  /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
+  readonly login?: import("../requests/authority.ts").StartedBy;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -2692,6 +2694,7 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   basis,
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
+  ...(caller.login === undefined ? {} : { login: caller.login }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),

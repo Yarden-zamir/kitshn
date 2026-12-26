@@ -3243,6 +3243,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // Each check before the start takes time, and the hour can end meanwhile.
         current: () => Date.now() < until && proven(),
         onlyOn: request,
+        ...(session ? { login: sessions.starter(session.id) } : {}),
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
       const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
@@ -3550,6 +3551,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
           machineClient: caller.machineClient,
+          login: caller.login?.login,
           ...(caller.basis ? { basis: caller.basis } : {}),
           preview: caller.preview,
           passkey: true,
@@ -5589,11 +5591,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Sign in first.");
       const revision = store.getMeta(sql, "graph_revision");
       let changed = false;
+      let closed: readonly store.Job[] | undefined;
       try {
-        return await identityHttp(this.ctx, runtime, request, proof, () => {
+        return await identityHttp(this.ctx, runtime, request, proof, (access) => {
           changed = true;
+          closed ??= access;
         });
       } finally {
+        // Somebody signed a login out. The machines close what it had open, and its map asks again who it is.
+        if (closed) {
+          this.publish([
+            ...closed.map(jobEvent),
+            { event: { type: "graph.changed", changeId: null }, to: "all" },
+          ]);
+          const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+          for (const socket of member ? this.ctx.getWebSockets(member) : []) socket.close(4001, "Reconnect");
+        }
         if (
           revision !== store.getMeta(sql, "graph_revision") &&
           store.getMeta(sql, SHARING_SYNC_KEY) !== null
@@ -5845,6 +5858,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await runtime.sessions.preparePlanning();
         const caller: Caller = {
           memberId: member as MemberId,
+          login: runtime.sessions.starter(actor.id),
           preview: false,
           passkey: false,
           plugin: null,
@@ -7839,9 +7853,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
-    // A server-closed identity socket may have lost its tags before this callback.
-    if (typeof socket.deserializeAttachment() !== "string" && this.isDaemon(socket))
-      this.bridge()?.closed(socket);
+    // A socket that kitshn closed may have lost its tags before this callback. Only a machine has a place.
+    const attachment: unknown = socket.deserializeAttachment();
+    if (isRecord(attachment) && "placeId" in attachment) this.bridge()?.closed(socket);
     // 1005 and 1006 only report how a socket closed; they cannot be sent back.
     socket.close(code === 1005 || code === 1006 ? 1000 : code, reason);
   }

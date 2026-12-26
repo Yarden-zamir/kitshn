@@ -160,6 +160,8 @@ export interface PluginCaller {
   readonly memberId: MemberId;
   /** The client id with which the machine of the caller signed in this request (`Caller.machineClient`). */
   readonly machineClient?: string;
+  /** `Caller.login` */
+  readonly login?: import("../requests/authority.ts").StartedBy;
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;

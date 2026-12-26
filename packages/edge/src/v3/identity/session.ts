@@ -313,15 +313,57 @@ export class Sessions {
       .toArray()
       .filter((row) => !this.signedOut(row.digest));
   }
+  /** Whether this login goes on, or can: one whose last sign-in ran out renews with the next one. */
+  lives(login: string): boolean {
+    return (
+      this.signIns(login).length > 0 ||
+      this.sql
+        .exec(
+          `SELECT 1 FROM auth_sessions WHERE handle_hash=? AND active=1
+            AND digest NOT IN (SELECT digest FROM auth_signouts)`,
+          login,
+        )
+        .toArray().length > 0
+    );
+  }
   /** Whether the login of this session goes on one of these sign-ins, so that it ends with them. */
   shares(id: string, signIns: readonly Login[]) {
     const { digest } = this.live(id);
     return signIns.some((each) => each.digest === digest);
   }
-  /** Ends a sign-in, and keeps its Access assertion from starting a new login. */
-  end({ id, digest, expires }: Login) {
-    this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
-    this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", id);
+  /** This login, and the others that are on one of its sign-ins now, so that they end with it. */
+  endsWith(login: string): readonly string[] {
+    const others = this.sql
+      .exec<{ login: string }>(
+        `SELECT DISTINCT handle_hash AS login FROM auth_sessions WHERE active=1 AND handle_hash<>?
+          AND digest IN (SELECT value FROM json_each(?))`,
+        login,
+        JSON.stringify(this.signIns(login).map(({ digest }) => digest)),
+      )
+      .toArray();
+    return [login, ...others.map((each) => each.login)];
+  }
+  /**
+   * Ends sign-ins, and keeps their Access assertions from starting a new login. `logins` never renew with another
+   * sign-in either, also one whose last assertion ran out.
+   */
+  end(signIns: readonly Login[], logins: readonly string[]) {
+    for (const { digest, expires } of signIns)
+      this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
+    this.sql.exec(
+      "UPDATE auth_sessions SET active=0 WHERE active=1 AND handle_hash IN (SELECT value FROM json_each(?))",
+      JSON.stringify(logins),
+    );
+  }
+  /** The logins that verify with this device, and end when somebody removes it. */
+  loginsOf(device: string): readonly string[] {
+    return this.sql
+      .exec<{ login: string }>(
+        "SELECT handle_hash AS login FROM auth_sessions WHERE active=1 AND device=?",
+        device,
+      )
+      .toArray()
+      .map(({ login }) => login);
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

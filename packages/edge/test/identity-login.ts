@@ -153,10 +153,11 @@ export async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-    async function listen() {
+    /** `path`: what the Inbox hears, or `/ws`, what the map hears. */
+    async function listen(path = "/api/identity/events") {
       const { cookie, ...login } = headers;
       const reply = await worker.fetch(
-        new Request(origin + "/api/identity/events", {
+        new Request(origin + path, {
           headers: {
             upgrade: "websocket",
             "cf-access-jwt-assertion": token,
@@ -166,7 +167,8 @@ export async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-      const socket = reply.webSocket!;
+      if (!reply.webSocket) throw new Error(`${reply.status} ${await reply.text()}`);
+      const socket = reply.webSocket;
       socket.accept();
       return socket;
     }

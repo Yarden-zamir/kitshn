@@ -2928,6 +2928,7 @@ export class ConnectBridge {
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
                     machineClient: context.caller.machineClient,
+                    login: context.caller.login?.login,
                     ...(context.caller.basis ? { basis: context.caller.basis } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
@@ -2968,6 +2969,8 @@ export class ConnectBridge {
       readonly memberId: MemberId;
       /** `Caller.machineClient` of the request, undefined when no machine signed it in. */
       readonly machineClient: string | undefined;
+      /** The login of `Caller.login`, undefined when no login of a person sent it. */
+      readonly login: string | undefined;
       readonly preview: boolean;
       readonly passkey: boolean;
       readonly requirements: readonly Requirement[];
@@ -3032,6 +3035,7 @@ export class ConnectBridge {
           op: name,
           keyThumbprint: key,
           machineClient: call.machineClient,
+          login: call.login,
           basis: call.basis ?? OWN_SHARES,
           context: {
             caller: call.memberId,

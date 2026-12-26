@@ -2176,6 +2176,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             {
               memberId: caller.memberId,
               machineClient: caller.machineClient,
+              login: caller.login?.login,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
               approved: start.approved,

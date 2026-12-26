@@ -15,9 +15,12 @@ import {
   wentAhead,
 } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
-import { addChange } from "../db/store.ts";
+import { addChange, type Job } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
+import { operationReference } from "../kernel/operation-references.ts";
 import { requestCommand } from "../kernel/operation-requests.ts";
+import { hasStart } from "../kernel/starts.ts";
+import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
 import {
   decodeResponse,
@@ -168,8 +171,8 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
 function otherSessions(s: Sessions, actor: Session) {
   const login = s.live(actor.id);
   return s.sql
-    .exec<{ id: string; expires: number }>(
-      `SELECT id,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
+    .exec<{ id: string; login: string; expires: number }>(
+      `SELECT id,handle_hash AS login,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
       actor.member,
       login.authority,
       actor.id,
@@ -178,10 +181,12 @@ function otherSessions(s: Sessions, actor: Session) {
     .toArray()
     .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
 }
-/** What the person reads after "This wasn't me". `ran`: the request did something, which stays. */
+/** What the person reads after "This wasn't me". */
 function disowned(
+  sql: SqlStorage,
+  id: string,
   { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
-  ran: boolean,
+  { jobs, closes, looks }: EndedAccess,
 ) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
   const undone =
@@ -191,14 +196,36 @@ function disowned(
         ? "It only read something, and nobody can take that back."
         : typeof undo === "object" && undo !== null
           ? "It cannot be undone."
-          : "Undo it by hand.";
+          : undo === "call"
+            ? "Undo it by hand."
+            : "";
+  const { ran } = requestCommand(sql, id);
+  const job = operationReference(sql, id)?.job ?? "";
+  const closed = closes.length + looks.length > 0;
+  /** The hour of a terminal or a port did nothing else than to open it. */
+  const opens = looks.includes(id) || closes.includes(job);
+  const did =
+    before !== "consumed" || opens
+      ? ""
+      : jobs.some((each) => each.id === job)
+        ? "What it asked for did not start, and cannot start any more."
+        : ran === "unsure"
+          ? "It is not known whether what it asked for started. Look at the Jobs of its card."
+          : hasStart(sql, id)
+            ? "The deploy that it started still goes on."
+            : ran === "runs" || ran === "starts"
+              ? "The command still goes on. You can stop it in the Jobs of its card."
+              : wentAhead(ran)
+                ? `What the request did stays. ${undone}`.trim()
+                : "";
   return [
     before !== null
       ? `${login}.`
       : ended
         ? `${login}, and the request is closed.`
         : `The request is closed. ${login}.`,
-    ...(ran ? [`What the request did stays. ${undone}`] : []),
+    ...(did ? [did] : []),
+    ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
     ...(others === 0
       ? []
       : [
@@ -207,20 +234,25 @@ function disowned(
     ...(here ? ["You are signed out here too."] : []),
   ].join(" ");
 }
-function revoke(runtime: Transport, actor: Session, body: Body) {
+function revoke(runtime: Transport, actor: Session, body: Body, changed: (ended: readonly Job[]) => void) {
   const { sessions: s, bindings } = runtime;
   const target = string(body.target);
-  s.store.transactionSync(() => {
+  const { jobs } = s.store.transactionSync(() => {
+    let logins: readonly string[];
     if (body.kind === "devices") {
       allow(bindings.authorizeKey?.(actor, "revoke", target) === true, { reason: "device-removed" });
       s.revokeKey(actor.id, target);
+      logins = s.loginsOf(target);
     } else {
       wellFormed(body.kind === "sessions");
       const found = otherSessions(s, actor).find((x) => x.reference === target);
       allow(found, { reason: "session-gone" });
       s.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", found.id);
+      logins = [found.login];
     }
+    return endAccess(s.sql, logins, s.now());
   });
+  changed(jobs);
   return json(accepted);
 }
 async function answer(
@@ -305,7 +337,8 @@ export async function identityHttp(
   runtime: Transport,
   request: Request,
   passkey: boolean,
-  changed: () => void,
+  /** `ended`: the Jobs that ended with a login that somebody signed out. Set, also when it is empty: Sessions close. */
+  changed: (ended?: readonly Job[]) => void,
 ) {
   const { sessions: s, requests } = runtime;
   const url = new URL(request.url);
@@ -411,10 +444,13 @@ export async function identityHttp(
       allow(requests, { reason: "switched-off" });
       const actions = requests.actions(actor);
       const id = string(body.requestId);
+      let access: EndedAccess = NOTHING_ENDED;
       const message = s.store.transactionSync(() => {
         const done = actions.disown(id);
+        access = endAccess(s.sql, done.logins, s.now());
+        const more = done.others + access.jobs.length + access.closes.length + access.looks.length > 0;
         // Every owner reads History, and only this person may read the name of their login.
-        if (done.before === null || done.ended || done.others > 0)
+        if (done.before === null || done.ended || more)
           addChange(s.sql, {
             at: s.now(),
             member: actor.member as MemberId,
@@ -426,9 +462,9 @@ export async function identityHttp(
                 ? "The request is closed. Send it again instead."
                 : "The login is signed out. Sign in there again instead.",
           });
-        return disowned(done, done.before === "consumed" && wentAhead(requestCommand(s.sql, id).ran));
+        return disowned(s.sql, id, done, access);
       });
-      changed();
+      changed(access.jobs);
       return json({ message });
     }
     let reply: Response;
@@ -450,7 +486,7 @@ export async function identityHttp(
           string(body.signature),
         ),
       );
-    } else if (!passkey && path === "revoke") reply = revoke(runtime, actor, body);
+    } else if (!passkey && path === "revoke") reply = revoke(runtime, actor, body, changed);
     else return json({ error: "unsupported" }, 404);
     if (path !== "challenge" && path !== "requirements") changed();
     return reply;

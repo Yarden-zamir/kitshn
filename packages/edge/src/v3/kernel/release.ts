@@ -2100,6 +2100,7 @@ export function releasePlugin(
             {
               memberId: caller.memberId,
               machineClient: caller.machineClient,
+              login: caller.login?.login,
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",

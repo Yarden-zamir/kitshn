@@ -25,7 +25,7 @@ import {
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
-import { openLooks } from "./looks.ts";
+import { lookStops, openLooks } from "./looks.ts";
 import { stillCovered } from "./command-page.ts";
 import {
   PASS_TTL_MS,
@@ -62,6 +62,10 @@ const SessionGate = Schema.Struct({
    * nothing that a computer opened stays open after another one takes its place, or after it was cut off (`machines/one-computer`).
    */
   machineClient: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The login of the person that opened it. */
+  login: Schema.optionalKey(Schema.String),
+  /** Somebody signed that login out (`endAccess`). */
+  ended: Schema.optionalKey(Schema.Literal(true)),
   /** The request of combined approvals that this Session runs on. It answers for the rule, as long as it holds. */
   request: Schema.optionalKey(Schema.String),
   /** The one of it that runs here (`RunsOn`). */
@@ -205,7 +209,8 @@ export function storePass(
     readonly keyThumbprint: string;
     /** The client id with which the machine of the caller signed in this request, undefined for kitshn's own calls. */
     readonly machineClient: string | undefined;
-    readonly context: Omit<PassContext, "request" | "approval">;
+    readonly login: string | undefined;
+    readonly context: Omit<PassContext, "login" | "ended" | "request" | "approval">;
     readonly basis: Basis;
   },
   urls: { readonly direct: string; readonly relay: string },
@@ -219,6 +224,7 @@ export function storePass(
   let context: PassContext = {
     ...claims.context,
     ...(machineClient === undefined ? {} : { machineClient }),
+    ...(claims.login === undefined ? {} : { login: claims.login }),
     ...(basis.kind === "request" ? { request: basis.id } : {}),
     ...(basis.kind === "request" && basis.part !== undefined ? { part: basis.part } : {}),
   };
@@ -425,6 +431,7 @@ export async function redeemPass(
  * caller, card or Room of the gate that is gone counts as a refusal, so this never throws. So does another computer.
  */
 export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: Holds): boolean {
+  if (gate.ended) return false;
   if (!graph.members.has(gate.caller as MemberId)) return false;
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
@@ -471,16 +478,96 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: 
   }
 }
 
-/** The active Jobs of which a Session no longer passes the rule, so their Sessions close (`sessions-close`). */
-export function revokedJobs(sql: SqlStorage, graph: Graph, now: number, holds: Holds): Map<CardId, JobId[]> {
-  const byPlace = new Map<CardId, JobId[]>();
-  const rows = sql
+/** What `endAccess` ended. */
+export interface EndedAccess {
+  /** The Jobs that waited for their client, and never start now. */
+  readonly jobs: readonly store.Job[];
+  /** The Jobs whose Session closes. */
+  readonly closes: readonly string[];
+  /** The requests whose hour is over: a look, a port or a key. */
+  readonly looks: readonly string[];
+}
+export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [] };
+/**
+ * Ends what these logins have open, in the transaction that signs them out: every Pass, so nothing starts any more, each
+ * Session, and each hour inside. What runs without a client goes on, and so does a deploy that started, because a stop
+ * could leave the app half replaced.
+ */
+export function endAccess(sql: SqlStorage, logins: readonly string[], now: number): EndedAccess {
+  if (logins.length === 0) return NOTHING_ENDED;
+  const list = JSON.stringify(logins);
+  const requests = new Map<string, boolean>();
+  /** Whether one of them sent this request, or used its approvals. */
+  const theirs = (id: string) => {
+    const known = requests.get(id);
+    if (known !== undefined) return known;
+    const found =
+      sql
+        .exec(
+          `SELECT 1 FROM request_parents p LEFT JOIN request_operation_refs r ON r.parent=p.id
+            WHERE p.id=? AND EXISTS(SELECT 1 FROM json_each(?)
+              WHERE value IN (json_extract(p.frozen,'$.startedBy.login'),json_extract(r.projection,'$.usedBy')))`,
+          id,
+          list,
+        )
+        .toArray().length > 0;
+    requests.set(id, found);
+    return found;
+  };
+  const opened = (gate: Pick<SessionGate, "login" | "request">) =>
+    (gate.login !== undefined && logins.includes(gate.login)) ||
+    (gate.request !== undefined && theirs(gate.request));
+
+  const jobs = sql
+    .exec<{ hash: string; job: string; used: string | null; context: string }>(
+      "SELECT hash, job_id AS job, used_nonce AS used, context FROM passes",
+    )
+    .toArray()
+    .filter(({ context }) => opened(JSON.parse(context) as PassContext))
+    .flatMap(({ hash, job: id, used }) => {
+      sql.exec("DELETE FROM passes WHERE hash=?", hash);
+      const job = store.getJob(sql, id);
+      // A Pass can also open an attachment to a Job that runs.
+      if (used !== null || job?.state !== "queued" || sessionsOf(job.progress).length > 0) return [];
+      const ended: store.Job = { ...job, state: "canceled", endedAt: now };
+      store.putJob(sql, ended);
+      return [ended];
+    });
+
+  const closes: string[] = [];
+  for (const { id } of jobsWithSessions(sql)) {
+    const job = store.getJob(sql, id)!;
+    const sessions = sessionsOf(job.progress);
+    const ends = sessions.filter((gate) => gate.start === undefined && !gate.ended && opened(gate));
+    if (ends.length === 0) continue;
+    closes.push(id);
+    store.putJob(sql, {
+      ...job,
+      progress: {
+        ...(isRecord(job.progress) ? job.progress : {}),
+        sessions: sessions.map((gate) =>
+          ends.includes(gate) ? { ...gate, ended: true } : gate,
+        ) as store.Json,
+      },
+    });
+  }
+  const looks = openLooks(sql, now).flatMap(({ id }) => (theirs(id) ? [id] : []));
+  for (const id of looks) lookStops(sql, id, now);
+  return { jobs, closes, looks };
+}
+
+const jobsWithSessions = (sql: SqlStorage) =>
+  sql
     .exec<{ id: string }>(
       `SELECT id FROM jobs WHERE state IN ('queued', 'running') AND place_id IS NOT NULL
          AND json_type(progress, '$.sessions') = 'array'`,
     )
     .toArray();
-  for (const { id } of rows) {
+
+/** The active Jobs of which a Session no longer passes the rule, so their Sessions close (`sessions-close`). */
+export function revokedJobs(sql: SqlStorage, graph: Graph, now: number, holds: Holds): Map<CardId, JobId[]> {
+  const byPlace = new Map<CardId, JobId[]>();
+  for (const { id } of jobsWithSessions(sql)) {
     const job = store.getJob(sql, id);
     if (job === null || job.placeId === null) continue;
     if (sessionsOf(job.progress).every((gate) => gatePasses(graph, gate, now, holds))) continue;

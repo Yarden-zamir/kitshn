@@ -44,6 +44,13 @@ export const lookOpens = (sql: SqlStorage, id: string, until: number, from?: str
     JSON.stringify({ until, from }),
     id,
   );
+/** Its time is over now. `endLooks` then closes what it opened. */
+export const lookStops = (sql: SqlStorage, id: string, now: number) =>
+  void sql.exec(
+    "UPDATE request_operation_refs SET projection=json_set(projection,'$.until',min(json_extract(projection,'$.until'),?)) WHERE parent=?",
+    now,
+    id,
+  );
 /** For good: nothing gives a look its time again. */
 export const lookEnds = (sql: SqlStorage, id: string, now: number) =>
   void sql.exec(
