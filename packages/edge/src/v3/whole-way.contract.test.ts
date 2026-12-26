@@ -336,12 +336,6 @@ globalThis.fetch = Object.assign(
     "runs a whole script with a tool of the login shell, and keeps no file",
     { timeout: TIMEOUT },
     async () => {
-      const tools = join(home, "tools");
-      mkdirSync(tools);
-      writeFileSync(join(tools, "only-in-my-shell"), '#!/bin/sh\necho "found by $1"\n', { mode: 0o755 });
-      // The daemon runs already, so it has to see that the file is new.
-      for (const file of [".profile", ".zprofile"])
-        writeFileSync(join(home, file), `PATH="$PATH:${tools}"\n`);
       writeFileSync(join(app, "tool.sh"), '#!/usr/bin/env -S sh -eu\nonly-in-my-shell "$1"\n');
       const said = await until("the tool", async () => {
         const run = await cli(ANA, "run", placeId, "-n", "--script", "tool.sh", "--", "a script");
