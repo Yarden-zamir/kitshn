@@ -336,7 +336,7 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "onlyOn">> & {
+  Partial<Pick<Caller, "ask" | "login" | "onlyOn">> & {
     noAsk?: boolean;
     repeats?: boolean;
     oidcRunAttempt?: string | null;
@@ -477,7 +477,11 @@ export function gateSeveral(
   const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
-  const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  const adapter = requestAdapter(s, kernel, {
+    identity: projection.identity,
+    login: hooks.login,
+    sentBy: caller.login,
+  });
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);
@@ -921,15 +925,12 @@ export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: nu
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
 export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
   if (basis.kind !== "request") return;
-  const set = (table: string, column: string, path: string, value: string, id: string) =>
-    sql.exec(
-      `UPDATE ${table} SET ${column}=json_set(coalesce(${column},'{}'),?,?) WHERE ${table === "jobs" ? "id" : "parent"}=?`,
-      path,
-      value,
-      id,
-    );
-  set("request_operation_refs", "projection", "$.job", job, basis.id);
-  set("jobs", "progress", "$.request", basis.id, job);
+  changeReference(sql, basis.id, "json_set(projection,'$.job',?)", job);
+  sql.exec(
+    "UPDATE jobs SET progress=json_set(coalesce(progress,'{}'),'$.request',?) WHERE id=?",
+    basis.id,
+    job,
+  );
 }
 
 function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
@@ -964,9 +965,15 @@ export function requestCommand(
 ): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  // One that somebody took back never tried to start.
-  const waited = stored?.start && !stored.job && !stored.takenBackBy;
-  const restart = waited ? restartOf(sql, id) : undefined;
+  // One that somebody took back, or that its person did not send, never tried to start.
+  const cancelled = () =>
+    sql
+      .exec(
+        "SELECT 1 FROM request_parents WHERE id=? AND (closed='cancelled' OR json_extract(frozen,'$.disowned'))",
+        id,
+      )
+      .toArray().length > 0;
+  const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
@@ -1023,7 +1030,13 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-          : STATUS[view.state];
+          : view.disowned && view.state !== "consumed"
+            ? [
+                STATUS.cancelled[0],
+                "The person whose name this request has did not send it, so nothing ran.",
+                STATUS.cancelled[2],
+              ]
+            : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,

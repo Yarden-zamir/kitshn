@@ -29,7 +29,7 @@ export interface RequestSource extends Account {
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
-  /** The person did not start this request: close it and sign its login out. Gives what happened, in words. */
+  /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
   readonly reconnect: () => Promise<void>;
 }

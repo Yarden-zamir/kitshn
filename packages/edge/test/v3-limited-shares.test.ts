@@ -13,6 +13,7 @@ import {
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { generateKeyPair, SignJWT } from "jose";
 import { expect, it } from "vitest";
 import { samples } from "../../core/src/op-samples.ts";
 import { contracts } from "../scripts/operations.ts";
@@ -21,7 +22,9 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { NO_ASK_HINT, runOp, type Caller, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
+import { Sessions } from "../src/v3/identity/session.ts";
 import { policyAccess } from "../src/v3/kernel/introspect.ts";
 import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
@@ -327,10 +330,11 @@ const call = (
   input: unknown,
   who = "sam",
   ask = NO_ASK_HINT,
+  { login, ...plugins }: Partial<PluginRun> & Pick<Caller, "login"> = {},
 ): Promise<OpOutcome> =>
   runOp(
     storage,
-    { memberId: who as MemberId, plugin: null, preview: false, ask, passkey: false },
+    { memberId: who as MemberId, plugin: null, preview: false, ask, passkey: false, ...(login && { login }) },
     name,
     input,
     now,
@@ -342,6 +346,7 @@ const call = (
       publish: () => {},
       joinsMachines: true,
       ...runtime,
+      ...plugins,
     },
   );
 const reason = ({ result }: OpOutcome) => (!result.ok && "error" in result ? result.error.message : "");
@@ -388,6 +393,96 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+/** sam signs in, and calls with that login. */
+async function signedIn(storage: DurableObjectStorage) {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const sessions = new Sessions(storage, {
+    installation: "home",
+    origin: "https://kit.example.com",
+    issuer: "https://team.example.com",
+    adminAudience: "admin",
+    passkeyAudience: "step",
+    keys: async () => publicKey,
+    person: (email) => ({ member: email.split("@")[0]!, generation: "1" }),
+    trustVersion: () => "1",
+    passkeyPolicyConfirmed: () => true,
+  });
+  const token = await new SignJWT({ email: "sam@example.com" })
+    .setProtectedHeader({ alg: "RS256" })
+    .setAudience("admin")
+    .setIssuer(sessions.auth.issuer)
+    .setIssuedAt(Date.now() / 1000 - 1)
+    .setExpirationTime(Date.now() / 1000 + 600)
+    .sign(privateKey);
+  const { session } = await sessions.authenticate(token);
+  const login = { sessionRef: session.id, device: "CLI" };
+  const hooks = { sessions, enabled: () => true, stage: () => undefined };
+  return {
+    login: sessions.starter(session.id),
+    plugins: { identityRequest: { ...hooks, login }, combined: () => deployRequests(hooks, login) },
+  };
+}
+
+inside("each request that the login of a person starts names that login", async (storage) => {
+  const { sql } = storage;
+  const { share } = setup(storage);
+  share(TWO);
+  putWire(sql, {
+    id: "jo",
+    who: "jo",
+    targetKind: "room",
+    targetId: KITSHN_ROOM_ID,
+    level: "control",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  });
+  const { login, plugins } = await signedIn(storage);
+  // What an operation checks and says on its page needs the real app, and changes nothing about who asks.
+  const registry = looseRegistry(storage);
+  const plain: Registry = {
+    ...registry,
+    prepare(name, given) {
+      const { op, ...prepared } = registry.prepare(name, given);
+      const { input, output, level, description, mode, gate } = op as PluginOp & {
+        readonly gate?: "handler";
+      };
+      const only = { input, output, level, description, mode, ...(gate && { gate }) };
+      return { ...prepared, op: only as unknown as PluginOp };
+    },
+  };
+  const started = new Map<string, unknown>();
+  for (const name of Object.keys(contracts(storage).all)) {
+    const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
+    await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry: plain });
+    const rows = sql
+      .exec<{ op: string; by: string | null }>(
+        "SELECT json_extract(frozen,'$.op') AS op, json_extract(frozen,'$.startedBy.login') AS by FROM request_parents",
+      )
+      .toArray();
+    for (const { op, by } of rows) started.set(op, by);
+    sql.exec("DELETE FROM request_parents");
+  }
+  expect([...started].filter(([, by]) => by !== login.login)).toEqual([]);
+  const missing = [...mapOperations, ...PLUGIN_ASKS].filter((name) => !started.has(name));
+  expect(missing).toEqual([
+    // The map of this test has not what they are about.
+    "card.look_end",
+    "card.set_place",
+    "card.remove_capability",
+    "room.delete",
+    "change.undo",
+    // It reads names, and asks only with a real store.
+    "secrets.list",
+    // It asks for a look.
+    "actions.schedules",
+    // The machine has no such key.
+    "exec.ssh_key",
+    "ssh-agent.sign",
+  ]);
 });
 
 inside(
