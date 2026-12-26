@@ -1859,10 +1859,10 @@ function movedAddress(graph: Graph, { cardId, capability, config }: OpInput<"car
       ? "give the card {cardId} the address {hosts}"
       : "take the address {hosts} away from the card {cardId}",
     hosts: moved.map(showValue).join(", "),
-    headline: ({ card: name }: AskNames) =>
+    headline: (names: AskNames) =>
       (given
-        ? said`Give ${name(cardId)} the address ${moved}`
-        : said`Take the address ${moved} away from ${name(cardId)}`
+        ? said`Give ${names.card(cardId)} the address ${moved}`
+        : said`Take the address ${moved} away from ${names.card(cardId)}`
       ).text,
   };
 }

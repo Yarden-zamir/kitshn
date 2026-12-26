@@ -203,8 +203,12 @@ export interface CardRef {
   readonly empty?: "publish" | "view";
   /** The live version of a Site on the edge. */
   readonly release?: string;
+  /** kitshn still connects its addresses. */
+  readonly connecting?: true;
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
+  /** Which settings those are, for a change that replaces only them. */
+  readonly versions: Readonly<Record<string, number | undefined>>;
 }
 
 /** The config of one capability of a card, or an empty object when it has none. */
@@ -231,6 +235,15 @@ interface AskRef {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+/** One field of each capability of a card in `state.read`. */
+const capabilitiesOf = <T>(card: Record<string, unknown>, field: (each: Record<string, unknown>) => T) =>
+  Object.fromEntries(
+    Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
+      key,
+      isRecord(each) ? field(each) : undefined,
+    ]),
+  );
 
 /** The parts of `state.read` that the CLI reads. The Worker owns its schema, so this reads loosely. */
 export async function readState(
@@ -312,12 +325,9 @@ export async function readState(
       ...(card["empty"] === "publish" || card["empty"] === "view" ? { empty: card["empty"] } : {}),
       ...(typeof card["release"] === "string" ? { release: card["release"] } : {}),
       ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
-      configs: Object.fromEntries(
-        Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
-          key,
-          isRecord(each) ? each["config"] : undefined,
-        ]),
-      ),
+      ...(card["connecting"] === true ? { connecting: true as const } : {}),
+      configs: capabilitiesOf(card, (each) => each["config"]),
+      versions: capabilitiesOf(card, ({ version }) => (typeof version === "number" ? version : undefined)),
     })),
     myAsks: asks(state["myAsks"]),
     asksToAnswer: asks(state["asksToAnswer"]),

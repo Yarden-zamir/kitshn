@@ -29,6 +29,7 @@ A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
 | Publish a file or folder | `kitshn publish report.pdf` |
+| Give a page another address | `kitshn address report trip.example.com` |
 | Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
 | Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
@@ -83,6 +84,25 @@ The command prints the request link and exits 3. Run the same command again afte
 - **No file arrived.** The Card, `kitshn show` and the address say "No file has arrived yet." If you may publish to it, they also say how. A new page that never got its files leaves the map once every request and approval for it is over. Each one lasts a day. Undo in History brings the Card back. kitshn keeps a Card that somebody changed, and one that needed no approval.
 - **The page is gone.** Somebody deleted its Card after it was live, or you can no longer see it. Make another one with `--new`.
 - **A workflow run.** It remembers no page, so name one with `--to`.
+
+## Give a page another address: `kitshn address`
+
+```text
+$ kitshn address report trip.example.com
+https://trip.example.com
+The page "report" has a new address. https://report.example.com no longer answers.
+```
+
+Name the page by its Card ID, its address or its name. **The old address stops answering at once**, and nothing else about the page changes. Of several addresses, the command replaces the main one, which is the first, and keeps the others. `kitshn publish` keeps the new address from then on.
+
+It asks like `kitshn publish`: the request names the address that comes and the one that stops, the command exits 3, and the same command finishes after the approval. If somebody changes the page while the request waits, the request ends and the command sends a new one. With `--json`, `previous` holds the old address, and `state` is `starting` while kitshn still connects the new one.
+
+It refuses these before anybody is asked:
+
+- **An address that another Card has,** or one outside the domains of your kitshn.
+- **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
+- **A page whose last change still connects.** Try again in a minute.
+- **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
 
 ## Run a build on another machine: `kitshn run --sync`
 
