@@ -1,4 +1,5 @@
 // What needs the approvals of several people, part three: events, hooks, webhooks and buttons that run by themselves.
+import { planOf } from "../src/v3/kernel/cloudflare-plan.ts";
 import {
   KITSHN_ROOM_ID,
   CARD_OPERATIONS,
@@ -7343,6 +7344,23 @@ describe("looking at who uses the keys of a card", () => {
     expect((await read({ candidate: { key: "TOKEN", value: "x" } })).ok).toBe(false);
     expect((await f.op("bot", "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toBeUndefined();
   });
+});
+
+scenario("two people approve which plan the Cloudflare account has", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo");
+  f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+  f.changed();
+  const say = () => f.op("bot", "diagnostics.set_plan", { plan: "paid" });
+  const asked = await say();
+  expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+  const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+  expect(lines.map(({ text }) => text).join()).toContain("its events may write ten times as many rows a day");
+  expect(planOf(f.sql)).toBe("free");
+  await both(f, asked.askId);
+  expect(await say()).toMatchObject({ ok: true, data: { plan: "paid" } });
+  expect(planOf(f.sql)).toBe("paid");
+  // Each change needs its own approvals.
+  expect(await say()).toMatchObject(asks);
 });
 
 describe("reading what no look covers", () => {

@@ -1,6 +1,6 @@
 // The plan of the Cloudflare account. Cloudflare tells no token which one it is, so an owner says it. Until then kitshn
 // takes the free plan. It changes what kitshn warns about and how many rows its events may write a day, never access.
-import { BY_CALL, decides, KITSHN_ROOM_ID, roomTarget, said, type MemberId } from "@kitshn/core";
+import { always, BY_CALL, decides, KITSHN_ROOM_ID, roomTarget, said, type MemberId } from "@kitshn/core";
 import { CLOUDFLARE_PLANS, type CloudflarePlan, type PlanView } from "@kitshn/core/usage";
 import { Option, Schema } from "effect";
 import { getMeta, putMeta } from "../db/store.ts";
@@ -44,10 +44,13 @@ export const setPlan = (
     requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }],
     ask: { text: "set the Cloudflare plan of this kitshn to {plan}" },
     shows: {
-      plan: decides.line((plan: CloudflarePlan) =>
-        plan === "paid"
-          ? said`kitshn no longer warns about the daily limits of the free plan, and its events may write ten times as many rows a day. Cloudflare can charge for that.`
-          : said`kitshn warns about the daily limits of the free plan, and its events stop at 50,000 rows a day.`,
+      // The text names the plan, and this says what it means.
+      plan: always(
+        decides.line((plan: CloudflarePlan) =>
+          plan === "paid"
+            ? said`kitshn no longer warns about the daily limits of the free plan, and its events may write ten times as many rows a day. Cloudflare can charge for that.`
+            : said`kitshn warns about the daily limits of the free plan, and its events stop at 50,000 rows a day.`,
+        ),
       ),
     },
     after: BY_CALL,
