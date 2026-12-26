@@ -128,7 +128,7 @@ export async function discover(
   const kind = looks || action !== undefined ? "card" : flags.kind;
   // A machine is also a Member, with the ID of its card. That is one thing, so only `--kind member` names the Member.
   const ids = new Set(flags.kind === "member" ? [] : state.cards.map(({ id }) => id));
-  const members = state.members.filter(({ id }) => !ids.has(id));
+  const members = state.members.filter((member) => member.kind !== "place" || !ids.has(member.id));
   const visible = { ...state, members, cards: looks ? state.cards.filter(looks) : state.cards };
   const search = (text: string) =>
     findTargets(visible, {
@@ -176,9 +176,13 @@ export async function discover(
   );
   if (!target) return fail("No visible description for this selection.");
   const card = target.kind === "card" ? state.cards.find(({ id }) => id === target.id) : undefined;
-  const access =
-    card && supportsPassive(support, "state.access") ? await accessFacts(client, card, state.members) : null;
-  const facts = card && cardFacts(state, card, access);
+  const facts =
+    card &&
+    cardFacts(
+      state,
+      card,
+      supportsPassive(support, "state.access") ? await accessFacts(client, card, state.members) : "unknown",
+    );
   if (flags.json) json({ ...target, ...facts });
   else {
     io.out(summary(target));

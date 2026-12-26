@@ -57,7 +57,7 @@ card  Photo library (photos)  Home (home)  Kitchen (box)
                   Robin (robin)  view
 ~~~
 
-It never opens a request. What you may not see is called hidden. If you see only a part of who has access, it says that others can have access too. `--json` has the same facts, and `kitshn help show` lists their names.
+It never opens a request. What you may not see is called hidden. If you see only a part of who has access, it says that others can have access too. A Site can also be open to everyone or to anyone who signs in, and the first line about the access says so. `--json` has the same facts, and `kitshn help show` lists their names.
 
 Add `--cursor <number>` to repeat a list from the next page. A fresh list can change when the map changes. In the map, open the command palette and select the Action to review its inputs. In the terminal, press Tab after the Action name to see parameters and after `area=` to see any fixed choices.
 

@@ -65,7 +65,8 @@ const CARDS = [
     look: "compose",
     roomId: "attic-room",
     placeId: "cellar",
-    capabilities: {},
+    status: { status: "online", facts: [] },
+    capabilities: workload({ driver: "compose" }),
   },
 ];
 const grant = (leafId: string, level: string, more: object = {}) => ({
@@ -80,11 +81,14 @@ const grant = (leafId: string, level: string, more: object = {}) => ({
 
 let server: FakeKitshn;
 let access: Reply;
+/** What this kitshn offers as a passive read. */
+let passive: readonly string[];
 let out: string[];
 let err: string[];
 
 beforeEach(async () => {
   [out, err] = [[], []];
+  passive = ["state.read", "state.access"];
   access = run({
     kind: "card",
     partial: false,
@@ -105,7 +109,7 @@ beforeEach(async () => {
           jsonrpc: "2.0",
           id: 1,
           result: {
-            tools: ["state.read", "state.access"].map((name) => ({
+            tools: passive.map((name) => ({
               name,
               _meta: { "kitshn.com/passive": 1 },
             })),
@@ -175,7 +179,7 @@ describe("kitshn show <card>", () => {
       addresses: ["https://photos.example.com"],
       room: { id: "home", label: "Home" },
       hidden: [],
-      access: { complete: true, everyone: false },
+      access: { complete: true, everyone: false, signedIn: false },
     });
     out = [];
     await cli("show", "--help");
@@ -202,6 +206,21 @@ describe("kitshn show <card>", () => {
     expect(out.join("\n")).not.toContain("member");
   });
 
+  it("keeps a person whose ID is also the ID of a card", async () => {
+    const ids = async (...argv: string[]) => {
+      out = [];
+      await cli("ls", ...argv);
+      return out.join("\n");
+    };
+    expect(await ids("dana")).toContain("member  Dana (dana)");
+    CARDS.push({ ...CARDS[6]!, id: "dana", name: "Diary" });
+    try {
+      expect(await ids("dana")).toContain("member  Dana (dana)");
+    } finally {
+      CARDS.pop();
+    }
+  });
+
   it("says nothing of a version, a machine or an address where there is none to have", async () => {
     expect((await show("keys")).join("\n")).not.toMatch(/Status|Machine|version|Address/);
   });
@@ -224,6 +243,7 @@ describe("kitshn show <card>", () => {
   it("calls hidden what the caller may not see, and never gives its ID away", async () => {
     access = run({ kind: "card", partial: true, grants: [] });
     const lines = (await show("secret")).join("\n");
+    expect(lines).toContain("Status        online, but this may be old, because you cannot see its machine");
     expect(lines).toContain("Machine       hidden: you may not see the machine that it runs on");
     expect(lines).toContain("Room          hidden from you");
     expect(lines).toContain("Access        you see only a part. Others can have access too");
@@ -242,13 +262,83 @@ describe("kitshn show <card>", () => {
     ["refuses", () => refuse("no Wire")],
     ["would ask", () => ask("ask-1")],
     ["does not know the card", () => run({ kind: "unavailable", partial: true })],
-    ["is away", () => ({ json: null, drop: true })],
   ])("shows the rest, and calls the access hidden, when kitshn %s", async (_, reply) => {
     access = reply();
     const lines = (await show("photos")).join("\n");
     expect(lines).toContain("Address       https://photos.example.com");
     expect(lines).toContain("Access        hidden from you here. Try: kitshn access photos");
     expect(lines).not.toContain("/ask/");
+  });
+
+  it.each<[string, () => void]>([
+    ["is older and does not tell it", () => (passive = ["state.read"])],
+    ["is away", () => (access = { json: null, drop: true })],
+  ])("says that the access is not known, and not that it is hidden, when kitshn %s", async (_, set) => {
+    set();
+    expect(await show("photos")).toContain("  Access        not known here. Try: kitshn access photos");
+    expect(JSON.parse((await show("photos", "--json"))[0]!)).toMatchObject({ access: null, hidden: [] });
+  });
+
+  describe("who has access", () => {
+    const wire = (who: string, more: object = {}) => ({
+      id: "w1",
+      who,
+      level: "view",
+      ops: null,
+      asks: null,
+      needsPasskey: false,
+      endsAt: null,
+      ...more,
+    });
+    const report = async (more: object) => {
+      access = run({
+        kind: "card",
+        partial: false,
+        wires: [],
+        inheritedWires: [],
+        grants: [grant("dana", "control")],
+        ...more,
+      });
+      const line = (await show("report")).find((each) => each.includes("Access"))!;
+      const facts = JSON.parse((await show("report", "--json"))[0]!) as { access: object };
+      return { line: line.replace(/^ *Access */, ""), facts: facts.access };
+    };
+
+    it("names whoever signs in, whom only the Wires of the Site name", async () => {
+      expect(await report({ wires: [wire("dana"), wire("all:signed-in")] })).toMatchObject({
+        line: "anyone who signs in can open it; 1 person",
+        facts: { complete: true, everyone: false, signedIn: true },
+      });
+      const none = { wires: [wire("all:signed-in", { level: "use" })], grants: [] };
+      expect((await report(none)).line).toBe("anyone who signs in can open it");
+      // It ended, so it opens nothing.
+      expect(await report({ wires: [wire("all:signed-in", { endsAt: seen - 1e12 })] })).toMatchObject({
+        line: "1 person",
+        facts: { signedIn: false },
+      });
+    });
+
+    it.each([
+      ["the Site", { wires: [wire("everyone")] }],
+      ["its Room", { inheritedWires: [wire("everyone", { targetKind: "room", targetId: "home" })] }],
+      ["a Room above", { inheritedWires: [wire("dana"), wire("everyone", { targetId: "kitshn" })] }],
+    ])("names everyone after a share on %s", async (_, more) => {
+      expect(await report(more)).toMatchObject({
+        line: "everyone on the internet can view it; 1 person",
+        facts: { everyone: true, signedIn: false },
+      });
+    });
+
+    it("does not call a share open that needs an approval or covers one operation", async () => {
+      const wires = [wire("everyone", { asks: "dana" }), wire("everyone", { ops: ["site.read"] })];
+      expect((await report({ wires })).facts).toMatchObject({ everyone: false });
+    });
+
+    it("does not guess what a Member is that kitshn does not name", async () => {
+      const grants = [grant("dana", "control"), grant("ci", "use"), grant("gone", "view")];
+      expect((await report({ grants })).line).toBe("1 person, 1 machine, app or agent, and 1 other");
+      expect((await report({ grants: [grant("gone", "view")] })).line).toBe("1 other");
+    });
   });
 
   it("opens no request, also in a shell that waits for approvals", async () => {

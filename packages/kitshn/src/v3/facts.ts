@@ -3,6 +3,7 @@
 import {
   EVERYONE_MEMBER_ID,
   HIDDEN_PLACE_ID,
+  KERNEL_SETS,
   LEVELS,
   PLACE_EDGE_ID,
   type MachineConnection,
@@ -63,12 +64,14 @@ interface Grant {
 export interface AccessFacts {
   /** false: the caller sees only a part, so others can have access too. */
   readonly complete: boolean;
-  /** Everybody on the internet can open it. */
+  /** Everybody on the internet can view it. */
   readonly everyone: boolean;
+  /** Whoever signs in can open it, also without being a Member. `members` never names these people. */
+  readonly signedIn: boolean;
   readonly members: readonly {
     readonly id: string;
     readonly name: string;
-    /** `person`, or what else it is, such as `machine` or `repo`. null: the caller does not see it. */
+    /** `person`, or what else it is, such as `place` or `repo`. null: kitshn does not show it to the caller. */
     readonly kind: string | null;
     readonly grants: readonly Grant[];
   }[];
@@ -90,16 +93,30 @@ function grantOf(value: Record<string, unknown>): Grant {
   };
 }
 
-/** Who has access to a card, as `state.access` shows it to this caller. null: it shows nothing here. */
+/** Whether one of these Wires opens the card to a kernel set for no more than its login. */
+const opensTo = (wires: unknown, who: string) =>
+  Array.isArray(wires) &&
+  wires.some((wire: unknown) => {
+    if (!isRecord(wire) || wire["who"] !== who) return false;
+    const { only, approval, passkey } = grantOf(wire);
+    const ended = typeof wire["endsAt"] === "number" && wire["endsAt"] <= Date.now();
+    return only === null && !approval && !passkey && !ended;
+  });
+
+/** Why nobody can say who has access: the caller may not see it, or this kitshn did not answer it. */
+type NoAccessFacts = "hidden" | "unknown";
+
+/** Who has access to a card, as `state.access` shows it to this caller. */
 export async function accessFacts(
   client: OpClient,
   card: CardRef,
   members: State["members"],
-): Promise<AccessFacts | null> {
+): Promise<AccessFacts | NoAccessFacts> {
   const input = { _passive: true, cardId: card.id };
   const answer = await client.call("state.access", input, { noAsk: true }).catch(() => null);
-  const data: unknown = answer?.ok ? answer.data : null;
-  if (!isRecord(data) || data["kind"] !== "card" || !Array.isArray(data["grants"])) return null;
+  if (answer === null) return "unknown";
+  const data: unknown = answer.ok ? answer.data : null;
+  if (!isRecord(data) || data["kind"] !== "card" || !Array.isArray(data["grants"])) return "hidden";
   const by = new Map<string, Grant[]>();
   for (const each of data["grants"].filter(isRecord)) {
     const id = String(each["leafId"]);
@@ -121,7 +138,13 @@ export async function accessFacts(
   });
   return {
     complete: data["partial"] === false,
-    everyone: card.public,
+    // An older kitshn says it only in the Wires. A Room passes its Wires on to its cards.
+    everyone:
+      card.public ||
+      opensTo(data["wires"], EVERYONE_MEMBER_ID) ||
+      opensTo(data["inheritedWires"], EVERYONE_MEMBER_ID),
+    // Only a Wire on the Site itself counts: no Room can hold one (`signedInWireProblem`).
+    signedIn: opensTo(data["wires"], KERNEL_SETS.signedIn.id),
     members: found
       .toSorted((a, b) => b.highest - a.highest || a.name.localeCompare(b.name))
       .map(({ id, name, kind, grants }) => ({ id, name, kind, grants })),
@@ -138,22 +161,28 @@ const grantText = ({ level, only, approval, passkey, until }: Grant) =>
   ].join("");
 
 const SHOWN_MEMBERS = 10;
+const countText = (count: number, one: string, many: string) =>
+  count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
+
 /** The lines about who has access. A part is always called a part, so nobody reads it as "nobody else". */
-export function accessLines(access: AccessFacts | null, cardId: string): string[] {
+function accessLines({ access, hidden }: CardFacts, cardId: string): string[] {
   const all = `kitshn access ${cardId}`;
-  if (access === null) return [`hidden from you here. Try: ${all}`];
-  const { complete, everyone, members } = access;
+  if (access === null)
+    return [`${hidden.includes("access") ? "hidden from you here" : "not known here"}. Try: ${all}`];
+  const { complete, everyone, signedIn, members } = access;
   const people = members.filter(({ kind }) => kind === "person").length;
-  const others = members.length - people;
-  const counts = [
-    ...(people > 0 ? [`${people} ${people === 1 ? "person" : "people"}`] : []),
-    ...(others > 0
-      ? [`${others} ${others === 1 ? "machine, app or agent" : "machines, apps or agents"}`]
-      : []),
-  ].join(" and ");
-  const open = everyone ? "anyone on the internet can view it" : "";
+  const unseen = members.filter(({ kind }) => kind === null).length;
+  const counts = new Intl.ListFormat("en", { type: "conjunction" }).format([
+    ...countText(people, "person", "people"),
+    ...countText(members.length - people - unseen, "machine, app or agent", "machines, apps or agents"),
+    ...countText(unseen, "other", "others"),
+  ]);
+  const open = [
+    ...(everyone ? ["everyone on the internet can view it"] : []),
+    ...(signedIn ? ["anyone who signs in can open it"] : []),
+  ].join("; ");
   const known = complete
-    ? counts || (everyone ? "" : "nobody")
+    ? counts || (open ? "" : "nobody")
     : "you see only a part. Others can have access too";
   const lines = [[open, known].filter((part) => part !== "").join("; ")];
   for (const { id, name, grants } of members.slice(0, SHOWN_MEMBERS))
@@ -177,6 +206,7 @@ export interface CardFacts {
     readonly commit: string | null;
   } | null;
   readonly addresses: readonly string[];
+  /** null: kitshn did not say it, or `hidden` names it. */
   readonly access: AccessFacts | null;
   /** The facts that the caller may not see, or only in part. */
   readonly hidden: readonly ("room" | "machine" | "access")[];
@@ -203,7 +233,7 @@ function versionOf(card: CardRef, machine: CardFacts["machine"]): CardFacts["ver
   };
 }
 
-function statusOf(card: CardRef, machine: CardFacts["machine"]): string | null {
+function statusOf(card: CardRef, machine: CardFacts["machine"], hidesMachine: boolean): string | null {
   const online = machine && machineText({ ...machine, version: null });
   if (card.look === "place") return online;
   if (card.status?.problem !== undefined) return `its settings are broken: ${card.status.problem}`;
@@ -211,36 +241,43 @@ function statusOf(card: CardRef, machine: CardFacts["machine"]): string | null {
   // What the card says is from the time when its machine was there.
   if (machine && !machine.online) return `its machine is ${online}`;
   const said = card.status?.status;
-  const state = said && said !== "unknown" ? said : card.release ? "live" : null;
-  if (!card.connecting) return state;
-  const address =
-    card.connecting === "failed" ? "its address does not connect" : "its address still connects";
-  return state === null ? address : `${state}, but ${address}`;
+  const known = said && said !== "unknown" ? said : null;
+  const state = known ?? (card.release ? "live" : null);
+  const buts = [
+    ...(known && hidesMachine ? ["this may be old, because you cannot see its machine"] : []),
+    ...(card.connecting === undefined
+      ? []
+      : [card.connecting === "failed" ? "its address does not connect" : "its address still connects"]),
+  ].join(", and ");
+  if (state === null || buts === "") return state ?? (buts || null);
+  return `${state}, but ${buts}`;
 }
 
-export function cardFacts(state: State, card: CardRef, access: AccessFacts | null): CardFacts {
+export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAccessFacts): CardFacts {
+  const access = typeof said === "string" ? null : said;
   const placeId = card.look === "place" ? card.id : card.placeId;
   const place = state.places.find((each) => each.placeId === placeId);
   const machine = place ? { id: place.placeId, name: place.name, ...machineFacts(place) } : null;
   const names = card.look === "port" ? "" : "https://";
   const elsewhere = card.look !== "place" && placeId !== null && placeId !== PLACE_EDGE_ID && !place;
+  const hidesMachine = elsewhere || placeId === HIDDEN_PLACE_ID;
   return {
-    status: statusOf(card, machine),
+    status: statusOf(card, machine, hidesMachine),
     machine,
     version: versionOf(card, machine),
     addresses: hostsOf(card).map((host) => names + host),
     access,
     hidden: [
       ...(state.rooms.some((room) => room.id === card.roomId) ? [] : (["room"] as const)),
-      ...(elsewhere || placeId === HIDDEN_PLACE_ID ? (["machine"] as const) : []),
-      ...(access?.complete ? [] : (["access"] as const)),
+      ...(hidesMachine ? (["machine"] as const) : []),
+      ...(said === "hidden" || access?.complete === false ? (["access"] as const) : []),
     ],
   };
 }
 
 /** The lines of `kitshn show <card>`, each fact under its name. */
 export function cardLines(state: State, card: CardRef, facts: CardFacts): string[] {
-  const { status, machine, version, addresses, access, hidden } = facts;
+  const { status, machine, version, addresses, hidden } = facts;
   const room = state.rooms.find((each) => each.id === card.roomId);
   const hides = (fact: CardFacts["hidden"][number]) => hidden.includes(fact);
   const isPlace = card.look === "place";
@@ -279,7 +316,7 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
     "Room",
     hides("room") ? "hidden from you" : room ? nameWithId(room.name, room.id) : safeText(card.roomId),
   ]);
-  const [who = "", ...members] = accessLines(access, card.id);
+  const [who = "", ...members] = accessLines(facts, card.id);
   lines.push(["Access", who, ...members]);
   const width = 14;
   return lines.flatMap(([name, first, ...more]) => [

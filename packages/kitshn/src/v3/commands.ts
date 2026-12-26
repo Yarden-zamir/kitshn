@@ -351,7 +351,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     notes: [
       "Use an exact ID, unique name or host. Choose the card and Action to see the required inputs.",
       "It reads what you may see, and never opens a request. What you may not see is called hidden.",
-      `--json of a card: ${SHOW_FIELDS.join(", ")}. A time is in UTC, and null means that kitshn does not know it. hidden names each fact that you may not see, or only in part. access.complete is false when others can have access too.`,
+      `--json of a card: ${SHOW_FIELDS.join(", ")}. A time is in UTC, and null means that kitshn does not know it. hidden names each fact that you may not see, or only in part. access.complete is false when others can have access too, and access.signedIn is true when whoever signs in can open it.`,
     ],
   },
   {
