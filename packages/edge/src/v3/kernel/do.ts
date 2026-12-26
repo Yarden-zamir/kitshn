@@ -1923,10 +1923,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** The subscriptions of a deploy that several people decide about. */
-  protected brought(caller: MemberId, events: RecipeEvents) {
+  protected brought(caller: MemberId, events: RecipeEvents, verifies?: false) {
     const { sql } = this.ctx.storage;
     const engine = this.events();
-    return broughtEvents(sql, loadGraph(sql), engine, caller, events, this.deployRequests("any"), Date.now());
+    const combined = this.deployRequests("any");
+    return broughtEvents(sql, loadGraph(sql), engine, caller, events, combined, Date.now(), verifies);
   }
 
   /** The app is live, so its card gets the Actions that came with it. Whether that changed the card. */
@@ -3437,7 +3438,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
       combined: () => this.deployRequests(),
-      brought: (caller, events) => this.brought(caller, events),
+      brought: (...by) => this.brought(...by),
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);

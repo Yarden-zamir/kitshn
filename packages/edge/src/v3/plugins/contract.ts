@@ -335,6 +335,8 @@ interface OpBase<I extends Schema.Top> {
     caller: PluginCaller,
   ): Promise<{
     readonly plan: unknown;
+    /** What a deploy that started already can have noted instead. */
+    readonly or?: unknown;
     readonly live: string | null;
     readonly version: string | null | undefined;
     readonly content: unknown;

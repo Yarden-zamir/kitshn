@@ -17878,6 +17878,141 @@ describe("a deploy of a Site brings what runs by itself", () => {
     expect(await views(f)).toEqual({ welcome: null });
   });
 
+  const again = (letter: string) => ({
+    ...welcome,
+    handler: { ...welcome.handler, revision: letter.repeat(40) },
+  });
+  const STOPS: Record<string, (f: Fixture) => Promise<unknown>> = {
+    End: async (f) => {
+      const [{ id }] = (await f.op("owner", "subscriptions.list", {})).data.subscriptions;
+      expect(await f.op("owner", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+    },
+    "a Pause": async (f) => pause(f),
+  };
+  for (const [what, stop] of Object.entries(STOPS)) {
+    scenario(
+      `a Worker that started goes live without a function after ${what}, and asks nobody`,
+      async (f) => {
+        await ready(f);
+        await deployed(f);
+        const send = () =>
+          f.deployWorker(FILES, { subscriptions: { source: "acme/shop", specs: [again("b")] } });
+        await both(f, (await send()).askId);
+        const first = await send();
+        expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+        await stop(f);
+        await f.uploadWorker(first.data.upload);
+        const live = await send();
+        expect(live, JSON.stringify(live)).toMatchObject({
+          ok: true,
+          data: { observedVersion: expect.any(String) },
+        });
+        expect((await views(f))["welcome"]).not.toBeNull();
+      },
+    );
+    scenario(`another try of a Compose deploy asks nobody after ${what}`, async (f) => {
+      await ready(f);
+      vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
+      await deployed(f);
+      const send = () =>
+        f.deployApp("b", {}, { subscriptions: { source: "acme/shop", specs: [again("b")] } });
+      await both(f, (await send()).askId);
+      const { data } = await send();
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+      await stop(f);
+      const next = await send();
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true });
+      expect((await views(f))["welcome"]).not.toBeNull();
+    });
+  }
+  scenario(
+    "a Compose deploy that started never takes in a function that its request did not name",
+    async (f) => {
+      await ready(f);
+      // The people approve that something runs on the machine, and read nothing about the function.
+      const every = { title: "Every", level: "use", run: ["x"], schedule: "0 3 * * *" };
+      const actions = { every };
+      const send = (more: object = {}) => f.deployApp("a", {}, { actions, ...more });
+      await both(f, (await send()).askId);
+      expect(await send()).toMatchObject({ ok: true });
+      expect(await send({ subscriptions })).toMatchObject(asks);
+      expect(await views(f)).not.toHaveProperty("welcome");
+    },
+  );
+
+  const VERIFY = { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const;
+  /** kim deploys on the approvals of two people. `box`: how kim holds the machine. */
+  const kimDeploys = (f: Fixture, box: object | null, ordinary?: object) => {
+    putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+    const machine = loadGraph(f.sql).cards.get("box" as never)! as any;
+    putCard(f.sql, { ...machine, roomId: "attic" });
+    f.grant("attic", "jo", { id: "jo-attic" });
+    f.shareAll([
+      { id: "share", targetId: "garden", who: "kim", requirements: TWO },
+      ...(box ? [{ id: "keys", targetId: "attic", who: "kim", ...box }] : []),
+    ]);
+    if (ordinary) f.grant("attic", "kim", ordinary);
+    f.changed();
+  };
+  const APART = 'Asked for separately, because kim has to verify for it: "welcome".';
+  for (const [what, box, ordinary] of [
+    ["a share with approvals and a passkey", { requirements: [...TWO, VERIFY] }, undefined],
+    ["an ordinary share with a passkey", null, { needsPasskey: true }],
+  ] as const) {
+    scenario(`a Site does not wait for a function that needs ${what}`, async (f) => {
+      await ready(f);
+      kimDeploys(f, box, ordinary);
+      const config = { collections: { notes: {} } };
+      const send = async () =>
+        f.own("kim", "release.deploy", { cardId, manifest: await manifest(config), subscriptions });
+      const asked = await send();
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+      expect(lines).toContainEqual({ kind: "decides", text: APART });
+      await both(f, asked.askId);
+      const { revision } = (await send()).data;
+      for (const [path, text] of Object.entries(FILES))
+        expect(
+          await f.own("kim", "release.upload", { cardId, revision, path }, { body: text }),
+        ).toMatchObject({
+          ok: true,
+        });
+      const live = { cardId, revision, manifest: await manifest(config) };
+      expect(await f.own("kim", "release.activate", live)).toMatchObject({ ok: true });
+      expect(await views(f)).toEqual({});
+      const recipe = { ...subscriptions, expected: [], keep: [] };
+      expect(await f.own("kim", "subscriptions.replace", recipe)).toMatchObject(asks);
+    });
+    scenario(`the request of a Worker asks for a function that needs ${what}`, async (f) => {
+      await ready(f);
+      kimDeploys(f, box, ordinary);
+      const asked = await f.own("kim", "cf-app.deploy", await f.workerPlan(FILES, { subscriptions }));
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const { things, lines } = (await f.view("jo", asked.askId!))!.decision!;
+      expect(things!.map(({ name }) => name)).toContain("welcome");
+      expect(lines.map(({ text }) => text)).not.toContain(APART);
+    });
+  }
+  scenario(
+    "a hook that needs a passkey of the deployer names site.configure, which asks for it",
+    async (f) => {
+      await ready(f);
+      kimDeploys(f, { requirements: TWO });
+      putRoom(f.sql, { id: "safe", name: "Safe", parentRoomId: null });
+      putCard(f.sql, card("vault", { roomId: "safe" }));
+      f.grant("safe", "jo", { id: "jo-safe" });
+      f.shareAll([{ id: "safe", targetId: "safe", who: "kim", requirements: [...TWO, VERIFY] }]);
+      f.changed();
+      const config = { collections: { notes: {} }, hooks: active.hooks };
+      const refused = await f.own("kim", "release.deploy", { cardId, manifest: await manifest(config) });
+      expect(refused.askId).toBeUndefined();
+      expect(refused.error!.message).toContain("Run site.configure with it first");
+      expect(await f.own("kim", "site.configure", { cardId, active: config })).toMatchObject(asks);
+    },
+  );
+
   scenario("without approvals by several people, a deploy does not notice its functions", async (f) => {
     await ready(f);
     f.unshare();

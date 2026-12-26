@@ -3,7 +3,7 @@
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
 import { onApprovals } from "../kernel/things.ts";
 import { eachEnds, RUNS_STAY } from "../kernel/standing-page.ts";
-import type { Brought, BroughtEvent } from "../kernel/brought-events.ts";
+import { withEvents, type Brought, type BroughtEvent } from "../kernel/brought-events.ts";
 import {
   asRow,
   type ThingFacts,
@@ -586,16 +586,18 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             version: running && (onlyVersion(running) ?? undefined),
             content: [input.module, files, input.assets?.headers ?? null, input.assets?.redirects ?? null],
             values: [vars ?? {}, secrets ?? {}],
-            plan: {
-              ...rest,
-              // Else subscriptions.replace asks for them, and the next commit alone asks nobody about the same Worker.
-              ...(eventsOf(input, caller)?.count ? { subscriptions } : {}),
-              script,
-              ...(input.hostnames ? {} : { keeps: hostnames }),
-              // The values can change until the deploy is live. The approval covers their names.
-              vars: sorted(Object.keys(vars ?? {})),
-              secrets: sorted(Object.keys(secrets ?? {})),
-            },
+            ...withEvents(
+              {
+                ...rest,
+                script,
+                ...(input.hostnames ? {} : { keeps: hostnames }),
+                // The values can change until the deploy is live. The approval covers their names.
+                vars: sorted(Object.keys(vars ?? {})),
+                secrets: sorted(Object.keys(secrets ?? {})),
+              },
+              subscriptions,
+              eventsOf(input, caller),
+            ),
             live: running?.id ?? null,
           };
         },

@@ -1015,6 +1015,7 @@ export function releasePlugin(
               rests,
               gives: (lacks) =>
                 onlySeveral(caller.memberId, lacks) &&
+                !several.verifies(caller.memberId, lacks) &&
                 several.readers(caller.memberId, [...requirements, ...lacks]) !== null,
             }
           : {}),
@@ -1087,7 +1088,9 @@ export function releasePlugin(
         ? several
         : null;
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
-    const brought = (combined && subscriptions && config.brought?.(caller.memberId, subscriptions)) || null;
+    const brought =
+      // The request of a release knows no login, so nobody can verify in it.
+      (combined && subscriptions && config.brought?.(caller.memberId, subscriptions, false)) || null;
     const listed = new Set(requirements.map((each) => canonicalJson(each)));
     for (const each of [...[...rests.values()].flat(), ...(brought?.needs ?? [])])
       if (!listed.has(canonicalJson(each))) {
