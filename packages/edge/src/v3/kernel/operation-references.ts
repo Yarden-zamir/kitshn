@@ -1,6 +1,7 @@
 import type { Part } from "../requests/authority.ts";
 import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
+import { storageKey } from "../db/cost.ts";
 import { getMember, identityEnabled } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
@@ -112,9 +113,41 @@ export function currentIdentity(sql: SqlStorage, identity: Identity) {
 /** Whether several people approve it. An ordinary request has no row here. */
 export const isSeveral = (sql: SqlStorage, id: string) =>
   identityEnabled(sql) && operationReference(sql, id) !== null;
-export function operationReference(sql: SqlStorage, id: string) {
+export function operationReference(sql: SqlStorage, id: string): Projection | null {
+  const kept = reads.get(storageKey(sql));
+  const had = kept?.get(id);
+  if (had !== undefined) return had;
   const row = sql
     .exec<{ projection: string }>("SELECT projection FROM request_operation_refs WHERE parent=?", id)
     .toArray()[0];
-  return row ? (JSON.parse(row.projection) as Projection) : null;
+  const projection = row ? (JSON.parse(row.projection) as Projection) : null;
+  kept?.set(id, projection);
+  return projection;
+}
+/** The requests that `readOnce` keeps. */
+const reads = new WeakMap<SqlStorage, Map<string, Projection | null>>();
+/**
+ * Reads each request once while `work` runs, for a loop that asks about many functions of the same one: a request with
+ * a hundred long commands has a megabyte, and reading it takes milliseconds. `work` never waits, so nothing else runs
+ * meanwhile, and it opens no transaction, because a rollback would bring back what a request was.
+ */
+export function readOnce<T>(sql: SqlStorage, work: () => T extends PromiseLike<unknown> ? never : T): T {
+  const key = storageKey(sql);
+  if (reads.has(key)) return work();
+  reads.set(key, new Map());
+  try {
+    return work();
+  } finally {
+    reads.delete(key);
+  }
+}
+/** The only way to change what a request keeps. `set`: the new projection in SQL, with `values` for its `?`. */
+export function changeReference(
+  sql: SqlStorage,
+  id: string,
+  set: string,
+  ...values: readonly SqlStorageValue[]
+): void {
+  sql.exec(`UPDATE request_operation_refs SET projection=${set} WHERE parent=?`, ...values, id);
+  reads.get(storageKey(sql))?.delete(id);
 }

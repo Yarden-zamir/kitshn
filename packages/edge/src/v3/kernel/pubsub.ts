@@ -60,6 +60,7 @@ import {
   type RunsWait,
   canonicalJson,
 } from "@kitshn/core";
+import { readOnce } from "./operation-references.ts";
 import { approvedFor, countDropped, holdsNeed, type Approved } from "./standing.ts";
 import {
   deliveryCause,
@@ -1402,10 +1403,10 @@ export class EventEngine {
   }
   /** What did not start before the approvals ended never runs, also not on new ones. */
   dropEnded(now: number): void {
-    for (const sub of this.allSubscriptions()) {
-      if (sub.request !== undefined && !this.#approved(sub)!.stands)
-        this.#drop(sub, this.#unstarted(sub), now);
-    }
+    const ended = readOnce(this.#sql, () =>
+      this.allSubscriptions().filter((sub) => sub.request !== undefined && !this.#approved(sub)!.stands),
+    );
+    for (const sub of ended) this.#drop(sub, this.#unstarted(sub), now);
   }
 
   #cause(event: EventEnvelope): ExecutionCause {
