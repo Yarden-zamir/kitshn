@@ -283,6 +283,8 @@ const AskSpec = Schema.Struct({
   jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
+  /** Who gets more by it, so they do not approve it (`memberGains`). */
+  gains: Schema.optionalKey(Schema.Array(Schema.String)),
   /** A computer used the join code that this approval gave. */
   codeUsed: Schema.optionalKey(Schema.Literal(true)),
   /**
@@ -745,6 +747,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             caller: ask.caller as MemberId,
             passkey: spec.callerPasskey ?? false,
             approverId: ask.approver as MemberId,
+            gains: spec.gains as readonly MemberId[] | undefined,
             requirements: spec.requirements,
             requestedWire: requestedGrant(spec),
           },
@@ -1068,6 +1071,7 @@ export const leafCanAnswer = (
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      gains: spec.gains as readonly MemberId[] | undefined,
       requestedWire: requestedGrant(spec),
     },
     [spec.requirements],
@@ -1095,6 +1099,7 @@ export function approvalProblem(
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      gains: spec.gains as readonly MemberId[] | undefined,
       requirements: [...spec.requirements, ...added],
     },
     viewer,
@@ -1163,7 +1168,7 @@ const requirementsOf = (graph: Graph, grant: Permission) => {
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
 /** Every approval that a Wire needs. A combined Wire can need several. */
-const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
+export const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
   requirementsOf(graph, wire)?.filter((row) => row.kind === "approval") ??
   (wire.asks === null ? [] : [{ memberId: wire.asks, self: wire.self !== false }]);
 const approversOf = (graph: Graph, wire: Permission) =>

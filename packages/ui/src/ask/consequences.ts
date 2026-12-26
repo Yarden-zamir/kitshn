@@ -203,6 +203,7 @@ export function warningsOf(decision: AskDecision): Must[] {
   const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
+    { title: "More than it seems", icon: "warn", tone: "coral", lines: linesOf(decision, "power") },
     { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];

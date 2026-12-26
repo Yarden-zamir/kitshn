@@ -41,6 +41,8 @@ export interface CallRequest {
   /** The session proved a passkey (K-1723). */
   readonly passkey: boolean;
   readonly requirements: readonly Requirement[];
+  /** Who gets more by it, so nobody of them approves it. */
+  readonly gains?: readonly MemberId[] | undefined;
 }
 
 export interface Missing {
@@ -157,7 +159,7 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     // An approver with nobody who can answer does not count.
     const approvers = [...asks.keys()].filter((approver) =>
       [...leavesOf(graph, approver)].some((id) =>
-        isApprover(graph, id, approver, request.caller, asks.get(approver)!),
+        isApprover(graph, id, approver, request.caller, asks.get(approver)!, request.gains),
       ),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
@@ -251,6 +253,8 @@ export interface AnswerRequest {
     /** A one-use request to create a specific Wire on the approver's authority. */
     readonly requestedWire?: WireGrant | undefined;
     readonly requirements: readonly Requirement[];
+    /** Who gets more by it. */
+    readonly gains?: readonly MemberId[] | undefined;
   };
   /** The Wire that a timed or permanent approval creates; null for a one-shot approval. */
   readonly grant: GrantShape | null;
@@ -266,7 +270,8 @@ export const mayApprove = (
   approver: MemberId,
   ask: AnswerRequest["ask"],
   now: number,
-): boolean => isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now));
+): boolean =>
+  isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now), ask.gains);
 
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that

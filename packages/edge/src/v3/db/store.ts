@@ -599,6 +599,12 @@ export const putMember = (sql: SqlStorage, value: Member): void => {
 export const isGuestBody = (body: Json): boolean =>
   typeof body === "object" && body !== null && "guest" in body && body.guest === true;
 
+/** Who asked for this login, where that took approvals (`isApprover`). */
+export const broughtBy = (body: Json): { readonly broughtBy?: MemberId } =>
+  typeof body === "object" && body !== null && "broughtBy" in body && typeof body.broughtBy === "string"
+    ? { broughtBy: body.broughtBy as MemberId }
+    : {};
+
 /**
  * The guests among `losers`, the Members that lost a Wire in this write, who hold none any more. Each costs two rows by
  * key, so a change that ends no share pays nothing for guests. A guest that a Wire asks for approval stays, because its

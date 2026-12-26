@@ -229,6 +229,8 @@ export type LeafMember = {
   readonly externalId: string;
   /** A person whom sharing created (guest.ts): in no set and no identity, and gone with its last Wire. */
   readonly guest?: true;
+  /** Who asked for this login, where that took approvals. It never approves what they ask (`isApprover`). */
+  readonly broughtBy?: MemberId;
 };
 /**
  * One person or account behind several leaves, such as an email and the tokens of their phones. A Wire to it reaches
