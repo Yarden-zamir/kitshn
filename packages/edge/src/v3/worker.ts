@@ -101,9 +101,8 @@ import {
   LOGOUT_PATH,
   uploadsPrefix,
   type ActiveSiteBackend,
-  type CronSchedule,
   type ShapeChange,
-  type SiteIndex,
+  type SiteSettings,
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, includedDomain, isIncluded, type CardId, type MemberId } from "@kitshn/core";
 import {
@@ -789,13 +788,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return sites.getByName(cardId).checkShapes(shapes);
   }
 
-  protected override async syncEdgeIndexes(cardId: CardId, indexes: readonly SiteIndex[]) {
+  protected override async syncSiteSettings(cardId: CardId, settings: SiteSettings) {
     const sites = this.env.SITE_DO;
-    return sites ? sites.getByName(cardId).syncIndexes(indexes) : false;
-  }
-  protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
-    const sites = this.env.SITE_DO;
-    if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
+    return sites ? sites.getByName(cardId).syncSettings(cardId, settings) : true;
   }
 
   protected override async siteStep(cardId: CardId, step: GoBackStep): Promise<GoBackReply> {

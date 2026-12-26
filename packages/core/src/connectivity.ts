@@ -105,6 +105,8 @@ export interface CardWaits {
   readonly address?: Readonly<Record<string, AddressWait>>;
   /** Sites whose new files start nothing, because a handler of their Room cannot get them (`missesFiles`). */
   readonly files?: readonly CardId[];
+  /** What the storage of a Site did not take for some minutes: `timed runs`, `searches` or both. */
+  readonly settings?: Readonly<Record<string, string>>;
 }
 
 const WORK_WORDS: Readonly<Record<OpenWork, readonly [state: string, name: string]>> = {

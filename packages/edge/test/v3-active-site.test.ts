@@ -1724,6 +1724,14 @@ describe("an Active Site collection", () => {
     expect((await configure([])).ok).toBe(true);
     expect(await installed()).toBe(0);
   });
+  it("takes no settings that are older than what it has", async () => {
+    const site = v3Env.SITE_DO!.getByName("settings-order");
+    const send = (at: number, name: string) =>
+      site.syncSettings("settings-order", { at, indexes: [], crons: [{ name, schedule: "0 3 * * *" }] });
+    const names = async () => (await site.crons()).map((cron) => cron.name);
+    expect([await send(2, "new"), await send(1, "old"), await names()]).toEqual([true, false, ["new"]]);
+    expect([await send(3, "newer"), await names()]).toEqual([true, ["newer"]]);
+  });
   it("recovers edits across newer writes, deletion and recreation without exposing them to a peer", async () => {
     const { host, emails } = await board("edit-recovery", { collections: { tasks: {} } });
     const path = "/_kitshn/data/tasks";
