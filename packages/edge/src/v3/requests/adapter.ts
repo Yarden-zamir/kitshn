@@ -1,3 +1,4 @@
+import type { SignedOut } from "../kernel/openers.ts";
 import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
@@ -22,6 +23,7 @@ import type {
   RequestAuthority,
   Review,
   Row,
+  StartedBy,
 } from "./authority.ts";
 import { answerProofs, callerProof, consume, live, methods, verification } from "./evidence.ts";
 import { Requests } from "./lifecycle.ts";
@@ -36,7 +38,12 @@ import {
   type Source,
 } from "./planning.ts";
 
-export type Authenticated = { identity: Identity; login: { sessionRef: string; device: string } | null };
+export type Authenticated = {
+  identity: Identity;
+  login: { sessionRef: string; device: string } | null;
+  /** The login that sent the call, also where the request does not count on it. The request only names it. */
+  sentBy?: StartedBy | undefined;
+};
 export interface Kernel {
   /** Enforce the storage and rollout gate before reading private state. */
   enabled(): boolean;
@@ -421,9 +428,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         const reserved = kernel.operation({ ...locator, scope: source.scope });
         const asked = reserved && source.plan(locator, reserved, now);
         steady(asked?.decision);
-        const startedBy = login ? { startedBy: s.starter(login.sessionRef) } : {};
+        const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
         requests.create(
-          { ...asked.ask, ...startedBy, expiresAt: now + ASK_TTL_MS },
+          { ...asked.ask, ...(startedBy ? { startedBy } : {}), expiresAt: now + ASK_TTL_MS },
           asked.requirements,
           login,
           now,
@@ -596,25 +603,41 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       requests.read(id, context().actor, s.now(), (review) => {
         if (!login || !review.startedBy) return {};
         const mine = current(review);
+        const signIns = mine ? [] : s.signIns(review.startedBy.login);
         return {
           login: {
             since: review.startedBy.since,
             current: mine,
-            shared: !mine && s.shares(login.sessionRef, s.signIns(review.startedBy.login)),
+            shared: !mine && s.shares(login.sessionRef, signIns),
+            ...(mine || s.lives(review.startedBy.login) ? {} : { ended: true as const }),
           },
         };
       }),
-    /** The person did not start this request: close it, and end the login that did if it still lives. */
+    /** The person did not start this request: close it if it is open, and end the login that did if it still lives. */
     disown: (id: string) =>
       s.store.transactionSync(() => {
-        const result = requests.disown(id, context().actor, s.now(), (review) =>
-          current(review) ? { reason: "this-login" } : null,
+        const own = login && s.starter(login.sessionRef).login;
+        let ends: SignedOut = { member: identity.memberId, logins: [], stays: [] };
+        const result = requests.disown(
+          id,
+          context().actor,
+          s.now(),
+          (review) => {
+            if (current(review)) return { reason: "this-login" };
+            const sender = review.startedBy?.login;
+            if (sender !== undefined) ends = s.ending(sender, identity.memberId, own ?? "");
+            return null;
+          },
+          () => ends.logins,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
-        const signIns = result.value ? s.signIns(result.value.login) : [];
+        const { startedBy, ...rest } = result.value;
+        const signIns = startedBy ? s.signIns(startedBy.login) : [];
         const here = login !== null && s.shares(login.sessionRef, signIns);
-        for (const each of signIns) s.end(each);
-        return { name: result.value?.name ?? "The other login", ended: signIns.length > 0, here };
+        const ended = startedBy !== null && s.lives(startedBy.login);
+        s.end(signIns, ends.logins);
+        const name = startedBy?.name ?? "The other login";
+        return { name, ended, here, ends, ...rest };
       }),
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),

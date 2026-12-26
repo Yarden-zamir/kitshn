@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
 import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
 import { requestNeeds, standsAlso, standsFor } from "./standing.ts";
@@ -2070,6 +2071,7 @@ export function releasePlugin(
         },
       }),
       bundle: callOp({
+        opens: true,
         description: "Open a direct Session to stage the approved Site on its machine.",
         ...gate,
         input: Schema.Struct({ ...ref, key: Schema.String, manifest: Manifest }),
@@ -2099,6 +2101,7 @@ export function releasePlugin(
             {
               memberId: caller.memberId,
               machineClient: caller.machineClient,
+              opener: openerOf(caller),
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",

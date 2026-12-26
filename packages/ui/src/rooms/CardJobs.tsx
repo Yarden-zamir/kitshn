@@ -36,6 +36,7 @@ import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
+  saysLost,
   attachStream,
   canStop,
   exitText,
@@ -740,7 +741,7 @@ function JobRow({
           {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}
         </span>
         {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
-        {job.state === "lost" && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}
+        {saysLost(job) && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}
       </div>
       {(canOpen || canStopIt) && (
         <div className="card-panel-row">
