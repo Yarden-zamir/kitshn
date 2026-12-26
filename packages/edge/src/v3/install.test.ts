@@ -581,10 +581,21 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(written(install("5 0 * * *").bodies)).toEqual([]);
   });
 
-  it("installs also when the account has no timed trigger left, and says so", () => {
-    const refused = { success: false, errors: [{ code: 10072, message: "too many" }] };
+  const strange = [
+    { success: false, errors: [{ code: 10072, message: "too many" }] },
+    ok([]),
+    ok({ schedules: null }),
+    ok({ schedules: "none" }),
+    ok({ schedules: [{ created_on: "x" }] }),
+    ok({ schedules: ["5 0 * * *"] }),
+    ok({ id: "made" }),
+    ok(null),
+  ];
+  it("installs also when the daily wake-up cannot be set, and says so", () => {
+    const [refused, list] = strange;
     for (const routes of [
       { [schedules]: refused },
+      { [schedules]: list },
       { "PUT /accounts/acc/workers/scripts/kitshn/schedules": refused },
     ]) {
       const { run } = bootstrap({ ...freeRoutes, ...routes }, {}, freeInput);
@@ -592,6 +603,32 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       expect(run.stdout).toContain("kitshn may sleep on after a day at the free-plan limit");
     }
   });
+
+  it.each(["sh", "bash"])(
+    "writes no trigger after an answer that it cannot read, and goes on (%s)",
+    (shell) => {
+      const script = readFileSync(join(import.meta.dirname, "../../public/install"), "utf8");
+      const part = /^daily_wake\(\) \{\n[\s\S]*?^\}\n/m.exec(script)![0];
+      const wake = (answer: unknown) =>
+        spawnSync(
+          shell,
+          [
+            "-c",
+            `set -eu; WORK=$1; try() { printf '%s' "$ANSWER" >"$WORK/out"; [ "$(jq -r .success "$WORK/out")" = true ]; }
+api() { printf 'PUT %s\\n' "$3" >"$WORK/put"; }; kept() { echo kept; }; changed() { echo changed; }
+rm -f "$WORK/put"; ${part}
+daily_wake /x || echo note; echo end; cat "$WORK/put" 2>/dev/null || true`,
+            shell,
+            mkdtempSync(join(tmpdir(), "wake-")),
+          ],
+          { encoding: "utf8", env: { PATH: process.env["PATH"], ANSWER: JSON.stringify(answer) } },
+        ).stdout;
+      for (const answer of [...strange, "<html>"])
+        expect(wake(answer), JSON.stringify(answer)).toBe("note\nend\n");
+      expect(wake(ok({ schedules: [] }))).toBe('changed\nend\nPUT [{"cron":"5 0 * * *"}]\n');
+      expect(wake(ok({ schedules: [{ cron: "5 0 * * *" }] }))).toBe("kept\nend\n");
+    },
+  );
 
   it("names the Workers permission if the subdomain recheck is refused", () => {
     const { run } = bootstrap(

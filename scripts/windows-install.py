@@ -34,6 +34,8 @@ with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
         archive.addfile(info, io.BytesIO(content))
 
 writes = []
+# A second run gets an answer that the installer cannot read, which must not stop it.
+schedules = {"schedules": []}
 
 
 class Cloudflare(BaseHTTPRequestHandler):
@@ -61,6 +63,7 @@ class Cloudflare(BaseHTTPRequestHandler):
                 "/r2/buckets/kitshn/lifecycle": {"rules": []},
                 "/workers/scripts/kitshn/assets-upload-session": {"jwt": "upload-jwt", "buckets": [[digest]]},
                 "/workers/assets/upload": {"jwt": "complete-jwt"},
+                "/workers/scripts/kitshn/schedules": schedules,
             }.get(path, [])
             if upload:
                 assert base64.b64encode(asset) in body
@@ -108,6 +111,9 @@ def run(root, answer, expected, domain="Example.com"):
     if answer == "y":
         assert {"/workers/assets/upload", "/workers/scripts/kitshn"} <= set(writes)
         assert "/workers/scripts/kitshn/secrets" not in writes
+        readable = isinstance(schedules, dict)
+        assert ("/workers/scripts/kitshn/schedules" in writes) == readable, writes
+        assert ("could not set the daily wake-up" in output) != readable, output
     else:
         assert not writes
 
@@ -130,6 +136,7 @@ with tempfile.TemporaryDirectory(prefix="Windows setup ") as directory, HTTPServ
     assert git_bash.returncode == 1 and b"Open PowerShell" in git_bash.stderr and not writes, git_bash
     run(root, "n", "setup cancelled before making changes")
     run(root, "y", "Installed kitshn smoke at https://kitshn.example.com")
+    schedules = []
     run(root, "y", "Installed kitshn smoke at https://kitshn.studio.workers.dev", domain="")
     (root / "jq.exe").write_bytes(b"corrupt")
     run(root, "", "checksum mismatch for jq.exe")
