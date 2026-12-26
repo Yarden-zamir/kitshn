@@ -6,6 +6,7 @@ import { openSync, writeFileSync } from "node:fs";
 import { type AddressInfo, type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { freePort } from "../../../kitshn/src/try.ts";
 import { adopt } from "../kept.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors } from "./lan-doors.ts";
@@ -21,14 +22,6 @@ const dup = (socket: Socket) =>
   dlopen(mac ? "libSystem.dylib" : "libc.so.6", { dup: { args: ["i32"], returns: "i32" } }).symbols.dup(
     (socket as unknown as { _handle: { fd: number } })._handle.fd,
   );
-
-async function freePort() {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 /** Both ends of one connection. The second one is that of the daemon, which never read from it. */
 async function connection() {
