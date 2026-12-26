@@ -19,7 +19,6 @@ import {
   sorted,
   spanText,
   targetOf,
-  type AskLine,
   type InputLine,
   type AskNames,
 } from "@kitshn/core";

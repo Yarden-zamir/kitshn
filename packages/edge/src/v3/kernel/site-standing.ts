@@ -46,7 +46,6 @@ import {
   onApprovals,
   opensLater,
   pagePresses,
-  quoted,
   readsAnswer,
   staysDone,
   valuesText,

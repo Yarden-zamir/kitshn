@@ -17475,7 +17475,6 @@ describe("what the page of a request shows without a tap", () => {
   const every = { title: "Every", level: "use", run: LONG, schedule: "0 3 * * *", secrets: ["vault"] };
   const hook = { title: "Hook", level: "control", run: ["deploy"], trigger: "webhook" };
   const hand = { title: "Hand", level: "use", run: ["wipe"] };
-  const odd = { title: "Odd", level: "use", run: ["odd"], schedule: "7 3 1-7 * 1", trigger: "login" };
 
   const withKey = (f: Fixture) =>
     f.op("owner", "secrets.set", { cardId: "vault", key: "TOKEN", value: "one", preview: false });
