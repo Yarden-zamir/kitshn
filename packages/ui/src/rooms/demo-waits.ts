@@ -38,6 +38,8 @@ export const WAIT_STATES = [
   "address-machine",
   /** `trek-site`: its new files start nothing. */
   "files",
+  /** `trek-site`: its storage does not take its newest settings. */
+  "settings",
 ] as const;
 export type WaitState = (typeof WAIT_STATES)[number];
 
@@ -138,6 +140,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
               : {},
           ...(address && { address: { [state === "address-machine" ? "studio" : "trek-site"]: address } }),
           ...(state === "files" && { files: ["trek-site" as CardId] }),
+          ...(state === "settings" && { settings: { "trek-site": "timed runs" } }),
         },
       };
     },

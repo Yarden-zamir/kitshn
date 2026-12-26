@@ -12,6 +12,8 @@ import {
   higherLevel,
   line,
   type AskLine,
+  type AskNames,
+  type Said,
   type CapabilityKey,
   type CardId,
   type ChangeId,
@@ -43,7 +45,7 @@ import {
 } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep, tradeOnce } from "./join.ts";
-import { gainersOf, joinRows, memberLines, nameIn, withMembers } from "./member-page.ts";
+import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
 import { commit, pauseModeOf } from "./op.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
@@ -207,11 +209,10 @@ function inviteEffects(
   inviter: MemberId,
   name: string,
   home: DeviceHome,
+  { sees, shown }: Reads,
   now: number,
 ): readonly AskLine[] {
-  const plan = withDevice(graph, name, home);
-  /** Whoever approves an invite controls all of kitshn. */
-  const sees = () => true;
+  const plan = withDevice(shown(graph), name, home);
   const acts = home.identity === null ? {} : { acts: { as: home.identity.id } };
   return [
     ...joinRows(plan, { who: [NEW_DEVICE], ...acts }, inviter, sees, now),
@@ -220,7 +221,7 @@ function inviteEffects(
         .text,
     ),
     line.change(
-      said`It can always do what ${[home.identity, home.set].flatMap((each) => (each ? [said`${each.name}`] : []))} can.`
+      said`It can always do what ${[home.identity, home.set].flatMap((each) => (each ? [said`${nameOf(plan.graph, each.id)}`] : []))} can.`
         .text,
     ),
   ];
@@ -258,6 +259,12 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
   };
 }
 
+/** A Member that not everybody who reads the page sees has its ID for a name. */
+function memberName(names: AskNames, graph: Graph, id: string): Said {
+  const seen = names.member(id);
+  return seen.text === id ? seen : nameIn(reviewGraph(graph), graph.members)(id);
+}
+
 /** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need control on the top Room, as `member.set`. */
 export function devicePlugin(config: DevicePluginConfig): Plugin {
   const { storage, publish } = config;
@@ -290,19 +297,21 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         ask: { text: "add the device {name}" },
         oneTimeReview(input, _binding, memberId) {
           const graph = loadGraph(sql);
-          return inviteEffects(graph, memberId, input.name, deviceHome(graph, memberId, input), Date.now());
+          const home = deviceHome(graph, memberId, input);
+          return (reads) => inviteEffects(graph, memberId, input.name, home, reads, Date.now());
         },
-        headline({ name, identityId, memberSetId }) {
-          const graph = reviewGraph(loadGraph(sql));
-          const member = nameIn(graph, graph.members);
-          return (
-            identityId !== undefined
-              ? said`Pair ${name} as ${member(identityId)}`
-              : memberSetId !== undefined
-                ? said`Pair ${name}, in ${member(memberSetId)}`
-                : said`Pair ${name}`
-          ).text;
-        },
+        headline:
+          ({ name, identityId, memberSetId }) =>
+          (names) => {
+            const member = (id: string) => memberName(names, loadGraph(sql), id);
+            return (
+              identityId !== undefined
+                ? said`Pair ${name} as ${member(identityId)}`
+                : memberSetId !== undefined
+                  ? said`Pair ${name}, in ${member(memberSetId)}`
+                  : said`Pair ${name}`
+            ).text;
+          },
         joins(input, memberId) {
           const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
           return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));
@@ -371,16 +380,14 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         level: "control",
         requires: onTopRoom,
         lowersAccess: true,
-        oneTimeReview: ({ memberId }, _binding, caller) =>
-          memberLines(
-            sql,
-            wholeGraph(sql),
-            caller,
-            { memberId: memberId as MemberId },
-            // Whoever approves this controls all of kitshn.
-            () => true,
-            Date.now(),
-          ),
+        headline:
+          ({ memberId }) =>
+          (names) =>
+            said`Remove ${memberName(names, wholeGraph(sql), memberId)}`.text,
+        oneTimeReview:
+          ({ memberId }, _binding, caller) =>
+          (reads) =>
+            memberLines(sql, wholeGraph(sql), caller, { memberId: memberId as MemberId }, reads, Date.now()),
         shows: { memberId: leftOut("A line of its own names the device.") },
         after: lost("The token stops for good. The device must pair again."),
         async run(context, input) {

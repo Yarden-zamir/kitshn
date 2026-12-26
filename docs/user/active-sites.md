@@ -698,6 +698,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A GitHub repository webhook signs its body with HMAC and sends no bearer token, so it cannot call `/_kitshn/in/*` directly. Post from a GitHub Actions step, as above.
 - A row that a secret writes has no author (`createdBy: null`).
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
+- When the storage of the Site does not take new `crons` or `compoundIndexes` at once, kitshn tries again by itself. After some minutes the card says so.
 - `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
 
 ## Call a Site from a script on a machine

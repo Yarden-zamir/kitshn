@@ -16,11 +16,13 @@ import {
   unconfirmed,
 } from "../src/v3/kernel/release-store.ts";
 import { nextPrune } from "../src/v3/kernel/site-prune.ts";
+import { captureCapabilitySync, dataSync, noteHandOver } from "../src/v3/kernel/capability-sync.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
 import { copiedRows } from "./copy.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
+import type { SiteSettings } from "@kitshn/core/active-site";
 import { describe, expect, it, vi } from "vitest";
 import {
   addMemberEdge,
@@ -35,6 +37,12 @@ import {
   removeMemberEdge,
   type Card,
   type Wire,
+  deleteCard,
+  forgetWaiting,
+  markCapabilityDesired,
+  pendingCapabilitySync,
+  totalChanges,
+  waitingSettings,
 } from "../src/v3/db/store.ts";
 import { sqlCfKv } from "../src/v3/plugins/sql.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -2155,22 +2163,23 @@ describe("a live version whose deployer never comes back", () => {
       if (set) await state.storage.setAlarm(set);
       return state.storage.getAlarm();
     });
-  type Kitshn = Record<string, (...args: unknown[]) => Promise<void>>;
+  type Kitshn = Record<string, (...args: unknown[]) => Promise<unknown>>;
   /** Setting up the data fails until `works`, as when the object stops right after the switch. */
   const breakData = async (object: string) => {
     const kitshn = (await instance(object)) as unknown as Kitshn;
-    const applied: unknown[] = [];
+    const applied: [string, SiteSettings][] = [];
     /** The alarm that is set right after the switch. */
     const alarms: (number | null)[] = [];
     let broken = true;
-    kitshn["syncSiteCrons"] = async (...args) => {
+    kitshn["syncSiteSettings"] = async (...args) => {
       if (broken) {
         alarms.push(await alarmAt(object));
         throw new Error("The object stopped.");
       }
-      applied.push(args);
+      applied.push(args as [string, SiteSettings]);
+      return true;
     };
-    return { applied, alarms, works: () => (broken = false) };
+    return { applied, alarms, works: () => (broken = false), breaks: () => (broken = true) };
   };
   /** The deploy up to the switch. Its last call fails, and nobody calls again. */
   async function cutOff(
@@ -2212,7 +2221,7 @@ describe("a live version whose deployer never comes back", () => {
     await alarm(object);
     await until(async () => (await live(object)).state === "confirmed");
     expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
-    expect(data.applied).toEqual([["notes", []]]);
+    expect(data.applied).toEqual([["notes", { at: expect.any(Number), indexes: [], crons: [] }]]);
   });
 
   it("has an alarm before the switch, so a stop of the object loses nothing", async () => {
@@ -2430,9 +2439,10 @@ describe("a live version whose deployer never comes back", () => {
     const first = await cutOff(object, input("first"));
     const kitshn = (await instance(object)) as unknown as Kitshn;
     const slow = Promise.withResolvers<void>();
-    kitshn["syncSiteCrons"] = async (...args) => {
-      data.applied.push(args);
+    kitshn["syncSiteSettings"] = async (...args) => {
+      data.applied.push(args as [string, SiteSettings]);
       if (data.applied.length === 1) await slow.promise;
+      return true;
     };
     data.works();
     await runInDurableObject(stub(object), (each) => each.alarm());
@@ -2486,38 +2496,37 @@ describe("a live version whose deployer never comes back", () => {
     hooks: { mail: { target: { kind: "card", cardId: "api", path: "/in" } } },
     crons: { nightly: { schedule: "0 3 * * *", hook: "mail" } },
   };
-  it("never sends older timed runs after those of site.configure", async () => {
+  /** The timed runs that count, whatever arrived last: a Site takes nothing older than what it has. */
+  const newest = (applied: readonly [string, SiteSettings][]) =>
+    applied
+      .map(([, settings]) => settings)
+      .reduce((a, b) => (a.at > b.at ? a : b))
+      .crons.map(({ name }) => name);
+  /** This Worker has no op `site.configure`, so the tests call the method that it runs. */
+  const configure = (object: string, config: object) =>
+    runInDurableObject(stub(object), (each) =>
+      (each as unknown as Kitshn)["configureSite"]!("notes", config, "ana", (commit: () => string) =>
+        commit(),
+      ),
+    );
+  it("numbers older timed runs below those of site.configure", async () => {
     const { object, input } = await site();
     const data = await breakData(object);
     await cutOff(object, input("only"));
-    const kitshn = (await instance(object)) as unknown as Record<
-      string,
-      (...args: unknown[]) => Promise<unknown>
-    >;
+    const kitshn = (await instance(object)) as unknown as Kitshn;
     const slow = Promise.withResolvers<void>();
     let began = 0;
-    kitshn["syncEdgeIndexes"] = async () => {
+    kitshn["syncSiteSettings"] = async (...args) => {
       if (++began === 1) await slow.promise;
+      data.applied.push(args as [string, SiteSettings]);
       return true;
     };
-    data.works();
     await runInDurableObject(stub(object), (each) => each.alarm());
     await until(() => began > 0);
-    // This Worker has no op `site.configure`, so the test calls the method that it runs.
-    await runInDurableObject(stub(object), (each) =>
-      (each as unknown as Record<string, (...args: unknown[]) => Promise<string>>)["configureSite"]!(
-        "notes",
-        configured,
-        "ana",
-        (commit: () => string) => commit(),
-      ),
-    );
+    await configure(object, configured);
     slow.resolve();
     await (await instance(object)).backgroundDone();
-    const names = data.applied.map((args) =>
-      (args as [string, { name: string }[]])[1].map(({ name }) => name),
-    );
-    expect(names.at(-1), JSON.stringify(names)).toEqual(["nightly"]);
+    expect(newest(data.applied)).toEqual(["nightly"]);
   });
 
   it("says during a Pause that it goes on after Resume", async () => {
@@ -2606,8 +2615,8 @@ describe("a live version whose deployer never comes back", () => {
     await cutOff(object, { ...other, cardId: "stuck", manifest: { ...other.manifest, key: "stuck" } });
     await cutOff(object, input("only"));
     const kitshn = (await instance(object)) as unknown as Kitshn;
-    const works = kitshn["syncSiteCrons"]!;
-    kitshn["syncSiteCrons"] = (...args) => (args[0] === "stuck" ? new Promise(() => {}) : works(...args));
+    const works = kitshn["syncSiteSettings"]!;
+    kitshn["syncSiteSettings"] = (...args) => (args[0] === "stuck" ? new Promise(() => {}) : works(...args));
     data.works();
     // Only the limit for one Site is shorter here.
     const real = globalThis.setTimeout;
@@ -2801,21 +2810,18 @@ describe("a live version whose deployer never comes back", () => {
     expect([same.body.ok, text]).toEqual([false, expect.not.stringContaining("Run the same deploy again")]);
   });
 
-  it("sends the newest settings, also when an older set-up takes longer than its time", async () => {
+  it("numbers the newest settings highest, also when an older set-up takes longer than its time", async () => {
     const { object, input } = await site();
     const data = await breakData(object);
     await cutOff(object, input("first"));
-    const kitshn = (await instance(object)) as unknown as Record<
-      string,
-      (...args: unknown[]) => Promise<unknown>
-    >;
+    const kitshn = (await instance(object)) as unknown as Kitshn;
     const slow = Promise.withResolvers<void>();
     let began = 0;
-    kitshn["syncEdgeIndexes"] = async () => {
+    kitshn["syncSiteSettings"] = async (...args) => {
       if (++began === 1) await slow.promise;
+      data.applied.push(args as [string, SiteSettings]);
       return true;
     };
-    data.works();
     const real = globalThis.setTimeout;
     const clock = vi
       .spyOn(globalThis, "setTimeout")
@@ -2831,17 +2837,627 @@ describe("a live version whose deployer never comes back", () => {
       await (await instance(object)).backgroundDone();
       await until(async () => (await live(object)).state === "confirmed");
       expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
-      const names = data.applied.map((args) =>
-        (args as [string, { name: string }[]])[1].map(({ name }) => name),
-      );
-      expect(names.length, JSON.stringify(names)).toBeGreaterThan(1);
-      expect(
-        names.every((each) => each.join() === "nightly"),
-        JSON.stringify(names),
-      ).toBe(true);
+      // The older one arrived last after all, so the newest go out once more.
+      await until(() => data.applied.length === 3);
+      expect(newest(data.applied)).toEqual(["nightly"]);
+      expect(data.applied.at(-1)![1].crons).toMatchObject([{ name: "nightly" }]);
     } finally {
       clock.mockRestore();
     }
+  });
+
+  describe("the settings of a live Site", () => {
+    const waiting = (object: string) =>
+      inDb(object, (sql) => pendingCapabilitySync(sql).filter(({ capability }) => capability === "data"));
+    const due = (object: string) =>
+      inDb(object, (sql) => sql.exec("UPDATE capability_sync SET retry_at=1 WHERE retry_at IS NOT NULL"));
+    const waits = async (object: string) => {
+      const state = (await (await call(object, ana, "/api/state")).json()) as {
+        waits: { settings?: Record<string, string> };
+      };
+      return state.waits.settings;
+    };
+    /** When the alarm comes, apart from the usage tick. */
+    const nextAlarm = (object: string) =>
+      runInDurableObject(stub(object), (each, { storage }) =>
+        (each as unknown as { nextAlarm(...args: unknown[]): number })["nextAlarm"](
+          storage.sql,
+          Date.now(),
+          null,
+          false,
+        ),
+      );
+    /** The time in the row alone brings the alarm, also in an object that knows nothing else. */
+    const comesBack = async (object: string) => {
+      const retryAt = (await waiting(object))[0]!.retryAt!;
+      const soon = Date.now() + 10_000;
+      const at = (time: number) =>
+        inDb(object, (sql) => {
+          sql.exec("UPDATE capability_sync SET retry_at=? WHERE capability='data'", time);
+          forgetWaiting(sql);
+        });
+      await at(soon);
+      expect(await nextAlarm(object)).toBe(soon);
+      await at(retryAt);
+    };
+    /** The ten seconds for one Site take two here. */
+    const shorter = async (body: () => Promise<void>) => {
+      const real = globalThis.setTimeout;
+      const clock = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation(((run: () => void, ms?: number) =>
+          real(run, ms === 10_000 ? 2_000 : ms)) as typeof setTimeout);
+      try {
+        await body();
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    /** A confirmed Site whose storage breaks after that. */
+    async function confirmed() {
+      const { object, input } = await site({ first: true });
+      await (await instance(object)).backgroundDone();
+      const data = await breakData(object);
+      return { object, input, data };
+    }
+
+    it("reach its storage with one call, and nothing waits after that", async () => {
+      const { object, data } = await confirmed();
+      data.works();
+      await configure(object, configured);
+      await alarm(object);
+      await alarm(object);
+      expect(data.applied).toHaveLength(1);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("are tried again after a failure, less and less often, and the card says it after a while", async () => {
+      const { object, data } = await confirmed();
+      await configure(object, configured);
+      await alarm(object);
+      const tries = data.alarms.length;
+      expect(tries, "no second try at once").toBe(1);
+      const [change] = await waiting(object);
+      const wait = change!.retryAt! - Date.now();
+      expect(wait).toBeGreaterThan(30_000);
+      await comesBack(object);
+      expect(await waits(object)).toBeUndefined();
+      for (let n = 0; n < 2; n++) {
+        await due(object);
+        await alarm(object);
+      }
+      expect(data.alarms).toHaveLength(tries + 2);
+      expect((await waiting(object))[0]!.retryAt! - Date.now()).toBeGreaterThan(2 * wait);
+      expect(await waits(object)).toEqual({ notes: "timed runs" });
+      data.works();
+      await due(object);
+      await alarm(object);
+      expect(newest(data.applied)).toEqual(["nightly"]);
+      expect(await waiting(object)).toEqual([]);
+      expect(await waits(object)).toBeUndefined();
+    });
+
+    it("are read again after every write, and only then", async () => {
+      const { object } = await confirmed();
+      const reads = () =>
+        inDb(object, (sql) => {
+          const kept = waitingSettings(sql);
+          const again = captureCapabilitySync(sql, "site");
+          expect(again.length, "what is kept is what is there").toBe(kept.length);
+          expect(again).toMatchObject(kept);
+          expect(waitingSettings(sql), "nothing new is read").toBe(kept);
+          return kept.map((row) => [row.error !== null, row.retryAt !== null]);
+        });
+      expect(await reads()).toEqual([]);
+      await inDb(object, (sql) => markCapabilityDesired(sql, "notes", "data", 9));
+      expect(await reads(), "a change").toEqual([[false, false]]);
+      const change = () => inDb(object, (sql) => dataSync(sql, "notes" as never)!.generation);
+      const note = async (missing: string | null) => {
+        const generation = await change();
+        await inDb(object, (sql) => noteHandOver(sql, "notes" as never, generation, missing));
+      };
+      await note("searches");
+      expect(await reads(), "a failure").toEqual([[true, true]]);
+      await note(null);
+      expect(await reads(), "taken").toEqual([]);
+      await note("searches");
+      expect(await reads(), "failed after that").toEqual([[true, true]]);
+      await inDb(object, (sql) => deleteCard(sql, "notes"));
+      expect(await reads(), "its Card is gone").toEqual([]);
+    });
+
+    it("make several changes wait no longer than two tries at a Site that hangs", async () => {
+      const { object } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const sent: string[][] = [];
+      kitshn["syncSiteSettings"] = (_, settings) => {
+        sent.push((settings as SiteSettings).crons.map(({ name }) => name));
+        return new Promise(() => {});
+      };
+      const named = (name: string) => ({ ...configured, crons: { [name]: configured.crons.nightly } });
+      await shorter(async () => {
+        const began = Date.now();
+        await Promise.all(["a", "b", "c", "d"].map((name) => configure(object, named(name))));
+        expect(Date.now() - began, "two seconds for each").toBeLessThan(5_500);
+      });
+      expect(sent).toEqual([["a"], ["d"]]);
+    });
+
+    it("leave the open pages of all Sites and the machines alone when the words on the card change", async () => {
+      const { object, data } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      await inDb(object, (sql) => {
+        const workload = { driver: "site", appKey: "open", hostnames: [] };
+        const capabilities = { workload, data: { state: true, live: true } };
+        putCard(sql, card("open", { roomId: "deployments", placeId: PLACE_EDGE_ID, capabilities }));
+      });
+      await configure(object, configured);
+      await alarm(object);
+      const closed = vi.fn(async () => {});
+      const said = vi.fn();
+      kitshn["closeSiteSockets"] = closed;
+      const real = kitshn["broadcast"]!;
+      kitshn["broadcast"] = (...args) => (said(), real.apply(kitshn, args));
+      const told: number[] = [];
+      for (let n = 0; n < 3; n++) {
+        if (n === 2) data.works();
+        await due(object);
+        said.mockClear();
+        await alarm(object);
+        told.push(said.mock.calls.length);
+      }
+      // Each full alarm says something of its own.
+      const own = told[0]!;
+      expect(told, "the third failure and the end of it").toEqual([own, own + 1, own + 1]);
+      expect(closed).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      "keep the alarm when nobody can read the map (settings wait: %s)",
+      async (open) => {
+        const { object } = await confirmed();
+        await inDb(object, (sql) => {
+          if (open) markCapabilityDesired(sql, "notes", "data", 9);
+        });
+        const planned = await runInDurableObject(stub(object), async (each, { storage }) => {
+          // As a newer kitshn can leave it to an older one that somebody brings back.
+          storage.sql.exec(
+            "UPDATE members SET verifier='future' WHERE id=(SELECT id FROM members WHERE verifier='repo' LIMIT 1)",
+          );
+          expect(() => loadGraph(storage.sql)).toThrow();
+          await storage.deleteAlarm();
+          await each.alarm();
+          return storage.getAlarm();
+        });
+        expect(planned).not.toBeNull();
+      },
+    );
+
+    it("clear the storage also when kitshn stops after a try that nobody knows the end of", async () => {
+      const { object, data } = await confirmed();
+      data.works();
+      await configure(object, configured);
+      await alarm(object);
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      // A deploy sends them again and gets no answer. Then somebody takes the timed run out, and kitshn stops.
+      data.breaks();
+      await runInDurableObject(stub(object), () => kitshn["handOver"]!("notes"));
+      kitshn["syncSiteSettings"] = () => new Promise(() => {});
+      void configure(object, { state: true }).catch(() => {});
+      await until(async () => (await waiting(object))[0]?.error === null);
+      await runInDurableObject(stub(object), (_, state) => state.abort("The object stopped.")).catch(
+        () => {},
+      );
+      const after = await breakData(object);
+      after.works();
+      await alarm(object);
+      expect(after.applied.map(([, { crons }]) => crons)).toEqual([[]]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("take the rows that an older kitshn left, in every state", async () => {
+      const { object } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const sent = new Set<string>();
+      kitshn["syncSiteSettings"] = async (id) => !!sent.add(id as string);
+      const never: string[] = [];
+      await inDb(object, (sql) => {
+        const site = (id: string, data: object | null, driver = "site") => {
+          const workload = { driver, appKey: id, hostnames: [] };
+          const capabilities = data ? { workload, data } : { workload };
+          putCard(sql, card(id, { roomId: "deployments", placeId: PLACE_EDGE_ID, capabilities } as never));
+        };
+        const row = (
+          id: string,
+          desired: number | null,
+          applied: number | null,
+          error: string | null,
+          at: number | null,
+        ) =>
+          sql.exec(
+            "INSERT INTO capability_sync(card_id,capability,desired_version,applied_version,error,retry_at) VALUES(?,'data',?,?,?,?)",
+            id,
+            desired,
+            applied,
+            error,
+            at,
+          );
+        for (const [name, data] of [
+          ["needs", configured],
+          ["plain", { state: true }],
+        ] as const)
+          for (const applied of [null, 1])
+            for (const [at, error] of [
+              [null, null],
+              [1, "Cloudflare reconciliation failed."],
+            ] as const) {
+              const id = `${name}-${applied ?? "never"}-${at ?? "new"}`;
+              site(id, data);
+              row(id, 2, applied, error, at);
+              if (name === "plain" && applied === null) never.push(id);
+            }
+        site("went", null);
+        row("went", null, 1, null, null);
+        forgetWaiting(sql);
+      });
+      for (let n = 0; n < 2; n++) await alarm(object);
+      expect(await waiting(object)).toEqual([]);
+      expect(
+        never.filter((id) => sent.has(id)),
+        "no object for these",
+      ).toEqual([]);
+      expect(sent.size).toBe(7);
+      expect(sent).toContain("went");
+    });
+
+    it("go out once when two alarms run at once", async () => {
+      const { object } = await confirmed();
+      await configure(object, configured);
+      await due(object);
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      let calls = 0;
+      kitshn["syncSiteSettings"] = async () => {
+        calls++;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return true;
+      };
+      await Promise.all([alarm(object), alarm(object)]);
+      expect(calls).toBe(1);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("still wait when they changed while the ones before were on their way", async () => {
+      const { object } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const slow = Promise.withResolvers<boolean>();
+      const sent: string[][] = [];
+      kitshn["syncSiteSettings"] = (_, settings) => {
+        sent.push((settings as SiteSettings).crons.map(({ name }) => name));
+        return sent.length === 1 ? slow.promise : Promise.resolve(true);
+      };
+      const before = configure(object, configured);
+      await until(() => sent.length === 1);
+      // As a change that brings no hand-over of its own, such as Undo of a deleted Card.
+      await inDb(object, (sql) => {
+        const notes = getCard(sql, "notes")!;
+        const config = { ...configured, crons: { weekly: configured.crons.nightly } };
+        putCard(sql, {
+          ...notes,
+          capabilities: { ...notes.capabilities, data: { ...notes.capabilities.data!, config } },
+        });
+        markCapabilityDesired(sql, "notes", "data", 9);
+      });
+      slow.resolve(true);
+      await before;
+      // The alarm that the change planned can come first.
+      await alarm(object);
+      await until(() => sent.length === 2);
+      expect(sent).toEqual([["nightly"], ["weekly"]]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    const searches = { collections: { tasks: { compoundIndexes: [{ where: ["a"], sort: "createdAt" }] } } };
+    it.each([
+      ["needs none", PLACE_EDGE_ID, { state: true }],
+      ["has only indexes, on a machine", "box", searches],
+    ])("go nowhere either for a new Site that %s", async (_, placeId, config) => {
+      const { object, data } = await confirmed();
+      data.works();
+      await inDb(object, (sql) => {
+        const capabilities = { workload: { driver: "site", appKey: "new", hostnames: [] }, data: config };
+        putCard(sql, card("new", { roomId: "deployments", placeId, capabilities } as never));
+        markCapabilityDesired(sql, "new", "data", 1);
+      });
+      await alarm(object);
+      expect(data.applied).toEqual([]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("are not sent twice when the alarm comes while they are on their way", async () => {
+      const { object } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const slow = Promise.withResolvers<boolean>();
+      let calls = 0;
+      kitshn["syncSiteSettings"] = () => (calls++, slow.promise);
+      const changed = configure(object, configured);
+      await until(() => calls === 1);
+      const ran = alarm(object);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      slow.resolve(true);
+      await Promise.all([changed, ran]);
+      await alarm(object);
+      expect(calls).toBe(1);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("wait again when they fail after Cloudflare had the change", async () => {
+      const { object } = await confirmed();
+      expect(await waiting(object)).toEqual([]);
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      let calls = 0;
+      kitshn["syncSiteSettings"] = async () => ++calls > 1;
+      // As the deploy does it, whose change the reconciler settled before.
+      await runInDurableObject(stub(object), () => kitshn["handOver"]!("notes"));
+      expect(await waiting(object)).toHaveLength(1);
+      await due(object);
+      await alarm(object);
+      expect(calls).toBe(2);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("go nowhere when the Site needs none, because that would make an object for it", async () => {
+      const { object, data } = await confirmed();
+      data.works();
+      await configure(object, { state: true });
+      await alarm(object);
+      expect(data.applied).toEqual([]);
+      expect(await waiting(object)).toEqual([]);
+      // The last timed run goes too.
+      await configure(object, configured);
+      await configure(object, { state: true });
+      await alarm(object);
+      expect(newest(data.applied)).toEqual([]);
+      expect(data.applied).toHaveLength(2);
+    });
+
+    it("are tried again also when the failure could not be written down", async () => {
+      const { object, data } = await confirmed();
+      await inDb(object, (sql) =>
+        sql.exec(
+          "CREATE TRIGGER daily_limit BEFORE UPDATE OF error ON capability_sync WHEN NEW.error IS NOT NULL BEGIN SELECT RAISE(ABORT,'daily limit'); END",
+        ),
+      );
+      await configure(object, configured);
+      await alarm(object).catch(() => {});
+      await inDb(object, (sql) => sql.exec("DROP TRIGGER daily_limit"));
+      data.works();
+      await alarm(object);
+      expect(newest(data.applied)).toEqual(["nightly"]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("are not lost when kitshn stops while they are on their way", async () => {
+      const { object } = await confirmed();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      // The change is written, and then the object stops before anything else.
+      kitshn["syncSiteSettings"] = () => new Promise(() => {});
+      kitshn["scheduleAlarm"] = async () => {};
+      void configure(object, configured).catch(() => {});
+      await until(async () => (await waiting(object)).length === 1);
+      await runInDurableObject(stub(object), (_, state) => state.abort("The object stopped.")).catch(
+        () => {},
+      );
+      const data = await breakData(object);
+      data.works();
+      await alarm(object);
+      expect(newest(data.applied)).toEqual(["nightly"]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("wait for their next try when only the indexes failed, and the version is confirmed", async () => {
+      const { object, input } = await site();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      let calls = 0;
+      kitshn["syncSiteSettings"] = async () => ++calls > 1;
+      await publish(object, ana, input("only"));
+      await until(async () => (await live(object)).state === "confirmed");
+      await alarm(object);
+      expect(calls).toBe(1);
+      expect(await waiting(object)).toMatchObject([{ error: expect.stringContaining("did not take") }]);
+      await due(object);
+      await alarm(object);
+      expect(calls).toBe(2);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("reach their storage also when the reconciler is off", async () => {
+      const { object, data } = await confirmed();
+      await (await instance(object)).stopReconciler();
+      await configure(object, configured);
+      await comesBack(object);
+      data.works();
+      await due(object);
+      await alarm(object);
+      expect(newest(data.applied)).toEqual(["nightly"]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    /** What the storage answers, also to a kitshn that slept meanwhile. */
+    const answers = async (
+      object: string,
+      answer: (...args: unknown[]) => Promise<boolean>,
+      body: () => Promise<void>,
+    ) => {
+      const proto = Object.getPrototypeOf(await instance(object)) as Kitshn;
+      proto["syncSiteSettings"] = answer;
+      try {
+        await body();
+      } finally {
+        delete proto["syncSiteSettings"];
+      }
+    };
+    const minutes = (at: number | null) => Math.round((at! - Date.now()) / 60_000);
+    it("wait longer each time although kitshn sleeps between two tries, and after a day once a day", async () => {
+      const { object } = await site();
+      const indexes = { collections: { tasks: { compoundIndexes: [{ where: ["a"], sort: "createdAt" }] } } };
+      await answers(
+        object,
+        () => Promise.reject(new Error("No answer.")),
+        async () => {
+          await configure(object, { ...configured, ...indexes });
+          const seen: number[] = [];
+          for (let n = 0; n < 32; n++) {
+            await evictDurableObject(stub(object));
+            await due(object);
+            await alarm(object);
+            seen.push(minutes((await waiting(object))[0]!.retryAt));
+            if (n === 0) expect(await waits(object)).toBeUndefined();
+            if (n === 1) expect(await waits(object)).toEqual({ notes: "timed runs and searches" });
+          }
+          expect(seen.slice(0, 7)).toEqual([2, 4, 8, 16, 32, 60, 60]);
+          expect(seen.slice(-4)).toEqual([60, 1_440, 1_440, 1_440]);
+        },
+      );
+    });
+
+    it("do not hold up the end of a share when the Site gives no answer", async () => {
+      const { object } = await confirmed();
+      await configure(object, configured);
+      await alarm(object);
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      let asked = 0;
+      kitshn["syncSiteSettings"] = () => (asked++, new Promise(() => {}));
+      await due(object);
+      await inDb(object, (sql) =>
+        putWire(
+          sql,
+          wire("gone", {
+            targetKind: "card",
+            targetId: "notes",
+            who: "everyone",
+            level: "view",
+            endsAt: Date.now() - 1,
+          }),
+        ),
+      );
+      const push = kitshn["pushGrants"]!;
+      let grants = 0;
+      kitshn["pushGrants"] = (...args) => (grants++, push.apply(kitshn, args));
+      await shorter(async () => {
+        const began = Date.now();
+        await runInDurableObject(stub(object), (each) => each.alarm());
+        expect(Date.now() - began, "the whole alarm").toBeLessThan(1_500);
+        expect(asked).toBe(1);
+        expect(grants, "machines hear of it").toBeGreaterThan(0);
+        expect(
+          await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE id='gone'").toArray()),
+        ).toEqual([]);
+        await (await instance(object)).backgroundDone();
+      });
+    });
+
+    it("do not spin when a later failure cannot be written down", async () => {
+      const { object, data } = await confirmed();
+      await configure(object, configured);
+      await due(object);
+      await inDb(object, (sql) =>
+        sql.exec(
+          "CREATE TRIGGER daily_limit BEFORE UPDATE OF error ON capability_sync WHEN NEW.error IS NOT NULL BEGIN SELECT RAISE(ABORT,'daily limit'); END",
+        ),
+      );
+      await alarm(object);
+      expect(data.alarms).toHaveLength(2);
+      expect(await nextAlarm(object)).toBeGreaterThan(Date.now() + 30_000);
+      await inDb(object, (sql) => sql.exec("DROP TRIGGER daily_limit"));
+    });
+
+    it("belong to their storage alone, whatever happens at Cloudflare", async () => {
+      const { object, data } = await confirmed();
+      await configure(object, configured);
+      const noted = await waiting(object);
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const reconcile = kitshn["reconcile"]!;
+      kitshn["reconcile"] = () => Promise.reject(new Error("Cloudflare is away."));
+      for (let n = 0; n < 3; n++) await alarm(object);
+      expect(data.alarms).toHaveLength(1);
+      expect(await waiting(object)).toEqual(noted);
+      // Taken once, it is done, also while Cloudflare is still away.
+      data.works();
+      await due(object);
+      for (let n = 0; n < 2; n++) await alarm(object);
+      expect(data.applied).toHaveLength(1);
+      expect(await waiting(object)).toEqual([]);
+      kitshn["reconcile"] = reconcile;
+    });
+
+    it("end with the newest ones although an older call arrives last, at a Site that restarted", async () => {
+      const { object } = await confirmed();
+      const slow = Promise.withResolvers<void>();
+      let calls = 0;
+      // It knows no number any more, so it takes what comes.
+      let holds: string[] = [];
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      kitshn["syncSiteSettings"] = async (...args) => {
+        if (++calls === 1) await slow.promise;
+        holds = (args[1] as SiteSettings).crons.map(({ name }) => name);
+        return true;
+      };
+      await shorter(async () => {
+        const old = { ...configured, crons: { old: { schedule: "0 1 * * *", hook: "mail" } } };
+        await Promise.all([configure(object, old), configure(object, configured)]);
+        expect(holds).toEqual(["nightly"]);
+        slow.resolve();
+        await until(() => calls === 3);
+        await (await instance(object)).backgroundDone();
+      });
+      expect(holds).toEqual(["nightly"]);
+      expect(await waiting(object)).toEqual([]);
+    });
+
+    it("go out for ten Sites at a time, however many fail at once", async () => {
+      const { object } = await site();
+      await (await instance(object)).backgroundDone();
+      const kitshn = (await instance(object)) as unknown as Kitshn;
+      const asked: string[] = [];
+      let now = 0;
+      let most = 0;
+      kitshn["syncSiteSettings"] = async (id) => {
+        asked.push(id as string);
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        now--;
+        return false;
+      };
+      await inDb(object, (sql) => {
+        for (let n = 0; n < 100; n++) {
+          const workload = { driver: "site", appKey: `many-${n}`, hostnames: [] };
+          putCard(
+            sql,
+            card(`many-${n}`, {
+              roomId: "deployments",
+              placeId: PLACE_EDGE_ID,
+              capabilities: { workload, data: configured },
+            }),
+          );
+          markCapabilityDesired(sql, `many-${n}`, "data", 1);
+        }
+      });
+      const writes = () => inDb(object, (sql) => totalChanges(sql));
+      const before = await writes();
+      const began = Date.now();
+      await alarm(object);
+      expect(Date.now() - began, "one wake").toBeLessThan(5_000);
+      expect([asked.length, most]).toEqual([10, 10]);
+      expect((await writes()) - before, "rows of one wake").toBeLessThan(60);
+      expect(await nextAlarm(object), "the rest comes with the next one").toBeLessThanOrEqual(
+        Date.now() + 60_000,
+      );
+      for (let n = 0; n < 9; n++) {
+        await due(object);
+        await alarm(object);
+      }
+      expect(new Set(asked).size, "nobody waits behind those that fail").toBe(100);
+    });
   });
 });
 

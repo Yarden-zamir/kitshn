@@ -12,13 +12,14 @@ import {
 import * as store from "../db/store.ts";
 import { externalFacts } from "./external-projection.ts";
 
-/** The reconciler that applies the effects of a capability outside the Durable Object. */
-export type Applier = "schedules" | "cloudflare" | "daemon";
+/** The reconciler that applies the effects of a capability outside the Durable Object. `site`: the storage of a Site. */
+export type Applier = "schedules" | "cloudflare" | "daemon" | "site";
 
 /** Which reconciler applies a capability of a card, or null for one that applies on commit. */
 export function applierOf(card: Card, key: CapabilityKey): Applier | null {
   if (key === "actions") return "schedules";
-  if (key === "data" || key === "zone" || key === "expose") return "cloudflare";
+  if (key === "data") return "site";
+  if (key === "zone" || key === "expose") return "cloudflare";
   if (key === "place" || externalPluginOf(key) !== null) return "daemon";
   if (key !== "workload") return null;
   const driver = workloadDriver(card);
@@ -75,6 +76,7 @@ function observe(
           );
     settled += result.rowsWritten;
   }
+  store.forgetWaiting(sql);
   return settled;
 }
 export const settleCapabilitySync = (sql: SqlStorage, dispatched: CapabilityDispatch) =>
@@ -85,3 +87,52 @@ export const failCapabilitySync = (
   error: string,
   retryAt: number | null,
 ) => observe(sql, dispatched, { error, retryAt });
+
+const MINUTE = 60_000;
+const NOT_TAKEN = /^The storage of this Site did not take its (.+)\. Tries: (\d+)$/;
+/** From this failure in a row on, three minutes after the first, the card says it. */
+const SAYS = 3;
+/** The count stands in the row, because kitshn sleeps between two tries. */
+const failureOf = (row: Pick<store.CapabilitySync, "error"> | undefined) => {
+  const [, what = null, tries = 0] = NOT_TAKEN.exec(row?.error ?? "") ?? [];
+  return { what, tries: Number(tries) };
+};
+/** What the card says that the storage of its Site did not take, or null. */
+export const saysNotTaken = (row: Pick<store.CapabilitySync, "error">) => {
+  const { what, tries } = failureOf(row);
+  return tries >= SAYS ? what : null;
+};
+/** The newest change of the settings of a Site. Its row waits until the storage of the Site took it. */
+export const dataSync = (sql: SqlStorage, cardId: CardId) =>
+  store.capabilitySyncOf(sql, cardId).find(({ capability }) => capability === "data");
+/**
+ * Notes how the hand-over of `change` went. `missing`: what the storage did not take. That comes back after 1, 2, 4 …
+ * minutes, then each hour, and after a day once a day. A newer change waits for its own answer. true: the card says
+ * something else now.
+ */
+export function noteHandOver(
+  sql: SqlStorage,
+  cardId: CardId,
+  change: string | undefined,
+  missing: string | null,
+) {
+  const row = dataSync(sql, cardId);
+  if (row?.generation !== change) return false;
+  const { tries } = failureOf(row);
+  if (missing === null) {
+    settleCapabilitySync(
+      sql,
+      captureCapabilitySync(sql, "site").filter((each) => each.cardId === cardId),
+    );
+    return tries >= SAYS;
+  }
+  // 0: nobody knows what the storage has now, so also a change that needs nothing has to reach it.
+  sql.exec(
+    "UPDATE capability_sync SET applied_version=0, error=?, retry_at=? WHERE card_id=? AND capability='data'",
+    `The storage of this Site did not take its ${missing}. Tries: ${tries + 1}`,
+    Date.now() + MINUTE * (tries < 30 ? Math.min(2 ** tries, 60) : 24 * 60),
+    cardId,
+  );
+  store.forgetWaiting(sql);
+  return tries + 1 === SAYS;
+}

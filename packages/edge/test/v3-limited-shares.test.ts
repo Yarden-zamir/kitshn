@@ -3,6 +3,9 @@
 // fails here until one of them holds.
 import {
   deployOperations,
+  kernelRequirements,
+  LEADS_TO_EVERYTHING,
+  OPERATION_LEVELS,
   DEPLOY_SET_ID,
   mapOperations,
   notAsked,
@@ -709,3 +712,38 @@ inside(
     expect(reason(result)).toEqual(reason(await attempt({ memberId: "machine-leaf" })));
   },
 );
+
+it("says for each operation on all of kitshn whether it leads to everything", () =>
+  runInDurableObject(env.KITSHN.get(env.KITSHN.newUniqueId()), (_, state) => {
+    setup(state.storage);
+    const { sql } = state.storage;
+    putWire(sql, {
+      targetKind: "room",
+      targetId: "r1",
+      level: "view",
+      ops: null,
+      endsAt: null,
+      asks: null,
+      id: "w1",
+      who: "alice",
+      needsPasskey: false,
+    });
+    const graph = loadGraph(sql);
+    const { ops } = looseRegistry(state.storage);
+    /** The operations that a share of all of kitshn is asked for, whatever their input names. */
+    const top = Object.keys(OPERATION_LEVELS).filter((op) => {
+      const input = inputs[op] ?? { cardId: "c1" };
+      const needs: readonly Pick<Need, "targetId">[] =
+        op in samples
+          ? (kernelRequirements(graph, { op, input } as never) ?? [])
+          : (ops.get(op)?.op.requires?.(input as never) ?? []);
+      return (
+        OPERATION_LEVELS[op as keyof typeof OPERATION_LEVELS] === "control" &&
+        needs.some(({ targetId }) => targetId === KITSHN_ROOM_ID)
+      );
+    });
+    expect(top).toContain("member.set");
+    expect(top.filter((op) => !(op in LEADS_TO_EVERYTHING))).toEqual([]);
+    // No name that kitshn does not have any more.
+    expect(Object.keys(LEADS_TO_EVERYTHING).filter((op) => !(op in OPERATION_LEVELS))).toEqual([]);
+  }));

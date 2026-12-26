@@ -1,4 +1,6 @@
 // Platform providers verify identities. Workload adapters serve declared resources.
+import type { AskNames } from "@kitshn/core";
+import type { Reads } from "../kernel/member-page.ts";
 import type { EdgeDriverKind } from "@kitshn/core/plugin-names";
 import {
   capabilityConfig,
@@ -294,6 +296,9 @@ export type Need = Target & { readonly level: Level; readonly op?: string | null
  * The methods use method syntax on purpose: it lets a handler of a narrow input sit in a record of `PluginOp`. The
  * registry decodes the input with `input` before it calls `requires` or `run`, so the narrow type holds.
  */
+/** What a one-time review says, for everybody or for the ones who read it. */
+export type Reviewed = readonly AskLine[] | ((reads: Reads) => readonly AskLine[]);
+
 interface OpBase<I extends Schema.Top> {
   readonly input: I;
   /** The lowest level that `requires` asks for. `plugins.list` shows it; the rule reads `requires` only. */
@@ -389,7 +394,7 @@ interface OpBase<I extends Schema.Top> {
     readonly values: readonly { readonly label: string; readonly value: string }[];
   };
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
-  headline?(input: I["Type"]): string;
+  headline?(input: I["Type"]): string | ((names: AskNames) => string);
   /**
    * Throws a `PluginError` for what no approval of this call can grant, such as a borrowed grant that must be held
    * outright. It comes before any Ask, approval or passkey step-up, and before a call that the one rule lets run: then
@@ -427,9 +432,9 @@ interface OpBase<I extends Schema.Top> {
   asksFor?(input: I["Type"], caller: PluginCaller): readonly Need[];
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
-   * `memberId` is the caller.
+   * `memberId` is the caller. A function makes the lines for whoever reads them.
    */
-  oneTimeReview?(input: I["Type"], binding: string, memberId: MemberId): readonly AskLine[];
+  oneTimeReview?(input: I["Type"], binding: string, memberId: MemberId): Reviewed;
   /**
    * The Members whose access the call hands on, such as the group that a device joins. When that access changes, an open
    * request and an unused approval no longer count. `memberId` is the caller.

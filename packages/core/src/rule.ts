@@ -327,6 +327,32 @@ export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
 
+/**
+ * What somebody can do who controls all of kitshn only for one of these operations: `true` where that leads to the
+ * control of everything. Each operation that always needs the top Room stands here, and each that shares access. A test
+ * goes through all operations, so a new one has to say it.
+ */
+export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
+  // They put somebody into any group, also the one of the owners.
+  "member.set": true,
+  "device.invite": true,
+  // It brings back any right that somebody had, also their own.
+  "change.undo": true,
+  "member.delete": false,
+  "device.revoke": false,
+  "wire.delete": false,
+  "machine.join": false,
+  "pause.set": false,
+  "room.create": false,
+  "room.turn_into_room": false,
+  "identity.set": false,
+  "github.link_repo": false,
+  // Nobody shares more than they hold themselves (`capWire`).
+  "wire.set": false,
+  "wire.share": false,
+  "organize.createRoomAndMove": false,
+};
+
 /** What creating a Member needs, in `member.set`, a first deploy and a share alike. */
 export const ENROLL_REQUIREMENT: Requirement = {
   ...roomTarget(KITSHN_ROOM_ID),
