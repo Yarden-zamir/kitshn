@@ -14478,11 +14478,11 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     // A changed one asks for it, with the deploy.
     const changed = await deploy(other);
     expect(changed, JSON.stringify(changed)).toMatchObject(asks);
-    expect((await f.view("jo", changed.askId!))!.decision!.things!.map(({ name }) => name)).toEqual([
-      "2 files",
-      "3 settings",
-      "contact",
-    ]);
+    const { things, lines } = (await f.view("jo", changed.askId!))!.decision!;
+    expect(things!.map(({ name }) => name)).toEqual(["2 files", "2 settings", "contact"]);
+    expect(lines.filter(({ of }) => of === undefined).map(({ text }) => text)).toContain(
+      "The answers lose each other header that a release set before.",
+    );
     const asked = await deploy(active);
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     await both(f, asked.askId);
