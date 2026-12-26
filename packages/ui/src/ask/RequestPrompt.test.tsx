@@ -617,29 +617,38 @@ it("offers it while others still have to answer, and says when it signs out this
   );
 });
 
-it.each(["pending", "ready"] as const)("offers to close a request until it is closed (%s)", async (state) => {
-  const { source } = fixture();
-  const row = { ...approval, answered: state === "ready", actions: [], nonce: null };
-  const mine = {
-    ...request,
-    state,
-    originDevice: "Chrome on a Mac",
-    login: { since: Date.now() - 60_000, current: false, shared: false },
-    rows: [row],
-  };
-  source.load.mockResolvedValue({ ...account, requests: [mine] });
-  source.disown.mockImplementationOnce(async () => {
-    source.load.mockResolvedValue({ ...account, requests: [{ ...mine, state: "cancelled" }] });
-    throw new Error("no answer");
-  });
-  render(<RequestInbox source={source} opened="one" />);
-  fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
-  click("Sign it out");
-  // The reply got lost. The page does not guess, and the request itself says what happened.
-  await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/^It was taken back/);
-  expect(screen.queryByText("This wasn’t me")).toBeNull();
-});
+it.each(["pending", "ready", "stale"] as const)(
+  "offers to close a request until it is closed (%s)",
+  async (state) => {
+    const { source } = fixture();
+    const row = { ...approval, answered: state === "ready", actions: [], nonce: null };
+    const mine = {
+      ...request,
+      state,
+      originDevice: "Chrome on a Mac",
+      login: { since: Date.now() - 60_000, current: false, shared: false },
+      rows: [row],
+    };
+    source.load.mockResolvedValue({ ...account, requests: [mine] });
+    source.disown.mockImplementationOnce(async () => {
+      source.load.mockResolvedValue({ ...account, requests: [{ ...mine, state: "cancelled" }] });
+      throw new Error("no answer");
+    });
+    render(<RequestInbox source={source} opened="one" />);
+    fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+    // One that ended has nothing left to close.
+    expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toMatch(
+      state === "stale"
+        ? /^Sign out Chrome on a Mac\?/
+        : /^Close this request and sign out Chrome on a Mac\?/,
+    );
+    click("Sign it out");
+    // The reply got lost. The page does not guess, and the request itself says what happened.
+    await screen.findByText(/did not answer, so this may have worked/);
+    await screen.findByText(/^It was taken back/);
+    expect(screen.queryByText("This wasn’t me")).toBeNull();
+  },
+);
 
 it("shows the reason of kitshn for a refused answer", async () => {
   const { source } = fixture();
