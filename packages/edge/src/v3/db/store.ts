@@ -42,6 +42,7 @@ import {
   TARGET_KINDS,
   type TargetKind,
   sqlList,
+  startedActivated,
 } from "./schema.ts";
 
 /**
@@ -1000,8 +1001,9 @@ export const dropExtendedWire = (sql: SqlStorage, id: string): void => {
 
 export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditions;
 
+/** Whether combined approvals are installed. Whether an owner turned them on is `identitySwitchedOn`. */
 export function identityEnabled(sql: SqlStorage) {
-  return getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
+  return startedActivated(sql) || getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
 }
 
 type PolicyRow = WireRow & { conditions?: string | null; scoped_ops?: string | null };
