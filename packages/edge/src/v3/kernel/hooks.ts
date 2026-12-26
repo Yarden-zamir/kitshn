@@ -89,6 +89,9 @@ export async function resolveHook(
   withTurnstile: boolean,
 ): Promise<HookResolution> {
   const { graph, now } = deps;
+  // Before anything else: a hook that is gone now can come back until kitshn goes on, so its queued calls wait.
+  if (deps.pauseMode !== "off")
+    return problem(503, "paused", "kitshn is paused, so no hook delivers.", false);
   const site = graph.cards.get(siteId as CardId);
   const hooks =
     site !== undefined && workloadDriver(site) === "site" ? activeConfigOf(site)?.hooks : undefined;
@@ -97,8 +100,6 @@ export async function resolveHook(
     hooks !== undefined && Object.hasOwn(hooks, hookName) ? hooks[hookName] : undefined;
   if (site === undefined || hook === undefined)
     return problem(404, "not-found", `The site ${siteId} has no hook ${hookName}.`, true);
-  if (deps.pauseMode !== "off")
-    return problem(503, "paused", "kitshn is paused, so no hook delivers.", false);
   const grantor = hook.grantedBy as MemberId | undefined;
   if (grantor === undefined || graph.members.get(grantor)?.kind !== "leaf")
     return problem(403, "refused", `The hook ${hookName} has no grant; run site.configure again.`, true);

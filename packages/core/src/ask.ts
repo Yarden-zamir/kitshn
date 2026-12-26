@@ -86,6 +86,8 @@ export interface ThingFacts extends AskThing {
   readonly brief?: string;
   /** Only its code is another one than at the last approvals: the commit. */
   readonly code?: string;
+  /** It is a row only beside something that runs by itself. Else the page stays a plain list. */
+  readonly beside?: true;
 }
 /** What the page says above the rows, because it is true for each thing that runs by itself. */
 export interface SharedFacts {

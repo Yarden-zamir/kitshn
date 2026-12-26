@@ -300,7 +300,7 @@ import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { deployCovers } from "./run-approvals.ts";
-import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
 import {
@@ -2628,7 +2628,7 @@ async function runPlugin(
     const { rule, combined } = await ruled();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
-    const { plan, live, version, content, values, running } = await op.starts!(
+    const { plan, or, live, version, content, values, running } = await op.starts!(
       call.input,
       pluginCaller(caller),
     );
@@ -2644,11 +2644,16 @@ async function runPlugin(
         : {}),
     };
     // The page says whether a value changes, so the approval covers that. Which value it gets can still change.
-    const planOf = (same: boolean) => digest(canonicalJson(values == null ? plan : [plan, same]));
+    const planOf = (each: unknown, same: boolean) =>
+      digest(canonicalJson(values == null ? each : [each, same]));
+    const plans = or === undefined ? [plan] : [plan, or];
     const goes = findStart(storage.sql, { card_id: cardId, op: name, caller: caller.memberId }, now);
     // Once this deploy itself went live, the version from before is gone, and its record says what the page said.
-    const same = before ? before.values === hidden.values : goes?.plan === planOf(true);
-    const deploy = { plan: planOf(same), live, before, hidden };
+    const same = before
+      ? before.values === hidden.values
+      : plans.some((each) => goes?.plan === planOf(each, true));
+    const noted = plans.find((each) => goes?.plan === planOf(each, same)) ?? plan;
+    const deploy = { plan: planOf(noted, same), live, before, hidden };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -3165,7 +3170,7 @@ async function withJob(
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
     publish([
-      { event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: jobAudience(next) },
+      { event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: { job: next } },
     ]);
   };
   save(job);

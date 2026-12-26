@@ -20,6 +20,7 @@ import {
   careOf,
   changesOf,
   hasRows,
+  isDeploy,
   leadOf,
   rowsOf,
   decisionOf,
@@ -411,7 +412,7 @@ function Review(props: RequestPromptProps) {
         approvals.some((row) => row.choices.length > 0) ? (
           <Tag>
             {stands
-              ? /^(deploy|service)\./.test(request.op)
+              ? isDeploy(request.op)
                 ? "for this deploy and what runs by itself"
                 : "until it ends"
               : minutes === null

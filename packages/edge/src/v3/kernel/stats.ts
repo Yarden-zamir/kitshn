@@ -50,6 +50,7 @@ import {
   type PluginRun,
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
+import { SHOWN_JOB, jobReader, shownJobArgs, type JobReader } from "./job-view.ts";
 import { seesTarget } from "./state.ts";
 
 /** The `plugin_kv` kind of the cards with a health problem; the scope key is the place. */
@@ -93,18 +94,21 @@ function statsPlace(name: StatsOpName, card: Card): CardId {
   return placeId as CardId;
 }
 
-/** The deploys of a card, or of every card of a machine, since `from`. A read: no write. */
+/** The deploys of a card, or those on a machine that `reader` sees, since `from`. A read: no write. */
 export function deploysSince(
   sql: SqlStorage,
-  target: { readonly cardId: CardId } | { readonly placeId: CardId },
+  target: { readonly cardId: CardId } | { readonly placeId: CardId; readonly reader: JobReader },
   from: number,
 ): DeployMarker[] {
-  const [column, id] = "cardId" in target ? ["card_id", target.cardId] : ["place_id", target.placeId];
+  const [where, args] =
+    "cardId" in target
+      ? ["card_id = ?", [target.cardId]]
+      : [`place_id = ? AND ${SHOWN_JOB}`, [target.placeId, ...shownJobArgs(target.reader)]];
   return sql
     .exec<{ id: string; created_at: number; ended_at: number | null; state: DeployMarker["state"] }>(
-      `SELECT id, created_at, ended_at, state FROM jobs WHERE ${column} = ? AND kind = 'deploy' AND created_at >= ?
+      `SELECT id, created_at, ended_at, state FROM jobs WHERE ${where} AND kind = 'deploy' AND created_at >= ?
        ORDER BY created_at, id LIMIT 200`,
-      id,
+      ...args,
       from,
     )
     .toArray()
@@ -188,7 +192,7 @@ export async function runStats(
           cardId: card.id,
           window: input.window,
           ...decoded.value,
-          deploys: deploysSince(sql, { placeId }, from),
+          deploys: deploysSince(sql, { placeId, reader: jobReader(graph, caller.memberId, now) }, from),
         },
       },
       events: [],
