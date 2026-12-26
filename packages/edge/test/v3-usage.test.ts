@@ -8,6 +8,7 @@ import { sqlScope, trackSql, type SqlScope } from "../src/v3/db/cost.ts";
 import {
   OPERATION_USAGE_KEY,
   getMeta,
+  insertExtendedWire,
   putCard,
   putJob,
   putMember,
@@ -20,6 +21,7 @@ import {
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
@@ -461,6 +463,27 @@ describe("free-plan usage", () => {
     });
     // 8,000 s active at 128 MB.
     expect(body.quotas.find((quota) => quota.key === "doGbSeconds")?.used).toBe(1_000);
+  });
+
+  it("pushes to an owner whose share needs a passkey of the last minute", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      migrateV3(storage, "activate-identity");
+      const {
+        needsPasskey: _p,
+        asks: _a,
+        ...share
+      } = wire("w-recent", { targetId: KITSHN_ROOM_ID, who: "bob" });
+      const methods = ["access-passkey"];
+      insertExtendedWire(storage.sql, share, [{ kind: "verification", methods, maxAgeMs: 60_000 }]);
+      writeDevices(storage.sql, "bob", [device("bob-phone")]);
+    });
+    await configure(object, analyticsApi({ doRequests: 85_000 }));
+    await tick(object, Date.parse("2026-12-21T08:00:00Z"));
+    const phones = await runInDurableObject(stub(object), ({ pushes }) =>
+      pushes.map((push) => push.endpoint),
+    );
+    expect(phones.toSorted()).toEqual([device("ana-phone").endpoint, device("bob-phone").endpoint]);
   });
 
   it("maps hostnames to their cards from the zone analytics", async () => {

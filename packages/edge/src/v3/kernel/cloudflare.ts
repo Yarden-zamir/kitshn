@@ -964,6 +964,7 @@ export async function reconcileCloudflare(input: {
     heldCards,
     // A tunnel that kitshn could not read concerns only its own cards, and `heldCards` names them.
     settled: done && result.settled,
+    unguarded: done ? result.unguarded : null,
     nextRetryAt: result.nextRetryAt === null ? retryAt : Math.min(result.nextRetryAt, retryAt),
   };
 }
