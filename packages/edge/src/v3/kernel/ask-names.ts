@@ -25,6 +25,7 @@ import {
   workloadIngress,
   type AnyShows,
   type AskLine,
+  type InputLine,
   type AskNames,
   type AskTemplate,
   type CardId,
@@ -39,6 +40,7 @@ import {
   workloadDriver,
   releaseTime,
   type Card,
+  hostnamesElsewhere,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -69,7 +71,7 @@ export type Inputs = (
 export type Asked = Map<string, unknown>;
 export const inputsOf =
   (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown) =>
-  (names: AskNames, titled: boolean): readonly AskLine[] =>
+  (names: AskNames, titled: boolean): readonly InputLine[] =>
     inputLines(contract, input, names, titled);
 
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
@@ -402,6 +404,10 @@ function plainNames(
     hostnames(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return card === undefined ? [] : keptHostnames(card);
+    },
+    hostnamesElsewhere(cardId, capability) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? [] : hostnamesElsewhere(card, capability);
     },
     preview(cardId) {
       const card = graph.cards.get(cardId as CardId);

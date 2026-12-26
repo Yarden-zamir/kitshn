@@ -74,6 +74,8 @@ import {
   externalPluginOf,
   type JsonObject,
   isJsonObject,
+  addressChange,
+  hostnamesElsewhere,
   capabilityConfig,
   ownWorkloadIngress,
   workloadIngress,
@@ -158,6 +160,7 @@ import {
   askBinding,
   askText,
   askTextOf,
+  said,
   labeledLines,
   renderAsk,
   type AskSpot,
@@ -191,6 +194,7 @@ import {
   type WireRequirement,
   type AskNames,
   machinePlace,
+  type Said,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -1298,8 +1302,11 @@ async function run(
     (call.input.paused || call.input.lockdown || caller.plugin !== null)
   )
     throw invalid("Restart public pages separately from Pause.");
+  const moved = call.op === "card.set_capability" ? movedAddress(loadGraph(storage.sql), call.input) : null;
   const render = (input: typeof call.input) =>
-    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
+    moved
+      ? renderText({ text: moved.text }, input, { hosts: moved.hosts })
+      : renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
   const ownText = restart
     ? "Restart public pages"
     : draft
@@ -1550,6 +1557,7 @@ async function run(
     requirements,
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     inputs,
+    ...(moved ? { headline: moved.headline } : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
@@ -1837,6 +1845,43 @@ const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
     return [call.input.capability];
   return [];
 };
+
+/**
+ * What a request says when a new config gives a card another address, in place of "set the capability to (hidden)": the
+ * address decides, and nobody reads it in the name of a setting. null: the addresses stay.
+ */
+function movedAddress(graph: Graph, { cardId, capability, config }: OpInput<"card.set_capability">) {
+  const card = graph.cards.get(cardId);
+  const { added, gone, first } = addressChange(
+    card && capabilityConfig(card, capability),
+    config,
+    card ? hostnamesElsewhere(card, capability) : [],
+  );
+  const says = (hosts: readonly string[], text: string, headline: (card: Said) => Said) => ({
+    text,
+    hosts: hosts.map(showValue).join(", "),
+    headline: (names: AskNames) => headline(names.card(cardId)).text,
+  });
+  if (added.length > 0)
+    return says(
+      added,
+      "give the card {cardId} the address {hosts}",
+      (name) => said`Give ${name} the address ${added}`,
+    );
+  if (gone.length > 0)
+    return says(
+      gone,
+      "take the address {hosts} away from the card {cardId}",
+      (name) => said`Take the address ${gone} away from ${name}`,
+    );
+  return first === null
+    ? null
+    : says(
+        [first],
+        "make {hosts} the first address of the card {cardId}",
+        (name) => said`Make ${first} the first address of ${name}`,
+      );
+}
 
 /** A new hostname in a capability config needs `use` on the card of its zone, for the op that writes it (zones.ts). */
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
@@ -2226,7 +2271,7 @@ export function gate(
     personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
-    headline?: string;
+    headline?: string | ((names: AskNames) => string);
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
@@ -3377,7 +3422,7 @@ export interface Describing {
   named?: (names: AskNames) => string;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
-  headline?: string;
+  headline?: string | ((names: AskNames) => string);
   /** The access that the caller of this function computed. null: it cannot tell. */
   gained?: Proposal["gained"] | null;
   wire?: string;
@@ -3499,7 +3544,8 @@ export function describeAsk(
   const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
-  const headline = ask.headline ?? proposal.headline;
+  const headline =
+    (typeof ask.headline === "function" ? ask.headline(names) : ask.headline) ?? proposal.headline;
   const said = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
@@ -5638,9 +5684,11 @@ function execute(
     case "room.rename":
       return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
-      const { cardId, capability } = call.input;
+      const { cardId, capability, version } = call.input;
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
+      if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))
+        throw refused({ reason: "settings-changed" });
       const config =
         capability === "values_meta" && card !== undefined
           ? keyMetaWrite(graph, callerSession, card, call.input.config, now)

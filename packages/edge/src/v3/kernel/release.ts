@@ -1108,7 +1108,7 @@ export function releasePlugin(
     )
       throw new PluginError(
         "refused",
-        "New files keep the addresses that the page has now. Leave hostnames out, and change the addresses on the map.",
+        "New files keep the addresses that the page has now. Leave hostnames out, and change the address with: kitshn address <page> <hostname>",
       );
     const addresses = pageAddresses(hostnames, library);
     const previousMachineSite =

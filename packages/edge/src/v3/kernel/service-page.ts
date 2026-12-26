@@ -26,7 +26,12 @@ import { allActions } from "../plugins/action-shows.ts";
 import { actionsOf } from "./exec.ts";
 import type { Brought } from "./brought-events.ts";
 import type { Actions, actionsOfDeploy } from "./schedules.ts";
+<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
+import { onApprovals } from "./things.ts";
+import { aloneIn, eachEnds, standingLines } from "./standing-page.ts";
+=======
 import { aloneIn, byThemselves, standingLines } from "./standing-page.ts";
+>>>>>>> HEAD
 
 type Call = {
   [Name in "service.publish" | "service.apply"]: {
@@ -311,7 +316,12 @@ export function withActions(
           ...[
             ...standingLines(sql, card, placeId, changed, who)(names),
             ...(events?.adds(names, titled, sees) ?? []),
+<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
+            ...(events ? [onApprovals(who)] : []),
+            ...eachEnds((events?.count ?? 0) + aloneIn(changed)),
+=======
             ...byThemselves((events?.count ?? 0) + aloneIn(changed)),
+>>>>>>> HEAD
           ].filter(({ kind }) => kind !== "final"),
         ],
       };

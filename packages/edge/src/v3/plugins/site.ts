@@ -31,7 +31,11 @@ import {
 import { inputsOf } from "../kernel/ask-names.ts";
 import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
+<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
+import { entriesPage, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
+=======
 import { entryRuns, hookName, siteEntries, standingEntries, withEntries } from "../kernel/site-standing.ts";
+>>>>>>> HEAD
 import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
 import { ApprovalViewSchema } from "./actions.ts";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
@@ -449,7 +453,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
               fields: [],
               restartsRun: true,
               inputs: (names, titled) =>
+<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
+                entriesPage(
+=======
                 withEntries(
+>>>>>>> HEAD
                   config.sql,
                   graph,
                   card,

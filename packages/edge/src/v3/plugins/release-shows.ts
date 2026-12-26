@@ -8,9 +8,11 @@ import {
   said,
   type AskLine,
   type AskNames,
+  type ThingFacts,
   type Said,
   type SiteArtifactFile,
 } from "@kitshn/core";
+import { settingsRow } from "../kernel/site-standing.ts";
 import { MACHINE_VISITORS, visitorsReachKitshn, type ActiveConfig } from "@kitshn/core/active-site";
 import { siteFallback, type SiteSpa } from "@kitshn/core/paths";
 import { some, stays } from "./entry-shows.ts";
@@ -259,7 +261,8 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   const serves = serveChanges(release);
   const all = fileChanges(release);
   // The features and the addresses can both bring the one line that says that everybody can open the app.
-  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...ruleChanges(release)])];
+  const rules = ruleChanges(release);
+  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...rules])];
   const decides = what.filter(({ kind }) => kind !== "detail");
   const rest = said`What the app does and who can open it stay the same.`;
   const summary =
@@ -270,6 +273,19 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         : all.lines.length > 0
           ? [...all.lines, deciding(rest)]
           : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
+  const files: ThingFacts = {
+    kind: "files",
+    name: manifest.files.length === 1 ? "1 file" : `${manifest.files.length} files`,
+    short:
+      before === null
+        ? "Publishes the app"
+        : all.counts !== null
+          ? all.counts.text
+          : all.lines.length > 0
+            ? "Replaces all files of the app"
+            : "The same files as before",
+    group: "now",
+  };
   const place = machine === null ? said`kitshn itself` : said`the machine ${names.card(machine)}`;
   // Only a machine applies these settings of a recipe. Nobody gets such a header, so its value can be a secret.
   const unused =
@@ -283,10 +299,23 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         ];
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
+<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
+    ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
+    // Where the app answers and whom that lets in stands open.
+    ...hosts.lines,
+    ...settingsRow(
+      what.filter((each) => !hosts.lines.includes(each)),
+      [
+        ...(serves.lines.length > 0 ? ["how it answers"] : []),
+        ...(rules.length > 0 ? ["its _headers and _redirects"] : []),
+      ],
+    ),
+=======
     ...summary,
     ...decides,
     ...what.filter(({ kind }) => kind === "detail"),
     ...all.names,
+>>>>>>> HEAD
     ...(unused.length === 0
       ? []
       : [detail(said`Has no effect, because the app runs on no machine: ${unused}`)]),

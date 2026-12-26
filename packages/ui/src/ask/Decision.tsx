@@ -7,7 +7,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { FINAL, WHOLE, merged, type Must } from "./consequences.ts";
+import { FINAL, WHOLE, merged, type Must, type Row } from "./consequences.ts";
 import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
@@ -73,6 +73,8 @@ export interface DecisionProps {
   /** Goes back to where the person came from, without a decision. */
   readonly onClose?: (() => void) | undefined;
   readonly title: ReactNode;
+  /** What is true for all that it is about. */
+  readonly lead?: string | null;
   /** Why the caller asks, in its own words. */
   readonly why?: string | null;
   readonly pills: ReactNode;
@@ -131,6 +133,85 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
   ));
 }
 
+/** What a request is about, one short row for each thing. Approve waits for the rows, and not for what they open. */
+const commandId = (must: Must, index: number) => JSON.stringify([must.title, index, "command"]);
+/** The start of what a row runs, on one line. It says so when that is not all of it. */
+function CommandStart({ text, id }: { readonly text: string; readonly id: string }) {
+  const line = useRef<HTMLElement>(null);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const element = line.current!;
+    const measure = () => setCut(element.scrollWidth > element.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text]);
+  return (
+    <span className="ask-row-command" data-must={id}>
+      <code ref={line}>{text}</code>
+      {cut && <small>more</small>}
+    </span>
+  );
+}
+
+function RowText({ must, index, row }: { readonly must: Must; readonly index: number; readonly row: Row }) {
+  const { icon, name, kind, news, command } = row;
+  return (
+    <>
+      <span className="ask-row-icon">
+        <Icon name={icon} />
+      </span>
+      <span className="ask-row-text">
+        <span className="ask-row-name">
+          <bdi>{name}</bdi>
+          {kind && <small>{kind}</small>}
+          {news && <Tag tone="info">{news}</Tag>}
+        </span>
+        <span className="ask-row-short">
+          <MustLine must={must} index={index} />
+        </span>
+        {command !== null && <CommandStart text={command} id={commandId(must, index)} />}
+      </span>
+    </>
+  );
+}
+
+function Rows({ must, rows }: { readonly must: Must; readonly rows: readonly Row[] }) {
+  return (
+    <section className="ask-rows" aria-label={must.title}>
+      <h3>
+        {must.title}
+        {must.note && <small className="muted">{must.note}</small>}
+      </h3>
+      <ul>
+        {rows.map((row, index) => (
+          <li key={index}>
+            {row.more.length === 0 ? (
+              <div className="ask-row">
+                <RowText must={must} index={index} row={row} />
+              </div>
+            ) : (
+              <details>
+                <summary className="ask-row">
+                  <RowText must={must} index={index} row={row} />
+                  <Icon name="down" />
+                </summary>
+                <ul>
+                  {row.more.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+      <span className="must-end" data-must={endOf(must)} />
+    </section>
+  );
+}
+
 /**
  * Whether all of `musts` was on screen, in whatever box scrolls. Nothing else counts as read: not what a hidden tab
  * holds, nor what a jump to the end skips.
@@ -140,6 +221,7 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
   /** The first report tells whether it fits. Until then Approve is off, and the bar does not say that it does not fit. */
   const [measured, setMeasured] = useState(false);
   const all = musts.flatMap((must) => [
+    ...(must.rows ?? []).flatMap(({ command }, index) => (command === null ? [] : [commandId(must, index)])),
     ...must.lines.flatMap((line, index) =>
       piecesOf(must, line).map((piece, at) => pieceId(must, index, at, piece)),
     ),
@@ -225,6 +307,33 @@ export function Decision(props: DecisionProps) {
   const actions = cannotApprove ? props.actions.filter((action) => !action.needsReading) : props.actions;
   // It stays after your own approval, while the request waits for the others.
   const shared = progress && progress.total > 1 ? progress : null;
+  const block = (must: Must) =>
+    must.rows ? (
+      <Rows key={must.title} must={must} rows={must.rows} />
+    ) : (
+      <section key={must.title} className={cx("must", must.tone)} aria-label={must.title}>
+        <h3>
+          <Icon name={must.icon} />
+          {must.title}
+        </h3>
+        {must.mono ? (
+          <pre className="mono">
+            {must.lines.map((_, index) => (
+              <MustLine key={index} must={must} index={index} />
+            ))}
+          </pre>
+        ) : (
+          <ul className={cx(must.render && "whole")}>
+            {must.lines.map((line, index) => (
+              <li key={line}>
+                <MustLine must={must} index={index} />
+              </li>
+            ))}
+          </ul>
+        )}
+        <span className="must-end" data-must={endOf(must)} />
+      </section>
+    );
   return (
     <section className="decision" aria-label="Request">
       <div
@@ -256,36 +365,14 @@ export function Decision(props: DecisionProps) {
         <h2 ref={heading} tabIndex={-1} className="decision-title">
           {title}
         </h2>
+        {props.lead && <p className="decision-lead">{props.lead}</p>}
         {props.why && (
           <blockquote className="decision-why" aria-label="Reason of the caller">
             <bdi>{props.why}</bdi>
           </blockquote>
         )}
         <div className="decision-pills">{pills}</div>
-        {musts.map((must) => (
-          <section key={must.title} className={cx("must", must.tone)} aria-label={must.title}>
-            <h3>
-              <Icon name={must.icon} />
-              {must.title}
-            </h3>
-            {must.mono ? (
-              <pre className="mono">
-                {must.lines.map((_, index) => (
-                  <MustLine key={index} must={must} index={index} />
-                ))}
-              </pre>
-            ) : (
-              <ul className={cx(must.render && "whole")}>
-                {must.lines.map((line, index) => (
-                  <li key={line}>
-                    <MustLine must={must} index={index} />
-                  </li>
-                ))}
-              </ul>
-            )}
-            <span className="must-end" data-must={endOf(must)} />
-          </section>
-        ))}
+        {musts.map(block)}
         {props.children}
         {changes.length > 0 && (
           <ul className="decision-changes" aria-label="What changes">

@@ -286,11 +286,13 @@ describe("move-to-site Ask", () => {
       const toggle = await screen.findByText("Details");
       expect(toggle.closest("details")?.open).toBe(false);
       expect(title()).toBe("Move blog to a Site");
-      const asksFor = screen.getByRole("region", { name: "What it asks for" });
+      const asksFor = screen.getByRole("region", { name: "New version" });
       expect(asksFor.closest("details")).toBeNull();
-      expect([...asksFor.querySelectorAll("li")].map((line) => line.textContent)).toEqual(
-        moveToSite.decision.lines.flatMap(({ kind, text }) => (kind === "decides" ? [text] : [])),
-      );
+      const { things, lines } = moveToSite.decision;
+      for (const { name, short } of things!) expect(asksFor.textContent).toContain(name + short);
+      // Each line is in one row, one tap away, or open.
+      for (const { kind, text, row } of lines)
+        if (kind === "decides") expect(document.body.textContent).toContain(row ?? text);
       expect(screen.getByRole("region", { name: "Cannot be undone" }).closest("details")).toBeNull();
     },
   );

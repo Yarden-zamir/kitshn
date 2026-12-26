@@ -64,6 +64,7 @@ const who = <E>(value: (entry: E) => Who, can: Said): Part<E> => ({
   value,
   words: (entry) => lower(WHO[value(entry)]),
   says: (words) => said`${words} can now ${can}`,
+  access: true,
 });
 type SecretRef = { readonly storeId: string; readonly key: string };
 const keyOf = ({ storeId, key }: SecretRef, names: AskNames) =>
@@ -183,6 +184,7 @@ const inbound: Kind<InboundConfig> = {
         value: ({ auth }) => auth,
         words: (webhook, names) => lower(callerOf(webhook, names)),
         says: (words) => said`${words} can now call it`,
+        access: true,
       },
     ],
     target: [
@@ -360,12 +362,16 @@ const queries: Kind<QueryConfig> = {
       ),
     ],
     sql: [
-      part(
-        "line",
-        ({ sql }) => sql,
-        (sql) => said`${sql}`,
-        said`It now runs the SQL`,
-      ),
+      {
+        ...part<QueryConfig, string>(
+          "line",
+          ({ sql }) => sql,
+          (sql) => said`${sql}`,
+          said`It now runs the SQL`,
+        ),
+        // It decides what its readers get.
+        access: true,
+      },
     ],
   },
 };

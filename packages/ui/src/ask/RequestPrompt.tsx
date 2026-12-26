@@ -16,7 +16,11 @@ import {
   accessText,
   capital,
   commandMusts,
+  careOf,
   changesOf,
+  hasRows,
+  leadOf,
+  rowsOf,
   decisionOf,
   differsOf,
   exactly,
@@ -252,7 +256,24 @@ function Review(props: RequestPromptProps) {
   }
 
   const sent = decisionOf(request);
-  const decision = { ...sent, lines: sent.lines.map((line) => ({ ...line, text: plain(line.text) })) };
+  const decision = {
+    ...sent,
+    lines: sent.lines.map((line) => ({
+      ...line,
+      text: plain(line.text),
+      ...(line.row === undefined ? {} : { row: plain(line.row) }),
+    })),
+    ...(sent.things
+      ? {
+          things: sent.things.map((thing) => ({
+            ...thing,
+            name: plain(thing.name),
+            short: plain(thing.short),
+            ...(thing.news === undefined ? {} : { news: plain(thing.news) }),
+          })),
+        }
+      : {}),
+  };
   const access = accessText(decision.access, request.op);
   const rows = request.rows.map((row) => ({
     ...row,
@@ -264,7 +285,8 @@ function Review(props: RequestPromptProps) {
   }));
   const minutes = lastsAnHour(request.op) ? lookMs(request.op) / 60_000 : null;
   /** It runs by itself from now on, so one approval is for all of its runs. */
-  const stands = differsOf(decision).lines.length > 0;
+  const stands =
+    differsOf(decision).lines.length > 0 || (decision.things ?? []).some(({ group }) => group === "runs");
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -321,6 +343,7 @@ function Review(props: RequestPromptProps) {
           <RequestText value={sent.headline} />
         )
       }
+      lead={leadOf(decision)}
       why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
@@ -345,19 +368,28 @@ function Review(props: RequestPromptProps) {
           )}
         </>
       }
-      musts={[
-        // What a service can reach decides more than its command. What runs comes before how its runs can differ.
-        ...(request.command?.service || stands ? [inputsOf(decision)] : []),
-        differsOf(decision),
-        ...warningsOf(decision),
-        ...(request.command
-          ? commandMusts(request.command, plain(namesOf(request).caller))
-          : sent.headline === null
-            ? [exactly(request.op, plain(request.text), decision)]
-            : []),
-        // The command above says these already.
-        ...(request.command || stands ? [] : [inputsOf(decision)]),
-      ]}
+      musts={
+        hasRows(decision)
+          ? [
+              inputsOf(decision),
+              ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
+              ...rowsOf(decision, request.op),
+              ...careOf(decision),
+            ]
+          : [
+              // What a service can reach decides more than its command. What runs comes before how its runs can differ.
+              ...(request.command?.service || stands ? [inputsOf(decision)] : []),
+              differsOf(decision),
+              ...warningsOf(decision),
+              ...(request.command
+                ? commandMusts(request.command, plain(namesOf(request).caller))
+                : sent.headline === null
+                  ? [exactly(request.op, plain(request.text), decision)]
+                  : []),
+              // The command above says these already.
+              ...(request.command || stands ? [] : [inputsOf(decision)]),
+            ]
+      }
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
         approvals.some((row) => row.choices.length > 0) ? (

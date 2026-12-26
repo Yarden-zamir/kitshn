@@ -18,6 +18,7 @@ import {
   spanText,
   targetOf,
   type AskNames,
+  type ThingFacts,
   type InputLine,
   type Said,
 } from "@kitshn/core";
@@ -82,9 +83,45 @@ const paramText = (param: ReturnType<typeof withLimit>): Said =>
       ? said`one of ${param.values}`
       : said`text like ${param.pattern}, at most ${param.maxLength} characters`;
 
+/** The row of an Action. It runs by itself, or somebody starts it. `on`: its machine, where it runs outside of the app. */
+export function actionThing(name: string, action: RecipeAction, news?: string, on?: string): ThingFacts {
+  const alone = startsAlone(action);
+  const brief = said`${alone}`.text.replace(/^./, (first) => first.toUpperCase());
+  const where = isHttp(action)
+    ? "from kitshn"
+    : action.service !== undefined
+      ? "in the app"
+      : on
+        ? `on ${on}`
+        : "on the machine";
+  return {
+    kind: "action",
+    name,
+    short: alone.length === 0 ? `${whoStarts(action).text} can start it, ${where}` : `${brief}, ${where}`,
+    group: alone.length === 0 ? "now" : "runs",
+    command: whatRuns(action).text,
+    ...(alone.length === 0 ? {} : { brief }),
+    ...(on !== undefined && where === `on ${on}` ? { on } : {}),
+    ...(news === undefined ? {} : { news }),
+  };
+}
+
 /** `supervised`: the app is a program of the machine itself. */
 const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
   called: (name) => said`Action ${name}`,
+  thing: (name, action, _names, news) => actionThing(name, action, news),
+  row(_name, action, names) {
+    const stores = storesOf(action, names);
+    const keys = keysOf(action);
+    return [
+      said`${whereRuns(action, supervised)}.`,
+      ...(stores === null ? [] : [said`It gets every key of ${stores}.`]),
+      ...(keys.length === 0 ? [] : [said`It sends the keys ${keys}.`]),
+      said`${isHttp(action) ? said`Call` : said`Command`}: ${whatRuns(action)}`,
+    ]
+      .map(({ text }) => text)
+      .join(" ");
+  },
   line: (name, action, names) => mainLine(name, action, names, supervised),
   parts: {
     level: [
@@ -93,6 +130,7 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
         value: ({ level }) => level,
         words: (action) => lower(whoStarts(action)),
         says: (words) => said`${words} can now start it`,
+        access: true,
       },
     ],
     schedule: [

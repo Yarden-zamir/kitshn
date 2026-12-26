@@ -1,0 +1,131 @@
+import { line, said, type AskLine, type ThingFacts } from "@kitshn/core";
+import { describe, expect, it } from "vitest";
+import { classified, decisionOf } from "./asks.ts";
+import { about, codePower, fullAccess, getsKeys, keyPower, staysDone } from "./things.ts";
+
+const shown = (lines: readonly AskLine[]) =>
+  decisionOf(classified(lines, { undo: "call", access: "none" }) as never);
+const fn = (name: string, more: Partial<ThingFacts> = {}): ThingFacts => ({
+  kind: "function",
+  name,
+  short: `Push to main, on box`,
+  brief: "Push to main",
+  on: "box",
+  group: "runs",
+  ...more,
+});
+const row = (thing: ThingFacts, ...more: AskLine[]) => about(thing, [line.decides("As bot."), ...more]);
+
+describe("the rows of a request", () => {
+  it("names each line in a plain list, and says it without the name in its row", () => {
+    const { lines, things } = shown(row(fn("check")));
+    expect(lines).toEqual([{ text: "Function check · As bot.", kind: "decides", of: 0, row: "As bot." }]);
+    expect(things).toEqual([{ kind: "function", name: "check", short: "Push to main", group: "runs" }]);
+  });
+
+  it("never puts into a row what nobody can take back or what opens to strangers", () => {
+    const thing = fn("check");
+    const { lines } = shown(
+      about(thing, [line.final("Gone."), line.open("Everyone."), line.differs("Later.")]),
+    );
+    expect(lines.map(({ kind, of }) => [kind, of])).toEqual([
+      ["final", undefined],
+      ["public", undefined],
+      ["differs", 0],
+    ]);
+  });
+
+  it("says the machine once when all of them run there, and in each row when not", () => {
+    const one = shown([...row(fn("a")), ...row(fn("b"))]);
+    expect(one.shared).toEqual({ on: "box" });
+    expect(one.things!.map(({ short }) => short)).toEqual(["Push to main", "Push to main"]);
+    const two = shown([...row(fn("a")), ...row(fn("b", { on: "den", short: "Push to main, on den" }))]);
+    expect(two.shared).toBeUndefined();
+    expect(two.things!.map(({ short }) => short)).toEqual(["Push to main, on box", "Push to main, on den"]);
+    // A hook runs on no machine.
+    const hook: ThingFacts = { kind: "hook", name: "c", short: "Sends", group: "runs" };
+    expect(shown([...row(fn("a")), ...row(hook)]).shared).toBeUndefined();
+  });
+
+  it("says new code once, only when it is true for all that people read about before", () => {
+    const code = { code: "bbbbbbb", news: "new code" };
+    const marks = (...things: ThingFacts[]) => {
+      const { things: rows, shared } = shown(things.flatMap((each) => row(each)));
+      return [shared?.code ?? null, ...rows!.map(({ news }) => news ?? null)];
+    };
+    expect(marks(fn("a", code), fn("b", code))).toEqual(["bbbbbbb", null, null]);
+    expect(marks(fn("a", code), fn("b"))).toEqual([null, "new code", null]);
+    expect(marks(fn("a", code), fn("b", { ...code, code: "ccccccc" }))).toEqual([
+      null,
+      "new code",
+      "new code",
+    ]);
+    expect(marks(fn("a", code), fn("b", code), fn("c", { news: "new" }))).toEqual([
+      "bbbbbbb",
+      null,
+      null,
+      "new",
+    ]);
+    expect(marks(fn("a", code), fn("b", code), fn("c", { news: "starts again" }))).toEqual([
+      "bbbbbbb",
+      null,
+      null,
+      "starts again",
+    ]);
+    expect(marks(fn("a", { ...code, news: "changed: when it starts" }), fn("b", code))).toEqual([
+      "bbbbbbb",
+      "changed: when it starts",
+      null,
+    ]);
+  });
+
+  it("makes one line of what is true for several, and says All only for each row", () => {
+    const box = said`box`;
+    const all = (...names: string[]) => names.map((name) => fullAccess("box", `"${name}"`, box, "bot"));
+    const texts = (lines: readonly AskLine[]) =>
+      shown(lines).lines.flatMap(({ kind, text }) => (kind === "decides" ? [] : [text]));
+    const rows = [...row(fn("a")), ...row(fn("b")), ...row(fn("c"))];
+    expect(texts([...rows, ...all("a", "b", "c")])).toEqual([
+      "All 3 can do everything on box, and bot could copy the key of box.",
+    ]);
+    expect(texts([...rows, ...all("a", "b")])).toEqual([
+      '"a" and "b" can do everything on box, and bot could copy the key of box.',
+    ]);
+    expect(
+      texts([...rows, ...["a", "b", "c"].map((name) => codePower("shop", `"${name}"`, said`shop`))]),
+    ).toEqual([
+      "Whoever can push to shop writes the code of all 3. So can another repository, if an owner links it.",
+    ]);
+    expect(texts([...rows, getsKeys("vault", '"a"', said`vault`, "K")])).toEqual([
+      '"a" gets every key of vault, also new ones. Now: K',
+    ]);
+  });
+
+  it("keeps two cards of one name apart, and what stays done comes last", () => {
+    const vault = said`vault`;
+    const lines = [
+      ...row(fn("a")),
+      staysDone("a call sent"),
+      keyPower("one", "URL", vault, "where it goes"),
+      keyPower("one", "CI", vault, "who can call"),
+      keyPower("two", "URL", vault, "the rest"),
+      staysDone("a run did"),
+    ];
+    expect(
+      shown(lines)
+        .lines.slice(1)
+        .map(({ text }) => text),
+    ).toEqual([
+      "Whoever can change URL or CI in vault decides where it goes and who can call.",
+      "Whoever can change URL in vault decides the rest.",
+      "Nothing takes back what a call sent or a run did.",
+    ]);
+  });
+
+  it("stays a plain list when it is about one simple thing", () => {
+    const files: ThingFacts = { kind: "files", name: "1 file", short: "Replaces it", group: "now" };
+    const five = Array.from({ length: 5 }, (_, at) => ({ ...line.decides(`Line ${at}`), thing: files }));
+    expect(shown(five).things).toBeUndefined();
+    expect(shown([...five, { ...line.decides("One more"), thing: files }]).things).toHaveLength(1);
+  });
+});
