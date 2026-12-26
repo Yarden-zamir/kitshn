@@ -9,14 +9,23 @@ import { identityEnabled } from "../db/store.ts";
  * request that kitshn cannot read must not keep it paused.
  */
 export function endOpen(sql: SqlStorage, now: number): void {
-  // A longer approval gave a share, and that goes on, but not what else its first call could still do with it. A page
-  // has no such share: its approval for a day is over too, if no version used it. A call that started goes on.
+  // A longer approval gave a share, and that goes on, but not what else its first call could still do with it. A call
+  // that started goes on.
   sql.exec(
     `UPDATE asks SET spec=json_set(spec,'$.endedByPause',json('true')),
-        state=iif(state='approved' AND json_extract(spec,'$.answer.duration')<>'once'
-          AND json_type(spec,'$.answer.until') IS NULL, state, 'expired')
+        state=iif(state='approved' AND json_extract(spec,'$.answer.duration')<>'once', state, 'expired')
       WHERE expires_at>? AND (state='pending' OR (state='approved' AND json_extract(spec,'$.usedAt') IS NULL
+        AND json_type(spec,'$.answer.until') IS NULL
         AND json_type(spec,'$.run') IS NULL AND json_type(spec,'$.client') IS NULL))`,
+    now,
+  );
+  // An approval of new versions for a day outlives its request and gave no share. It is never marked as used, but each
+  // version names the one that it runs on (`Plan.consentId`), for longer than that day.
+  sql.exec(
+    `UPDATE asks SET spec=json_set(spec,'$.endedByPause',json('true')), state='expired'
+      WHERE state='approved' AND json_extract(spec,'$.answer.until')>? AND json_extract(spec,'$.usedAt') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM site_releases r WHERE r.caller=asks.caller
+          AND r.card_id=json_extract(asks.spec,'$.publish.cardId') AND json_extract(r.plan,'$.consentId')=asks.id)`,
     now,
   );
   // Also while combined approvals are off, or their requests would come back with them.

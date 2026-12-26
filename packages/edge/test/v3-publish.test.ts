@@ -1868,3 +1868,43 @@ describe("a Pause", () => {
     expect(await send(object, agent, cardId, staged.data, files, manifest)).toMatchObject({ ok: true });
   });
 });
+
+describe("new versions of a page, and a Pause", () => {
+  const cycle = async (object: string) => {
+    for (const paused of [true, false])
+      expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
+  };
+  /** A live page, and a day approval of new versions that came with the second one. */
+  async function versions(object: string) {
+    const { cardId } = await first(object);
+    const update = await next(object, agent, cardId, { "index.html": "two" });
+    const { askId } = update.reply;
+    expect(await approve(object, askId, "24h")).toMatchObject({ ok: true });
+    return { cardId, update, askId };
+  }
+  it("a day approval of new versions that a version already used goes on", async () => {
+    const object = await seed();
+    const { cardId, update, askId } = await versions(object);
+    const live = await update.finish((await update.deploy()).data);
+    expect(live.data.page.version).toBe(2);
+    await cycle(object);
+    const third = await next(object, agent, cardId, { "index.html": "three" });
+    expect(third.reply).toMatchObject({ ok: true, data: { state: "staging" } });
+  });
+  it("a version that started on a day approval goes live after a Pause", async () => {
+    const object = await seed();
+    const { update } = await versions(object);
+    const staged = await update.deploy();
+    expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
+    await cycle(object);
+    expect(await update.finish(staged.data)).toMatchObject({ ok: true });
+  });
+  it("a day approval that nobody used ends, also after the time of its request", async () => {
+    const object = await seed();
+    const { update, askId } = await versions(object);
+    // Approved shortly before the request was a day old, so the day goes on after that.
+    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=? WHERE id=?", Date.now() - 1, askId!));
+    await cycle(object);
+    expect((await update.deploy()).ok).toBe(false);
+  });
+});

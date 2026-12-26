@@ -4591,6 +4591,7 @@ export function reusable(
   if (
     !answer?.requirements ||
     spec.superseded ||
+    spec.endedByPause ||
     spec.revoked ||
     (!started && (ask.expiresAt <= now || spec.usedAt !== null)) ||
     !graph.members.has(answer.by as MemberId)

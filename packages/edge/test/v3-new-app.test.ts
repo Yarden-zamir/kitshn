@@ -1,7 +1,7 @@
 // A new app of a trusted repository asks once (`deploys/new-app`, #769): who gets the question, what a yes and a no do,
 // and what the repository learns. `v3-new-app-callers.test.ts` checks who may ask, with signed tokens.
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core";
+import { PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -13,6 +13,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { spendApproval } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { inDb, stub, wire } from "./kernel.ts";
@@ -723,4 +724,42 @@ describe("a Pause", () => {
       const next = await asked(object, run(2), { ...release("b"), ...suggest });
       expect((await view(object, next))!.effects.join()).toContain("An earlier approval");
     });
+});
+
+describe("a share for a time, and a Pause", () => {
+  it("the share of an approval for a time goes on, and its approver can still take it back", async () => {
+    const object = await seed();
+    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+    await onGitHub(object, (github) => github.running.add("1"));
+    const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
+    const first = await asked(object, run(1), { ...release("a"), ...suggest });
+    expect(await respond(object, first, { duration: "24h" })).toMatchObject({ ok: true });
+    const given = () =>
+      inDb(object, (sql) =>
+        sql.exec<{ id: string }>("SELECT id FROM wires WHERE ends_at IS NOT NULL").toArray(),
+      );
+    expect(await given()).toHaveLength(1);
+    const before = await wiresOfRepo(object);
+    await pauseAndResume(object);
+    expect(await wiresOfRepo(object)).toEqual(before);
+    const after = await deploy(object, run(1, 2), { ...release("a"), ...suggest });
+    expect(after).toMatchObject({ ok: true });
+    expect(await op(object, ana, "ask.answer", { askId: first, answer: "revoke" })).toMatchObject({
+      ok: true,
+    });
+    // The share of the approval goes. The one from before it stays, and so does the one of the new app.
+    expect(await given()).toEqual([]);
+  });
+  // A first deploy finds its approval, and uses it in a later transaction.
+  it.each([false, true])("uses its approval only if no Pause came in between: %s", async (pause) => {
+    const object = await seed();
+    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+    await onGitHub(object, (github) => github.running.add("1"));
+    const askId = (await asked(object, run(1))) as AskId;
+    expect(await respond(object, askId, { duration: "24h" })).toMatchObject({ ok: true });
+    if (pause) await pauseAndResume(object);
+    const spend = () => inDb(object, (sql) => spendApproval(sql, askId, Date.now()));
+    if (pause) await expect(spend()).rejects.toThrow("Run it again");
+    else await spend();
+  });
 });
