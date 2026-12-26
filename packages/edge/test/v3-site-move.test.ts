@@ -1067,12 +1067,18 @@ it("reads the old copy also when the Site has no features any more", async () =>
 });
 
 describe("one call that fails between kitshn and the app", () => {
-  /** The next call of `name` fails: before it arrives, or only its answer gets lost. */
-  function failsOnce(name: string, arrives: boolean) {
+  /**
+   * The next call of `name` to this Site fails: before it arrives, or only its answer gets lost. The Sites of earlier
+   * tests live on, and one that moved asks by itself again when its time ends.
+   */
+  function failsOnce(cardId: string, name: string, arrives: boolean) {
+    const id = object(cardId).id.toString();
     const proto = SiteDO.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const real = proto[name]!;
     const happened = { yet: false };
     const spy = vi.spyOn(proto, name).mockImplementation(async function (this: SiteDO, ...args) {
+      if ((this as unknown as { ctx: DurableObjectState }).ctx.id.toString() !== id)
+        return real.apply(this, args);
       spy.mockRestore();
       happened.yet = true;
       if (arrives) await real.apply(this, args);
@@ -1102,7 +1108,7 @@ describe("one call that fails between kitshn and the app", () => {
       const active = { ...ACTIVE, collections: { notes } };
       const configured = await op("site.configure", { cardId: site.cardId, active });
       expect(configured, JSON.stringify(configured)).toMatchObject({ ok: true });
-      const fault = failsOnce(name, arrives);
+      const fault = failsOnce(site.cardId, name, arrives);
       let revision = "";
       let confirmed = false;
       const saved = ["first"];
@@ -1137,7 +1143,7 @@ describe("one call that fails between kitshn and the app", () => {
     box.scripts["site.activate_release"] = () => {
       throw new Error("no socket");
     };
-    failsOnce("settleMove", false);
+    failsOnce(site.cardId, "settleMove", false);
     expect((await site.activate(revision, "Two", [box.id]))["ok"]).toBe(false);
     expect((await site.note("lost")).status).toBe(503);
     const askAt = await runInDurableObject(object(site.cardId), (_: SiteDO, { storage }) =>
