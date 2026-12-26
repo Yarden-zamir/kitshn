@@ -1737,9 +1737,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
             keep: (run) => engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds),
-            end: (run, state, error) => {
-              engine.endWorkflow(run, state, error, Date.now());
+            end: (run, state, error, built) => {
+              engine.endWorkflow(run, state, error, Date.now(), built);
               room = true;
+            },
+            nextRound: (run) => {
+              const again = engine.nextRound(run, Date.now());
+              room ||= again;
+              return again;
             },
             stopped: (run) => {
               engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());

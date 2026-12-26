@@ -76,7 +76,7 @@ import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { commitOf, oweCheck, oweWorkflow, workflowWaits } from "./commit-checks.ts";
+import { commitOf, nextRound, oweCheck, oweWorkflow, workflowWaits } from "./commit-checks.ts";
 import { ownRepoId, resolveRunOn } from "./placement.ts";
 
 /** A lease lasts 2 minutes; the daemon heartbeats on its 30 s `/connect` keepalive. */
@@ -834,6 +834,8 @@ interface JobEnd {
   readonly notHere?: true;
   readonly why?: string | undefined;
 }
+/** GitHub Actions never started a job of the workflow. */
+const NO_MACHINE: JobEnd = { notHere: true, reason: "GitHub had no machine free" };
 /**
  * The end of a delivery whose attempt may still run: its machine kills it when the lease would have ended (K-2117), also
  * when nobody hears of it again. `next_at` keeps that time, and the alarm ends the attempt then.
@@ -1988,6 +1990,7 @@ export class EventEngine {
     error: string | null,
     now: number,
     execution: Execution["state"] = "stopping",
+    how: JobEnd = {},
   ): boolean {
     let changed = false;
     this.#write(now, (exec) => {
@@ -1997,7 +2000,7 @@ export class EventEngine {
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
-          this.#finish(exec, row, execution, now),
+          this.#finish(exec, row, execution, now, how),
           now,
           row.id,
           row.state,
@@ -2295,12 +2298,51 @@ export class EventEngine {
     );
   }
 
-  /** GitHub Actions says how the run ended that it has. */
-  endWorkflow(id: string, state: "succeeded" | "failed" | "canceled", error: string | null, now: number) {
+  /**
+   * GitHub Actions says how the run ended that it has. `built`: its workflow got a machine. Without one the Job is no
+   * failed build, so nothing starts that repairs those.
+   */
+  endWorkflow(
+    id: string,
+    state: "succeeded" | "failed" | "canceled",
+    error: string | null,
+    now: number,
+    built = true,
+  ) {
     const row = this.#row(id);
     if (row?.state !== "leased" || row.target !== "edge-fallback") return;
     // Why no machine built it stays, also when the workflow passed.
-    this.#end(row, state, [row.error, error].filter((said) => said !== null).join(" ") || null, now, state);
+    const said = [row.error, error].filter((each) => each !== null).join(" ") || null;
+    this.#end(row, state, said, now, state, built ? {} : NO_MACHINE);
+  }
+
+  /**
+   * GitHub had no machine free for the run that it has, so one more round starts: each machine of `runOn` gets its one
+   * chance again (`attempt_base`), and `endStranded` or `start_by` gives the run to GitHub after them. One transaction
+   * also writes the round down, so a stop of the object neither loses nor doubles it.
+   */
+  nextRound(id: string, now: number): boolean {
+    const row = this.#row(id);
+    const sub = row && this.subscription(row.subscription_id);
+    if (row?.state !== "leased" || row.target !== "edge-fallback" || !sub || !targetOf(row, sub))
+      return false;
+    let changed = false;
+    const giveBack = (exec: Exec) => {
+      changed =
+        exec(
+          `UPDATE deliveries SET state = 'pending', target = 'machine', attempt_base = attempt, lease_until = NULL,
+             next_at = ${FIRST_IN_LINE}, start_by = ?, place_id = NULL, last_place_id = NULL, error = NULL, attempts = ?,
+             updated_at = ? WHERE id = ? AND state = 'leased' AND target = 'edge-fallback' AND attempt = ? RETURNING id`,
+          startBy(sub.spec, now),
+          this.#finish(exec, row, "retry", now, NO_MACHINE),
+          now,
+          row.id,
+          row.attempt,
+        ).rows.length > 0;
+      if (changed) nextRound(this.#sql, exec, row.id, row.attempt);
+    };
+    this.#atomic(() => this.#write(now, giveBack));
+    return changed;
   }
 
   // ── Offline triggers ───────────────────────────────────────────────────────
