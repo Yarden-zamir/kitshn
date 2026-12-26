@@ -134,6 +134,9 @@ export const SIGNED_OUT_KEY = "signed_out_at";
 
 /** K-110: the last "Sign out everywhere", in ms; 0 when there was none. */
 export const signedOutAt = (sql: SqlStorage) => Number(store.getMeta(sql, SIGNED_OUT_KEY) ?? 0);
+/** Whether somebody signed out everywhere since a person did this. In the same second counts too, because logins do. */
+export const signedOutSince = (sql: SqlStorage, at: number) =>
+  Math.floor(at / 1000) * 1000 <= signedOutAt(sql);
 /** Ends every login from before `now`. In whole seconds, as a login says when it began. */
 export const signOutEverybody = (sql: SqlStorage, now: number) =>
   store.putMeta(sql, SIGNED_OUT_KEY, String(Math.floor(now / 1000) * 1000));

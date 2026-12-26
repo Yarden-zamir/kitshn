@@ -499,7 +499,12 @@ export interface Caller {
   readonly siteButton?: SiteButtonScope;
   /** What several people approved for that button, and whether they stand by it now. null: kitshn cannot tell. */
   readonly buttonApproved?: () => Approved | null;
-  readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
+  readonly siteAction?: {
+    readonly action: import("./site-actions.ts").SiteAction;
+    readonly approval: string | null;
+    /** Its person may do it alone by now, so nobody has to approve it. false: another press used the approval. */
+    readonly notNeeded: (request: string) => boolean;
+  };
   /** Which button of which Site it was, for the page of a request. */
   readonly pressed?: { readonly site: CardId; readonly button: string };
   /**
@@ -2410,11 +2415,7 @@ export function severalOf(
   if (caller.siteButton)
     return (call: SeveralCall, rule: Rule) =>
       isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-        ? pressed(caller, () => {
-            // Only its button may start it: the rules of the Site count again then (`siteButtonRefusal`).
-            const { run: _run, ...rest } = call;
-            return combined?.()?.gate(caller, rest, command) ?? null;
-          })
+        ? pressed(caller, () => combined?.()?.gate(caller, call, command) ?? null)
         : null;
   return (call: SeveralCall, rule: Rule) =>
     isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
@@ -2527,18 +2528,24 @@ export function gate(
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
-  const by = caller.pressed;
-  if (by) {
+  const { pressed: by, siteButton } = caller;
+  if (siteButton) {
+    // Only its button may start it: the rules of the Site count again then (`pressRun`).
+    const { run: _run, ...rest } = call;
+    call = rest;
+  }
+  if (by && siteButton) {
     const { inputs } = call;
     call = {
       ...call,
       inputs: (names, titled, sees) => [
         line.change(
-          said`${names.member(caller.memberId)} pressed the button ${by.button} on ${
+          said`${
             sees(cardTarget(by.site))
-              ? said`the page ${names.card(by.site)}`
-              : said`a page that you do not see`
-          }.`.text,
+              ? said`The page ${names.card(by.site)}`
+              : said`A page that you do not see`
+          } asks for this as ${names.member(caller.memberId)}, with the button ${by.button}. ${names.member(siteButton.grantedBy)} set it up.`
+            .text,
         ),
         ...(inputs?.(names, titled, sees) ?? []),
       ],
@@ -2659,13 +2666,12 @@ export function gate(
         { caller: caller.memberId, op: call.op, argsHash: call.hash },
         now,
       );
-      if (
-        !approval ||
-        approval.id !== caller.siteAction.approval ||
-        !decodeSpec(approval.spec).answer?.grants?.length
-      )
-        throw new OpFailure("refused", "The button approval changed.");
-      const { action } = caller.siteAction;
+      const { action, approval: request, notNeeded } = caller.siteAction;
+      if (approval?.id !== request || !decodeSpec(approval.spec).answer?.grants?.length) {
+        if (!notNeeded(request)) throw new OpFailure("refused", "The button approval changed.");
+        action.started(request);
+        return allowed(storage.sql, graph);
+      }
       storage.transactionSync(() => {
         markUsed(storage.sql, approval.id as AskId, now);
         action.started(approval.id);

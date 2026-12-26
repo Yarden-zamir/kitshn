@@ -41,6 +41,8 @@ export interface PressCall {
   };
   readonly leaf: string;
   readonly provenBy: string;
+  /** When the person pressed it, with a login from before. */
+  readonly at: number;
 }
 type Owed = Run | CommandCall | PressCall;
 const ofGitHub = (run: Owed): run is Run => !("op" in run) && !("press" in run);
@@ -64,6 +66,8 @@ export interface Restart {
   /** The Job that a press started, or that it ran and failed. */
   readonly job?: string;
   readonly failed?: boolean;
+  /** Its answer got lost, so nobody knows whether it ran. */
+  readonly unsure?: boolean;
   /** The run still went on at the last try. */
   readonly runs?: boolean;
   /** The run ended well on the access that this approval gives, so nothing waits for a new attempt. */
@@ -88,11 +92,14 @@ export function oweRestart(sql: SqlStorage, request: string, run: Run | CommandC
 }
 
 const PRESS = "json_type(run,'$.press')='object'";
-/** Another press for the same request changes nothing: its approvals start only one. */
+/** Nobody can approve a request for longer. */
+const PRESS_WAITS_MS = 24 * 60 * 60_000;
+/** Another press for the same request only shows that the login of its person still stands: approvals start only one. */
 export function keepPress(sql: SqlStorage, request: string, press: PressCall, now: number): void {
-  const restart: Restart = { until: now + RESTART_FOR_MS };
+  const restart: Restart = { until: now + PRESS_WAITS_MS };
   sql.exec(
-    "INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+    `INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?)
+      ON CONFLICT DO UPDATE SET run=json_set(run,'$.at',json_extract(excluded.run,'$.at')) WHERE ${PRESS}`,
     request,
     JSON.stringify(press),
     JSON.stringify(restart),
@@ -105,12 +112,21 @@ export const owePress = (sql: SqlStorage, request: string, now: number): boolean
     JSON.stringify({ until: now + RESTART_FOR_MS, due: now } satisfies Restart),
     request,
   ).rowsWritten > 0;
-/** The use of its approvals ended the restart, so the press itself says what became of it. */
-export const pressRan = (sql: SqlStorage, request: string, end: Pick<Restart, "job" | "failed" | "why">) =>
+/** The press is over. The use of its approvals ended the restart, so it says itself what became of it. Its input goes. */
+export const settlePress = (sql: SqlStorage, request: string, end: Omit<Restart, "until" | "due">) =>
   sql.exec(
-    `UPDATE run_restarts SET restart=json_patch(json_remove(restart,'$.due'),?) WHERE request=? AND ${PRESS}`,
-    JSON.stringify({ started: true, ...end }),
+    `UPDATE run_restarts SET restart=json_patch(json_remove(restart,'$.due'),?),
+      run=json_remove(run,'$.press.input') WHERE request=? AND ${PRESS}`,
+    JSON.stringify(end),
     request,
+  );
+/** Once a day: what a page sent goes when nobody approved it in time, and later the word of what became of a press. */
+export const prunePresses = (sql: SqlStorage, now: number) =>
+  sql.exec(
+    `DELETE FROM run_restarts WHERE ${PRESS} AND due IS NULL AND json_extract(restart,'$.until')<
+      iif(json_type(run,'$.press.input') IS NULL, ?, ?)`,
+    now - KEEP_MS,
+    now,
   );
 /** What became of the press that made this request, once its approvals were there. */
 export const pressOf = (sql: SqlStorage, request: string): Restart | undefined => {

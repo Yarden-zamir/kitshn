@@ -106,6 +106,7 @@ function stateOf(
           newer: ask.newer ?? null,
           ...(ask.endedByPause ? { byPause: true as const } : {}),
           ...(ask.run && { run: ask.run }),
+          ...(ask.why && { why: ask.why }),
         };
       if (ask.exists === true) return { status: "exists", ...(ask.run && { run: ask.run }) };
       return ask.replaced === true ? { status: "replaced", newer: ask.newer ?? null } : { status: ask.state };

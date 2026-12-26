@@ -1,6 +1,8 @@
 // Where a request stands now. The row says what was answered. Whether anybody can still approve it depends on the map:
 // a request decides on what its page shows, so it ends when that is another one. Nobody writes that into the row, so a
 // read never costs a write, and the row keeps only the way to the request that took its place (`AskSpec.newer`).
+import { signedOutSince } from "./content.ts";
+import { isPerson } from "./person-gate.ts";
 import {
   EVERYONE_MEMBER_ID,
   GraphError,
@@ -79,6 +81,14 @@ export function endOf(
   if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
+  // It would start by itself for a login that its person ended.
+  if (
+    ask.state === "pending" &&
+    spec.run !== undefined &&
+    isPerson(graph, ask.caller) &&
+    signedOutSince(sql, ask.createdAt)
+  )
+    return "changed";
   // Resume writes it down (`endOpen`). Until then the Pause itself says it.
   if (
     ask.expiresAt > now &&

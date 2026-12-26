@@ -120,6 +120,8 @@ export type AskState =
       readonly newer: AskId | null;
       readonly byPause?: true;
       readonly run?: WaitingRun;
+      /** Why the button press that asked could not start. */
+      readonly why?: string;
     }
   /** The app came to exist while the request was open. `run`: the one that asked, whose build nobody deployed. */
   | { readonly status: "exists"; readonly run?: WaitingRun };

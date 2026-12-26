@@ -1044,11 +1044,13 @@ export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | 
     ? (howItRan(sql, press.job) ?? "unsure")
     : press.due !== undefined
       ? "starts"
-      : press.failed
-        ? "badly"
-        : press.started
-          ? "well"
-          : "refused";
+      : press.unsure
+        ? "unsure"
+        : press.failed
+          ? "badly"
+          : press.started
+            ? "well"
+            : "refused";
   return { ran, ...(press.why ? { why: press.why } : {}) };
 }
 

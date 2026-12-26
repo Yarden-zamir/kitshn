@@ -185,7 +185,7 @@ for (const way of WAYS)
       await setUp(f, way);
       const { askId } = await prepared(f).submit();
       const page = JSON.stringify(await pageOf(f, way, askId!));
-      expect(page).toContain("kim pressed the button lamp on the page site.");
+      expect(page).toContain("The page site asks for this as kim, with the button lamp. owner set it up.");
       expect(page).not.toContain("The op button");
     });
     scenario("a plain one waits for its page, which sends it again", async (f) => {
