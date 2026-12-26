@@ -139,7 +139,7 @@ export async function shareAccess(
     if (!(error instanceof AskedError)) throw error;
     throw error.with(
       [
-        "One approval covers the people and their access. Nothing is shared yet.",
+        "One approval covers the people and their access. Nothing is shared yet, and the access starts with the approval.",
         repeatHint(flags.until, input.endsAt) ??
           "Run the same command again after the approval, or add --wait-for-approval to wait here.",
       ],

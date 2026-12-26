@@ -2180,7 +2180,10 @@ function nextCommand(data: Record<string, unknown>): string {
   if (kind === "wait")
     return isRecord(next) && next["onApproval"] === "startJob"
       ? "Share the link with an approver. The last approval starts it, so do not send it again."
-      : "Share the link with an approver. Run the same command again after the approval.";
+      : isRecord(next) && next["onApproval"] === "takesEffect"
+        ? "Share the link with an approver. The access starts with the approval."
+        : "Share the link with an approver. Run the same command again after the approval.";
+  if (kind === "done") return "It is done: the access started with the approval.";
   if (kind === "retryExact") return "Run the same command again now. It runs once.";
   if (kind === "verify" && isRecord(next) && next["reason"] === "grants")
     return "The approval counts for a time. Run the same command again.";

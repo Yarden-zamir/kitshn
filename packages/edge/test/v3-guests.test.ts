@@ -121,6 +121,13 @@ const approve = (object: string, who: Identity, askId: string | undefined) =>
     targetScope: "card",
     opScope: "op",
   });
+/** A request from before an approved share took effect by itself: its caller sends the call again. */
+const fromBefore = (object: string, askId: string | undefined) =>
+  inDb(object, (sql) => {
+    sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", askId!);
+  });
+const readAsk = async (object: string, who: Identity, askId: string | undefined) =>
+  (await op(object, who, "ask.read", { askId })).data;
 const viewAsk = async (object: string, who: Identity, askId: string | undefined) =>
   (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
 
@@ -281,10 +288,21 @@ describe("who approves a share", () => {
     });
     expect(view.text).toContain("dana@example.com");
     expect(view.text).toContain("(Asia/Tokyo)");
+    expect(await readAsk(object, agent, asked.askId)).toMatchObject({
+      state: "pending",
+      nextAction: { kind: "wait", onApproval: "takesEffect" },
+    });
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
-    const data = await done(object, agent, "wire.share", input);
-    expect(wireOf(data)).toMatchObject({ address: "dana@example.com", created: true });
+    // The approval did it. The agent has not said a word since it asked.
     expect(await cardsOf(object, dana)).toEqual(["menu"]);
+    const receipt = await readAsk(object, agent, asked.askId);
+    expect(receipt).toMatchObject({ state: "approved", used: true, nextAction: { kind: "done" } });
+    const data = await done(object, agent, "wire.share", input);
+    expect(data).toMatchObject({ changeId: receipt.changeId });
+    expect(wireOf(data)).toMatchObject({ address: "dana@example.com", created: true });
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT member FROM changes WHERE id=?", receipt.changeId).one()),
+    ).toEqual({ member: "agent" });
     expect(await opens(object, dana, "menu")).toBe("objects");
     expect(await opens(object, dana, "plans")).toBe("private");
     expect(await opens(object, bob, "plans")).toBe("objects");
@@ -293,6 +311,69 @@ describe("who approves a share", () => {
     expect(await op(object, agent, "wire.share", input)).toMatchObject({
       ok: false,
       askId: expect.any(String),
+    });
+  });
+
+  it("keeps a request from before the update working: its caller sends the call again", async () => {
+    const object = await seed();
+    const input = share("menu", [address("dana")]);
+    const { askId } = await op(object, agent, "wire.share", input);
+    await fromBefore(object, askId);
+    expect(await approve(object, ana, askId)).toMatchObject({ ok: true });
+    expect(await idOf(object, "dana")).toBeNull();
+    expect(await readAsk(object, agent, askId)).toMatchObject({
+      used: false,
+      nextAction: { kind: "retryExact" },
+    });
+    expect(wireOf(await done(object, agent, "wire.share", input))).toMatchObject({ created: true });
+    expect(await cardsOf(object, dana)).toEqual(["menu"]);
+  });
+
+  it("checks both sides when the answer comes, and a denied or refused share makes nothing", async () => {
+    const object = await seed();
+    const input = share("menu", [address("dana")]);
+    const denied = await op(object, agent, "wire.share", input);
+    await done(object, ana, "ask.answer", { askId: denied.askId, answer: "deny" });
+    expect(await readAsk(object, agent, denied.askId)).toMatchObject({
+      state: "denied",
+      nextAction: { kind: "stop", reason: "denied" },
+    });
+    // The agent loses its Wire while the request waits, so nobody can say yes any more.
+    const waiting = await op(object, agent, "wire.share", input);
+    await done(object, ana, "wire.delete", { wireId: "w-agent" });
+    expect(await approve(object, ana, waiting.askId)).toMatchObject({ ok: false });
+    expect(await idOf(object, "dana")).toBeNull();
+    expect(await readAsk(object, agent, waiting.askId)).toMatchObject({ state: "expired" });
+  });
+
+  it("writes the share and the answer together: a share that cannot be written leaves the request open", async () => {
+    const object = await seed();
+    const input = share("menu", [address("dana")]);
+    const { askId } = await op(object, agent, "wire.share", input);
+    await inDb(object, (sql) => {
+      sql.exec("CREATE TRIGGER stop BEFORE INSERT ON wires BEGIN SELECT RAISE(ABORT,'stop'); END");
+    });
+    expect(await approve(object, ana, askId)).toMatchObject({ ok: false });
+    expect(await readAsk(object, agent, askId)).toMatchObject({ state: "pending" });
+    expect(await idOf(object, "dana")).toBeNull();
+    await inDb(object, (sql) => {
+      sql.exec("DROP TRIGGER stop");
+    });
+    expect(await approve(object, ana, askId)).toMatchObject({ ok: true });
+    expect(await cardsOf(object, dana)).toEqual(["menu"]);
+    // A second tap, or a second approver, decides nothing.
+    expect(await approve(object, ana, askId)).toMatchObject({ ok: false });
+  });
+
+  it("takes the access back from the approval, and says so to the caller", async () => {
+    const object = await seed();
+    const { askId } = await op(object, agent, "wire.share", share("menu", [address("dana")]));
+    await approve(object, ana, askId);
+    await done(object, ana, "ask.answer", { askId, answer: "revoke" });
+    // The guest leaves with the last share.
+    expect(await idOf(object, "dana")).toBeNull();
+    expect(await readAsk(object, agent, askId)).toMatchObject({
+      nextAction: { kind: "stop", reason: "withdrawn" },
     });
   });
 
@@ -551,8 +632,12 @@ describe("the same share again", () => {
     const input = share("menu", [address("dana")]);
     expect((await op(object, agent, "wire.share", input)).askId).toBe(asked.askId);
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
+    // The answer of the change that the approval made, as often as the agent asks.
     const data = await done(object, agent, "wire.share", input);
-    expect(await done(object, agent, "wire.share", input)).toMatchObject({
+    expect(await done(object, agent, "wire.share", input)).toEqual(data);
+    expect(wireOf(data)).toMatchObject({ created: true, existing: false });
+    await done(object, ana, "wire.share", input);
+    expect(await done(object, ana, "wire.share", input)).toMatchObject({
       changeId: "0",
       wires: [{ wireId: wireOf(data).wireId, existing: true }],
     });
@@ -808,6 +893,7 @@ describe("sharing with a machine", () => {
     const object = await machines();
     const input = share("menu", on("box-1"));
     const asked = await op(object, agent, "wire.share", input);
+    await fromBefore(object, asked.askId);
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
     await done(object, ana, "card.delete", { cardId: "box-1" });
     // The same computer joined again: a new card and a new Member with the old name.
@@ -1018,5 +1104,27 @@ describe("a guest leaves with the last share", () => {
     await done(object, dana, "wire.delete", { wireId: wireOf(data).wireId });
     expect(await idOf(object, "dana")).toBeNull();
     expect(await inDb(object, (sql) => recentChanges(sql, 1)[0]?.member)).toBe(wireOf(data).memberId);
+  });
+});
+
+describe("an approval that makes the share", () => {
+  it("approvals at once make one share, and a share that was taken away asks anew", async () => {
+    const object = await seed();
+    const { askId } = await op(object, agent, "wire.share", share("menu", [address("dana")]));
+    const answers = await Promise.all([1, 2, 3].map(() => approve(object, ana, askId)));
+    expect(answers.filter(({ ok }) => ok)).toHaveLength(1);
+    const wires = await inDb(object, (sql) =>
+      sql.exec("SELECT count(*) AS n FROM wires WHERE target_id='menu' AND level='view'").one(),
+    );
+    expect(wires).toEqual({ n: 1 });
+    const again = await op(object, agent, "wire.share", share("menu", [address("dana")]));
+    expect(again.ok).toBe(true);
+    await done(object, ana, "wire.delete", { wireId: wireOf(again.data).wireId });
+    const anew = await op(object, agent, "wire.share", share("menu", [address("dana")]));
+    const read = await op(object, agent, "ask.read", { askId });
+    expect(anew).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(anew.askId).not.toBe(askId);
+    // The old request still says that it was answered.
+    expect(read.data).toMatchObject({ state: "approved" });
   });
 });

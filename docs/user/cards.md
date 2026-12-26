@@ -62,7 +62,7 @@ kitshn access grant menu dana@example.com --level view --until friday
 ```
 
 - **The person becomes a guest.** A guest opens only what is shared with them. They are not in **All people** (`all:people`) or in any group, and they approve nothing. They leave the map with their last share: when it ends, when you remove it or when you undo it.
-- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval` to wait in the terminal. The approver sees each full address. Check it letter by letter.
+- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. The access starts with the approval. For the text to send, run the command again with the exact end that it printed, or add `--wait-for-approval` to wait in the terminal. The approver sees each full address. Check it letter by letter.
 - **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
 - **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
 - **Name several people** in one command to share with all of them. One Undo takes everything back.

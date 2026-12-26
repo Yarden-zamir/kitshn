@@ -62,6 +62,7 @@ const spec: AskSpec = {
   requestedDuration: "once",
   answer: null,
   requestedWire: propose().input,
+  applies: true,
 };
 
 describe("read-only Wire preview", () => {
@@ -176,10 +177,7 @@ describe("read-only Wire preview", () => {
       ],
     });
     if (first.kind !== "direct" || second.kind !== "direct") throw Error("expected direct grants");
-    expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([
-      ...first.effects,
-      "Approval permits one creation of this Wire.",
-    ]);
+    expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([...first.effects]);
     expect(first.effects[0]).toContain("can use");
     expect(second.targets).toHaveLength(1);
     expect(second.targets[0]?.target).toEqual(onCard("second"));
