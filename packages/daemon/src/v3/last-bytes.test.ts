@@ -65,7 +65,7 @@ const WAYS: Record<string, (service: Service) => Promise<Way>> = {
   async "a Compose port"(service) {
     const [data, port] = [tempFolder(), await freePort()];
     onTestFinished(() => stopProxy(data, cardId));
-    const upstream = { port: (service as { port: number }).port, has: async () => true };
+    const upstream = { port: (service as { port: number }).port, has: async () => true, refuses: () => {} };
     await bindProxy(data, cardId, port, upstream, true);
     return { port, host: "app" };
   },

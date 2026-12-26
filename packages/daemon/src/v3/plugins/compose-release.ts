@@ -53,7 +53,7 @@ import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join, relative } from "node:path";
 import { inPath } from "../backup.ts";
-import { withLastingPort } from "../lasting-port.ts";
+import { holdPorts, withLastingPort } from "../lasting-port.ts";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import { CARD_BUSY, type DeployReport, type Healthcheck, type Service } from "../protocol.ts";
@@ -464,15 +464,19 @@ const projectInUse = (project: string, app: CardId) =>
 
 interface Upstream {
   readonly port: number;
-  /** Whether the container of the slot has the port, and not another program. */
-  readonly has: () => Promise<boolean>;
+  /** Whether the container of the slot has the port, and not another program. Null: Docker did not say it in time. */
+  readonly has: () => Promise<boolean | null>;
+  /** The proxy starts to refuse visitors, because `has` said no. */
+  readonly refuses: () => void;
 }
 interface Proxy {
   readonly server: Server;
   upstream: Upstream;
   /** Whether `has` said yes for this upstream, and no connection was refused since. */
   sure: boolean;
+  /** Whether the visitors who wait may go on. */
   asking: Promise<boolean> | null;
+  refusing: boolean;
 }
 /** What the next version needs to know of a stream (kept.ts). Its slot may be another one than that of new callers. */
 interface ProxyStream {
@@ -486,7 +490,8 @@ const proxyKey = (data: string, cardId: CardId) => `${data}\0${cardId}`;
  * new connections; open ones finish on the old slot until it stops.
  *
  * `sure`: the slot just passed its health check. Else the first connection asks Docker, because another program can have
- * the port after a restart of the machine, and Docker can start later than the daemon. Known limit: when the container
+ * the port after a restart of the machine, and Docker can start later than the daemon. A Docker that is too busy to
+ * answer keeps nobody away from an app that runs, and the next connection asks again. Known limit: when the container
  * stops while the daemon runs, only a refused connection makes the proxy ask again.
  */
 export async function bindProxy(
@@ -499,16 +504,18 @@ export async function bindProxy(
   const key = proxyKey(data, cardId);
   const current = proxies.get(key);
   if (current !== undefined) {
-    Object.assign(current, { upstream, sure, asking: null });
+    Object.assign(current, { upstream, sure, asking: null, refusing: false });
     return;
   }
-  const proxy: Proxy = { server: createServer(), upstream, sure, asking: null };
+  const proxy: Proxy = { server: createServer(), upstream, sure, asking: null, refusing: false };
   const ask = () =>
     (proxy.asking ??= (async (asked) => {
       const has = await asked.has().catch(() => false);
       // A cutover meanwhile already answered for its own slot.
-      if (proxy.upstream === asked) Object.assign(proxy, { sure: has, asking: null });
-      return proxy.sure;
+      if (proxy.upstream !== asked) return proxy.sure;
+      if (has === false && !proxy.refusing) asked.refuses();
+      Object.assign(proxy, { sure: has === true, asking: null, refusing: has === false });
+      return has !== false;
     })(proxy.upstream));
   proxy.server.on("connection", async (client: Socket) => {
     client.on("error", () => client.destroy());
@@ -540,17 +547,32 @@ export const proxyUpstream = (data: string, cardId: CardId) =>
   proxies.get(proxyKey(data, cardId))?.upstream.port ?? null;
 
 /**
- * Whether a running container of `project` has this port of the machine. One in the network of the machine publishes
- * none, so there kitshn cannot tell. No answer of Docker is a no: its containers do not run then.
+ * The slot `project` on this port of the machine. Its running container has the port, or it is in the network of the
+ * machine: that one publishes none, so there kitshn cannot tell. Without a running Docker the answer is no, also when it
+ * left the containers running (`live-restore`), because nobody knows then who has the port.
  */
-async function hasPort(runner: Runner, project: string, port: number): Promise<boolean> {
-  const label = `label=com.docker.compose.project=${project}`;
-  for (const filter of [`publish=${port}`, "network=host"]) {
-    const argv = ["docker", "ps", "-q", "--filter", label, "--filter", filter] as const;
-    const listed = await runner.run(argv, { timeoutMs: 10_000 });
-    if (listed.code === 0 && listed.stdout.trim() !== "") return true;
-  }
-  return false;
+function upstreamOf(
+  runner: Runner,
+  cardId: CardId,
+  project: string,
+  port: number,
+  log: (text: string) => void,
+): Upstream {
+  const has = async () => {
+    const label = `label=com.docker.compose.project=${project}`;
+    for (const filter of [`publish=${port}`, "network=host"]) {
+      const argv = ["docker", "ps", "-q", "--filter", label, "--filter", filter] as const;
+      const listed = await runner.run(argv, { timeoutMs: 10_000 });
+      if (listed.code === 0 && listed.stdout.trim() !== "") return true;
+      if (listed.timedOut) return null;
+    }
+    return false;
+  };
+  const refuses = () =>
+    log(
+      `kitshn: ${cardId} gets no visitors now, because Docker shows no running container of ${project} with the port ${port}. Another program can have it. If the app does not come back, deploy it again.`,
+    );
+  return { port, has, refuses };
 }
 
 // ── the health check ─────────────────────────────────────────────────────────
@@ -849,7 +871,10 @@ export interface RolloutDeps {
   readonly data: string;
   readonly runner: Runner;
   readonly keep: number;
+  /** The output of the deploy. */
   readonly emit: (text: string) => void;
+  /** The log of the daemon. */
+  readonly log: (text: string) => void;
   /** Called once the new record is written, so the exposures go out at once. */
   readonly onRecord?: () => void;
 }
@@ -977,7 +1002,7 @@ export const rollout = (deps: RolloutDeps, plan: RolloutPlan, source: Source): P
     // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up`.
     return plan.strategy === "blue-green" && plan.port !== null
       ? withLastingPort(deps.data, start, [plan.port])
-      : start(plan.port);
+      : holdPorts(plan.port === null ? [] : [plan.port], () => start(plan.port));
   });
 
 async function rolloutIn(
@@ -1268,8 +1293,13 @@ async function rolloutIn(
         (previous !== null || others.includes(fromProject))
       )
         await down(runner, fromProject, emit, ["--timeout", "15"]);
-      const has = () => hasPort(runner, project, slotPort);
-      await bindProxy(data, cardId, plan.port!, { port: slotPort, has }, true);
+      await bindProxy(
+        data,
+        cardId,
+        plan.port!,
+        upstreamOf(runner, cardId, project, slotPort, deps.log),
+        true,
+      );
     }
   }
 
@@ -1525,9 +1555,9 @@ export async function recoverReleases(
       }
       const now = readRecord(data, cardId);
       if (now?.strategy === "blue-green" && now.port != null && now.activePort != null) {
-        const [project, port] = [slotProject(cardId, now.activeSlot ?? null), now.activePort];
-        const has = () => hasPort(runner, project, port);
-        await bindProxy(data, cardId, now.port, { port, has }, false);
+        const project = slotProject(cardId, now.activeSlot ?? null);
+        const upstream = upstreamOf(runner, cardId, project, now.activePort, log);
+        await bindProxy(data, cardId, now.port, upstream, false);
       }
     } catch (error) {
       log(`kitshn: could not recover the Compose app ${cardId}: ${errorText(error)}`);

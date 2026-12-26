@@ -74,6 +74,7 @@ export function fakeRunner(answer: (command: string, call: Call) => Partial<Ran>
         code: ran.code === undefined ? 0 : ran.code,
         stdout: ran.stdout ?? "",
         stderr: ran.stderr ?? "",
+        ...(ran.timedOut ? { timedOut: ran.timedOut } : {}),
       };
     },
     async stream(argv, onChunk, signal, options) {

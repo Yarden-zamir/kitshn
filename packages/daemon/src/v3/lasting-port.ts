@@ -11,8 +11,8 @@ import { probeLoopback } from "./plugins/localhost.ts";
  */
 export const LASTING_PORTS = { first: 20_000, last: 29_999 } as const;
 
-/** The ports of each call of `withLastingPort` that still runs, because no file names them yet. */
-const calls = new Set<{ readonly ports: number[] }>();
+/** The ports of each call of `holdPorts` that still runs, because no file names them yet. */
+const calls = new Set<readonly number[]>();
 
 const entries = (folder: string) => {
   try {
@@ -50,33 +50,43 @@ function recorded(data: string): ReadonlySet<number> {
   return new Set([...apps, ...own].flatMap((file) => (text(file).match(/\d+/g) ?? []).map(Number)));
 }
 
+/** Runs `run`, and until it ends no call of `withLastingPort` gets one of `ports`. */
+export async function holdPorts<T>(ports: readonly number[], run: () => T | Promise<T>): Promise<T> {
+  // An array of its own, because two calls can hold the same ports.
+  const call = [...ports];
+  calls.add(call);
+  try {
+    return await run();
+  } finally {
+    calls.delete(call);
+  }
+}
+
 /**
  * Runs `run` with a loopback port that is free now and that nothing of kitshn on this machine has on record. Until `run`
  * ends no other call gets it, so `run` writes it into a file that `recorded` reads. `own`: ports that the caller knows
  * and that may be in no file yet.
  */
-export async function withLastingPort<T>(
+export const withLastingPort = <T>(
   data: string,
   run: (port: number) => T | Promise<T>,
   own: readonly number[] = [],
-): Promise<T> {
-  const { first, last } = LASTING_PORTS;
-  const count = last - first + 1;
-  const start = Math.floor(Math.random() * count);
-  const call = { ports: [...own] };
-  calls.add(call);
-  try {
+): Promise<T> =>
+  holdPorts(own, async () => {
+    const { first, last } = LASTING_PORTS;
+    const count = last - first + 1;
+    const start = Math.floor(Math.random() * count);
     for (let step = 0; step < count; step += 1) {
       const port = first + ((start + step) % count);
-      if ([...calls].some(({ ports }) => ports.includes(port)) || recorded(data).has(port)) continue;
+      if ([...calls].some((ports) => ports.includes(port)) || recorded(data).has(port)) continue;
       // No `await` since the look, so two calls never take the same one.
-      call.ports.push(port);
-      // macOS lets two programs have one port, when only one of them listens on every address.
-      if ((await bindMetricsPort(port)) !== null && !(await probeLoopback(port))) return await run(port);
-      call.ports.pop();
+      const free = await holdPorts([port], async () =>
+        // macOS lets two programs have one port, when only one of them listens on every address.
+        (await bindMetricsPort(port)) !== null && !(await probeLoopback(port))
+          ? { ran: await run(port) }
+          : null,
+      );
+      if (free !== null) return free.ran;
     }
     throw new Error(`no free loopback port from ${first} to ${last}`);
-  } finally {
-    calls.delete(call);
-  }
-}
+  });
