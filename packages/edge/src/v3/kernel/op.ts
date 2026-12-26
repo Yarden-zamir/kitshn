@@ -1733,10 +1733,17 @@ async function run(
           },
           ...(call.input.paused
             ? {
-                lines: [
+                oneTimeReview: () => [
                   // What an approver would not expect of a Pause.
                   line.final(
-                    "Terminals, ports, looks, unused codes and what runs by itself end, where they rest on approvals.",
+                    "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
+                  ),
+                  line.detail(
+                    "It also ends the hour in which somebody may read the logs or the data of an app after an approval.",
+                  ),
+                  line.change("Changes and new requests wait."),
+                  line.change(
+                    call.input.lockdown ? "Public sites need a login too." : "Public sites stay up.",
                   ),
                   line.change(
                     "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",

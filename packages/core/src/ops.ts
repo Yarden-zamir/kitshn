@@ -1072,14 +1072,8 @@ export const kernelOps = {
       "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504). With Pause off, send paused: false and restartPages with the stop ID from the map to restart public pages.",
     ask: { text: "set the pause to {paused}" },
     shows: {
-      paused: decides.when("Changes and new requests wait.", "Ends the Pause."),
-      lockdown: decides.line((on: boolean | undefined, { paused }) =>
-        on === true
-          ? said`Puts every app that Everyone may view behind a login too.`
-          : paused
-            ? said`Every app that Everyone may view stays open without a login.`
-            : null,
-      ),
+      paused: leftOut(IN_EFFECTS),
+      lockdown: leftOut(IN_EFFECTS),
       restartPages: leftOut("The request names it: Restart public pages."),
     },
     after: BY_CALL,

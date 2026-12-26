@@ -39,10 +39,13 @@ for (const [way, several] of [
         const lines = await page(f, askId);
         expect(lines[0]).toBe(title);
         expect(lines).toContain(
-          "Terminals, ports, looks, unused codes and what runs by itself end, where they rest on approvals.",
+          "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
         );
         expect(lines).toContain(
           "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",
+        );
+        expect(lines).toContain(
+          "lockdown" in input ? "Public sites need a login too." : "Public sites stay up.",
         );
         expect(mode(f)).toBe("off");
         if (several) await both(f, askId);
