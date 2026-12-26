@@ -42,6 +42,7 @@ export function TextArea(props: {
   readonly rows?: number;
   readonly error?: string | null;
   readonly placeholder?: string;
+  readonly hint?: string;
   readonly readOnly?: boolean;
 }) {
   const id = useId();
@@ -60,9 +61,16 @@ export function TextArea(props: {
         placeholder={props.placeholder}
         readOnly={props.readOnly}
         aria-invalid={error === null ? undefined : true}
-        aria-describedby={error === null ? undefined : `${id}-error`}
+        aria-describedby={
+          [props.hint && `${id}-hint`, error !== null && `${id}-error`].filter(Boolean).join(" ") || undefined
+        }
         onChange={(event) => props.onChange(event.currentTarget.value)}
       />
+      {props.hint && (
+        <span id={`${id}-hint`} className="muted">
+          {props.hint}
+        </span>
+      )}
       {error !== null && (
         <span id={`${id}-error`} className="field-error">
           {error}

@@ -635,6 +635,8 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
   return {
     readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
       kernel.enabled() === true ? authority.source().readers(...call) : null,
+    verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
+      kernel.enabled() === true && authority.source().verifies(...call),
     nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),
     sweep: () => {
       if (kernel.enabled() === true) requests.sweep(s.now());

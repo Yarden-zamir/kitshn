@@ -271,7 +271,7 @@ describe("access grant with an address", () => {
     ]);
     const endsAt = new Date(Number(r.shares[0]?.["endsAt"])).toISOString();
     expect(r.code).toBe(3);
-    expect(JSON.parse(r.text)).toMatchObject({ kind: "asked", askId: "ask-1", endsAt });
+    expect(JSON.parse(r.text)).toMatchObject({ state: "waiting", askId: "ask-1", endsAt });
     expect(r.error).toContain(`--until ${endsAt}`);
   });
 

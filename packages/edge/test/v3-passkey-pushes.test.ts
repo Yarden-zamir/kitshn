@@ -114,13 +114,13 @@ describe.each([
     ...fields,
   });
 
-  it("tells whoever sees the card that a Job failed", async () => {
+  it("tells whoever sees the card that a Job failed, when their list shows it too", async () => {
     expect(
       await heard((instance, sql) => {
         putJob(sql, job({}));
         return instance["pushFailedJob"]("job-1");
       }),
-    ).toEqual(all("deploy of Vault failed", ...sees));
+    ).toEqual(all("deploy of Vault failed", ...sees.filter((who) => who !== "recent")));
   });
 
   it("names the card of a Job of an agent that ended, for whoever joined its machine", async () => {

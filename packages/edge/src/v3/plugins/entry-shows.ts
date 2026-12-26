@@ -28,7 +28,7 @@ export interface Part<E> {
    * an entry that was there before stands on the first screen once it differs.
    */
   readonly at: "line" | "decides" | "detail";
-  /** It says who can do something. A change of that stands open on a page with rows. */
+  /** It says who can do something, or what protects it. A change of that stands open on a page with rows. */
   readonly access?: true;
 }
 /** The parts of each field of an entry. A field without one does not compile. */
@@ -71,7 +71,7 @@ const partsOf = <E extends object>({ parts }: Kind<E>) =>
 
 /**
  * The parts of one entry that differ, each with what it was before, or null for the same entry. `access`: those that
- * say who can do something.
+ * say who can do something, or what protects it.
  */
 function changed<E extends object>(kind: Kind<E>, before: E, after: E, names: AskNames) {
   const parts = partsOf(kind).filter(
@@ -122,6 +122,7 @@ export function differenceOf<E extends object>(
     const own = (each: InputLine, row = each.text): InputLine => ({
       ...each,
       entry: called.text,
+      ...(old ? {} : { fresh: true as const }),
       row: row.replace(/^./, (first) => first.toUpperCase()),
       ...(thing ? { thing } : {}),
     });

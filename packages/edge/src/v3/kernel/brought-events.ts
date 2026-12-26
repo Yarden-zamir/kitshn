@@ -2,6 +2,8 @@
 // recipe that a deploy brings along. A deploy stores them when its app is live, together with its Actions (`starts.ts`).
 import {
   canonicalJson,
+  line,
+  said,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   type CardId,
   type Graph,
@@ -31,6 +33,7 @@ import {
 } from "./pubsub.ts";
 import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { listed, quoted } from "./things.ts";
 
 const refused = (message: string) => new OpFailure("refused", message);
 
@@ -192,13 +195,27 @@ export interface Brought {
   /** What the deploy needs for them besides its app. */
   readonly needs: readonly Requirement[];
   readonly adds: Inputs;
-  /** How many of them the page names. */
+  /** How many of them this request covers. The page also names the others. */
   readonly count: number;
   /** Why they can never run like this. */
   check(): void;
   /** Those that this request covers. Any other one stays for `subscriptions.replace`, which asks by itself. */
   on(request: string): readonly BroughtEvent[];
 }
+/**
+ * The plan of a deploy (`OpBase.starts`). It holds the subscriptions only while several people decide about one, so the
+ * next commit alone asks nobody about the same app. `or`: a deploy that started with them goes on when that is over, such
+ * as after End. Never the other way round: the request of a deploy that started without them did not name them.
+ */
+export const withEvents = <P extends object>(
+  plan: P,
+  subscriptions: RecipeEvents | undefined,
+  events: Brought | null,
+) => {
+  if (subscriptions === undefined) return { plan };
+  const both = { ...plan, subscriptions };
+  return events?.count ? { plan: both } : { plan, or: both };
+};
 const pressedEnd = (sql: SqlStorage, { id, request }: Subscription) =>
   request !== undefined && endedByHand(sql, request, standingName(id));
 
@@ -209,15 +226,17 @@ export function broughtEvents(
   engine: EventEngine,
   owner: MemberId,
   recipe: RecipeEvents,
-  combined: Pick<DeployRequests, "readers" | "sees"> | null,
+  combined: Pick<DeployRequests, "readers" | "sees" | "verifies"> | null,
   now: number,
+  /** Whether the request of this deploy can ask its caller to verify. */
+  verifies = true,
 ): Brought | null {
   if (combined === null) return null;
   const own = engine.allSubscriptions().filter((sub) => sub.owner === owner);
   const ids = new Set(recipeSubscriptions(own, owner, { source: recipe.source }).map(({ id }) => id));
-  const named = new Set(recipe.specs.map((spec) => spec.recipe?.name));
+  const names = new Set(recipe.specs.map((spec) => spec.recipe?.name));
   // The other apps of the recipe have deploys of their own.
-  const mine = own.filter(({ id, spec }) => ids.has(id) && named.has(spec.recipe!.name));
+  const mine = own.filter(({ id, spec }) => ids.has(id) && names.has(spec.recipe!.name));
   const changes = replacementPlan(mine, recipe.specs, []).flatMap((step) => {
     // The app does not wait for one that no approvals can cover. `subscriptions.replace` says why.
     if (step.kind === "delete" || standsNever(step.spec) !== null) return [];
@@ -225,23 +244,42 @@ export function broughtEvents(
     return [{ spec: step.spec, old: step.kind === "update" ? was! : null, was }];
   });
   const asked = entriesOf(sql, graph, owner, changes, true, combined, now);
-  const member = graph.members.get(owner);
-  const repo = member?.kind === "leaf" && member.verifier === "repo";
-  // One person may give a repository a lasting share for its builds, and `subscriptions.replace` asks for it.
-  const entries = repo ? asked.given : asked.entries;
+  // The app does not wait for what nobody can give either. `subscriptions.replace` says afterwards what is missing.
+  const left = asked.entries.filter((entry) => !asked.given.includes(entry));
+  const apart = verifies ? [] : asked.given.filter(({ asks }) => combined.verifies(owner, asks));
+  const entries = asked.given.filter((entry) => !apart.includes(entry));
+  const named = (some: typeof entries) =>
+    listed(some.map(({ spec }) => quoted(spec.recipe?.name ?? spec.on)));
   // Without a question, `subscriptions.replace` says what is wrong with the recipe, and the app goes live as before.
-  if (entries.length === 0) return null;
-  checkRecipe(own.length - mine.length, new Set(), recipe);
+  if (asked.entries.length === 0) return null;
+  if (entries.length > 0) checkRecipe(own.length - mine.length, new Set(), recipe);
   return {
-    // `check` says which one nobody can give.
-    needs: asked.needsOf(asked.given),
+    needs: asked.needsOf(entries),
     count: entries.length,
-    adds: (names, titled, sees) =>
-      subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
-    check() {
-      if (!repo) asked.requireAll();
-      asked.check(engine, entries);
-    },
+    adds: (names, titled, sees) => [
+      ...(entries.length === 0
+        ? []
+        : subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(
+            names,
+            titled,
+            sees,
+          )),
+      ...(left.length === 0
+        ? []
+        : [
+            line.decides(
+              `Not part of this: ${named(left)}, because nobody who approves this can give what ${left.length === 1 ? "it needs" : "they need"}.`,
+            ),
+          ]),
+      ...(apart.length === 0
+        ? []
+        : [
+            line.decides(
+              `Asked for separately, because ${said`${nameOf(graph, owner)}`.text} has to verify for ${apart.length === 1 ? "it" : "them"}: ${named(apart)}.`,
+            ),
+          ]),
+    ],
+    check: () => asked.check(engine, entries),
     on(request) {
       const approved = requestNeeds(sql, request);
       return entries.flatMap(({ spec, old, was, asks }) => {

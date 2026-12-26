@@ -322,7 +322,7 @@ describe("kitshn vault run", () => {
   it("needs a command, and prints the /ask link and exits 3 when a store waits for approval", async () => {
     expect(await cli(["vault", "run", "personal"], () => run({ values: {} }))).toBe(EXIT.usage);
     expect(await cli(["vault", "run", "personal", "--", "true"], () => ask("a1"))).toBe(EXIT.asked);
-    expect(err.at(-1)).toContain("/ask/a1");
+    expect(err.at(-2)).toContain("/ask/a1");
   });
 });
 
@@ -391,6 +391,6 @@ describe("kitshn vault get, set and delete", () => {
 
   it("an Ask on set exits 3 with its link", async () => {
     expect(await cli(["vault", "set", "personal", "TOKEN"], () => ask("a2"), stdin("v"))).toBe(EXIT.asked);
-    expect(err.at(-1)).toContain("/ask/a2");
+    expect(err[0]).toContain("/ask/a2");
   });
 });

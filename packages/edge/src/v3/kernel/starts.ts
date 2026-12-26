@@ -28,12 +28,22 @@ export type StartRow = {
   live: string | null;
   approval: string | null;
   state: "staging" | "activating";
-  /** A Worker: the token of its upload. A Compose app: `Landing` as JSON. */
+  /** As JSON. A Worker: `Uploading`. A Compose app: `Landing`. */
   upload: string | null;
   uploaded: number;
   upload_ends: number;
   at: number;
 };
+/** A Worker that waits for its files: their token, and the subscriptions that its people approved with it. */
+interface Uploading {
+  readonly token?: string;
+  readonly events?: readonly BroughtEvent[];
+}
+/** An older kitshn wrote the bare token, which is no JSON object. */
+const uploadingOf = (upload: string | null): Uploading =>
+  upload === null ? {} : upload.startsWith("{") ? (JSON.parse(upload) as Uploading) : { token: upload };
+/** What the start of a Worker brings (`Start.bring`). */
+export const workerBrings = ({ upload }: StartRow) => uploadingOf(upload).events ?? [];
 /** What a card gets once its Compose app runs: its Actions, and what the page said (`version-lines.ts`). */
 export interface Landing {
   readonly actions: string | null;
@@ -204,6 +214,7 @@ export function startHandle(
 ): Start {
   const write = (set: string, ...values: (string | number | null)[]) =>
     sql.exec(`UPDATE deploy_starts SET ${set} WHERE job=?`, ...values, job).rowsWritten > 0;
+  const uploading = () => uploadingOf(startOf(sql, job)?.upload ?? null);
   return {
     job,
     approved: approval !== null,
@@ -213,18 +224,31 @@ export function startHandle(
     open: () => sql.exec("SELECT 1 FROM deploy_starts WHERE job=?", job).toArray().length > 0,
     upload() {
       const [row] = sql
-        .exec<{ token: string; done: number }>(
-          "SELECT upload AS token, uploaded AS done FROM deploy_starts WHERE job=? AND upload IS NOT NULL AND upload_ends>?",
+        .exec<{ upload: string; done: number }>(
+          "SELECT upload, uploaded AS done FROM deploy_starts WHERE job=? AND upload IS NOT NULL AND upload_ends>?",
           job,
           Date.now(),
         )
         .toArray();
-      return row ? { token: row.token, done: row.done === 1 } : null;
+      const { token } = uploadingOf(row?.upload ?? null);
+      return row && token !== undefined ? { token, done: row.done === 1 } : null;
     },
     keepUpload: (token, done) =>
-      void write("upload=?, uploaded=?, upload_ends=?", token, Number(done), Date.now() + UPLOAD_MS),
+      void write(
+        "upload=?, uploaded=?, upload_ends=?",
+        JSON.stringify({ ...uploading(), token } satisfies Uploading),
+        Number(done),
+        Date.now() + UPLOAD_MS,
+      ),
+    bring(events) {
+      if (approval === null || uploading().events) return;
+      write("upload=?", JSON.stringify({ ...uploading(), events: events(approval) } satisfies Uploading));
+    },
     activate: () => write("state='activating'"),
-    back: () => void write("state='staging', upload=NULL"),
+    back() {
+      const { events } = uploading();
+      write("state='staging', upload=?", events ? JSON.stringify({ events } satisfies Uploading) : null);
+    },
     attempt(next, now) {
       requireNoneOpened(sql, card_id);
       endJobs(sql, [{ job }], "The same deploy started again.", now);

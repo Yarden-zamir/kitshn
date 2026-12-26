@@ -257,7 +257,12 @@ function leaveLines(
 }
 
 /** What the page of a release says. The title names the app and its address, or its move. */
-export function releaseLines(release: ReleaseView, names: AskNames): readonly AskLine[] {
+export function releaseLines(
+  release: ReleaseView,
+  names: AskNames,
+  /** What it says about its settings. Some of them can rest on approvals (`entriesPage`). */
+  settings: (all: readonly InputLine[], also?: readonly string[]) => readonly AskLine[] = settingsRow,
+): readonly AskLine[] {
   const { cardId, machine, moves, leaves, before, manifest, artifactDigest } = release;
   const features = featureChanges(manifest.active, cardId, names);
   const hosts = addressChanges(release, names);
@@ -305,7 +310,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
     ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
     // Where the app answers and whom that lets in stands open.
     ...hosts.lines,
-    ...settingsRow(
+    ...settings(
       what.filter((each) => !hosts.lines.includes(each)),
       [
         ...(serves.lines.some(({ open }) => !open) ? ["how it answers"] : []),

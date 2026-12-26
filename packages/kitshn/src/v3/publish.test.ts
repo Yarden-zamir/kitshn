@@ -389,6 +389,7 @@ describe("kitshn publish", () => {
     expect(err).toEqual([
       `Waiting for approval: ${server.url}/ask/ask-1`,
       'The page "report" will be at https://report.example.com. Run the same command again after the approval.',
+      "Waits for approval. Nothing ran yet.",
     ]);
     expect(requests).toHaveLength(1);
     decide("staging");
@@ -412,15 +413,21 @@ describe("kitshn publish", () => {
     expect(err).toEqual(['Version 2 of "report".']);
   });
 
-  it("waits for the approval with --wait-for-approval", async () => {
-    asks = true;
-    files(REPORT);
-    const waiting = publish(["report", "--wait-for-approval", "5"]);
-    while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
-    decide("staging");
-    expect(await waiting).toBe(EXIT.ok);
-    expect(out).toEqual(["https://report.example.com"]);
-  });
+  it.each([false, true])(
+    "waits for the approval with --wait-for-approval (several people: %s)",
+    async (several) => {
+      [asks, combined] = [true, several];
+      files(REPORT);
+      const waiting = publish(["report", "--wait-for-approval"]);
+      while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
+      decide("staging");
+      expect(await waiting).toBe(EXIT.ok);
+      expect(out).toEqual(["https://report.example.com"]);
+      expect(err[0]).toBe(
+        `Waiting for approval: ${server.url}/ask/${requests[0]!.askId}${several ? "?request=1" : ""}`,
+      );
+    },
+  );
 
   it("keeps waiting when reads fail, and exits 3 without a second request on a refusal", async () => {
     asks = true;

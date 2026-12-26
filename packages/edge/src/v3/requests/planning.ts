@@ -317,6 +317,16 @@ export function index(source: Source, trustVersion: string) {
    * signs a check may see nothing here, so `everyone` stands for them.
    */
   function readers(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
+    const decision = probed(caller, requirements, now);
+    if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
+    return whoReads(decision, caller);
+  }
+  /** Whether the caller has to verify for it too. Only a login of a person can. */
+  function verifies(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
+    const decision = probed(caller, requirements, now);
+    return decision.verdict !== "refuse" && decision.rows.some(({ kind }) => kind === "verification");
+  }
+  function probed(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
     const probe: Locator = {
       id: "",
       op: requirements[0]?.op ?? "",
@@ -339,9 +349,7 @@ export function index(source: Source, trustVersion: string) {
       signedCheck: (row: SignedCheckRow) =>
         trusted(row, probe).length ? ("pending" as const) : ("unavailable" as const),
     };
-    const decision = policy.evaluate(call, now);
-    if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
-    return whoReads(decision, caller);
+    return policy.evaluate(call, now);
   }
   // Operation rendering and authorization must see the same snapshot. Keep the
   // review graph private so a stripped Wire can never authorize an operation.
@@ -350,7 +358,7 @@ export function index(source: Source, trustVersion: string) {
     rooms: graph.rooms,
     checkK105: policy.checkK105,
   };
-  return { actor, origin, plan, readers, scope };
+  return { actor, origin, plan, readers, verifies, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

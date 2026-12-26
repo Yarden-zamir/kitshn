@@ -818,33 +818,36 @@ it("says what can differ at each run before what cannot be undone, and when it r
   expect(order).toEqual(order.toSorted((a, b) => a - b));
 });
 
-it("says what a deploy runs by itself before how its runs can differ, and what the approval counts for", () => {
-  const { container } = render(
-    <RequestPrompt
-      request={{
-        ...request,
-        op: "deploy.start",
-        decision: {
-          headline: null,
-          lines: [
-            line.decides("backup runs by itself, every day at 03:00 UTC, as Kim."),
-            line.differs("backup: It runs the scripts as they are then."),
-            line.final("What a run does stays done."),
-          ],
-          undo: { lost: "What a run does stays done." },
-          access: "none",
-        },
-      }}
-      onRespond={async () => {}}
-      onClose={() => {}}
-    />,
-  );
-  const text = container.textContent!;
-  expect(text).toContain("for this deploy and what runs by itself");
-  expect(text).not.toContain("Undo by hand");
-  expect(text.split("What it asks for")).toHaveLength(2);
-  expect(text.indexOf("every day at 03:00 UTC")).toBeLessThan(text.indexOf("Each run can differ"));
-});
+it.each(["deploy.start", "service.apply", "release.deploy", "cf-app.deploy"])(
+  "says what %s runs by itself before how its runs can differ, and what the approval counts for",
+  (op) => {
+    const { container } = render(
+      <RequestPrompt
+        request={{
+          ...request,
+          op,
+          decision: {
+            headline: null,
+            lines: [
+              line.decides("backup runs by itself, every day at 03:00 UTC, as Kim."),
+              line.differs("backup: It runs the scripts as they are then."),
+              line.final("What a run does stays done."),
+            ],
+            undo: { lost: "What a run does stays done." },
+            access: "none",
+          },
+        }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    const text = container.textContent!;
+    expect(text).toContain("for this deploy and what runs by itself");
+    expect(text).not.toContain("Undo by hand");
+    expect(text.split("What it asks for")).toHaveLength(2);
+    expect(text.indexOf("every day at 03:00 UTC")).toBeLessThan(text.indexOf("Each run can differ"));
+  },
+);
 
 it("counts the approval of a subscription until it ends", () => {
   const lines = [

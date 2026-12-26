@@ -7,7 +7,14 @@ export class CliError extends Error {}
 export class RefusedError extends CliError {}
 
 /** A request got no approval that this call can use: somebody said no, or its time is over. */
-export class NotApproved extends RefusedError {}
+export class NotApproved extends RefusedError {
+  /** Something may have run on the approval, so the target has to say what is true. */
+  readonly unsure: boolean;
+  constructor(message: string, unsure = false) {
+    super(message);
+    this.unsure = unsure;
+  }
+}
 
 /** This computer holds no live login, so only a person can go on. */
 export class SignedOutError extends CliError {}

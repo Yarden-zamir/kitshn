@@ -667,6 +667,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: null }, caller, call, command),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
+    verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().verifies(caller, requirements, sessions.now()),
     /**
      * A deploy of this recipe ran without asking anybody, so the open request of an older one is out of date. A run that
      * is older than the one that asks ends nothing.

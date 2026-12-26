@@ -300,10 +300,10 @@ describe("syncSubscriptions", () => {
     const log = io();
     const { client } = fake([], { ok: true, data: { changed: 2, askId: "ask-2" } });
     expect(await syncSubscriptions(client, log.io, apps, { app: "app-card" }, APP, null)).toBe("ok");
-    expect(log.lines.err).toEqual([]);
-    expect(log.lines.out.at(-1)).toBe(
+    // stdout can be a pipe that nobody reads.
+    expect(log.lines.err).toEqual([
       "kitshn: one more machine can run the builds after an approval: https://k.example/ask/ask-2",
-    );
+    ]);
   });
 
   it("fails when a changed subscription is refused, and says what GitHub lacks after a change", async () => {

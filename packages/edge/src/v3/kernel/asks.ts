@@ -439,7 +439,9 @@ export function classified(
           things,
           ...(shared ? { shared } : {}),
           rows: all.map(({ thing, row, text, kind }): readonly [number, string] | null =>
-            thing && mayFold(kind) ? [at.get(thingKey(thing))!, row ?? text] : null,
+            thing && mayFold(kind) && at.has(thingKey(thing))
+              ? [at.get(thingKey(thing))!, row ?? text]
+              : null,
           ),
         }),
     ...(after.headline === undefined ? {} : { headline: after.headline }),

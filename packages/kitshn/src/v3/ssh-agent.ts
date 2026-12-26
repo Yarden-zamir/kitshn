@@ -30,18 +30,11 @@ import {
   takeFrames,
 } from "../ssh-agent.ts";
 import { managedKeyPath, writeManagedKey } from "../ssh-key.ts";
-import { askLink, type CallOptions } from "./client.ts";
-import { EXIT, dataOf, isRecord, usage, type CliIo } from "./common.ts";
-import {
-  clockTime,
-  exitOf,
-  listen,
-  machineOf,
-  pollAsk,
-  readApproved,
-  type Place,
-  type Remote,
-} from "./remote.ts";
+import { nextOf, withApprovals } from "./approval.ts";
+import type { CallOptions } from "./client.ts";
+import { WAIT_FLAG } from "./commands.ts";
+import { AskedError, EXIT, askUrlOf, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import { clockTime, exitOf, listen, machineOf, pollAsk, type Place, type Remote } from "./remote.ts";
 import { EACH_ASKS } from "@kitshn/core/client";
 
 export const SSH_AGENT_OPTIONS = {
@@ -51,6 +44,7 @@ export const SSH_AGENT_OPTIONS = {
   target: { type: "string" },
   socket: { type: "string" },
   "ask-timeout": { type: "string" },
+  [WAIT_FLAG]: { type: "string" },
   for: { type: "string" },
   key: { type: "string" },
   env: { type: "boolean" },
@@ -93,7 +87,7 @@ export async function sshAgentCommand(
   own: readonly string[],
   tail: readonly string[],
   io: CliIo,
-  connect: (server: string | undefined, call: CallOptions) => Remote,
+  connect: (server: string | undefined, call: CallOptions, wait: string | undefined) => Remote,
 ): Promise<number> {
   let parsed;
   try {
@@ -116,10 +110,14 @@ export async function sshAgentCommand(
     return usage(`ssh-agent takes init, list or --target <machine>, not ${sub}.`);
   const target =
     values.target ?? usage("ssh-agent needs --target <machine>: the machine that holds the keys.");
-  const remote = connect(values.server, {
-    passkey: values.passkey ?? false,
-    ...(values.intent === undefined ? {} : { intent: values.intent }),
-  });
+  const remote = connect(
+    values.server,
+    {
+      passkey: values.passkey ?? false,
+      ...(values.intent === undefined ? {} : { intent: values.intent }),
+    },
+    values[WAIT_FLAG],
+  );
   if (sub === "list") return listRemote(remote, target, values.json ?? false);
   const seconds = Number(values["ask-timeout"] ?? ASK_TIMEOUT_MS / 1000);
   if (!Number.isFinite(seconds) || seconds <= 0) return usage("--ask-timeout takes seconds.");
@@ -128,7 +126,6 @@ export async function sshAgentCommand(
   return serve(remote, target, {
     socket: values.socket === undefined ? null : resolve(io.cwd, values.socket),
     askTimeoutMs: Math.round(seconds * 1000),
-    approvalMs: values["ask-timeout"] === undefined ? undefined : Math.round(seconds * 1000),
     env: values.env ?? false,
     command: tail,
     purpose: purposeOf(values.for, tail),
@@ -163,7 +160,7 @@ export function purposeOf(named: string | undefined, command: readonly string[])
  * With several approvals, kitshn asks before SSH starts, because the other side waits only a moment. Answers the one key
  * that they opened, or null for anybody who signs without them: then each signature goes its own way, as ever.
  */
-async function approvedKey(remote: Remote, machine: Place, { purpose, key, approvalMs }: ServeOptions) {
+async function approvedKey(remote: Remote, machine: Place, { purpose, key }: ServeOptions) {
   const { client, io } = remote;
   const input = {
     cardId: machine.placeId,
@@ -183,9 +180,7 @@ async function approvedKey(remote: Remote, machine: Place, { purpose, key, appro
     return usage(
       "This key needs approvals, and they are for one thing. Say which with --for login (ssh, git push) or --for sign (git commit -S).",
     );
-  const data = open
-    ? first.data
-    : await readApproved(remote, "exec.ssh_key", input, { requestWait: { timeoutMs: approvalMs } });
+  const data = open ? first.data : await callData(withApprovals(remote).client, "exec.ssh_key", input);
   if (!isRecord(data) || typeof data["keyBlob"] !== "string") return fail("exec.ssh_key answered no key.");
   const keyBlob = bytesOfBase64(data["keyBlob"]);
   const comment = typeof data["comment"] === "string" ? data["comment"] : "";
@@ -260,11 +255,11 @@ async function callWithAsk(
 ): Promise<unknown> {
   const { client, io } = remote;
   if (signal?.aborted) return fail(`cancelled ${label} before sending`);
-  let answer = await client.call(op, input, { requestWait: { signal, timeoutMs: askTimeoutMs } });
-  if (!answer.ok && "askId" in answer && !answer.identityRequest) {
+  let answer = await client.call(op, input);
+  if (!answer.ok && "askId" in answer) {
     const { askId } = answer;
-    io.err(`kitshn: ${op} (${label}) waits for approval: ${askLink(client.server, askId)}`);
-    const { state, problem } = await pollAsk(remote, askId, askTimeoutMs, signal);
+    io.err(`kitshn: ${op} (${label}) waits for approval: ${askUrlOf(client.server, answer)}`);
+    const { state, data, problem } = await pollAsk(remote, askId, askTimeoutMs, signal);
     if (state !== "approved") {
       if (state === "pending" || state === "aborted") {
         await client.call("ask.cancel", { askId }).catch(() => {});
@@ -276,7 +271,7 @@ async function callWithAsk(
             ? `could not read the Ask of ${label}: ${problem}`
             : state === "pending"
               ? `the Ask of ${label} got no answer in ${askTimeoutMs / 1000} s`
-              : `the Ask of ${label} is ${state}`,
+              : `${label}: ${(isRecord(data) && nextOf(data)) || `the Ask is ${state}`}`,
       );
     }
     if (signal?.aborted) return fail(`cancelled ${label} after approval`);
@@ -286,11 +281,11 @@ async function callWithAsk(
   return dataOf(client, op, answer);
 }
 
-/** The keys that `machine` offers, checked: each blob must be base64 and its fingerprint is computed here. */
+/** The keys that `machine` offers to the agent, which waits for an approval by itself. */
 async function remoteKeys(
   remote: Remote,
   machine: Place,
-  askTimeoutMs: number = ASK_TIMEOUT_MS,
+  askTimeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Listed[]> {
   const data = await callWithAsk(
@@ -301,6 +296,11 @@ async function remoteKeys(
     askTimeoutMs,
     signal,
   );
+  return listedKeys(data);
+}
+
+/** The keys that a machine answered, checked: each blob must be base64 and its fingerprint is computed here. */
+async function listedKeys(data: unknown): Promise<Listed[]> {
   const identities = isRecord(data) ? data["identities"] : undefined;
   if (!Array.isArray(identities)) return fail(`${SSH_IDENTITIES_OP} answered no identities.`);
   return Promise.all(
@@ -316,7 +316,15 @@ async function remoteKeys(
 
 async function listRemote(remote: Remote, target: string, json: boolean): Promise<number> {
   const machine = await machineOf(remote.client, target);
-  await printKeys(remote.io, await remoteKeys(remote, machine), json);
+  const { client } = withApprovals(remote);
+  const data = await callData(client, SSH_IDENTITIES_OP, { cardId: machine.placeId }).catch(
+    (error: unknown) => {
+      // `runCli` does not read the flags of this command, so it does not know about --json.
+      if (json && error instanceof AskedError) remote.io.out(JSON.stringify(error.json));
+      throw error;
+    },
+  );
+  await printKeys(remote.io, await listedKeys(data), json);
   return EXIT.ok;
 }
 
@@ -451,7 +459,6 @@ interface ServeOptions {
   readonly socket: string | null;
   readonly askTimeoutMs: number;
   /** How long to wait before the start, if the caller says it. Several people need longer than one signature may wait. */
-  readonly approvalMs: number | undefined;
   readonly env: boolean;
   readonly command: readonly string[];
   readonly purpose: Purpose | null;
