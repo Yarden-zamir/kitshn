@@ -5259,9 +5259,9 @@ describe("an Action that runs by itself on the approvals of several people", () 
     };
     for (let i = 0; i < 100; i++) putCard(f.sql, card(`other-${i}`, { roomId: "garden" }));
     const [two, six] = [await grows(2), await grows(6)];
-    // One reading of the map has more than 100 rows, and four more Actions need less than one.
-    expect(two).toBeGreaterThan(200);
-    expect(six - two).toBeLessThan(120);
+    // One reading of the cards has more than 100 rows, and four more Actions need less than one.
+    expect(two).toBeGreaterThan(100);
+    expect(six - two).toBeLessThan(100);
   });
 
   scenario("approved once, it runs each night, and the card says who approved it", async (f) => {

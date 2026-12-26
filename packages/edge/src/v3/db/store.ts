@@ -23,6 +23,7 @@ import {
 import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
 import { storageKey } from "./cost.ts";
+import { type GraphTable, sameRows } from "./graph-revision.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -342,25 +343,7 @@ export const getCard = (sql: SqlStorage, id: string): Card | null => {
   return row === null ? null : loadCard(sql, row);
 };
 
-/** Read each relation once. Joining independent collections multiplies the rows of a card. */
-function cardRows(sql: SqlStorage) {
-  return {
-    caps: sql
-      .exec<CapabilityRow & { card_id: string }>(
-        "SELECT * FROM card_capabilities ORDER BY card_id, capability",
-      )
-      .toArray(),
-    links: sql
-      .exec<LinkRow & { from_card_id: string }>(
-        "SELECT * FROM card_links ORDER BY from_card_id, relation, to_card_id",
-      )
-      .toArray(),
-    tags: sql.exec<TagRow & { card_id: string }>("SELECT * FROM card_tags ORDER BY card_id, tag").toArray(),
-    cards: sql.exec<CardRow>("SELECT * FROM cards ORDER BY id").toArray(),
-  };
-}
-
-function mapCards(rows: ReturnType<typeof cardRows>): readonly Card[] {
+function mapCards(rows: Pick<RawGraphRows, "cards" | "caps" | "links" | "tags">): readonly Card[] {
   const caps = Map.groupBy(rows.caps, (row) => row.card_id);
   const links = Map.groupBy(rows.links, (row) => row.from_card_id);
   const tags = Map.groupBy(rows.tags, (row) => row.card_id);
@@ -370,23 +353,96 @@ function mapCards(rows: ReturnType<typeof cardRows>): readonly Card[] {
 }
 
 export function listCards(sql: SqlStorage): readonly Card[] {
-  return mapCards(cardRows(sql));
+  const { cards, caps, links, tags } = GRAPH_READS;
+  return mapCards({
+    cards: cards.rows(sql),
+    caps: caps.rows(sql),
+    links: links.rows(sql),
+    tags: tags.rows(sql),
+  });
 }
 
-function graphBaseRows(sql: SqlStorage) {
-  return {
-    members: sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray(),
-    edges: sql
-      .exec<{ set_id: string; member_id: string }>(
-        "SELECT set_id, member_id FROM member_edges ORDER BY set_id, member_id",
-      )
-      .toArray(),
-    rooms: sql.exec<RoomRow>("SELECT * FROM rooms ORDER BY id").toArray(),
-    ...cardRows(sql),
-  };
+/** Each relation by itself, because joining independent collections multiplies the rows. `of`: the tables it reads. */
+const GRAPH_READS = {
+  members: {
+    of: ["members"],
+    rows: (sql) => sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray(),
+  },
+  edges: {
+    of: ["member_edges"],
+    rows: (sql) =>
+      sql
+        .exec<{ set_id: string; member_id: string }>(
+          "SELECT set_id, member_id FROM member_edges ORDER BY set_id, member_id",
+        )
+        .toArray(),
+  },
+  rooms: { of: ["rooms"], rows: (sql) => sql.exec<RoomRow>("SELECT * FROM rooms ORDER BY id").toArray() },
+  caps: {
+    of: ["card_capabilities"],
+    rows: (sql) =>
+      sql
+        .exec<CapabilityRow & { card_id: string }>(
+          "SELECT * FROM card_capabilities ORDER BY card_id, capability",
+        )
+        .toArray(),
+  },
+  links: {
+    of: ["card_links"],
+    rows: (sql) =>
+      sql
+        .exec<LinkRow & { from_card_id: string }>(
+          "SELECT * FROM card_links ORDER BY from_card_id, relation, to_card_id",
+        )
+        .toArray(),
+  },
+  tags: {
+    of: ["card_tags"],
+    rows: (sql) =>
+      sql.exec<TagRow & { card_id: string }>("SELECT * FROM card_tags ORDER BY card_id, tag").toArray(),
+  },
+  cards: { of: ["cards"], rows: (sql) => sql.exec<CardRow>("SELECT * FROM cards ORDER BY id").toArray() },
+  wires: {
+    of: ["wires", "wire_requirements"],
+    rows: (sql, combined) =>
+      sql
+        .exec<PolicyRow>(
+          (combined ? EXTENDED_WIRES : "SELECT * FROM wires") + " ORDER BY target_kind DESC, target_id, id",
+        )
+        .toArray(),
+  },
+  /** The inherited verification window; null while the schema has no requirements. */
+  defaultAge: {
+    of: ["trust_settings"],
+    rows: (sql, combined) => (combined ? verificationAge(sql) : null),
+  },
+} as const satisfies Record<
+  string,
+  { readonly of: readonly GraphTable[]; readonly rows: (sql: SqlStorage, combined: boolean) => unknown }
+>;
+type GraphReads = typeof GRAPH_READS;
+/** What a snapshot stores. */
+type RawGraphRows = { readonly [K in keyof GraphReads]: Unchanged<ReturnType<GraphReads[K]["rows"]>> };
+type Unchanged<T> = T extends readonly (infer Row)[] ? readonly Readonly<Row>[] : T;
+interface GraphMoment {
+  readonly revision: string;
+  readonly raw: RawGraphRows;
 }
 
-function graphBase(rows: ReturnType<typeof graphBaseRows>) {
+/** The rows of the map now. What `prior` read from a table that did not change since then is not read again. */
+function rawGraphRows(sql: SqlStorage, combined: boolean, revision?: string, prior?: GraphMoment) {
+  const read = ([key, { of, rows }]: [string, GraphReads[keyof GraphReads]]) => [
+    key,
+    prior && revision !== undefined && of.every((table) => sameRows(table, prior.revision, revision))
+      ? prior.raw[key as keyof GraphReads]
+      : rows(sql, combined),
+  ];
+  return Object.fromEntries(
+    (Object.entries(GRAPH_READS) as [string, GraphReads[keyof GraphReads]][]).map(read),
+  ) as unknown as RawGraphRows;
+}
+
+function graphBase(rows: RawGraphRows) {
   return {
     members: rows.members.map(member),
     edges: Map.groupBy(rows.edges, (row) => row.set_id),
@@ -411,51 +467,35 @@ function readGraphSnapshot(sql: SqlStorage, revision: string) {
     .one();
 }
 
-/** What a snapshot stores. `defaultAge`: the inherited verification window; null while the schema has no requirements. */
-function rawGraphRows(sql: SqlStorage) {
-  const extended = identityEnabled(sql);
-  const wires = sql
-    .exec<PolicyRow>(
-      (extended ? EXTENDED_WIRES : "SELECT * FROM wires") + " ORDER BY target_kind DESC, target_id, id",
-    )
-    .toArray();
-  // graph_trust rotates the revision when the inherited verification window changes.
-  return { ...graphBaseRows(sql), wires, defaultAge: extended ? verificationAge(sql) : null };
-}
-type RawGraphRows = ReturnType<typeof rawGraphRows>;
-
 // budget/graph-snapshot: a wake reads the revision and one value instead of every graph row.
 // Persist SQL inputs so the running Worker's mappers always enforce their own policy checks.
 const SNAPSHOT_FORMAT = "raw-2";
 // Stay below the 8 MB Durable Object SQLite value limit even for multibyte text.
 const SNAPSHOT_MAX_CHARS = 1_000_000;
-const readAt = new WeakMap<SqlStorage, { readonly revision: string; readonly raw: RawGraphRows }>();
+const readAt = new WeakMap<SqlStorage, GraphMoment>();
 
 /**
  * The rows of the map at its present revision, for the ordinary rules and for combined approvals, so that both decide on
- * the same moment and one change is read once. Triggers give each change of a graph table, of the trust and of the schema a
- * new random revision, and a transaction that is taken back gives the old one again. Nobody may change these rows.
+ * the same moment and one change is read once, and only the tables that it changed (`graph-revision.ts`). A transaction
+ * that is taken back gives the old revision again. Nobody may change these rows.
  */
 export function graphRowsAt(sql: SqlStorage, revision: string | null): RawGraphRows {
-  if (revision === null) return rawGraphRows(sql);
+  if (revision === null) return rawGraphRows(sql, identityEnabled(sql));
   const prior = readAt.get(storageKey(sql));
   if (prior?.revision === revision) return prior.raw;
-  const raw = storedGraphRows(sql, revision);
+  const raw = storedGraphRows(sql, revision, prior);
   readAt.set(storageKey(sql), { revision, raw });
   return raw;
 }
 
-function storedGraphRows(sql: SqlStorage, revision: string): RawGraphRows {
+function storedGraphRows(sql: SqlStorage, revision: string, prior?: GraphMoment): RawGraphRows {
   const { version, additions, stored } = readGraphSnapshot(sql, revision);
-  const prefix = JSON.stringify([SNAPSHOT_FORMAT, version, additions, revision]) + "\n";
-  if (stored?.startsWith(prefix)) {
-    try {
-      return JSON.parse(stored.slice(prefix.length)) as RawGraphRows;
-    } catch {
-      // Rebuild unreadable JSON. Refusals of the mappers propagate, because they run later.
-    }
-  }
-  const raw = rawGraphRows(sql);
+  const schema = [SNAPSHOT_FORMAT, version, additions];
+  const prefix = JSON.stringify([...schema, revision]) + "\n";
+  // What is in memory is newer than an old snapshot, and reading that costs time.
+  const kept = prior && !stored?.startsWith(prefix) ? prior : snapshotOf(stored, schema);
+  if (kept?.revision === revision) return kept.raw;
+  const raw = rawGraphRows(sql, version === String(IDENTITY_SCHEMA_VERSION), revision, kept);
   const snapshot = prefix + JSON.stringify(raw);
   if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
     try {
@@ -465,6 +505,20 @@ function storedGraphRows(sql: SqlStorage, revision: string): RawGraphRows {
     }
   }
   return raw;
+}
+
+/** The stored snapshot, also one from before the last changes. Another schema or an unreadable one counts for nothing. */
+function snapshotOf(stored: string | null, schema: readonly (string | null)[]): GraphMoment | undefined {
+  const prefix = JSON.stringify(schema).slice(0, -1) + ',"';
+  if (!stored?.startsWith(prefix)) return undefined;
+  const end = stored.indexOf('"]\n', prefix.length);
+  try {
+    const raw = JSON.parse(stored.slice(end + 3)) as RawGraphRows | null;
+    // Refusals of the mappers propagate, because they run later.
+    return isJsonObject(raw) ? { revision: stored.slice(prefix.length, end), raw } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

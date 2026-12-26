@@ -37,6 +37,7 @@ import {
   PROJECTION_DRAIN_KEY,
   REQUEST_STANDING,
 } from "./identity-migration.ts";
+import { GRAPH_TABLES, graphTriggers, repairGraphTriggers, tellLostTrust } from "./graph-revision.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
 import {
   PAST_REQUESTS_ADDITION,
@@ -460,26 +461,6 @@ const PLACE_EDGE_CAPABILITY_TRIGGERS = [
    BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
 ];
 
-// Invalidate every graph projection, including changes made by cascades and set-maintenance triggers.
-// A counter would let a different transaction reuse the revision of a rolled-back write.
-const graphTables = [
-  "rooms",
-  "cards",
-  "card_capabilities",
-  "card_links",
-  "card_tags",
-  "members",
-  "member_edges",
-  "wires",
-] as const satisfies readonly TableName[];
-const graphInvalidation = graphTables.flatMap((table) =>
-  ["INSERT", "UPDATE", "DELETE"].map(
-    (action) =>
-      `CREATE TRIGGER IF NOT EXISTS graph_${table}_${action} AFTER ${action} ON ${table}
-   BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
-  ),
-);
-
 const TRIGGERS = [
   // Depth <= 1: a Folder's parent is a top-level Room, and a Room with Folders cannot become a Folder.
   `CREATE TRIGGER rooms_depth_insert BEFORE INSERT ON rooms
@@ -564,7 +545,6 @@ const TRIGGERS = [
    BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'card' AND subject_id = OLD.id; END`,
   `CREATE TRIGGER rooms_subscriptions_delete AFTER DELETE ON rooms
    BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
-  ...graphInvalidation,
 ];
 
 const INDEXES = [
@@ -690,6 +670,7 @@ const guestsOfGone = (gone: string, asked = "") =>
   `DELETE FROM members WHERE json_extract(body,'$.guest')=1
     AND EXISTS (SELECT 1 FROM wires w WHERE w.who=members.id AND ${gone})
     AND NOT EXISTS (SELECT 1 FROM wires w WHERE members.id IN (w.who,w.asks) AND (${gone}) IS NOT 1)${asked}`;
+const isIdentityTable = (table: string) => IDENTITY_TABLES.some((each) => each === table);
 const COMBINED = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements'";
 
 /**
@@ -809,7 +790,6 @@ function checkIdentitySchema(sql: SqlStorage) {
       "immutable_requirements",
       "extended_wire_cleanup",
       "extended_approver_cleanup",
-      "graph_trust",
       "request_history_close",
       "request_history_delete",
       "past_request_delete",
@@ -855,6 +835,8 @@ const BUDGET_INDEXES = [
   `changes_members ON changes(member) WHERE ${CHANGES_MEMBERS}`,
   "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
   "passes_job ON passes(job_id)",
+  // A card that goes looks for the cards that run on it. Without this it reads all cards.
+  "cards_place ON cards(place_id) WHERE place_id IS NOT NULL",
   // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
   "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
   // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
@@ -986,12 +968,6 @@ export const ADDITIONS: readonly Addition[] = [
       "ALTER TABLE card_capabilities_next RENAME TO card_capabilities",
       "CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)",
       ...PLACE_EDGE_CAPABILITY_TRIGGERS,
-      ...["INSERT", "UPDATE", "DELETE"].map(
-        (
-          action,
-        ) => `CREATE TRIGGER IF NOT EXISTS graph_card_capabilities_${action} AFTER ${action} ON card_capabilities
-         BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
-      ),
     ],
   },
   ...ACCOUNTS_LEAVE,
@@ -1101,6 +1077,10 @@ export const ADDITIONS: readonly Addition[] = [
   // The first pass removes the versions that piled up while kitshn kept them all (kernel/site-prune.ts).
   `INSERT OR IGNORE INTO plugin_kv(plugin_kind,scope_key,blob)
     SELECT 'site-prune', card_id, CAST('0' AS BLOB) FROM site_releases GROUP BY card_id`,
+  // After everything above that builds a table again. The stamp of this update then makes the whole revision new.
+  ...GRAPH_TABLES.flatMap((table): Addition[] =>
+    isIdentityTable(table) ? [{ when: COMBINED, run: graphTriggers(table) }] : graphTriggers(table),
+  ),
   // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
   ...["INSERT", "UPDATE", "DELETE"].map(
     (action) => `CREATE TRIGGER IF NOT EXISTS graph_schema_${action} AFTER ${action} ON meta
@@ -1180,11 +1160,15 @@ export function migrateV3(
       .toArray();
     if (stamp?.value === ADDITIONS_STAMP) {
       if (active) checkIdentitySchema(sql);
-      wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
+      const tables = active ? GRAPH_TABLES : GRAPH_TABLES.filter((table) => !isIdentityTable(table));
+      // A repair gives another revision, so the next reader looks for itself.
+      if (!repairGraphTriggers(storage, tables))
+        wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
       return from;
     }
   }
   if (from > 0) before?.();
+  if (active) tellLostTrust(sql);
   let installed = active ? from : target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(steps(from), steps(target)))
