@@ -1923,6 +1923,57 @@ describe('who "This wasn\'t me" signs out', () => {
     });
   }
 
+  scenario("nobody, for another person whom an owner gave the same Member later", async (f) => {
+    const { other, askId } = await sent(f);
+    const leaf = { kind: "leaf", verifier: "person", body: {} } as const;
+    putMember(f.sql, { ...leaf, id: "sam", externalId: "kim@example.com" });
+    putMember(f.sql, { ...leaf, id: "samnew", externalId: "sam@example.com" });
+    // The first person signs in again, with the same sign-in at Cloudflare.
+    const again = await other.post("capabilities", { version: 1 }, {}, false);
+    const { handle } = await again.json<{ handle: string }>();
+    const kim = await f.login("kim", true);
+    // They learn nothing of the request, also once it is closed.
+    const missing = await disown(kim, crypto.randomUUID());
+    expect(await kim.inbox(askId)).toEqual([]);
+    expect(await disown(kim, askId)).toEqual(missing);
+    f.sql.exec("UPDATE request_parents SET closed='denied',closed_at=1");
+    expect(await disown(kim, askId)).toEqual(missing);
+    expect((await other.post("inbox", {}, { "Kitshn-Login": handle })).status).toBe(200);
+  });
+
+  scenario("after a change of shares that they did not ask for lost its receipt", async (f) => {
+    const { body } = await f.grant([approval]);
+    const id = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+    const [other, sam] = [await f.login("sam", false, 9), await f.login("sam", true, 9, Date.now() - 60_000)];
+    const { revision } = await (await other.post("sharing/snapshot")).json<{ revision: string }>();
+    const wires = [{ id, delete: true }];
+    const proposal = { viewer: "sam", revision, requestId: crypto.randomUUID(), wires };
+    const review = await (await other.post("sharing/review", proposal)).json();
+    const { parent } = await (await other.post("sharing/commit", review)).json<{ parent: string }>();
+    f.sql.exec("DELETE FROM sharing_receipts");
+    expect((await disown(await f.login("jo", true), parent))[0]).toBe(409);
+    expect((await disown(sam, parent))[0]).toBe(200);
+    expect([await over(other), await over(sam)]).toEqual([true, false]);
+  });
+
+  for (const change of ["grouped", "taken apart"])
+    scenario(`nobody, for the other account of a person after they were ${change}`, async (f) => {
+      const leaf = { kind: "leaf", verifier: "person", body: {} } as const;
+      putMember(f.sql, { ...leaf, id: "work", externalId: "work@example.com" });
+      const edit = (group: boolean) => {
+        putMember(f.sql, { id: "samuel", kind: "identity", body: { name: "Sam" } });
+        for (const id of ["sam", "work"]) (group ? addMemberEdge : removeMemberEdge)(f.sql, "samuel", id);
+      };
+      if (change === "taken apart") edit(true);
+      const { other, sam, askId } = await sent(f);
+      const work = await f.login("work", true);
+      edit(change === "grouped");
+      expect(await disown(work, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
+      expect(await over(other)).toBe(false);
+      expect((await disown(sam, askId))[0]).toBe(200);
+      expect([await over(other), await over(sam), await over(work)]).toEqual([true, false, false]);
+    });
+
   scenario("each sign-in of a login that Cloudflare renewed, and nobody else", async (f) => {
     const { other, sam, askId } = await sent(f);
     const third = await f.login("sam", true, 7, Date.now() - 120_000);

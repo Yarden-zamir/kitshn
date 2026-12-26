@@ -582,14 +582,13 @@ export class Requests {
   /**
    * For a person whose other login started this request, however it ended: closes it if it is open, with the other open
    * requests of that login, and gives the login. It closes them as they are stored, with no `refresh`, so it works
-   * whatever changed around them. One that lapsed counts as cancelled from now on. Only the leaf names the person: an
-   * owner can group their sign-ins into one account later.
+   * whatever changed around them. One that lapsed counts as cancelled from now on.
    */
   disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
     return this.storage.transactionSync((): Looked<Disowned> => {
       if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
       const { review, closed } = this.load(id, now);
-      if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== review.origin.caller) return GONE;
+      if (!this.authority.asked(review, actor)) return GONE;
       const refusal = refuse(review);
       if (refusal) return { refusal };
       if (!closed) this.close(review, "cancelled");
