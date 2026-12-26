@@ -211,7 +211,7 @@ const AskSpec = Schema.Struct({
   sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */
   changed: Schema.optionalKey(Schema.Boolean),
-  /** A Pause ended it, or its approval that nobody had used yet. */
+  /** A Pause ended it, or its approval that nobody had used yet. A share that it gave goes on, and it stays approved. */
   endedByPause: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
   answerable: Schema.optionalKey(Schema.Boolean),
@@ -533,7 +533,7 @@ export function unusedApproval(
   const [row] = sql
     .exec<{ id: string }>(
       `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND json_extract(spec,'$.superseded') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
+         AND json_extract(spec,'$.superseded') IS NULL AND json_extract(spec,'$.endedByPause') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       key.caller,
       key.op,

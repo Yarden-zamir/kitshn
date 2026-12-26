@@ -666,3 +666,61 @@ describe("what the repository learns", () => {
     expect(JSON.stringify(await view(object, askId))).toMatch(/The ana.*Deployments/);
   });
 });
+
+const pauseAndResume = async (object: string) => {
+  for (const paused of [true, false])
+    expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
+};
+describe("a Pause", () => {
+  it("an older no of the owner does not come back when a Pause ends a later yes", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1"));
+    await deny(object, await asked(object, run(1)));
+    // Somebody starts the run by hand, and the owner says yes this time. Nobody used that yet.
+    expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
+    await pauseAndResume(object);
+    // The next push asks.
+    await asked(object, run(2));
+  });
+  it("the same without a Pause: the later yes counts", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1"));
+    await deny(object, await asked(object, run(1)));
+    expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
+    expect(await deploy(object, run(2))).toMatchObject({ ok: true });
+  });
+  for (const duration of ["once", "24h"])
+    it(`a first deploy approved ${duration} and not used opens nothing to everyone after a Pause`, async () => {
+      const object = await seed();
+      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+      await onGitHub(object, (github) => github.running.add("1"));
+      const suggest = {
+        ...release("a"),
+        suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      };
+      const first = await deploy(object, run(1), suggest);
+      expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
+      const answer = await respond(object, first.askId!, { duration });
+      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+      await pauseAndResume(object);
+      const after = await deploy(object, run(1, 2), suggest);
+      // The share that a longer approval gave may still deploy, but nobody approved that the app opens to everyone.
+      const opened = await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM wires WHERE who='everyone'").toArray(),
+      );
+      expect(opened).toEqual([]);
+      if (duration === "once") expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
+    });
+  for (const pause of [false, true])
+    it(`the page of the next request says what the approver took away, ${pause ? "also after" : "without"} a Pause`, async () => {
+      const object = await seed();
+      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+      await onGitHub(object, (github) => github.running.add("1"));
+      const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
+      const first = await asked(object, run(1), { ...release("a"), ...suggest });
+      expect(await respond(object, first, { wires: [] })).toMatchObject({ ok: true });
+      if (pause) await pauseAndResume(object);
+      const next = await asked(object, run(2), { ...release("b"), ...suggest });
+      expect((await view(object, next))!.effects.join()).toContain("An earlier approval");
+    });
+});

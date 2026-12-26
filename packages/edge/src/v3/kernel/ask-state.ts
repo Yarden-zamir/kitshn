@@ -74,7 +74,8 @@ export function endOf(
 ): Ended | null {
   // Work that started wins, whatever changed since.
   if (ask.state === "approved" && started(spec)) return null;
-  if (spec.endedByPause) return "paused";
+  // Approved: only its first call is over, and the share that it gave goes on.
+  if (spec.endedByPause && ask.state !== "approved") return "paused";
   if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
@@ -184,7 +185,10 @@ export function replacedBy(sql: SqlStorage, from: string, to: string): boolean {
   for (let id: string | undefined = from; id !== undefined;) {
     const ask = store.getAsk(sql, id as AskId);
     if (ask?.state !== "expired") return false;
-    id = decodeSpec(ask.spec).newer;
+    const { endedByPause, newer } = decodeSpec(ask.spec);
+    // Nothing ran, so the same call may ask anew.
+    if (endedByPause) return true;
+    id = newer;
     if (id === to) return true;
   }
   return false;

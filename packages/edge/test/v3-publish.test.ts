@@ -1808,3 +1808,63 @@ describe("a Card without a file", () => {
     }
   });
 });
+
+describe("a Pause", () => {
+  const pauseAndResume = async (object: string) => {
+    for (const paused of [true, false])
+      expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
+  };
+  it.each(["once", "24h"])("an approval of a new page (%s) that nobody used ends", async (duration) => {
+    const object = await seed();
+    const input = await draft({ "index.html": "one" });
+    const { askId } = await op(object, agent, "card.create", input);
+    expect(await approve(object, askId, duration)).toMatchObject({ ok: true });
+    await pauseAndResume(object);
+    const after = await op(object, agent, "card.create", input);
+    // The map goes on with the files that it has: nothing is left to wait for, and the same call asks.
+    const { requestId } = input.siteDrop;
+    expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(after.askId).not.toBe(askId);
+    await op(object, ana, "pause.set", { paused: true });
+    const during = await op(object, agent, "release.inspect", { requestId });
+    expect(during.data[0]).toMatchObject({ state: "create", askId: null });
+    await op(object, ana, "pause.set", { paused: false });
+    const [row] = (await op(object, agent, "release.inspect", { requestId })).data;
+    expect(row).toMatchObject({ state: "create", askId: null, draft: expect.anything() });
+  });
+  it("an approval for a day that a version used already goes on, until a lockdown", async () => {
+    const object = await seed();
+    const { cardId } = await first(object, "24h");
+    const version = async (text: string) => (await next(object, agent, cardId, { "index.html": text })).reply;
+    await pauseAndResume(object);
+    expect(await version("two")).toMatchObject({ ok: true });
+    await op(object, ana, "pause.set", { paused: true, lockdown: true });
+    await op(object, ana, "pause.set", { paused: false });
+    expect(await version("three")).toMatchObject({ ok: false, askId: expect.any(String) });
+  });
+  it("an open request for a new page ends, and the same call asks anew", async () => {
+    const object = await seed();
+    const input = await draft({ "index.html": "one" });
+    const { askId } = await op(object, agent, "card.create", input);
+    await pauseAndResume(object);
+    const after = await op(object, agent, "card.create", input);
+    expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(after.askId).not.toBe(askId);
+  });
+  it("a page that waits for its first files when a Pause comes goes live after Resume", async () => {
+    const object = await seed();
+    const files = { "index.html": "one" };
+    const input = await draft(files);
+    const { askId } = await op(object, agent, "card.create", input);
+    expect(await approve(object, askId)).toMatchObject({ ok: true });
+    const { cardId } = (await op(object, agent, "card.create", input)).data;
+    const manifest = dropManifest(input.siteDrop);
+    const start = () =>
+      op(object, agent, "release.deploy", { cardId, requestId: input.siteDrop.requestId, manifest });
+    expect(await start()).toMatchObject({ ok: true });
+    await pauseAndResume(object);
+    const staged = await start();
+    expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect(await send(object, agent, cardId, staged.data, files, manifest)).toMatchObject({ ok: true });
+  });
+});

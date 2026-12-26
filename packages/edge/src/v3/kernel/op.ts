@@ -4126,7 +4126,8 @@ export const refused = (refusal: Refusal, code: "refused" | "invalid" = "refused
 /** Why nobody can answer or cancel this request any more. */
 function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   const { answer, usedAt, endedByPause } = decodeSpec(spec);
-  if (endedByPause) return refused({ reason: "request-closed", state: "paused" }, "invalid");
+  if (endedByPause && state !== "approved")
+    return refused({ reason: "request-closed", state: "paused" }, "invalid");
   if (state === "approved" && usedAt === null) return refused({ reason: "already-answered" }, "invalid");
   const how = {
     approved: "consumed",

@@ -164,6 +164,8 @@ scenario("an approval for a time gave a share, and that goes on after a Pause", 
   await f.op("jo", "pause.set", PAUSE);
   await f.op("jo", "pause.set", RESUME);
   expect(getAsk(f.sql, askId as never)?.state).toBe("approved");
+  // A command that waited goes on with the share.
+  expect(await read(f, askId)).toMatchObject({ state: "approved", nextAction: { reason: "grants" } });
   expect(await send(f)).toMatchObject({ ok: true });
 });
 scenario("whoever may do it alone still takes access away during a Pause", async (f) => {

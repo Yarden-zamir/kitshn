@@ -44,6 +44,17 @@ async function fixture() {
 const success = (data: unknown) => ({ ok: true, data }) as const;
 
 describe("resume the original static Site", () => {
+  it("asks anew with the files that it has when a Pause ended the request", async () => {
+    const { row, draft, files } = await fixture();
+    const asked = { ...row, cardId: null, askId: null, revision: null, state: "create" as const };
+    const plugin = vi.fn<DropOps["plugin"]>(async () => success([asked]));
+    const kernel = vi.fn<DropOps["kernel"]>(async () => ({ ok: false, askId: "next" }) as never);
+    const { pages } = await selectedPages(draft, files);
+    const ended = { ...asked, askId: "ended" as never };
+    await resumeSite({ kernel, plugin }, ended, pages).catch(() => null);
+    expect(kernel.mock.calls.map(([op]) => op)).toEqual(["card.create"]);
+    expect(kernel.mock.calls[0]![1]).toMatchObject({ siteDrop: { requestId: row.requestId } });
+  });
   it("checks the latest release before a pending Ask and sends only verified missing bytes", async () => {
     const { row, draft, files } = await fixture();
     const kernel = vi.fn<DropOps["kernel"]>();
