@@ -28,7 +28,6 @@ import {
   COMMIT_SHA,
   type BuiltinOutput,
   type RunOnTarget,
-  ASK_RECOVERY_LIMIT,
   DRIVERS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
@@ -41,7 +40,6 @@ import { showSkill, skillText } from "../skill.ts";
 
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
-  askLink,
   checkPlan,
   credentials,
   hasOidc,
@@ -63,6 +61,7 @@ import {
   nameWithId,
   safeText,
   usage,
+  waitsText,
   type CliIo,
 } from "./common.ts";
 import { givenByBag } from "./env-rules.ts";
@@ -82,7 +81,7 @@ import {
   type LoadedRecipe,
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
-import { runApproved, stoppedText } from "./approval.ts";
+import { approvalWait, withApprovals } from "./approval.ts";
 import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
@@ -116,14 +115,14 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
-import { access, type WaitForApproval } from "./access-cli.ts";
+import { access } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { address } from "./address.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
-import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
+import { commandFirst, COMMAND_SPECS, specsNamed, withDefaults, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
   answerTab,
@@ -152,6 +151,7 @@ const INFRASTRUCTURE = new Set([
   "SERVER",
   "ATTEST",
   "ATTEST_FILE",
+  "WAIT_FOR_APPROVAL",
   "PARAMS_JSON",
   "ARTIFACT_PATH",
   "ARTIFACTS",
@@ -812,6 +812,7 @@ async function apply(
   }
   const recipe = { source: loaded.source, revision: commitOf(dir, io.env) };
   const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
+  if (synced === "asked") io.err(waitsText(true));
   return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
 }
 
@@ -1123,49 +1124,8 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
     io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
-/** Waits for the approval of a call and runs it (`runApproved`), or fails with the reason. */
-const waitForApproval =
-  (target: remote.Remote): WaitForApproval =>
-  async (name, answer, options) => {
-    const result = await runApproved(target, name, answer, options);
-    switch (result.stopped) {
-      case null:
-        return result.answer;
-      case "pending":
-      case "aborted":
-        throw new AskedError(
-          `${name}: ${result.problem === undefined ? `timed out after ${options.ms / 1000} s.` : askStaysOpen(result.problem)} The CLI did not retry the call.`,
-          result.askId,
-        );
-      case "verify":
-        return fail(
-          `${name} has no usable one-time approval. Check the Ask and any Job before trying again.`,
-        );
-      default:
-        return fail(stoppedText(name, result.stopped));
-    }
-  };
-
-/** The same target for the calls of a deploy: each one that needs an approval waits for it up to `ms`, then goes on. */
-function waitingTarget(target: remote.Remote, ms: number | null, label: string): remote.Remote {
-  const { client, io } = target;
-  // GitHub Actions does not wait: kitshn starts the run again after the approval.
-  if (ms === null || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)) return target;
-  const call = async (name: string, input: unknown, options?: CallOptions) => {
-    const send = () => client.call(name, input, options);
-    const answer = await send();
-    if (answer.ok || !("askId" in answer) || answer.identityRequest) return answer;
-    return waitForApproval(target)(name, answer, {
-      ms,
-      send,
-      waiting: (askId, recoveryLost) =>
-        io.err(
-          `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
-        ),
-    });
-  };
-  return { ...target, client: { ...client, call: call as OpClient["call"] } };
-}
+/** GitHub Actions does not wait: kitshn starts the run again after the approval. */
+const inWorkflow = ({ env }: CliIo) => env["GITHUB_ACTIONS"] === "true" || hasOidc(env);
 
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
@@ -1652,13 +1612,9 @@ async function deployApp(
  * K-820: each app after the apps that it needs. An app that fails or waits for an Ask does not stop the others, but
  * the apps that need it do not deploy.
  */
-async function deploy(
-  target: remote.Remote,
-  dir: string,
-  only: string | null,
-  approvalMs: number | null,
-): Promise<number> {
-  const { client, io } = target;
+async function deploy(asking: remote.Remote, dir: string, only: string | null): Promise<number> {
+  const direct = inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking;
+  const { client, io } = withApprovals(direct, { resumes: true });
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);
   const context = await deployContext(client);
@@ -1692,7 +1648,7 @@ async function deploy(
     }
     try {
       const deployed = await deployApp(
-        waitingTarget(target, approvalMs, label),
+        withApprovals(direct, { label, resumes: true }),
         dir,
         key,
         label,
@@ -1719,7 +1675,7 @@ async function deploy(
       results.set(key, "done");
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
-      failed ||= !(error instanceof AskedError);
+      if (!(error instanceof AskedError)) failed = true;
       io.err(`kitshn: ${label}${error.message}`);
       results.set(key, "failed");
     }
@@ -1733,7 +1689,7 @@ async function deploy(
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
-        waitingTarget(target, approvalMs, "").client,
+        client,
         io,
         apps,
         cards,
@@ -1742,7 +1698,10 @@ async function deploy(
       )
     : "ok";
   if (failed || synced === "failed") return EXIT.failed;
-  return synced === "ok" && [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;
+  const done = [...results.values()].filter((result) => result === "done").length;
+  if (synced === "ok" && done === results.size) return EXIT.ok;
+  io.err(waitsText(done > 0));
+  return EXIT.asked;
 }
 
 /**
@@ -1820,7 +1779,7 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
   if (live) return remote.logsLive(target, kind, cardId, (url) => followSocket(url, target.io, undefined));
   printLogs(
     target.io,
-    await remote.readApproved(target, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
+    await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
   );
   return EXIT.ok;
 }
@@ -1941,7 +1900,7 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 /** `share localhost:<port> --card`: an address of a card that stays. */
 async function sharePort(target: remote.Remote, port: number, cardId: string, hostname: string) {
   const { io } = target;
-  const data = await remote.readApproved(target, "localhost.share", { cardId, hostname, port });
+  const data = await callData(target.client, "localhost.share", { cardId, hostname, port });
   io.out(`https://${hostname}`);
   if (isRecord(data) && data["online"] === false)
     io.err(`kitshn: nothing listens on port ${port} yet; the address shows the offline page until it does.`);
@@ -2104,7 +2063,13 @@ function timeoutOf(value: string | undefined): number | null {
 }
 
 /** The client of the kitshn at `--server` or `KITSHN_SERVER`, with the credentials of `io`. */
-function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions, quiet = false) {
+function serverOf(
+  serverFlag: string | undefined,
+  io: CliIo,
+  call: CallOptions,
+  approvalMs: number | null,
+  quiet = false,
+) {
   const server = serverFlag ?? io.env["KITSHN_SERVER"] ?? "";
   if (!URL.canParse(server))
     return missing(
@@ -2121,12 +2086,13 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions, 
       : identityClient(new URL(server).origin, store, fetcher, io, quiet);
   const target: remote.Remote = {
     client: remote.githubMasked(
-      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait, identity?.renew),
+      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.renew),
       io,
     ),
     io,
     fetch: fetcher,
     login: store,
+    approvalMs,
   };
   return { server, fetcher, store, auth, target, identity };
 }
@@ -2189,7 +2155,8 @@ async function complete(argv: readonly string[], io: CliIo): Promise<number> {
 }
 
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
-export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
+export async function runCli(typed: readonly string[], io: CliIo): Promise<number> {
+  const argv = withDefaults(typed);
   // The words after `--` are the remote command of `run` and `ssh`; kitshn reads none of their flags.
   const split = argv.indexOf("--");
   const own = commandFirst(split < 0 ? argv : argv.slice(0, split));
@@ -2198,6 +2165,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   const scope = io.scope ?? "app";
   let command: string | undefined;
   let sub: string | undefined;
+  let json = false;
   try {
     const loose = parseArgs({
       args: [...own],
@@ -2238,7 +2206,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     // `ssh-agent` has flags of its own: its `--env` is a switch.
     if (command === "ssh-agent")
-      return await sshAgentCommand(own, tail, io, (server, call) => serverOf(server, io, call).target);
+      return await sshAgentCommand(
+        own,
+        tail,
+        io,
+        (server, call, wait) => serverOf(server, io, call, approvalWait(wait, io.env)).target,
+      );
     let parsed;
     try {
       parsed = parseArgs({ args: [...own], options: OPTIONS, allowPositionals: true, strict: true });
@@ -2247,6 +2220,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     const { values, positionals } = parsed;
     const rest = positionals.slice(1);
+    json = values.json ?? command === "op";
     if (command === "ready" && rest.length === 0) return listReadiness(io, values.json);
     if (command === "skill") {
       const text = await showSkill(rest[1], io.env["KITSHN_SERVER"], skillText, io.err, io.fetch);
@@ -2259,11 +2233,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (values.server === undefined) return null;
       if (!URL.canParse(values.server)) return usage("--server takes the address of a kitshn.");
       const fetcher = io.fetch ?? fetch;
-      return opClient(
+      const login = io.login ?? systemStore(io.env);
+      const client = opClient(
         values.server,
-        io.credentials ?? credentials(values.server, io.env, fetcher, io.login ?? systemStore(io.env)),
+        io.credentials ?? credentials(values.server, io.env, fetcher, login),
         fetcher,
       );
+      const approvalMs = approvalWait(values["wait-for-approval"], io.env);
+      return withApprovals({ client, io, fetch: fetcher, login, approvalMs }).client;
     };
     if (command === "check") {
       const params = io.env["KITSHN_PARAMS_JSON"] ? readDeployParams(io, true).values : null;
@@ -2309,7 +2286,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       auth,
       target: direct,
       identity,
-    } = serverOf(values.server, io, call, values.json);
+    } = serverOf(values.server, io, call, approvalWait(values["wait-for-approval"], io.env), values.json);
     const secrets = (values.secrets ?? [])
       .flatMap((value) => value.split(","))
       .filter((value) => value !== "");
@@ -2319,8 +2296,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : command === "jobs" && remote.isJobCommand(rest[0])
         ? rest[1]
         : rest[0];
-    const client = remote.byName(direct.client, word ?? values.card, secrets);
-    const target = { ...direct, client };
+    /** The commands that go on in their own way after an approval take this one. Every other one waits in its client. */
+    const asking = { ...direct, client: remote.byName(direct.client, word ?? values.card, secrets) };
+    const target = withApprovals(asking);
+    const { client } = target;
     if (command === "login")
       return await remote.login(
         server,
@@ -2388,7 +2367,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(registering(client), mcp, io, rest, values, waitForApproval(target), identity);
+        return await access(registering(client), mcp, io, rest, values, direct.approvalMs, identity);
       case "ready":
         return await ready(registering(client), mcp, io, rest, values);
       case "ls":
@@ -2396,20 +2375,15 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "whoami":
       case "draft":
         return await discover(command, registering(client), mcp, io, rest, values);
-      case "deploy": {
-        const wait = values["wait-for-approval"];
-        const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
-        if (approvalMs !== null && !(approvalMs > 0 && approvalMs <= 86_400_000))
-          return usage("--wait-for-approval takes positive seconds up to 86400.");
-        return await deploy(target, dir, values.app ?? null, approvalMs);
-      }
+      case "deploy":
+        return await deploy(asking, dir, values.app ?? null);
       case "apply":
-        return await apply(target, dir, values.app ?? null, values.machine);
+        return await apply(withApprovals(asking, { resumes: true }), dir, values.app ?? null, values.machine);
       case "restart":
         return await restart(client, io, rest[0] ?? usage("restart needs a card."), values.service);
       case "rollback":
         return await rollback(
-          direct.client,
+          withApprovals(direct).client,
           io,
           dir,
           rest[0] ?? usage("rollback needs a card."),
@@ -2432,33 +2406,22 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
-      case "publish": {
-        const wait = values["wait-for-approval"];
-        return await publish(target, rest[0] ?? "", {
+      case "publish":
+        return await publish(asking, rest[0] ?? "", {
           to: values.to,
           name: values.name,
           room: values.room,
           public: values.public ?? false,
           fresh: values.new ?? false,
-          json: values.json ?? false,
-          approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
+          json,
         });
-      }
-      case "address": {
-        const wait = values["wait-for-approval"];
-        return await address(target, rest[0] ?? "", rest[1] ?? "", {
-          json: values.json ?? false,
-          approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
-        });
-      }
+      case "address":
+        return await address(asking, rest[0] ?? "", rest[1] ?? "", { json });
       case "share": {
-        const wait = values["wait-for-approval"];
-        const what = rest[0] ?? "";
-        const port = portOf(what) ?? usage(SHARE_FILE);
+        const port = portOf(rest[0] ?? "") ?? usage(SHARE_FILE);
         if (values.card !== undefined)
           return await sharePort(target, port, values.card, required("hostname"));
         return await shareEphemeral(target, {
-          ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,
           ttl: values.ttl,
           room: values.room,
@@ -2499,7 +2462,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         if (values.input !== undefined && rest[2] !== undefined)
           return usage("tool call takes its input as an argument or with --input, not both.");
         const json = values.input === undefined ? rest[2] : await inputText(io, values.input);
-        return await toolCall(mcp, io, name, toolArguments(json, values.arg ?? []), {
+        return await toolCall(asking, mcp, name, toolArguments(json, values.arg ?? []), {
           json: values.json ?? false,
           intent: values.intent,
         });
@@ -2595,13 +2558,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       case "asks": {
         if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;
-        if (rest[0] !== "wait") return usage(`asks takes wait, not ${rest[0]}.`);
-        return await remote.waitAsk(
-          target,
-          rest[1] ?? usage("asks wait needs an Ask id or its /ask link."),
-          timeoutOf(values.timeout),
-          values.json ?? false,
-        );
+        const which = () => rest[1] ?? usage(`asks ${rest[0]} needs an Ask id or its /ask link.`);
+        if (rest[0] === "show") return await remote.showAsk(target, which(), json);
+        if (rest[0] === "cancel") return await remote.cancelAsk(target, which(), json);
+        if (rest[0] !== "wait") return usage(`asks takes show, wait or cancel, not ${rest[0]}.`);
+        return await remote.waitAsk(target, which(), timeoutOf(values.timeout), values.json ?? false);
       }
       default: {
         const name = rest[0] ?? usage("op needs an op name, such as card.move.");
@@ -2625,9 +2586,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       specsNamed(command, scope).length > 0
         ? `\n${usageHint(command, scope, sub)}`
         : "";
+    if (json && error instanceof AskedError) io.out(JSON.stringify(error.json));
     const unread = command === "asks" && sub === "wait" && !(error instanceof UsageError);
     io.err(`kitshn: ${unread ? askStaysOpen(error.message) : error.message}${hint}`);
     if (error instanceof UsageError) return EXIT.usage;
+    if (error instanceof AskedError) io.err(waitsText(error.later));
     // `asks wait` ends with 1 only when kitshn says so. Without an identity, for example, it could not ask.
     if (error instanceof AskedError || unread) return EXIT.asked;
     const follows = command === "jobs" && own.includes("--follow");

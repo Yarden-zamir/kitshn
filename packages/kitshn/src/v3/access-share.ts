@@ -11,8 +11,7 @@ import {
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
 import { exact, machineOf, type AccessCommand } from "./access.ts";
-import type { WaitForApproval } from "./access-cli.ts";
-import { askLink, UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
+import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
 import { exactUntil, repeatHint } from "./until.ts";
@@ -23,7 +22,6 @@ type State = Awaited<ReturnType<typeof readState>>;
 interface ShareFlags {
   readonly json?: boolean;
   readonly until?: string;
-  readonly "wait-for-approval"?: string;
 }
 
 /** An address that the caller can see goes by its Member, which needs no right to add people. */
@@ -61,7 +59,6 @@ export async function shareAccess(
   command: Share,
   state: State,
   flags: ShareFlags,
-  waitForApproval: WaitForApproval,
 ): Promise<number> {
   const input = shareInput(command, state);
   const end = endText(input.endsAt, input.timeZone);
@@ -117,40 +114,9 @@ export async function shareAccess(
     return EXIT.ok;
   }
 
-  let requestId = crypto.randomUUID();
   let answer: OpAnswer<OpOutput<"wire.share">>;
   try {
-    answer = await client.call("wire.share", input, { requestId });
-    if (!answer.ok && "askId" in answer && !answer.identityRequest) {
-      const open = (askId: string) => {
-        const link = askLink(client.server, askId);
-        json({ kind: "asked", askId, link });
-        io.err("One approval covers the people and their access. Nothing is shared yet.");
-        const hint = repeatHint(flags.until, input.endsAt);
-        if (hint !== null) io.err(hint);
-      };
-      const waitMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
-      if (waitMs > 0) {
-        let last = answer.askId;
-        try {
-          answer = await waitForApproval("wire.share", answer, {
-            ms: waitMs,
-            waiting: (askId) => {
-              last = askId;
-              io.err(`Waiting for approval: ${askLink(client.server, askId)}`);
-            },
-            send: () => {
-              // A call of its own, so its receipt tells what became of the share and not of the Ask.
-              requestId = crypto.randomUUID();
-              return client.call("wire.share", input, { requestId });
-            },
-          });
-        } catch (error) {
-          if (error instanceof AskedError) open(last);
-          throw error;
-        }
-      } else open(answer.askId);
-    }
+    answer = await client.call("wire.share", input);
   } catch (error) {
     if (!(error instanceof UnconfirmedCommandError)) throw error;
     // The client already looked for the receipt. The same share again writes nothing when this one arrived.
@@ -158,15 +124,28 @@ export async function shareAccess(
     io.err(
       `The reply was lost. Run the same command again${change ? ` ${change}` : ""}. It changes nothing if the share is already there.`,
     );
-    io.err(`Request ${requestId}`);
-    json({ kind: "unknown", requestId });
+    io.err(`Request ${error.requestId}`);
+    json({ kind: "unknown", requestId: error.requestId });
     return EXIT.failed;
   }
   if (!answer.ok && "error" in answer && answer.error.message === "No op wire.share.")
     return fail(
       "This kitshn cannot share by address yet. Update it first, or use the Member ID of somebody who is already there.",
     );
-  const shared = dataOf(client, "wire.share", answer) as OpOutput<"wire.share">;
+  let shared: OpOutput<"wire.share">;
+  try {
+    shared = dataOf(client, "wire.share", answer) as typeof shared;
+  } catch (error) {
+    if (!(error instanceof AskedError)) throw error;
+    throw error.with(
+      [
+        "One approval covers the people and their access. Nothing is shared yet.",
+        repeatHint(flags.until, input.endsAt) ??
+          "Run the same command again after the approval, or add --wait-for-approval to wait here.",
+      ],
+      context,
+    );
+  }
 
   const changed = shared.wires.some((wire) => !wire.existing);
   line(

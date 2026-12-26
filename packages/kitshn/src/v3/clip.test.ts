@@ -116,7 +116,7 @@ describe("kitshn clip", () => {
 
   it("prints the /ask link and exits 3 when the machine's clipboard needs approval", async () => {
     expect(await cli(["clip", "--to", "box"], () => ask("ask-1"), stdin("x"))).toBe(EXIT.asked);
-    expect(err.at(-1)).toContain("/ask/ask-1");
+    expect(err[0]).toContain("/ask/ask-1");
   });
 
   it("fails on a refusal", async () => {

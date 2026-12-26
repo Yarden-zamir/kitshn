@@ -4,10 +4,10 @@
 // same identity; with a machine it is that machine's, behind `use` on its card.
 import { spawn } from "node:child_process";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { EXIT, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
+import { EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { ttlSecondsOf } from "./syntax.ts";
 export { ttlSecondsOf } from "./syntax.ts";
-import { machineOf, readApproved, type Remote } from "./remote.ts";
+import { machineOf, type Remote } from "./remote.ts";
 
 /** The bounds of the Worker (`CLIPBOARD_*` of plugins/clipboard.ts), checked here too so a refusal comes early. */
 export const MAX_CLIP_BYTES = 262_144;
@@ -170,7 +170,7 @@ export async function clip(
   const { cardId, label } = await clipboardTarget(remote, flags, "--to");
   const where = label === undefined ? "your clipboard" : `the clipboard of ${label}`;
   if (flags.clear) {
-    const data = await readApproved(remote, "clipboard.clear", scope(cardId));
+    const data = await callData(remote.client, "clipboard.clear", scope(cardId));
     if (flags.json) io.out(JSON.stringify(data));
     else
       io.err(
@@ -182,7 +182,7 @@ export async function clip(
   const bytes = Buffer.byteLength(text, "utf8");
   if (bytes > MAX_CLIP_BYTES)
     return usage(`kitshn clip takes at most ${MAX_CLIP_BYTES} bytes of text, not ${bytes}.`);
-  const data = await readApproved(remote, "clipboard.write", {
+  const data = await callData(remote.client, "clipboard.write", {
     ...scope(cardId),
     text,
     ttlSeconds,
@@ -203,7 +203,7 @@ export async function paste(
 ): Promise<number> {
   const { io } = remote;
   const { cardId, label } = await clipboardTarget(remote, flags, "--from");
-  const data = await readApproved(remote, "clipboard.read", {
+  const data = await callData(remote.client, "clipboard.read", {
     ...scope(cardId),
     ...(flags.clear ? { clear: true } : {}),
   });

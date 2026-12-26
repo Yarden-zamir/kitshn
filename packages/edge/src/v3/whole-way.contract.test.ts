@@ -135,6 +135,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
         GITHUB_REPOSITORY: "ana/shop",
         XDG_CONFIG_HOME: join(home, "cli"),
+        // Whoever has a login of kitshn lets each command wait here. The others start it again after the approval.
+        ...(signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
       },
       sshCommand: ["bun", SSH_PROXY],
       cwd: app,

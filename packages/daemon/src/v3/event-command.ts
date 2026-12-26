@@ -192,7 +192,7 @@ export interface Functions {
  * goes. A command of any other event runs in the home folder.
  */
 export function commandHandler(
-  jobs: Pick<Jobs, "start" | "note">,
+  jobs: Pick<Jobs, "start" | "note" | "forget">,
   checkouts: Checkouts,
   publish: Publish,
   functions: Functions,
@@ -255,6 +255,12 @@ export function commandHandler(
       return start(shell(handler.run), homedir(), {});
     const { sha, ...named } = commitOf(event.data);
     if (repo === null || sha === undefined) throw new Error("kitshn gave no repo token for this commit");
+    const id = execution.id as JobId;
+    let slowly = false;
+    const slow = (progress: string) => {
+      if (!slowly) run.gettingCode((slowly = true));
+      jobs.note(id, `kitshn still gets the code. ${progress}`.trim());
+    };
     const keys = Object.keys(secrets).length > 0;
     if (keys && event.type === "github.pr_synced") throw new CommitRefused("a pull request gets no keys");
     const build = (program: Program) =>
@@ -264,9 +270,11 @@ export function commandHandler(
           repo,
           revision: sha,
           signal,
+          slow,
           ...(keys ? { branch: repo.defaultBranch } : {}),
         },
         async (folder, commit) => {
+          if (slowly) run.gettingCode((slowly = false));
           // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
           if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
           const log = new PrintedLog([folder, ...(program.input ? [program.input.folder] : [])], maskValues);
@@ -289,7 +297,7 @@ export function commandHandler(
               token: () => run.releaseToken(),
               holds: async () => (await run.heartbeat()) === "ok",
               signal,
-              says: (line) => jobs.note(execution.id as JobId, log.clean(line)),
+              says: (line) => jobs.note(id, log.clean(line)),
             });
             return {
               ...end,
@@ -305,17 +313,19 @@ export function commandHandler(
           }
         },
       );
-    if (handler.kind === "command") return build(shell(handler.run));
+    if (handler.kind === "command") return build(shell(handler.run)).finally(() => jobs.forget(id));
     const runtime = functions.runtime();
     if (runtime === null) throw new Error(NO_RECIPE_RUNTIME);
     const own = run.credentials.code ?? repo;
     const call = callOf(handler.export, lease, own, functions.zone());
-    return checkouts({ cardId: handler.repo, repo: own, revision: handler.revision, signal }, (folder) =>
-      build({
-        argv: recipeChildArgv(runtime, BUILD_CHILD),
-        env: recipeChildEnv(daemonEnv()) as Vars,
-        input: { ...call, folder, runtime: runtimeModule() },
-      }),
-    );
+    return checkouts(
+      { cardId: handler.repo, repo: own, revision: handler.revision, signal, slow },
+      (folder) =>
+        build({
+          argv: recipeChildArgv(runtime, BUILD_CHILD),
+          env: recipeChildEnv(daemonEnv()) as Vars,
+          input: { ...call, folder, runtime: runtimeModule() },
+        }),
+    ).finally(() => jobs.forget(id));
   };
 }

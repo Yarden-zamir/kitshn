@@ -1,12 +1,28 @@
 // The code of a repo for one run of an event. The daemon keeps a warm bare mirror of the repo at `repos/<cardId>.git` in
 // its data folder, and fetches only branches and tags into it with the short-lived token of `deliveries.credentials`,
-// which goes to git in its environment, never in argv or a file. Each run gets a new folder with exactly one commit, and
-// the folder goes when the run ends. A commit outside the branches and tags of the repo, such as the head of a pull
-// request from a fork, never runs.
-import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets } from "@kitshn/core";
-import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
+// which goes to git in its environment, never in argv or a file. The mirror has every commit and folder list, and only the
+// files that a run needed: a big repository is mostly old files. Each run gets a new folder with exactly one commit and a
+// small git folder of its own, which only borrows the objects of the mirror. So no git command of a build changes the
+// mirror, and no git with the token runs in a folder that a build used. The folder goes when the run ends. A commit
+// outside the branches and tags of the repo, such as the head of a pull request from a fork, never runs.
+import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets, storageText } from "@kitshn/core";
+import {
+  chmodSync,
+  copyFileSync,
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { Schema } from "effect";
 import type { Credentials } from "./deliveries.ts";
 import { type Runner, errorText } from "./run.ts";
@@ -16,17 +32,39 @@ const GIT_ENV = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
+  // A commit that the branches and tags do not have stays unknown. Git would ask GitHub for it.
+  GIT_NO_LAZY_FETCH: "1",
+  // A replacement that a build made says nothing about the commit.
+  GIT_NO_REPLACE_OBJECTS: "1",
+  // Nothing of ours needs a program beside git.
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "core.hooksPath",
+  GIT_CONFIG_VALUE_0: "/dev/null",
+  GIT_CONFIG_KEY_1: "core.fsmonitor",
+  GIT_CONFIG_VALUE_1: "false",
 } as const;
-const FETCH_TIMEOUT_MS = 10 * 60_000;
 const GIT_TIMEOUT_MS = 60_000;
+/** A fetch or a checkout may take as long as it moves. Without a sign for this long, it ends. */
+const IDLE_MS = 2 * 60_000;
+/** How often a slow one says how far it is. */
+const SLOW_MS = 30_000;
+/** A partial pack that nobody wrote to for this long belongs to no git that still runs. */
+const LEFT_MS = 10 * 60_000;
+/** Git holds a lock on a ref only for a moment. One that is this old belongs to a git that got killed. */
+const LOCK_MS = 60_000;
+/** Git itself takes a clean-up that is older for dead. */
+const CLEAN_UP_MS = 12 * 3_600_000;
+/** A Mac that nobody uses falls asleep in the middle of a long fetch. */
+const AWAKE = process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i"] : [];
 
 /** The variables that give git the token as an HTTP header for github.com only. */
 function tokenEnv(token: string): Record<string, string> {
   return {
     ...GIT_ENV,
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    GIT_NO_LAZY_FETCH: "0",
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
   };
 }
 
@@ -35,6 +73,15 @@ export const decodeFullName = Schema.decodeUnknownSync(BUILT_IN_EVENTS["github.p
 
 /** This commit never runs for this subscription, on any machine. */
 export class CommitRefused extends Error {}
+/** This machine has no code for the run. `shown` names nothing, so whoever sees the commit or the app may read it. */
+export class NoCode extends Error {
+  constructor(
+    message: string,
+    readonly shown: string,
+  ) {
+    super(message);
+  }
+}
 
 export interface CheckoutRequest {
   /** The repo card, which names the mirror. */
@@ -45,6 +92,8 @@ export interface CheckoutRequest {
   /** The commit must be on this branch too. */
   readonly branch?: string;
   readonly signal: AbortSignal;
+  /** Called now and then while the code takes long, with what git says about it, or that another run comes first. */
+  readonly slow?: (progress: string) => void;
 }
 
 export interface CheckoutOptions {
@@ -53,6 +102,93 @@ export interface CheckoutOptions {
   readonly log: (text: string) => void;
   /** The URL of a repo; tests give a local folder. */
   readonly remoteUrl?: (fullName: string) => string;
+  readonly idleMs?: number;
+  readonly slowMs?: number;
+  readonly lockMs?: number;
+  /** The daemon stops: no git with a token outlives it. */
+  readonly stopping?: AbortSignal;
+}
+
+/** The packs that git did not finish: a killed fetch leaves its own, with all that it got. */
+function partialPacks(mirror: string) {
+  const folder = join(mirror, "objects", "pack");
+  try {
+    return readdirSync(folder).flatMap((name) => {
+      const file = join(folder, name);
+      const stat = name.startsWith("tmp_") ? statSync(file, { throwIfNoEntry: false }) : undefined;
+      return stat === undefined ? [] : [{ file, size: stat.size, at: stat.mtimeMs }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** What the daemon says in the config of a git folder of ours. A file that is not there comes from this address. */
+const configOf = (url: string, bare: boolean) => `[core]
+\trepositoryformatversion = 1
+\tbare = ${bare}
+[remote "origin"]
+\turl = "${url.replaceAll(/["\\]/g, "\\$&")}"
+\tpromisor = true
+\tpartialclonefilter = blob:none
+`;
+
+const namesIn = (folder: string) => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * A mirror as the daemon makes it, with its objects, branches and tags as they are. A build of an older kitshn could change
+ * the rest: its config (another address, a filter or an ssh command), its hooks and attributes, the checkouts that hold a
+ * branch, and refs that reach every later build, such as those of `git replace` and `git stash`.
+ */
+function resetMirror(mirror: string, url: string) {
+  // Each file goes before it is written, so nothing follows a link that lies there.
+  for (const name of ["hooks", "info", "worktrees", "config.worktree", "shallow", "HEAD", "config"])
+    rmSync(join(mirror, name), { recursive: true, force: true });
+  rmSync(join(mirror, "objects/info/alternates"), { force: true });
+  for (const name of ["objects/pack", "objects/info", "refs/heads", "refs/tags"])
+    mkdirSync(join(mirror, name), { recursive: true });
+  writeFileSync(join(mirror, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(mirror, "config"), configOf(url, true));
+  for (const name of namesIn(join(mirror, "refs")))
+    if (name !== "heads" && name !== "tags")
+      rmSync(join(mirror, "refs", name), { recursive: true, force: true });
+  const packed = join(mirror, "packed-refs");
+  const stat = lstatSync(packed, { throwIfNoEntry: false });
+  if (stat === undefined) return;
+  // Without this file, the fetch gets the branches and tags again. The objects are there.
+  if (!stat.isFile()) return rmSync(packed, { recursive: true, force: true });
+  let ours = true;
+  const before = readFileSync(packed, "utf8").split("\n");
+  const after = before.filter((line) => {
+    // A line with `^` belongs to the tag before it.
+    if (!line.startsWith("^")) ours = /^(#|$|[0-9a-f]+ refs\/(heads|tags)\/)/.test(line);
+    return ours;
+  });
+  if (after.length === before.length) return;
+  rmSync(packed);
+  writeFileSync(packed, after.join("\n"));
+}
+
+/** The locks on the refs and the config of a mirror, which a git that got killed can leave. */
+function lockFiles(mirror: string): string[] {
+  const inside = (folder: string): string[] =>
+    namesIn(join(mirror, folder)).flatMap((name) => {
+      const path = join(folder, name);
+      if (name.endsWith(".lock")) return [join(mirror, path)];
+      return lstatSync(join(mirror, path), { throwIfNoEntry: false })?.isDirectory() ? inside(path) : [];
+    });
+  return [
+    ...namesIn(mirror)
+      .filter((name) => name.endsWith(".lock"))
+      .map((name) => join(mirror, name)),
+    ...inside("refs"),
+  ];
 }
 
 /** Runs `work` in a new checkout, with the hash of its commit. Throws `CommitRefused`, or why git failed. */
@@ -66,6 +202,10 @@ export function checkouts({
   runner,
   log,
   remoteUrl = (fullName) => `https://github.com/${fullName}.git`,
+  idleMs = IDLE_MS,
+  slowMs = SLOW_MS,
+  lockMs = LOCK_MS,
+  stopping = new AbortController().signal,
 }: CheckoutOptions): Checkouts {
   const root = join(data, "event-runs");
   /** The folder is private to one run, so nothing waits for its removal, and no lock holds it up. */
@@ -82,46 +222,162 @@ export function checkouts({
     locks.set(key, next);
     return next;
   };
+  /** What the git that gets data for a mirror says now. */
+  const progress = new Map<string, () => string>();
 
-  return async ({ cardId, repo, revision, branch, signal }, work) => {
+  return async ({ cardId, repo, revision, branch, signal, slow }, work) => {
     const url = remoteUrl(decodeFullName(repo.fullName));
     const masks = expandSecretVariants([repo.token]);
     const mirrors = join(data, "repos");
     const mirror = join(mirrors, `${cardId}.git`);
-    const git = (
-      args: readonly string[],
-      env: Record<string, string> = GIT_ENV,
-      timeoutMs = GIT_TIMEOUT_MS,
-    ) => runner.run(["git", "--git-dir", mirror, ...args], { env, timeoutMs });
-    const ok = async (...given: Parameters<typeof git>) => {
-      const ran = await git(...given);
-      if (ran.code !== 0)
-        throw new Error(scrubSecrets(`git ${given[0][0]} failed: ${ran.stderr.trim().slice(-300)}`, masks));
+    const failed = (what: string, said: string, shown: string) =>
+      new NoCode(scrubSecrets(`git ${what} failed: ${said.trim().slice(-300)}`, masks), shown);
+    const git = (args: readonly string[]) =>
+      runner.run(["git", "--git-dir", mirror, ...args], { env: GIT_ENV, timeoutMs: GIT_TIMEOUT_MS });
+    const ok = async (args: readonly string[], shown: string) => {
+      const ran = await git(args);
+      if (ran.code !== 0) throw failed(args[0]!, ran.stderr, shown);
       return ran.stdout.trim();
     };
     const goOn = () => {
       if (signal.aborted) throw new Error("the run stopped before its command started");
     };
+    /**
+     * A git that takes as long as it needs. It ends when it neither says anything nor writes to a pack for a while, with
+     * `until`, or with the daemon. If it fails, the packs that it did not finish go, so that a full disk does not stay full.
+     */
+    const moves = async (
+      what: "fetch" | "checkout",
+      argv: readonly string[],
+      {
+        env = GIT_ENV,
+        stdin,
+        until,
+      }: { readonly env?: Record<string, string>; readonly stdin?: string; readonly until?: AbortSignal },
+    ) => {
+      if (stopping.aborted) throw new Error("the daemon stops");
+      const before = new Set(partialPacks(mirror).map(({ file }) => file));
+      const stuck = new AbortController();
+      const idle = setTimeout(() => stuck.abort(), idleMs);
+      const written = () => partialPacks(mirror).reduce((sum, { size }) => sum + size, 0);
+      let size = written();
+      const look = setInterval(
+        () => {
+          const now = written();
+          if (now !== size) idle.refresh();
+          size = now;
+        },
+        Math.min(5000, idleMs / 4),
+      );
+      let said = "";
+      progress.set(cardId, () => {
+        const line = said.split(/[\r\n]+/).findLast((each) => /: +\d/.test(each));
+        return scrubSecrets(line ?? (size > 0 ? storageText(size) : ""), masks).trim();
+      });
+      const decoder = new TextDecoder();
+      const shown = `The ${what} of the repository failed.`;
+      let code: number | null = null;
+      try {
+        code = await runner.stream(
+          [...AWAKE, "git", ...argv] as unknown as readonly [string, ...string[]],
+          (bytes) => {
+            idle.refresh();
+            said = (said + decoder.decode(bytes, { stream: true })).slice(-4000);
+          },
+          AbortSignal.any([stopping, stuck.signal, ...(until === undefined ? [] : [until])]),
+          { env: { ...env, LC_ALL: "C" }, ...(stdin !== undefined && { stdin }) },
+        );
+      } catch (error) {
+        throw failed(what, errorText(error), shown);
+      } finally {
+        clearTimeout(idle);
+        clearInterval(look);
+        progress.delete(cardId);
+        // A clean-up of git that writes one at this moment fails, and git starts it again some time later.
+        if (code !== 0)
+          for (const { file } of partialPacks(mirror)) if (!before.has(file)) rmSync(file, { force: true });
+      }
+      if (stopping.aborted) throw new Error("the daemon stops");
+      if (until?.aborted) goOn();
+      if (stuck.signal.aborted) {
+        const minutes = Math.round(idleMs / 60_000);
+        const why = `no data came for ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
+        throw new NoCode(`git ${what} stopped: ${why}`, `The ${what} of the repository stopped: ${why}.`);
+      }
+      if (code !== 0) throw failed(what, said, shown);
+    };
+    /** The files of a commit that the mirror does not have. The list of a big repository is long, so nothing cuts it. */
+    const missing = async (sha: string) => {
+      const ids: string[] = [];
+      let rest = "";
+      const decoder = new TextDecoder();
+      const code = await runner.stream(
+        ["git", "--git-dir", mirror, "rev-list", "--objects", "--no-walk", "--missing=print", sha],
+        (bytes, output) => {
+          if (output === "stderr") return;
+          const lines = (rest + decoder.decode(bytes, { stream: true })).split("\n");
+          rest = lines.pop()!;
+          for (const line of lines) if (line.startsWith("?")) ids.push(line.slice(1));
+        },
+        AbortSignal.timeout(GIT_TIMEOUT_MS),
+        { env: GIT_ENV },
+      );
+      if (code !== 0) throw failed("rev-list", "", "kitshn could not read the files of the commit.");
+      return ids;
+    };
+    const ageOf = (file: string) =>
+      Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Number.NEGATIVE_INFINITY);
+    /**
+     * Waits until no git holds a ref. A lock that is there for `lockMs` belongs to a git that got killed. A younger one can
+     * be of the clean-up that git starts after a fetch, or of a git of the daemon before.
+     */
+    const unlock = async () => {
+      // A clean-up holds these for as long as it works, and no fetch needs them.
+      for (const folder of ["objects", "objects/info"])
+        for (const name of namesIn(join(mirror, folder)))
+          if (name.endsWith(".lock") && ageOf(join(mirror, folder, name)) > CLEAN_UP_MS)
+            rmSync(join(mirror, folder, name), { force: true });
+      const end = Date.now() + lockMs;
+      progress.set(cardId, () => "It waits until the lock of a git that ended goes, for a minute at most.");
+      try {
+        for (;;) {
+          const held = lockFiles(mirror);
+          const young = Date.now() < end ? held.filter((file) => ageOf(file) < lockMs) : [];
+          for (const file of held) if (!young.includes(file)) rmSync(file, { force: true });
+          if (young.length === 0) return;
+          await pause(Math.min(500, lockMs));
+        }
+      } finally {
+        progress.delete(cardId);
+      }
+    };
 
-    const { folder, commit } = await locked(cardId, async () => {
+    let ours = false;
+    const prepare = async () => {
       goOn();
+      ours = true;
       // The mirrors hold private code: only the daemon user reads them, as the data folder.
       mkdirSync(mirrors, { recursive: true, mode: 0o700 });
       if (process.platform !== "win32") chmodSync(mirrors, 0o700);
-      await ok(["init", "--bare", "--quiet"]);
-      // Prune removed refs before the check below.
+      await swept;
+      await unlock();
+      goOn();
+      resetMirror(mirror, url);
+      for (const { file, at } of partialPacks(mirror))
+        if (at < Date.now() - LEFT_MS) rmSync(file, { force: true });
+      // Every commit of every branch and tag, for the checks below, and no files. Prune removed refs before them. A run that
+      // stops leaves its fetch to the next one: pushes that cancel each other would else never fill a mirror.
       const refs = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
-      await ok(
-        ["fetch", "--prune", "--quiet", "--no-write-fetch-head", url, ...refs],
-        tokenEnv(repo.token),
-        FETCH_TIMEOUT_MS,
-      );
+      const fetch = ["fetch", "--progress", "--no-write-fetch-head", "--filter=blob:none"];
+      const env = tokenEnv(repo.token);
+      await moves("fetch", ["--git-dir", mirror, ...fetch, "--prune", "origin", ...refs], { env });
       goOn();
       const found = await git(["rev-parse", "--verify", "--quiet", `${revision}^{commit}`]);
       const sha = found.stdout.trim();
+      const contains = ["for-each-ref", "--count=1", "--contains", sha, "refs/heads/", "refs/tags/"];
       if (
         found.code !== 0 ||
-        !(await ok(["for-each-ref", "--count=1", "--contains", sha, "refs/heads/", "refs/tags/"]))
+        !(await ok(contains, "kitshn could not check which branches and tags have the commit."))
       )
         throw new CommitRefused(`commit ${revision} is on no branch or tag of the repo, so it does not run`);
       if (
@@ -131,20 +387,73 @@ export function checkouts({
         throw new CommitRefused(
           `commit ${sha} is not on ${branch}, and only commits there get keys, so it does not run`,
         );
+      // Its files, all at once. The checkout then needs no token.
+      const files = await missing(sha);
+      if (files.length > 0)
+        await moves(
+          "fetch",
+          [
+            "--git-dir",
+            mirror,
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            ...fetch,
+            "--no-tags",
+            "--stdin",
+            "origin",
+          ],
+          { env, stdin: `${files.join("\n")}\n` },
+        );
       goOn();
-      await swept;
-      // The mirror forgets the checkouts of the runs that ended.
-      await git(["worktree", "prune"]);
+      // One file for all refs, which the checkout gets as a copy.
+      await ok(["pack-refs", "--all"], "kitshn could not read the branches of the repository.");
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const made = mkdtempSync(join(root, "r-"));
       try {
-        await ok(["worktree", "add", "--detach", "--force", made, sha], GIT_ENV, FETCH_TIMEOUT_MS);
+        const own = join(made, ".git");
+        // Git finds out what this file system does with names and with the right to run a file.
+        const args = ["init", "--quiet", "--template=", made] as const;
+        const init = await runner.run(["git", ...args], { env: GIT_ENV, timeoutMs: GIT_TIMEOUT_MS });
+        if (init.code !== 0)
+          throw failed("init", init.stderr, "kitshn could not make a folder for the code.");
+        mkdirSync(join(own, "objects", "info"), { recursive: true });
+        writeFileSync(
+          join(own, "objects", "info", "alternates"),
+          `${join(mirror, "objects").replaceAll("\\", "/")}\n`,
+        );
+        appendFileSync(join(own, "config"), configOf(url, false));
+        writeFileSync(join(own, "HEAD"), `${sha}\n`);
+        const refsFile = join(mirror, "packed-refs");
+        if (existsSync(refsFile)) copyFileSync(refsFile, join(own, "packed-refs"));
+        const checkout = ["-C", made, "checkout", "--progress", "--detach", "--force", sha];
+        await moves("checkout", checkout, { until: signal });
+        goOn();
       } catch (error) {
         await remove(made);
         throw error;
       }
       return { folder: made, commit: sha };
-    });
+    };
+    const tell = setInterval(() => {
+      const says = progress.get(cardId)?.() ?? "";
+      slow?.(ours ? says : `Another run gets it from GitHub first. ${says}`.trim());
+    }, slowMs);
+    const stopped = Promise.withResolvers<never>();
+    const leave = () => stopped.reject(new Error("the run stopped before its command started"));
+    // Handled below, or never needed.
+    stopped.promise.catch(() => {});
+    if (signal.aborted) leave();
+    signal.addEventListener("abort", leave, { once: true });
+    let ready: Awaited<ReturnType<typeof prepare>>;
+    try {
+      const next = locked(cardId, prepare);
+      next.catch(() => {});
+      ready = await Promise.race([next, stopped.promise]);
+    } finally {
+      clearInterval(tell);
+      signal.removeEventListener("abort", leave);
+    }
+    const { folder, commit } = ready;
     try {
       return await work(folder, commit);
     } finally {

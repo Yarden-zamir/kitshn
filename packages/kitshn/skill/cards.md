@@ -62,7 +62,7 @@ kitshn access grant menu dana@example.com --level view --until friday
 ```
 
 - **The person becomes a guest.** A guest opens only what is shared with them. They are not in **All people** (`all:people`) or in any group, and they approve nothing. They leave the map with their last share: when it ends, when you remove it or when you undo it.
-- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval 600` to wait in the terminal. The approver sees each full address. Check it letter by letter.
+- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval` to wait in the terminal. The approver sees each full address. Check it letter by letter.
 - **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
 - **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
 - **Name several people** in one command to share with all of them. One Undo takes everything back.
@@ -166,7 +166,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'

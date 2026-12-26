@@ -1,5 +1,5 @@
 import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { isLook, REQUEST_ID, refusalIn } from "@kitshn/core/client";
+import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -12,7 +12,7 @@ import {
   type Credentials,
   type Fetch,
 } from "./client.ts";
-import { isRecord, NO_INPUT, safeText, usage, type CliIo } from "./common.ts";
+import { AskedError, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
@@ -266,6 +266,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     op: "wire.set" | "wire.delete",
     requestId: string,
     review: Record<string, unknown>,
+    approvalMs: number | null = null,
   ) {
     async function commit() {
       try {
@@ -290,7 +291,16 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
     let result = await commit();
     if (result.state === "pending") {
-      await wait(op, result.parent, AbortSignal.timeout(15 * 60_000));
+      const { parent } = result;
+      const asked = () =>
+        new AskedError(op, { askId: parent, askUrl: requestLink(origin, parent) }, [
+          "Run the same command again after the approval, or add --wait-for-approval to wait here.",
+        ]);
+      if (approvalMs === null) throw asked();
+      const stop = AbortSignal.timeout(approvalMs);
+      await wait(op, parent, stop).catch((error: unknown) => {
+        throw stop.aborted ? asked() : error;
+      });
       const prior = await status(requestId);
       if (prior.state === "committed") return;
       if (prior.state !== "pending" || prior.parent !== result.parent)
@@ -386,18 +396,14 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
   }
 
-  async function wait(name: string, id: string, stop: AbortSignal, withoutInput = false) {
+  /** Waits for a sharing request. It is no call of an operation, so `ask.read` does not know it. */
+  async function wait(name: string, id: string, stop: AbortSignal) {
     if (!REQUEST_ID.test(id)) return invalid();
     let shown = false;
     for (;;) {
       if (stop.aborted) throw new NotApproved("Stopped waiting. Check the request before acting again.");
       const { person, view } = await read(id, stop);
-      // A request names the Action itself. The first read of logs, Jobs or status asks for the hour that opens them.
-      const same =
-        view.op === name ||
-        (name === "action.run" && view.op.startsWith("action.")) ||
-        (isLook(name) && view.op === "card.look");
-      if (!same || view.caller !== person.member) return invalid();
+      if (view.op !== name || view.caller !== person.member) return invalid();
       if (view.expiresAt <= Date.now())
         throw new NotApproved("Request expired. Check the target before acting again.");
       if (view.state === "ready") {
@@ -413,9 +419,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
           row.kind === "approval" && !row.answered ? [row.label] : [],
         );
         const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+        io.err(safeText(`Waiting for approval: ${requestLink(origin, id)}`));
         io.err(safeText(names.length ? `Waiting for ${who} to approve: ${view.text}` : view.text));
-        io.err(safeText(requestLink(origin, id)));
-        if (withoutInput) io.err(NO_INPUT);
         if (view.rows.some((row) => row.kind === "verification" && !row.answered))
           io.err("Verify this request on a device where you are signed in.");
         shown = true;
@@ -426,7 +431,6 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
   return {
     credentials,
     command,
-    wait,
     sharing,
     sharingStatus: status,
     commitSharing,

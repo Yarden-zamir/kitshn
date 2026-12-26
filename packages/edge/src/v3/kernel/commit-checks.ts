@@ -245,18 +245,27 @@ function workflowWords({ conclusion, why, partly }: Workflow, round: number): Wo
   }
 }
 
+interface Tried {
+  readonly attempt: number;
+  readonly why?: string;
+  readonly gettingCode?: true;
+}
+/** What the machines said that had it, or `none`. */
+function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
+  const said = new Set(attempts.flatMap(({ why }) => (why === undefined ? [] : [why.replace(/\.$/, "")])));
+  return said.size === 0 ? none : `Our machines gave it back: ${[...said].join("; ")}.${more}`;
+}
+
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
 function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { state, target, attempt } = delivery;
-  const attempts = JSON.parse(delivery.attempts) as { readonly attempt: number; readonly why?: string }[];
+  const attempts = JSON.parse(delivery.attempts) as Tried[];
   const round = rounds.length + 1;
   const which = round > 1 ? ` (${round} of ${ROUNDS})` : "";
   const before = round > 1 ? "GitHub had no machine free, so kitshn tries again." : "";
-  const said = attempts.findLast(
-    (each) => each.attempt > delivery.attempt_base && each.why !== undefined,
-  )?.why;
-  const nobody = `No machine could run it${said === undefined ? "" : `: ${said.replace(/\.$/, "")}`}.`;
+  const now = attempts.filter((each) => each.attempt > delivery.attempt_base);
+  const nobody = gaveBack(now, "No machine could run it.");
   const onGitHub = target === "edge-fallback";
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
@@ -268,13 +277,15 @@ function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Wo
           ? waits("Waits for a machine")
           : round > 1 && attempt === delivery.attempt_base
             ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
-            : goesOn(`Waits for the next machine${which}`, before);
+            : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
     case "leased":
-      return onGitHub
-        ? goesOn(
-            `${workflow?.id === undefined ? "GitHub Actions takes over" : "Runs on GitHub Actions"}${which}`,
-            nobody,
-          )
+      if (onGitHub)
+        return goesOn(
+          `${workflow?.id === undefined ? "GitHub Actions takes over" : "Runs on GitHub Actions"}${which}`,
+          nobody,
+        );
+      return attempts.at(-1)?.gettingCode === true
+        ? goesOn(`Our own machine still gets the code${which}`, "The log says how far it is.")
         : goesOn(`Runs on our own machine${which}`, before);
     case "succeeded":
       return onGitHub
@@ -302,18 +313,12 @@ function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Wo
       : workflowWords(workflow, round);
   if (state === "dead")
     return ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
-  if (end?._tag !== "exited" || end.code === 75) {
-    const reasons = new Set(
-      attempts.flatMap(({ why }) => (why === undefined ? [] : [why.replace(/\.$/, "")])),
-    );
+  if (end?._tag !== "exited" || end.code === 75)
     return ended(
       "failure",
       "No machine could run it",
-      reasons.size === 0
-        ? "No machine was there for it, and it has no fallback."
-        : `Our machines gave it back: ${[...reasons].join("; ")}. It has no fallback.`,
+      gaveBack(attempts, "No machine was there for it, and it has no fallback.", " It has no fallback."),
     );
-  }
   if (end.code === 0)
     return ended(
       "failure",

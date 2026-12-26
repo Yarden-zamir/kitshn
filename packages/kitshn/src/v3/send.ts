@@ -34,15 +34,7 @@ import { fail } from "../cli-error.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { dropTtlOf } from "./syntax.ts";
 export { dropTtlOf } from "./syntax.ts";
-import {
-  callApproved,
-  grantOf,
-  machineOf,
-  openSession,
-  sessionRoute,
-  stderrOf,
-  type Remote,
-} from "./remote.ts";
+import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
 
 /** A file at least this large prints a progress line at each tenth. */
@@ -148,7 +140,7 @@ export async function send(remote: Remote, path: string, target: string, flags: 
     sha256,
     key: key.thumbprint,
   };
-  const answer = await callApproved(remote, BEAM_OP, input);
+  const answer = await remote.client.call(BEAM_OP, input);
   if (!answer.ok && "error" in answer && answer.error.code === "not-found")
     return fail(
       `${machine.name} offers no ${BEAM_OP}: it went offline, or its daemon is older than kitshn send. Update kitshn on it.`,

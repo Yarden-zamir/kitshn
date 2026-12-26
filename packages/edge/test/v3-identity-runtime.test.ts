@@ -831,6 +831,42 @@ scenario(
 );
 
 scenario(
+  "the same command of a later process finds its request, reads it and runs once",
+  async ({ login, grant, admin, sql, room }) => {
+    putWire(sql, { ...owner, id: "second", who: "jo" });
+    await grant([second, approval]);
+    const [sam, jo] = [await login("sam"), await login("jo")];
+    // Each run of the command line has a request ID of its own.
+    const rename = (request: string, repeats = false) =>
+      sam.post("/op/room.rename", input, {
+        "Kitshn-Identity": "1",
+        "x-kitshn-request-id": request,
+        ...(repeats ? { "x-kitshn-repeat": "1" } : {}),
+      });
+    const pending = await (await rename("one")).json<{ askId: string }>();
+    expect(pending).toMatchObject({ ok: false, identityRequest: true });
+    const { askId } = pending;
+    const read = async () => (await (await sam.op("ask.read", { askId })).json<{ data: object }>()).data;
+    expect(await (await rename("two")).json()).toMatchObject({ askId });
+    expect(await read()).toMatchObject({ op: "room.rename", state: "pending", nextAction: { kind: "wait" } });
+    for (const person of [admin, jo])
+      expect((await person.post("respond", { response: await person.action(askId, "approve") })).status).toBe(
+        200,
+      );
+    expect(await read()).toMatchObject({
+      state: "approved",
+      used: false,
+      nextAction: { kind: "retryExact" },
+    });
+    expect(room()).toBe("Garden");
+    expect((await rename("three", true)).status).toBe(200);
+    expect(room()).toBe("Orchard");
+    // The approvals are used, and a repeated call never asks everybody again by itself.
+    expect(await (await rename("four", true)).json()).toMatchObject({ error: { code: "approval" } });
+  },
+);
+
+scenario(
   "disabled rollout preserves legacy operations and refuses identity routes",
   async ({ admin, flags, room }) => {
     flags.enabled = false;

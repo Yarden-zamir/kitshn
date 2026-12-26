@@ -178,6 +178,8 @@ export interface AccessAdapter<View, Impact> {
   state: VisibleState & { viewerId: string; wires: readonly Wire[] };
   lookup(cardId: CardId): Promise<View>;
   review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
+  /** The command waits for approvals, so the same change goes on with the request that is open for it already. */
+  readonly waits?: boolean;
 }
 
 /** The machine that `machine:<name or card ID>` names, or null when `text` is no such word. */
@@ -306,8 +308,9 @@ export async function executeAccess<View, Impact>(
   if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
   const review = await adapter.review(mutation);
   const draft = { ...identity, mutation, review };
-  if (command.preview || (review.status !== "direct" && review.status !== "approval"))
-    return { ...draft, kind: "review" as const };
+  const { status } = review;
+  const sends = status === "direct" || status === "approval" || (status === "pending" && adapter.waits);
+  if (command.preview || !sends) return { ...draft, kind: "review" as const };
   if (mutation.op === "wire.set" && mutation.input.endsAt !== null && mutation.input.endsAt <= Date.now())
     return fail("The Wire has expired. Review its lifetime before submitting.");
   let answer: Answer;
