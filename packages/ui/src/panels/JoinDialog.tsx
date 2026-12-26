@@ -38,8 +38,6 @@ import { joinCommand, windowsJoinCommand } from "./source.ts";
 type Join =
   | { readonly status: "form"; readonly error: string | null }
   | { readonly status: "sending" }
-  /** The old computer is cut off, and there is no code. */
-  | { readonly status: "cut"; readonly noCode: string }
   | {
       readonly status: "shown";
       readonly token: string;
@@ -143,8 +141,7 @@ export function JoinDialog(props: JoinDialogProps) {
     try {
       const result = await run("machine.join", input);
       if (result.ok) {
-        const { token, noCode = "", ...made } = result.data;
-        setJoin(token === null ? { status: "cut", noCode } : { status: "shown", token, ...made, ...more });
+        setJoin({ status: "shown", ...result.data, ...more });
       }
       // The store shows the Ask notice; close so a second click cannot open a duplicate Ask.
       else if ("askId" in result) onClose();
@@ -174,9 +171,7 @@ export function JoinDialog(props: JoinDialogProps) {
       onClose={onClose}
       heading={title === null ? "Add a machine" : `Connect ${title} again`}
       footer={
-        join.status === "cut" ? (
-          <Button onClick={onClose}>Close</Button>
-        ) : join.status === "shown" ? (
+        join.status === "shown" ? (
           stage === "online" && onOpenMachine !== undefined ? (
             <Button variant="primary" onClick={() => onOpenMachine(join.placeId)}>
               Open machine
@@ -198,11 +193,7 @@ export function JoinDialog(props: JoinDialogProps) {
         )
       }
     >
-      {join.status === "cut" ? (
-        <p className="join-text" role="status">
-          {join.noCode}
-        </p>
-      ) : command !== null && join.status === "shown" && stage !== null ? (
+      {command !== null && join.status === "shown" && stage !== null ? (
         <div className="ops-panel">
           <JoinProgress
             stage={stage}

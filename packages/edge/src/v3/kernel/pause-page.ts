@@ -8,6 +8,7 @@ export const pauseHeadline = ({ paused, lockdown }: Pause): string =>
 
 export const pauseLines = ({ lockdown }: Pause): readonly AskLine[] => [
   // What an approver would not expect of a Pause.
+  line.final("Open requests and unused approvals end."),
   line.final(
     "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
   ),
@@ -16,5 +17,4 @@ export const pauseLines = ({ lockdown }: Pause): readonly AskLine[] => [
   line.change("Nobody can ask to resume. Only somebody who may do it without an approval can."),
   line.detail("The hour ends in which somebody may read the logs or the data of an app after an approval."),
   ...(lockdown ? [line.detail("Each approval of new versions of a page for a day ends.")] : []),
-  line.detail("An open request to several people can end too. Then somebody has to ask again."),
 ];

@@ -317,10 +317,14 @@ export class Requests {
 
   private close(review: Review, closed: Closed): Snapshot {
     const { id, now, attempt } = review;
-    if (this.still) return { review: { ...review, attempt: null }, closed, closedAt: now };
+    const byPause = closed === "stale" && this.authority.paused?.() === true;
+    const ended: Review = { ...review, attempt: null, ...(byPause ? { endedByPause: true } : {}) };
+    if (this.still) return { review: ended, closed, closedAt: now };
     check(
       this.sql.exec(
-        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
+        `UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?${
+          byPause ? ",'$.endedByPause',json('true')" : ""
+        }) WHERE id=? AND closed IS NULL`,
         closed,
         now,
         review.scopeDigest,
@@ -329,7 +333,7 @@ export class Requests {
     );
     if (attempt) this.authority.invalidate(review, attempt);
     this.authority.stage({ requestId: id, dismiss: review.rows.map((r) => r.id), prompt: [] }, review, true);
-    return { review: { ...review, attempt: null }, closed, closedAt: now };
+    return { review: ended, closed, closedAt: now };
   }
 
   private setAttempt(review: Review, attempt: Attempt | null) {
@@ -474,6 +478,7 @@ export class Requests {
         target: review.target,
         text: review.text,
         ...(review.disowned ? { disowned: true as const } : {}),
+        ...(review.endedByPause ? { endedByPause: true as const } : {}),
         effects: decides ? review.effects : [],
         ...(decision
           ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }

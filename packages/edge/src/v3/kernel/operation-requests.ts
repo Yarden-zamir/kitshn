@@ -232,6 +232,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
+    paused: () => pauseModeOf(s.sql) !== "off",
     kept: () => standingRequests(s.sql),
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
@@ -1091,15 +1092,17 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-          : view.disowned && view.state !== "consumed"
-            ? [
-                STATUS.cancelled[0],
-                "The person whose name this request has did not send it, so nothing ran.",
-                STATUS.cancelled[2],
-              ]
-            : code
-              ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-              : STATUS[view.state];
+          : view.endedByPause
+            ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
+            : view.disowned && view.state !== "consumed"
+              ? [
+                  STATUS.cancelled[0],
+                  "The person whose name this request has did not send it, so nothing ran.",
+                  STATUS.cancelled[2],
+                ]
+              : code
+                ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -1147,7 +1150,7 @@ const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   lost: "It started, but kitshn lost track of it. Look at its Job before you send it again.",
   unsure: "It is not known whether it started. Look at its Job before you send it again.",
 };
-const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
+const closed = (state: "denied" | "cancelled" | "stale" | "paused" | "expired" | "consumed") =>
   refusalSentence({ reason: "request-closed", state });
 const STATUS: Record<
   RequestView["state"],

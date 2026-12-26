@@ -126,6 +126,8 @@ export const RequestView = Schema.Struct({
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
   /** The person whose name it has said that they did not send it. */
   disowned: Schema.optionalKey(Schema.Literal(true)),
+  /** A Pause ended it before it ran. Its state is `stale`, which an older reader knows. */
+  endedByPause: Schema.optionalKey(Schema.Literal(true)),
   /** Why the caller asks, in its own words. */
   intent: Schema.optionalKey(Schema.String),
   /** A command, apart from the words around it, because it can hold any words itself. */

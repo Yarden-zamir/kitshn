@@ -41,11 +41,13 @@ function verifyAdvice({ devices, passkey }: CannotVerify): string {
   return add ?? (edit ? edit[0]!.toUpperCase() + edit.slice(1) : "Choose another way to verify.");
 }
 
-type Closed = "denied" | "cancelled" | "stale" | "expired" | "consumed";
+type Closed = "denied" | "cancelled" | "stale" | "paused" | "expired" | "consumed";
 const CLOSED: Record<Closed, string> = {
   denied: "Somebody denied this request.",
   cancelled: "This request was cancelled.",
   stale: "Something that this request decides on changed, so nobody can approve it any more.",
+  paused:
+    "This request ended with a Pause, and nothing ran. Whoever asked can ask again once kitshn goes on.",
   expired: "This request expired.",
   consumed: "This request already ran.",
 };
