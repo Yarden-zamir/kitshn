@@ -62,6 +62,7 @@ import {
   type Json,
   deleteWire,
   type Wire,
+  putCfObject,
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
@@ -126,6 +127,7 @@ import {
   VAPID_META_KEY,
   writeDevices,
   type PushDevice,
+  signOutAll,
 } from "../src/v3/kernel/parity.ts";
 import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
@@ -5908,6 +5910,45 @@ describe("parity routes", () => {
       data: { revoked: ["app:app.example.com", "app:old:old.example.com"], left: [] },
     });
     expect(await cfTake(object)).toEqual(["revoke", "revoke"]);
+  });
+
+  it("ends the sessions of each host first, and a second call goes on where the first one stopped (K-110)", async () => {
+    const object = await seed();
+    await settled(object);
+    await runInDurableObject(stub(object), async (_, { storage: { sql } }) => {
+      const hosts = Array.from(
+        { length: 30 },
+        (_, i) => `page${String(i).padStart(2, "0")}:p${i}.example.com`,
+      );
+      const paths = hosts.map((host) => host + "/_kitshn/login/passkey");
+      sql.exec("DELETE FROM cf_objects");
+      for (const key of [...hosts, ...paths])
+        putCfObject(sql, {
+          kind: "access_app",
+          key,
+          desired: null,
+          applied: { id: key, aud: key },
+          error: null,
+          retryAt: null,
+        });
+      const ended: string[] = [];
+      const client = { revokeSessions: async (id: string) => void ended.push(id) };
+      const signOut = async (now: number) => {
+        ended.length = 0;
+        const answer = await signOutAll(sql, now, client as never, () => {});
+        return ((await answer.json()) as { data: { left: string[] } }).data.left;
+      };
+      const now = Date.now();
+      expect(await signOut(now)).toEqual(paths.slice(10));
+      expect(ended).toEqual([...hosts, ...paths.slice(0, 10)]);
+      expect(await signOut(now + 60_000)).toEqual([]);
+      expect(ended).toEqual(paths.slice(10));
+      // Later it is a sign-out of its own, also when nobody pressed again.
+      expect(await signOut(now + 2 * 60_000)).toHaveLength(20);
+      expect(ended.slice(0, 30)).toEqual(hosts);
+      await signOut(now + HOUR);
+      expect(ended.slice(0, 30)).toEqual(hosts);
+    });
   });
 
   it("signs out everywhere only with the passkey that the owner's Wire asks", async () => {

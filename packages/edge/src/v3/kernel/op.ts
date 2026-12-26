@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { openerOf } from "./openers.ts";
+import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
@@ -428,6 +430,12 @@ export interface Caller {
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
    */
   readonly machineClient?: string;
+  /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
+  readonly login?: import("../requests/authority.ts").StartedBy;
+  /** The digest of the Access assertion of a person, also when the client named no login. */
+  readonly signIn?: string;
+  /** Why this call opens nothing that goes on after it: nobody could close it with its login (`openerOf`). */
+  readonly unnamed?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -1197,6 +1205,8 @@ async function dispatch(
       caller = { ...caller, ask: { ...caller.ask, continuation } };
       rawInput = input;
     }
+    // Before anybody is asked. `openerOf` refuses the same at the moment that something opens.
+    if (lastsAnHour(name) || plugins.registry.ops.get(name)?.op.opens) openerOf(caller);
     checkPreviews(storage.sql, caller, name, rawInput, now);
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
@@ -2721,6 +2731,9 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   basis,
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
+  ...(caller.login === undefined ? {} : { login: caller.login }),
+  ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
+  ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),

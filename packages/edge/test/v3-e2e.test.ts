@@ -1039,6 +1039,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
+              opener: {},
               machineClient: undefined,
               memberId: "owner" as never,
               preview: false,
