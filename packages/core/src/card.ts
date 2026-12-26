@@ -23,7 +23,6 @@ export const BUILT_IN_CAPABILITIES = [
   "data",
   "hooks",
   "expose",
-  "accounts",
 ] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];
 
@@ -272,11 +271,12 @@ export const VALUES_READ_ALL = "values.read.*";
 export const isValueReadOp = (op: string | null | undefined) =>
   typeof op === "string" && (op.startsWith("secrets.read.") || op.startsWith("values.read."));
 
-/** One account slot id of an `accounts` card. Fits `OP_PATTERN` third segment with no regex change. */
-export const ACCOUNT_SLOT_ID = /^[a-z][a-z0-9_]{0,39}$/;
-export const accountUseOp = (slotId: string) => `accounts.use.${slotId}`;
-export const isAccountUseOp = (op: string | null | undefined) =>
-  typeof op === "string" && op.startsWith("accounts.use.");
+/**
+ * Accounts left kitshn (#909). No plugin takes the name, so a Wire, a copy or a History line from before can never give
+ * a right to something new.
+ */
+export const ACCOUNTS_GONE = "accounts";
+export const isGoneOp = (op: string) => /^(?:event:)?accounts\./.test(op);
 
 /** The most exact host-access risk strings that a Compose workload may hold (`K-818`). */
 export const COMPOSE_HOST_ACCESS_MAX = 64;

@@ -49,6 +49,7 @@ import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
+import { audienceToken } from "../../../core/src/testkit.ts";
 import { C, holdTimers, tempFolder, until } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
@@ -1563,12 +1564,8 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
     expect(await m.run("asks", "wait", "a1")).toBe(0);
     expect(m.err).toHaveLength(1);
     expect(m.err[0]).toContain("cannot be reached");
-    const { token } = await signAttestation(
-      await newMachineKey(),
-      { placeId: "m1", plugin: "t3", subject: "x", aud: "accounts:a" },
-      Date.now(),
-    );
-    m.env["KITSHN_ATTEST"] = token;
+    const other = { placeId: "m1", plugin: "t3", subject: "x" };
+    m.env["KITSHN_ATTEST"] = await audienceToken(await newMachineKey(), other, Date.now());
     expect(await m.run("asks", "wait", "a1")).toBe(3);
   });
 });

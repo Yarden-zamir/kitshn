@@ -1,0 +1,65 @@
+/* The issued tokens of a proxy and its rules. Map-only. */
+.ep-tokens {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.ep-tokens p {
+  margin: 0;
+}
+.ep-token-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ep-token {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ep-token-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.ep-token-head .grow {
+  flex: 1 1 auto;
+}
+.ep-token-reveal .address {
+  justify-content: space-between;
+  min-width: 0;
+}
+.ep-token-reveal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ep-token.expired {
+  color: var(--muted);
+}
+.ep-rule {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+/* A token or command too long for the panel ends in an ellipsis; its Copy button stays in view. */
+.ep-token-reveal .address .clip {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -33,8 +33,6 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 
 **The data of a Site.** The first read of its entries, its shared state, its visitors or the calls of its hooks asks once for all of them, for an hour. It is a request of its own, never together with the logs. A share with approvals shows what the same share shows without them: with `view` the entries that the rules of the Site show to `view`, and with `control` those of everybody. A share for single operations shows what `view` shows, in both cases. The files that people uploaded stay closed, and a copy of all the data is a request of its own.
 
-**Accounts.** Signing an account in or out, and changing the accounts of an app, ask like any other change. For a sign-in, you verify with your passkey first, and only then kitshn asks the others. Keep the window open: it goes on by itself after the last approval, and you choose the account there. If your passkey is too old by then, it asks you for it again, and the approvals still count.
-
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 
 Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.

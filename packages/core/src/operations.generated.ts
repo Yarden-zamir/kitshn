@@ -2,31 +2,6 @@
 import type * as Schema from "effect/Schema";
 
 export type AdapterOperations = {
-  readonly "accounts.configure": {
-    readonly input: {
-      readonly cardId: string;
-      readonly accounts: {
-        readonly slots: globalThis.ReadonlyArray<{
-          readonly id: string;
-          readonly provider: string;
-          readonly label: string;
-          readonly required: boolean;
-          readonly staleAfterDays?: number;
-        }>;
-        readonly loginOp?: string;
-        readonly authOrigins?: globalThis.ReadonlyArray<string>;
-      };
-    };
-    readonly output: { readonly changeId: string };
-  };
-  readonly "accounts.login": {
-    readonly input: { readonly cardId: string; readonly slotId: string; readonly key: string };
-    readonly output: unknown;
-  };
-  readonly "accounts.logout": {
-    readonly input: { readonly cardId: string; readonly slotId: string };
-    readonly output: unknown;
-  };
   readonly "actions.configure": {
     readonly input: {
       readonly cardId: string;
@@ -472,11 +447,7 @@ export type AdapterOperations = {
           | "action.failed"
           | "action.recovered"
           | "value.expiring"
-          | "value.expired"
-          | "accounts.logged_out"
-          | "accounts.stale"
-          | "accounts.expiring"
-          | "accounts.ready";
+          | "value.expired";
         readonly runOn?:
           string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
         readonly concurrency?: {
@@ -666,11 +637,7 @@ export type AdapterOperations = {
             | "action.failed"
             | "action.recovered"
             | "value.expiring"
-            | "value.expired"
-            | "accounts.logged_out"
-            | "accounts.stale"
-            | "accounts.expiring"
-            | "accounts.ready";
+            | "value.expired";
           readonly where: {
             readonly subject: string | { readonly room: string };
             readonly match?: { readonly [x: string]: string | number | boolean | null };

@@ -175,7 +175,6 @@ const SHELLS = ["zsh", "bash", "fish", "powershell"] as const;
 
 /** The guides of `kitshn skill show`. No binary holds the folder, so help.test.ts compares them with it. */
 const SKILL_GUIDES = [
-  "accounts",
   "actions",
   "active-sites",
   "app-identity",

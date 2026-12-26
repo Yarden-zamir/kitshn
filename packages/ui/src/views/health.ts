@@ -82,7 +82,6 @@ export interface Takeover {
 export type Fix =
   | { readonly kind: "card"; readonly cardId: CardId; readonly label?: string }
   | { readonly kind: "restart" | "redeploy" | "activity" | "update"; readonly cardId: CardId }
-  | { readonly kind: "sign-in"; readonly cardId: CardId; readonly slotId: string }
   | { readonly kind: "allow-run"; readonly cardId: CardId; readonly runId: string }
   | { readonly kind: "room"; readonly roomId: RoomId }
   | { readonly kind: "settings" | "resume" | "copies" | "return" }
@@ -112,10 +111,6 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   server_mesh_unchecked: "Loopback mesh without OS user check",
   proxy_backend_bypass: "Proxy backend reachable directly",
   public_proxy_spend: "Public proxy spend",
-  "accounts.logged_out": "Account needs sign-in",
-  "accounts.stale": "Account sign-in stale",
-  "accounts.expiring": "Account sign-in expiring",
-  "accounts.error": "Account sign-in failing",
   wire_public: "Public Wire above view",
   cloudflare_problem: "Cloudflare problem",
   runtime_unconfigured: "Integration not set up",
@@ -915,33 +910,6 @@ function proxyIssues(input: HealthInput): Issue[] {
 
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
 
-/** The label of an account slot from the `accounts` config of its card, or the slot id. */
-function slotLabel(card: Card, slotId: string | null): string {
-  if (slotId === null) return "An account";
-  const slots = capabilityConfig(card, "accounts")?.["slots"];
-  const slot = Array.isArray(slots)
-    ? slots.find((each) => isRecord(each) && each.id === slotId && typeof each.label === "string")
-    : undefined;
-  return isRecord(slot) && typeof slot.label === "string" ? slot.label : slotId;
-}
-
-/** What each account problem means. A plugin's own kind reads as its words, then the text that it sent. */
-function reportedText(card: Card, reported: CardIssue, now: number): string {
-  const who = slotLabel(card, reported.slotId ?? null);
-  switch (reported.kind) {
-    case "accounts.logged_out":
-      return `${who} is signed out, so what uses it fails.`;
-    case "accounts.stale":
-      return `${who} did not refresh its sign-in in time.`;
-    case "accounts.expiring":
-      return `${who} signs out ${reported.expiresAt ? `in ${span(reported.expiresAt - now)}` : "soon"}.`;
-    case "accounts.error":
-      return `${who} cannot refresh its sign-in.`;
-  }
-  const words = reported.kind.slice(reported.kind.indexOf(".") + 1).replace(/[_-]+/g, " ");
-  return reported.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
-}
-
 const reportedIssues = (input: HealthInput): Issue[] =>
   Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]) => {
     const card = input.graph.cards.get(cardId as CardId);
@@ -949,24 +917,19 @@ const reportedIssues = (input: HealthInput): Issue[] =>
     return reported
       .filter((each) => ISSUE_KIND_PATTERN.test(each.kind))
       .map((each) => {
-        const account = each.kind.startsWith("accounts.");
-        const slotId = each.slotId ?? null;
+        const words = each.kind.slice(each.kind.indexOf(".") + 1).replace(/[_-]+/g, " ");
         return issue({
-          id: `card-issue:${card.id}:${each.kind}:${slotId ?? ""}`,
+          id: `card-issue:${card.id}:${each.kind}:${each.slotId ?? ""}`,
           kind: each.kind,
           when: each.severity === "critical" ? "now" : "later",
-          icon: account ? "person" : each.kind === "machine_disk" ? "machine" : "plug",
+          icon: each.kind === "machine_disk" ? "machine" : "plug",
           name: cardFace(card).title,
-          text: reportedText(card, each, input.now),
-          // An account that signs out later did nothing yet.
-          since: each.kind === "accounts.expiring" ? null : each.since,
-          detail: account ? (each.detail ?? null) : null,
+          // The text that its plugin sent, or else the words of the kind.
+          text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,
+          since: each.since,
           facts: [["Reported as", each.kind]],
           cardId: card.id,
-          fix:
-            account && slotId !== null && each.kind !== "accounts.error"
-              ? { kind: "sign-in", cardId: card.id, slotId }
-              : { kind: "card", cardId: card.id },
+          fix: { kind: "card", cardId: card.id },
         });
       });
   });

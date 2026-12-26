@@ -6,7 +6,7 @@
 // `at` comes after everything else, so two copies of the same state are equal up to there. The seal covers each byte
 // before it.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
+import { ACCOUNTS_GONE, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
 import { base64, parseWireRequirements, unbase64 } from "@kitshn/core/client";
 import {
   fateOfKind,
@@ -509,6 +509,7 @@ function insertRows(
     const fate = fateOf(table, values[kind] ?? null);
     if (!isCopied(fate)) throw newer();
     if (fate === "account" && !sameAccount) continue;
+    if (table === "card_capabilities" && values[columns.indexOf("capability")] === ACCOUNTS_GONE) continue;
     sql.exec(insert, ...values.map(decodeValue));
   }
 }

@@ -378,7 +378,6 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "site.configure":
     case "proxy.configure":
-    case "accounts.configure":
     case "actions.configure":
       if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
       break;

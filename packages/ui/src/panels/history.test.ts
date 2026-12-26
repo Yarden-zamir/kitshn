@@ -189,7 +189,6 @@ describe("CHANGE_WORDS", () => {
       "proxy.configure": "proxy.configure riffle",
       "proxy.issue_token": "proxy.issue_token anthropic-7f3a1b CI",
       "proxy.revoke_token": "proxy.revoke_token anthropic-7f3a1b CI",
-      "accounts.configure": "accounts.configure agent-accounts",
       "actions.configure": "actions.configure riffle",
       "device.revoke": "device.revoke My phone phone",
       "machine.join": "machine.join My computer studio",

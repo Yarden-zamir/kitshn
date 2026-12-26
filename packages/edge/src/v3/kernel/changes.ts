@@ -2,6 +2,7 @@
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
 import { moveProblem } from "./workload-placement.ts";
 import {
+  ACCOUNTS_GONE,
   canonicalJson,
   dropsWorkloadLan,
   childrenOf,
@@ -10,6 +11,7 @@ import {
   EVERYONE_MEMBER_ID,
   getLeaf,
   isJsonObject,
+  isGoneOp,
   isRestrictedVerifier,
   principalOf,
   type JsonValue,
@@ -474,7 +476,16 @@ export function readChange(
 
 /** The patch of a stored `changes` row. A row that does not decode throws. */
 export const decodePatch = (text: string): readonly RowPatch[] =>
-  Schema.decodeUnknownSync(Patch)(JSON.parse(text));
+  Schema.decodeUnknownSync(Patch)(JSON.parse(text)).flatMap(withoutAccounts);
+
+/** Accounts left kitshn (#909), so Undo of an older change writes none of them back. */
+function withoutAccounts(entry: RowPatch): readonly RowPatch[] {
+  if (entry.table === "card_capabilities" && entry.capability === ACCOUNTS_GONE) return [];
+  if (entry.table !== "wires" || !entry.before?.ops?.some(isGoneOp)) return [entry];
+  const ops = entry.before.ops.filter((op) => !isGoneOp(op));
+  // Without a right that is left, the Wire stays away. An empty list is no Wire that somebody made.
+  return [{ ...entry, before: ops.length === 0 ? null : { ...entry.before, ops } }];
+}
 
 /** The row of a guest that the change created, which Undo leaves to the rule of guests. */
 export const createdGuest = (entry: RowPatch) => entry.table === "members" && entry.guest === true;

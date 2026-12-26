@@ -1,9 +1,8 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
-// ingress and loopback mesh of a machine (`place.set_ingress`, `place.set_mesh`), and the account slots of an `accounts`
-// card (AccountsPanel.tsx). The bigger editors of a capability (Actions, Active Site, proxy, values)
-// stay in their own sections of the panel.
+// ingress and loopback mesh of a machine (`place.set_ingress`, `place.set_mesh`). The bigger editors of a capability
+// (Actions, Active Site, proxy, values) stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
   PLACE_EDGE_ID,
@@ -46,7 +45,6 @@ import type { RoomsSource } from "./source.ts";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { AccountsPanel } from "../viewers/AccountsPanel.tsx";
 import { cardOpGate } from "./impact.ts";
 import { cardFace, lookName, placeLabel } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
@@ -66,7 +64,6 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   data: "Active Site data",
   hooks: "Hooks",
   expose: "Exposure",
-  accounts: "Accounts",
 };
 
 export const capabilityName = (key: CapabilityKey): string =>
@@ -437,17 +434,6 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                   </p>
                 )}
                 {external && <ExternalFields config={capabilityConfig(card, key) ?? {}} />}
-                {key === "accounts" && (
-                  <AccountsPanel
-                    card={card}
-                    graph={graph}
-                    viewer={viewer}
-                    now={now}
-                    source={props.setup.source.accounts}
-                    issues={snapshot?.cardIssues?.[card.id] ?? []}
-                    issuesKnown={snapshot?.cardIssues !== undefined}
-                  />
-                )}
               </li>
             );
           })}

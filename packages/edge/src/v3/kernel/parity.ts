@@ -917,7 +917,7 @@ export function machinePush(sql: SqlStorage, graph: Graph, place: Card, now: num
 
 /**
  * The push of a card issue, in the shape that `packages/ui/public/sw.js` shows. K-1907: a lock screen shows it, so it
- * names the card only: never the provider, the account, the slot or the detail of the error. The tag names the card
+ * names the card only, never the detail of the error. The tag names the card
  * and the kind, so a newer push of the same issue replaces the older one on a device.
  */
 export function issuePushPayload(
@@ -926,31 +926,22 @@ export function issuePushPayload(
   issue: Pick<CardIssue, "kind">,
 ): PushBatch["message"] {
   const tag = `issue:${cardId}:${issue.kind}`;
-  const title = issue.kind.startsWith("accounts.")
-    ? `An account on ${cardTitle} needs sign-in`
-    : `An issue on ${cardTitle} needs attention`;
+  const title = `An issue on ${cardTitle} needs attention`;
   return { id: tag, tag, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" };
 }
 
 /**
- * The op whose `control` makes a Member someone who acts on an issue: `accounts.login` for an account, the kind itself
- * for a plugin kind (a Wire with `<plugin>.*` covers it).
- */
-const issueControlOp = (kind: string) => (kind.startsWith("accounts.") ? "accounts.login" : kind);
-
-/**
- * The people who hold `control` on the card for the issue, with no Ask: they can act on it. A passkey Wire counts, as a
- * push only tells.
+ * The people who hold `control` on the card for the issue, with no Ask: they can act on it. A Wire with `<plugin>.*`
+ * covers the kinds of that plugin. A passkey Wire counts, as a push only tells.
  */
 function issueControllers(graph: Graph, cardId: CardId, kind: string, now: number): ReadonlySet<MemberId> {
-  const op = issueControlOp(kind);
   return new Set(
     effectiveAudience(graph, cardTarget(cardId), now)
       .grants.filter(
         (grant) =>
           grant.level === "control" &&
           grant.asks === null &&
-          (grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op))),
+          (grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, kind))),
       )
       .map((grant) => grant.leafId),
   );

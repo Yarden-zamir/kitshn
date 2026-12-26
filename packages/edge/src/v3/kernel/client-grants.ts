@@ -1,10 +1,7 @@
 import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
-// The lease also carries op-scoped `accounts.use.<slotId>` grants of Wires (`accountUseGrants`), so a local manager
-// answers each use of a slot from `plugins.sock` `check` with no call to the Worker.
 import {
   EVERYONE_MEMBER_ID,
-  accountUseOp,
   atLeast,
   canonicalJson,
   cardTarget,
@@ -33,7 +30,6 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
-import { accountsConfigOf } from "../plugins/accounts.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";
@@ -287,125 +283,10 @@ function stateOf(
   return c.state;
 }
 
-/** The sets that a Wire to `who` reaches, `who` included: a Wire to a set of sets reaches each nested group. */
-function setsUnder(graph: Graph, who: MemberId): MemberId[] {
-  const seen = new Set<MemberId>();
-  const stack = [who];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    const member = graph.members.get(id);
-    if (member === undefined || member.kind !== "set" || seen.has(id)) continue;
-    seen.add(id);
-    stack.push(...childrenOf(member));
-  }
-  return [...seen];
-}
-
-/** A Wire that a local manager may answer alone: active, `use` or more, no Ask and no passkey. */
-const localUseWire = (wire: Wire, at: number) =>
-  isActive(wire, at) && atLeast(wire.level, "use") && wire.asks === null && !wire.needsPasskey;
-
-const lasts = (grant: ClientGrant) => grant.endsAt ?? Number.POSITIVE_INFINITY;
-
-/**
- * The `accounts.use.<slotId>` grants of the cards of `placeId` that hold `accounts`, at `at`. Each active Wire on
- * the card (or inherited from its Room) whose ops cover a configured slot gives one row per slot for each attested
- * machine leaf (`verifier === "place"`, `externalId` under `<placeId>/`) it reaches, and one per attested group set
- * (`grp-<sha>` id) it reaches with `excluded` listing any existing machine leaves that are not in the set (so a leaf
- * an owner removed from the group stays refused locally). `accounts.use.*` and a Wire with no op list cover every
- * configured slot. Non-machine leaves, `everyone`, OAuth and proxy-token leaves get none.
- */
-export function accountUseGrants(
-  graph: Graph,
-  placeId: CardId,
-  at: number,
-  projection?: Projection,
-): ReadonlyMap<string, readonly ClientGrant[]> {
-  const map = new Map<string, ClientGrant[]>();
-  const prefix = `${placeId}/`;
-  const placeLeaves = [...graph.members.values()].filter(
-    (member): member is Extract<typeof member, { kind: "leaf" }> =>
-      member.kind === "leaf" && member.verifier === "place" && member.externalId.startsWith(prefix),
-  );
-  for (const card of graph.cards.values()) {
-    if (machinePlace(card) !== placeId) continue;
-    const accounts = accountsConfigOf(card);
-    if (accounts === null || accounts.slots.length === 0) continue;
-    const ops = accounts.slots.map((slot) => accountUseOp(slot.id));
-    const rows = new Map<string, ClientGrant>();
-    // One row per identity and op: the one that lasts longest, then the higher level.
-    const add = (grant: ClientGrant) => {
-      const key = `${grant.externalId}\u0000${grant.op}`;
-      const prior = rows.get(key);
-      if (
-        prior === undefined ||
-        lasts(grant) > lasts(prior) ||
-        (lasts(grant) === lasts(prior) && grant.level !== prior.level && atLeast(grant.level, prior.level))
-      )
-        rows.set(key, grant);
-    };
-    for (const wire of effectiveWires(graph, cardTarget(card.id))) {
-      if ((projection && !projection.unconditional(wire.id)) || !localUseWire(wire, at)) continue;
-      const covered = ops.filter(
-        (op) => wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, op)),
-      );
-      if (covered.length === 0) continue;
-      const base = {
-        entryPlaceId: placeId,
-        connectionId: wire.id,
-        cardId: card.id,
-        placeId,
-        level: wire.level,
-        endsAt: wire.endsAt,
-        source: "wire" as const,
-      };
-      for (const leafId of graph.leavesOf.get(wire.who) ?? []) {
-        const leaf = graph.members.get(leafId);
-        if (
-          leaf?.kind !== "leaf" ||
-          leaf.id === EVERYONE_MEMBER_ID ||
-          isRestrictedVerifier(leaf.verifier) ||
-          leaf.verifier !== "place" ||
-          !leaf.externalId.startsWith(prefix)
-        )
-          continue;
-        for (const op of covered) add({ ...base, memberId: leaf.id, op, externalId: leaf.externalId });
-      }
-      for (const setId of setsUnder(graph, wire.who)) {
-        const set = graph.members.get(setId)!;
-        // Match attested groups strictly by their stable `grp-<sha>` id, never by mutable set name.
-        if (!set.id.startsWith("grp-")) continue;
-        const members = graph.leavesOf.get(set.id) ?? new Set<MemberId>();
-        const excluded = placeLeaves
-          .filter((leaf) => !members.has(leaf.id))
-          .map((leaf) => leaf.externalId)
-          .sort();
-        for (const op of covered)
-          add({
-            ...base,
-            memberId: set.id,
-            op,
-            externalId: set.id,
-            ...(excluded.length === 0 ? {} : { excluded }),
-          });
-      }
-    }
-    if (rows.size > 0)
-      map.set(
-        card.id,
-        [...rows.values()].sort((a, b) =>
-          a.op === b.op ? a.externalId!.localeCompare(b.externalId!) : a.op.localeCompare(b.op),
-        ),
-      );
-  }
-  return map;
-}
-
 // The graph identity changes on Wire and Member writes. Only approved connections can enter the lease.
 const approvedByGraph = new WeakMap<Graph, Connection[]>();
 /**
- * The client grants of each card of `placeId` at `at`: the `accounts.use.<slotId>` Wires of `accounts` cards
- * (`accountUseGrants`) and approved OAuth connections. The caller sets `paused` and sends none during Lockdown.
+ * The client grants of each card of `placeId` at `at`: its approved OAuth connections. The caller sets `paused` and sends none during Lockdown.
  */
 export function clientGrants(
   sql: SqlStorage,
@@ -421,8 +302,6 @@ export function clientGrants(
 }
 function compileClients(sql: SqlStorage, graph: Graph, placeId: CardId, at: number, projection?: Projection) {
   const map = new Map<string, ClientGrant[]>();
-  for (const [cardId, grants] of accountUseGrants(graph, placeId, at, projection))
-    map.set(cardId, [...grants]);
   let approved = approvedByGraph.get(graph);
   if (!approved) {
     approved = sql

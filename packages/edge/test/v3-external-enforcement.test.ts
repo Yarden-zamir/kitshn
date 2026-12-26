@@ -293,7 +293,7 @@ it("closes a Site for a blocked visitor with combined approvals on too", async (
   });
 });
 
-it("requires a complete unprotected Wire for an offline slot, a job and a named door", async () => {
+it("requires a complete unprotected Wire for a named door", async () => {
   await runInDurableObject(db(), async (_, ctx) => {
     const { storage } = ctx;
     const graph = seed(storage);
@@ -303,23 +303,6 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
     const targetId = "port" as CardId;
     const ana = "ana" as MemberId;
     putCard(sql, card(targetId, { placeId: place, capabilities: { workload: { driver: "port" } } }));
-    putCard(
-      sql,
-      card("accounts", {
-        placeId: place,
-        capabilities: {
-          accounts: { slots: [{ id: "example", provider: "example", label: "Example", required: true }] },
-          "external:accounts": {},
-        },
-      }),
-    );
-    putMember(sql, {
-      id: "worker",
-      kind: "leaf",
-      verifier: "place",
-      externalId: "box/example:worker",
-      body: {},
-    });
     const bridge = new ConnectBridge(ctx, { hosts: [], release: "local" }, () => {});
     const door = () =>
       bridge.call(place, {
@@ -328,15 +311,6 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
         caller: { leafId: ana, externalId: email, verifier: "person" },
         input: {},
       });
-    const requires = [{ kind: "approval", memberId: ana, self: true }] as const;
-    const slot = {
-      ...wire,
-      id: "slot",
-      who: "worker",
-      targetId: "accounts",
-      ops: ["accounts.use.example"],
-      endsAt: now + 3000,
-    };
     const port = { ...wire, targetId };
     const required = [{ targetKind: "card", targetId, level: "use", op: "ports.open_door" }] as const;
     const blocked = changeIdentity(
@@ -344,7 +318,6 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
       {
         revision: identitySnapshot(sql).revision,
         wires: [
-          { ...slot, requirements: requires },
           { ...port, id: "view", level: "view", requirements: [] },
           {
             ...port,
@@ -354,24 +327,16 @@ it("requires a complete unprotected Wire for an offline slot, a job and a named 
       },
       policy,
     );
-    expect(clientGrants(sql, graph, place, now).size).toBe(0);
     expect(currentProjection(sql)?.permits(ana, required, now)).toBe(false);
     await expect(door()).rejects.toThrow("unprotected use");
     changeIdentity(
       storage,
       {
         revision: blocked.revision,
-        wires: [
-          { ...port, requirements: [] },
-          { ...slot, requirements: [] },
-        ],
+        wires: [{ ...port, requirements: [] }],
       },
       policy,
     );
-    expect(clientGrants(sql, graph, place, now).get("accounts")).toMatchObject([
-      { op: "accounts.use.example", endsAt: now + 3000 },
-    ]);
-    expect(clientGrants(sql, graph, place, now + 3000).size).toBe(0);
     expect(currentProjection(sql)?.permits(ana, required, now)).toBe(true);
     await expect(door()).rejects.toThrow("not connected");
   });

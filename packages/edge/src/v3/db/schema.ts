@@ -18,6 +18,7 @@ import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
+  ACCOUNTS_GONE,
   AUTO_SETS,
   BUILT_IN_CAPABILITIES,
   CARD_TAGS,
@@ -30,6 +31,7 @@ import {
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
   identityMigration,
+  IMMUTABLE_REQUIREMENTS,
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
@@ -665,6 +667,45 @@ const GUEST_ADDITIONS = [
    BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
+const goneOp = (value: string) =>
+  `(${value} GLOB '${ACCOUNTS_GONE}.*' OR ${value} GLOB 'event:${ACCOUNTS_GONE}.*')`;
+/** A list with at least one entry, and every one is gone. An empty list never turns into null, which names every op. */
+const onlyGone = (ops: string) =>
+  `(json_array_length(${ops})>0 AND NOT EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE NOT ${goneOp("e.value")}))`;
+const withoutGone = (table: string, ops: string) =>
+  `UPDATE ${table} SET ${ops}=(SELECT json_group_array(e.value) FROM json_each(${ops}) e WHERE NOT ${goneOp("e.value")})
+    WHERE EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE ${goneOp("e.value")})`;
+
+/**
+ * What accounts left behind (#909). A Wire that named only their rights goes, and its guest with it if it was the last
+ * one. Another Wire keeps the rest of its list. `card-issue` needs nothing here: the next report of the machine replaces it.
+ */
+const ACCOUNTS_LEAVE: readonly Addition[] = [
+  `DELETE FROM capability_sync WHERE capability='${ACCOUNTS_GONE}'`,
+  `DELETE FROM event_subscriptions WHERE event_type GLOB '${ACCOUNTS_GONE}.*'`,
+  `UPDATE asks SET state='expired' WHERE state='pending' AND json_extract(spec,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+  `UPDATE meta SET value=(SELECT json_group_object(m.key,m.value) FROM json_each(meta.value) m
+      WHERE m.key NOT GLOB '${ACCOUNTS_GONE}.*')
+    WHERE key GLOB 'notify_mutes:*' AND instr(value,'"${ACCOUNTS_GONE}.')>0`,
+  `DELETE FROM members WHERE json_extract(body,'$.guest')=1 AND id IN (SELECT who FROM wires WHERE ${onlyGone("ops")})
+    AND NOT EXISTS (SELECT 1 FROM wires WHERE who=members.id AND ${onlyGone("ops")} IS NOT 1)`,
+  `DELETE FROM wires WHERE ${onlyGone("ops")}`,
+  withoutGone("wires", "ops"),
+  {
+    when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements'",
+    run: [
+      `DELETE FROM wires WHERE requirements_id IN (SELECT wire_id FROM wire_requirements WHERE ${onlyGone("scoped_ops")})`,
+      "DROP TRIGGER immutable_requirements",
+      withoutGone("wire_requirements", "scoped_ops"),
+      IMMUTABLE_REQUIREMENTS,
+      `DELETE FROM request_prompts WHERE parent IN (SELECT id FROM request_parents
+        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*')`,
+      `UPDATE request_parents SET closed='stale',closed_at=CAST(unixepoch('subsec')*1000 AS INTEGER),attempt=NULL
+        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+    ],
+  },
+];
+
 const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
   `INSERT INTO members (id, kind, body, managed_by)
    VALUES ('${id}', 'set', '${JSON.stringify({ name })}', '${JSON.stringify(managedBy)}')`;
@@ -897,14 +938,14 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
-  // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
-  // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
+  // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
+  // kitshn that comes back widens the table again by itself.
   {
-    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities' AND instr(sql,'''accounts''')=0`,
+    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities' AND instr(sql,'''${ACCOUNTS_GONE}''')>0`,
     run: [
       cardCapabilitiesTable("card_capabilities_next"),
       `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
-       SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
+       SELECT card_id, capability, version, config, granted_by FROM card_capabilities WHERE capability!='${ACCOUNTS_GONE}'`,
       // This guard on cards references the table being rebuilt. It comes back below, after the rename.
       "DROP TRIGGER IF EXISTS workload_lan_move_edge",
       "DROP TABLE card_capabilities",
@@ -919,6 +960,7 @@ export const ADDITIONS: readonly Addition[] = [
       ),
     ],
   },
+  ...ACCOUNTS_LEAVE,
   // Earlier preview databases have route cleanup triggers without review invalidation.
   // Replace them once, in the same transaction that installs the new guards.
   {
