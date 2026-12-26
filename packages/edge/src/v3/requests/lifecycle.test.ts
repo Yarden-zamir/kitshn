@@ -92,6 +92,7 @@ function fixture() {
     session: (_, ref) => (revoked.has(ref) ? "ended" : "live"),
     valid: (_, __, answer) => answer.evidenceRef === "proof-ref",
     feasible: () => true,
+    asked: (review, who) => who.leaf === review.origin.caller,
     visible: (_, who) => who.leaf !== "stranger",
     eligible: (_, __, who) => who.leaf !== "restricted",
     invalidate: (_, attempt) => {
