@@ -776,6 +776,34 @@ describe("migrateV3", () => {
       expect(() => wake(sql, storage)).toThrow("incomplete");
     }));
 
+  it("asks for the tables of combined approvals once after a start, and never remembers an activation that is taken back", () =>
+    withDb((sql, storage) => {
+      const again = (of: SqlStorage) => {
+        const meter = trackSql(of);
+        return { enabled: store.identityEnabled(meter.sql), rows: meter.cost().rowsRead };
+      };
+      expect(again(wake(sql, storage).handle)).toEqual({ enabled: false, rows: 1 });
+      const running = wake(sql, storage).handle;
+      const activate = (after: () => void) =>
+        storage.transactionSync(() => {
+          migrateV3(
+            { sql: running, transactionSync: storage.transactionSync.bind(storage) },
+            "activate-identity",
+          );
+          expect(again(running).enabled).toBe(true);
+          after();
+        });
+      expect(() =>
+        activate(() => {
+          throw new Error("back");
+        }),
+      ).toThrow("back");
+      expect(again(running)).toEqual({ enabled: false, rows: 1 });
+      activate(() => {});
+      expect(again(running)).toEqual({ enabled: true, rows: 1 });
+      expect(again(wake(sql, storage).handle)).toEqual({ enabled: true, rows: 0 });
+    }));
+
   it("moves the KV namespaces that kitshn 2 kept for the cards that exist, once", () =>
     withDb((sql, storage) => {
       sql.exec(

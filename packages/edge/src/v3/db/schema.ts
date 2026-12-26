@@ -775,6 +775,11 @@ export function wakeGraphSchema(sql: SqlStorage, revision: string) {
   return wake?.revision === revision ? { version: String(wake.version), additions: ADDITIONS_STAMP } : null;
 }
 
+// A start that found the tables of combined approvals. Nothing takes them away while kitshn runs, so nobody has to ask
+// again. An activation, an update or a return can still be taken back, so the first start after it says so here.
+const activated = new WeakSet<SqlStorage>();
+export const startedActivated = (sql: SqlStorage): boolean => activated.has(storageKey(sql));
+
 function checkIdentitySchema(sql: SqlStorage) {
   // Prepare against the actual objects. EXPLAIN compiles the DROP without executing it,
   // so even a missing trigger after a partial restore is detected without a catalog scan.
@@ -1159,7 +1164,10 @@ export function migrateV3(
       )
       .toArray();
     if (stamp?.value === ADDITIONS_STAMP) {
-      if (active) checkIdentitySchema(sql);
+      if (active) {
+        checkIdentitySchema(sql);
+        activated.add(storageKey(sql));
+      }
       const tables = active ? GRAPH_TABLES : GRAPH_TABLES.filter((table) => !isIdentityTable(table));
       // A repair gives another revision, so the next reader looks for itself.
       if (!repairGraphTriggers(storage, tables))
