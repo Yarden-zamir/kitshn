@@ -405,7 +405,7 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
   if (end.timedOut === true) return ended("timed_out", "Took too long");
   return end.code === null
     ? ended("failure", end.signal === null ? "Failed" : `Stopped by the signal ${end.signal}`)
-    : ended("failure", `Failed with exit code ${end.code}`);
+    : ended("failure", `Failed with exit code ${end.code}`, end.why);
 }
 
 /** The same words for the Events of a card, or for the Job of one `attempt`. null: the run builds no commit. */

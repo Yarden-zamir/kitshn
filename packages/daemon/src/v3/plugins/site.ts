@@ -45,8 +45,9 @@ import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
-import { atKitshn } from "@kitshn/edge/site-router";
+import { atKitshn, readerLoginRoute } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
+import { forVisitor, pages } from "@kitshn/edge/visitor-page";
 import { snapshotDigest, type MovingData } from "@kitshn/edge/site-data";
 import { BEAM_CLOSE_WAIT_MS, BEAM_IDLE_TIMEOUT_MS, receive } from "./beam.ts";
 import { receiveBundle } from "./compose.ts";
@@ -307,7 +308,12 @@ export function serveSite(
     // A folder with the name of a script answers with its page or its listing. That is no script.
     if (file && "file" in file && isHashedAsset(file.file)) found = file;
   }
-  if (found === null) return new Response("Not found.", { status: 404, headers });
+  if (found === null)
+    return forVisitor(
+      request,
+      new Response("Not found.", { status: 404, headers }),
+      pages.missing(url.pathname !== "/"),
+    );
   if ("listing" in found) {
     headers.set("content-type", "text/html; charset=utf-8");
     return new Response(request.method === "HEAD" ? null : listingPage(found.listing, url.pathname), {
@@ -556,8 +562,12 @@ export function sitePlugin({
     // Without a word from kitshn for two minutes this machine cannot know who still has access.
     if (!grants.authority()) return siteAway();
     const config = activeConfigOfGrants(grants, cardId);
-    if (config === null) return null;
     const visible = visitorRequest(request);
+    if (config === null)
+      // Whoever reaches a private Site here passed its login at the gate already.
+      return grants.get(cardId)?.public
+        ? null
+        : readerLoginRoute(visible, new URL(visible.url), { reads: true, passkeyLogin: false }, null);
     // kitshn reads who calls. This machine neither checks the login nor its level for these.
     if (calls && visitorsReachKitshn(config) && (await atKitshn(visible)))
       return calls.answer(cardId, visible);
@@ -617,7 +627,11 @@ export function sitePlugin({
           const revision = currentRelease(data, cardId);
           const current = record(cardId, revision);
           if (current === null || revision === null)
-            return new Response("This site has no release yet.", { status: 503 });
+            return forVisitor(
+              request,
+              new Response("This site has no release yet.", { status: 503 }),
+              pages.empty(null),
+            );
           const response = serveSite(current, join(releasesOf(data, cardId), revision), request, () => {
             const before = releaseBefore(data, cardId);
             const old = before && Date.now() < before.until ? record(cardId, before.release) : null;

@@ -6620,6 +6620,16 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     expect((await check("frame-ancestors 'self'")).frameable).toBe(false);
   });
 
+  it("takes no title and no icon from a page that kitshn wrote itself", async () => {
+    const object = await seed();
+    const page = html("<title>Closed for now · kitshn</title>", { "x-kitshn-page": "stopped" });
+    await web(object, (sites) => sites.routes.set("https://app.example.com/", page));
+    expect((await meta(object, "ana", "app", "?refresh=1")).body).toMatchObject({
+      title: null,
+      faviconUrl: null,
+    });
+  });
+
   it("fetches only the card's own address, never an IP literal, a private name or a downgrade", async () => {
     const object = await seed();
     for (const [id, address] of [

@@ -2,10 +2,15 @@ import { HOST_TTL_MS } from "./public-page.ts";
 import { stopScreen } from "./shared/stop-screen.ts";
 import { control, permits, replaceControl } from "./page-control.ts";
 import { ACCESS_JWT_HEADER, verifyContentLogin, type accessKeys } from "./plugins/cf-access.ts";
+import { forVisitor, pages } from "./shared/visitor-page.ts";
 import type { V3Env } from "./worker.ts";
 
-export const stoppedPage = () =>
-  new Response("Public pages are stopped.", { status: 503, headers: { "cache-control": "no-store" } });
+export const stoppedPage = (request: Request) =>
+  forVisitor(
+    request,
+    new Response("Public pages are stopped.", { status: 503, headers: { "cache-control": "no-store" } }),
+    pages.stopped(),
+  );
 
 export async function stopRoute(
   request: Request,
