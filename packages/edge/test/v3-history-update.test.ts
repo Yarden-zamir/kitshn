@@ -1,10 +1,11 @@
 // The update of a kitshn that turned combined approvals on before History listed their requests.
 import { describe, expect } from "vitest";
+import { REQUEST_HISTORY_ADDITION, REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { approval, input, scenario, type Fixture } from "./identity-login.ts";
 
 const MADE =
-  "SELECT type, name FROM sqlite_master WHERE name GLOB 'request_history*' OR name='request_audiences' ORDER BY name";
+  "SELECT type, name FROM sqlite_master WHERE name GLOB 'request_history*' OR name GLOB 'past_request*' OR name='request_audiences' ORDER BY name";
 const made = (f: Fixture) => f.sql.exec<{ type: string; name: string }>(MADE).toArray();
 const stamp = (f: Fixture) => f.sql.exec("SELECT value FROM meta WHERE key='v3_additions'").one()["value"];
 /** One request that somebody denied and one that is open, in the database as the release before this one leaves it. */
@@ -75,6 +76,18 @@ describe("an update with combined approvals on", () => {
     expect(made(f)).toEqual(now);
     f.restart();
     expect(await listed(f.admin)).toEqual(new Set([denied, open]));
+  });
+
+  scenario("starts when History lists them already, and nothing keeps their pages yet", async (f) => {
+    const { denied, open, now } = await before(f);
+    for (const statement of [...REQUEST_HISTORY_ADDITION.run, ...REQUEST_HISTORY_REPAIR.run])
+      f.sql.exec(statement);
+    migrateV3(f.storage);
+    expect(made(f)).toEqual(now);
+    f.restart();
+    expect(await listed(f.admin)).toEqual(new Set([denied, open]));
+    f.sql.exec("DELETE FROM request_parents WHERE id=?", denied);
+    expect(await listed(f.admin)).toEqual(new Set([open]));
   });
 
   scenario("still refuses a database that lost a part", async (f) => {

@@ -6,6 +6,7 @@ import {
   type RequestResponse,
   type RequestView,
 } from "@kitshn/core";
+import type { Refusal } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
@@ -27,6 +28,7 @@ import type {
 } from "./authority.ts";
 import { answerProofs, callerProof, consume, live, methods, verification } from "./evidence.ts";
 import { Requests } from "./lifecycle.ts";
+import { disownPast, keepPast, pastPage, type PastPage } from "./past.ts";
 import {
   index,
   reservations,
@@ -64,6 +66,8 @@ export interface Kernel {
   /** `ready`: everybody approved, and the call may come. */
   /** The closed requests that something still runs on. */
   kept?(): readonly string[];
+  /** What the page of a request shows beside the request itself. */
+  past?(id: string): Pick<PastPage, "command" | "intent" | "ran" | "why" | "takenBackBy" | "job">;
   stage(
     change: Change & {
       ready: boolean;
@@ -336,6 +340,48 @@ class Authority implements RequestAuthority {
     return this.kernel.commit({ id, op, completion, target, scopeDigest });
   }
   kept = () => this.kernel.kept?.() ?? [];
+  /** A sweep changes nothing of the map, so it reads that once for all of its requests. */
+  private swept: { readonly now: number; readonly source: ReturnType<typeof index> } | undefined;
+  past(review: Review, state: RequestView["state"], closedAt: number) {
+    const { now } = review;
+    if (this.swept?.now !== now) this.swept = { now, source: this.source() };
+    this.sources.set(review.origin, this.swept.source);
+    const { op, target, text, effects, decision, startedBy, disowned, origin } = review;
+    const { caller } = origin;
+    const answered = new Set(review.rows.flatMap(({ answer }) => (answer ? [answer.leaf] : [])));
+    const callerDecides = answered.has(caller) || review.rows.some(({ kind }) => kind === "verification");
+    const actor = this.source(review).actor(caller as MemberId);
+    const theirs = actor !== null && this.visible(review, actor);
+    const plan = this.origin(review) && this.current(review) ? this.plan(review) : null;
+    const could = plan ? review.rows.flatMap((row): readonly string[] => recipients(plan, review, row)) : [];
+    keepPast(
+      this.s,
+      review,
+      {
+        op,
+        target,
+        text,
+        effects,
+        caller,
+        state,
+        callerDecides,
+        ...(decision ? { decision } : {}),
+        ...(startedBy ? { startedBy } : {}),
+        ...(disowned ? { disowned } : {}),
+        rows: review.rows.map(({ id, kind, label, answer }) => ({
+          id,
+          kind,
+          label,
+          answered: answer !== null,
+        })),
+        ...this.kernel.past?.(review.id),
+      },
+      [...new Set([...(theirs ? [caller] : []), ...answered, ...could])]
+        .filter((member) => theirs || member !== caller)
+        .map((member) => ({ member, took: member === caller || answered.has(member) })),
+      closedAt,
+    );
+  }
   stage(change: Change, review: Review, closed: boolean) {
     // An answer can remove other choices for the same principal. Reconcile the remaining
     // rows against their previous recipients without notifying unchanged subscriptions twice.
@@ -359,6 +405,17 @@ type Submission =
   | Extract<Evidence, { method: "access" }>
   | Omit<Extract<Evidence, { method: "native" }>, "verifierSession">
   | Omit<Extract<Evidence, { method: "browser" }>, "verifierSession" | "adapter">;
+
+/** What a page says of the login that sent the request, to a login of the same person. */
+export function senderOf(s: Sessions, session: string, { login, since }: StartedBy) {
+  const current = login === s.starter(session).login;
+  return {
+    since,
+    current,
+    shared: !current && s.shares(session, s.signIns(login)),
+    ...(current || s.lives(login) ? {} : { ended: true as const }),
+  };
+}
 
 /** Construct per authenticated kernel action. No wire or transport decoder accepts this context. */
 export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated, still = false) {
@@ -386,9 +443,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   }
   /** For many requests in one look: what the page says of each login that sent some of them. */
   const logins = new Map<string, NonNullable<RequestView["login"]>>();
-  /** Whether the login in use started this request. */
-  const current = (review: Review) =>
-    login !== null && review.startedBy?.login === s.starter(login.sessionRef).login;
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
       steady(!continuation);
@@ -628,14 +682,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         if (!login || !startedBy) return {};
         const known = still ? logins.get(startedBy.login) : undefined;
         if (known) return { login: known };
-        const mine = startedBy.login === s.starter(login.sessionRef).login;
-        const signIns = mine ? [] : s.signIns(startedBy.login);
-        const view = {
-          since: startedBy.since,
-          current: mine,
-          shared: !mine && s.shares(login.sessionRef, signIns),
-          ...(mine || s.lives(startedBy.login) ? {} : { ended: true as const }),
-        };
+        const view = senderOf(s, login.sessionRef, startedBy);
         logins.set(startedBy.login, view);
         return { login: view };
       }),
@@ -644,19 +691,29 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       s.store.transactionSync(() => {
         const own = login && s.starter(login.sessionRef).login;
         let ends: Ending = { member: identity.memberId, logins: [], stays: [], signIns: [] };
-        const result = requests.disown(
-          id,
-          context().actor,
-          s.now(),
-          (review) => {
-            if (current(review)) return { reason: "this-login" };
-            const sender = review.startedBy?.login;
-            if (sender !== undefined) ends = s.ending([sender], identity.memberId, own ?? "");
-            return null;
-          },
-          () => ends.logins,
-        );
+        const { actor } = context();
+        const refuse = ({ startedBy }: Pick<Review, "startedBy">): Refusal | null => {
+          if (startedBy !== undefined && startedBy.login === own) return { reason: "this-login" };
+          if (startedBy !== undefined) ends = s.ending([startedBy.login], identity.memberId, own ?? "");
+          return null;
+        };
+        const past = pastPage(s, id, actor.leaf, () => false);
+        const forgotten = past?.caller === actor.leaf ? past : null;
+        const refusal = forgotten && refuse(forgotten);
+        if (refusal) throw new Refused(refusal);
+        const result = forgotten
+          ? {
+              value: {
+                startedBy: forgotten.startedBy ?? null,
+                before: forgotten.state,
+                undo: forgotten.decision?.undo,
+                others: requests.disownOthers(actor.leaf, ends.logins, s.now()),
+                past: { job: forgotten.job, ran: forgotten.ran },
+              },
+            }
+          : requests.disown(id, actor, s.now(), refuse, () => ends.logins);
         if ("refusal" in result) throw new Refused(result.refusal);
+        if (forgotten) disownPast(s.sql, id);
         const { startedBy, ...rest } = result.value;
         const here = login !== null && s.shares(login.sessionRef, ends.signIns);
         const ended = startedBy !== null && s.lives(startedBy.login);

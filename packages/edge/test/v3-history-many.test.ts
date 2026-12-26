@@ -105,7 +105,7 @@ describe("a thousand requests", () => {
     // A search looks at the words of each request that is for the reader.
     const search = await measured(f, () => jo.history("?q=nothingmatches"));
     console.log("HISTORY of 1,000 requests, a search without a match, rows read:", search.rowsRead);
-    expect(search.rowsRead).toBeLessThan(12_000);
+    expect(search.rowsRead).toBeLessThan(9000);
     // Whoever was asked and may not open them any more is the dearest: each one has to be looked at.
     f.sql.exec("DELETE FROM request_answers");
     f.sql.exec("DELETE FROM wires WHERE who='jo'");
@@ -113,7 +113,7 @@ describe("a thousand requests", () => {
     const lost = await measured(f, () => jo.history());
     console.log("HISTORY of 1,000 requests that were for this reader once, rows read:", lost.rowsRead);
     expect(rows(lost.result)).toEqual([]);
-    expect(lost.rowsRead).toBeLessThan(12_000);
+    expect(lost.rowsRead).toBeLessThan(8000);
   });
 
   scenario("each comes once at one moment, page by page", async (f) => {

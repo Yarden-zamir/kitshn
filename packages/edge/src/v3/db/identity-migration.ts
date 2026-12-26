@@ -9,6 +9,7 @@ export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
 export const IDENTITY_SWITCH_KEY = "identity-switch";
 
 export const PRIVATE_IDENTITY_TABLES = [
+  "past_requests",
   "request_history",
   "request_audiences",
   "request_prompts",

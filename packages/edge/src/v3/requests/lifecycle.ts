@@ -1,9 +1,11 @@
+import { dailyLimit } from "../plan-limit.ts";
 import type { Needs, Part } from "./authority.ts";
 import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import type { Refusal } from "@kitshn/core";
 import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
-import { audienceOf, forgetAudiences, joinAudience, listRequest } from "./history-index.ts";
+import { forgetAudiences } from "../db/store.ts";
+import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
 import type {
   Actor,
   Answer,
@@ -51,6 +53,8 @@ function exactOrigin({ installation, caller, principal, identity, argsHash, refe
   };
 }
 
+/** What `load` reads first. A look at many requests asks with it whether there is one, and pays for that only once. */
+export const STORED_REQUEST = "SELECT frozen,attempt,closed,closed_at FROM request_parents WHERE id=?";
 type Looked<T> = { readonly value: T } | { readonly refusal: Refusal };
 interface Disowned {
   readonly startedBy: StartedBy | null;
@@ -259,7 +263,7 @@ export class Requests {
   private load(id: string, now: number): Snapshot {
     const parent = this.sql
       .exec<{ frozen: string; attempt: string | null; closed: Closed | null; closed_at: number | null }>(
-        "SELECT frozen,attempt,closed,closed_at FROM request_parents WHERE id=?",
+        STORED_REQUEST,
         id,
       )
       .toArray()[0];
@@ -635,15 +639,23 @@ export class Requests {
       if (refusal) return { refusal };
       if (!closed) this.close(review, "cancelled");
       const startedBy = review.startedBy ?? null;
-      const others = this.endOf(actor.leaf, logins(), now);
-      // Nobody knows who sent one that names no login, so only the others say that it was not this person.
-      for (const each of [id, ...others.flatMap((other) => (other.named ? [other.id] : []))])
-        this.sql.exec(
-          "UPDATE request_parents SET frozen=json_set(frozen,'$.disowned',json('true')) WHERE id=? AND json_extract(frozen,'$.disowned') IS NULL",
-          each,
-        );
-      return { value: { startedBy, before: closed, undo: review.decision?.undo, others: others.length } };
+      this.markDisowned(id);
+      const others = this.disownOthers(actor.leaf, logins(), now);
+      return { value: { startedBy, before: closed, undo: review.decision?.undo, others } };
     });
+  }
+  private markDisowned(id: string) {
+    this.sql.exec(
+      "UPDATE request_parents SET frozen=json_set(frozen,'$.disowned',json('true')) WHERE id=? AND json_extract(frozen,'$.disowned') IS NULL",
+      id,
+    );
+  }
+  /** The other requests that end with these logins. Gives how many. */
+  disownOthers(caller: string, logins: readonly string[], now: number): number {
+    const others = this.endOf(caller, logins, now);
+    // Nobody knows who sent one that names no login, so only the others say that it was not this person.
+    for (const { id, named } of others) if (named) this.markDisowned(id);
+    return others.length;
   }
 
   /**
@@ -749,13 +761,26 @@ export class Requests {
         )
         .toArray();
       for (const { id } of due) this.close(this.load(id, now).review, "expired");
-      const { rowsWritten } = this.sql.exec(
-        `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents
-        WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32)`,
-        now - RECEIPT_TTL,
-        this.kept(),
-      );
-      if (rowsWritten > 0) forgetAudiences(this.sql);
+      const old = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM request_parents
+            WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32`,
+          now - RECEIPT_TTL,
+          this.kept(),
+        )
+        .toArray();
+      for (const { id } of old) {
+        try {
+          const { review, closed, closedAt } = this.load(id, now);
+          if (closed && closedAt !== null) this.authority.past?.(review, closed, closedAt);
+        } catch (error) {
+          if (dailyLimit(error)) throw error;
+          // Its page is lost then, and it must not hold up the others.
+          console.error("v3 request not kept for History", id, error);
+        }
+        this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
+      }
+      if (old.length > 0) forgetAudiences(this.sql);
     });
   }
 }

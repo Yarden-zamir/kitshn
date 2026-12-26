@@ -230,6 +230,14 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     kept: () => standingRequests(s.sql),
+    past(id) {
+      const { takenBackBy, job } = stored(id) ?? {};
+      return {
+        ...requestCommand(s.sql, id),
+        ...(takenBackBy === undefined ? {} : { takenBackBy }),
+        ...(job === undefined ? {} : { job }),
+      };
+    },
     stage(change) {
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
@@ -915,13 +923,16 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
 /** Who took a request back, for this reader. Everybody knows who asked, and an owner stays unnamed where the map hides them. */
 export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: number) {
   const stored = operationReference(sql, id);
-  const by = stored?.takenBackBy;
-  if (by === undefined) return {};
+  return stored?.takenBackBy === undefined
+    ? {}
+    : { takenBackBy: takerOf(sql, reader, stored.takenBackBy, stored.identity.memberId, now) };
+}
+export function takerOf(sql: SqlStorage, reader: MemberId, by: string, caller: string, now: number): string {
   const known =
     by === reader ||
-    by === stored!.identity.memberId ||
+    by === caller ||
     policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
-  return { takenBackBy: known ? nameOf(loadGraph(sql), by) : "An owner" };
+  return known ? nameOf(loadGraph(sql), by) : "An owner";
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
@@ -935,7 +946,7 @@ export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
   );
 }
 
-function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
+export function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
   const job = getJob(sql, id);
   if (!job) return null;
   const { state } = jobExecution(job);
