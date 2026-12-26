@@ -97,8 +97,11 @@ const server = createServer(async (request, response) => {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
   const body = Buffer.concat(chunks);
-  const name = request.url!.slice("/op/".length);
   const header = request.headers["x-kitshn-input"];
+  // Another program on the computer can find the port. The CLI always sends an input.
+  if (!request.url!.startsWith("/op/") || (header === undefined && body.length === 0))
+    return void response.writeHead(404).end();
+  const name = request.url!.slice("/op/".length);
   const input = JSON.parse(header === undefined ? body.toString() : String(header)) as object;
   const reply = (status: number, json: unknown) =>
     response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json));
@@ -139,6 +142,15 @@ afterAll(async () => {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
   rmSync(root, { recursive: true, force: true });
+});
+
+it("answers a request of another program without an error", async () => {
+  for (const [path, method] of [
+    ["/", "GET"],
+    ["/op/site.export", "GET"],
+    ["/op/site.export", "POST"],
+  ] as const)
+    expect((await fetch(url + path, { method })).status).toBe(404);
 });
 
 async function copy(from: string, to: string) {
