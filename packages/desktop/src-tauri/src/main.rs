@@ -157,9 +157,15 @@ enum Action {
     Bind {
         fingerprint: String,
     },
+    Revoking {
+        kind: String,
+        target: String,
+    },
     Revoke {
         kind: String,
         target: String,
+        seen: Option<String>,
+        again: Option<bool>,
     },
     Disown {
         request: String,
@@ -323,6 +329,7 @@ async fn act(
     let inbox = l.snapshot().await?;
     let fingerprint = l.key.as_ref().map(Device::fingerprint);
     let mut notice = None;
+    let mut question = None;
     if inbox.bound.is_some() && inbox.bound != fingerprint {
         return Err(RECONNECT.into());
     }
@@ -336,6 +343,7 @@ async fn act(
                 account: l.account(id),
                 inbox,
                 notice: None,
+                question: None,
             }));
         }
         Action::Prepare if l.key.is_none() => {
@@ -380,17 +388,49 @@ async fn act(
             l.commit("bind", l.sign(format!("bind:{fp}"), None, None).await?)
                 .await?;
         }
-        Action::Revoke { kind, target } => {
-            let options = match kind.as_str() {
-                "devices" => inbox.devices,
-                "sessions" => inbox.sessions,
-                _ => return Err(INVALID.into()),
+        Action::Revoking { kind, target } => {
+            inbox.lists(&kind, &target)?;
+            let question = match l
+                .call::<Value>("revoking", json!({"kind":kind,"target":target}))
+                .await
+            {
+                Ok(question) => Some(question),
+                Err(error) if error == UNSUPPORTED => None,
+                Err(error) => return Err(error),
             };
-            if !options.iter().any(|g| g.id == target) {
+            return Ok(Some(Snapshot {
+                account: l.account(id),
+                inbox,
+                notice: None,
+                question,
+            }));
+        }
+        Action::Revoke {
+            kind,
+            target,
+            seen,
+            again,
+        } => {
+            inbox.lists(&kind, &target)?;
+            #[derive(Deserialize)]
+            struct Done {
+                accepted: bool,
+                message: Option<String>,
+                question: Option<Value>,
+            }
+            let mut body = json!({"kind":kind,"target":target});
+            if let Some(seen) = seen {
+                body["seen"] = seen.into();
+            }
+            if let Some(again) = again {
+                body["again"] = again.into();
+            }
+            let done: Done = l.call("revoke", body).await?;
+            if !done.accepted && done.question.is_none() {
                 return Err(INVALID.into());
             }
-            l.commit("revoke", json!({"kind":kind,"target":target}))
-                .await?;
+            notice = done.message;
+            question = done.question;
         }
         Action::Disown { request } => {
             if !inbox.requests.iter().any(|r| r.id == request) {
@@ -460,6 +500,7 @@ async fn act(
             (Err(error), None) => return Err(error),
         },
         notice,
+        question,
     }))
 }
 

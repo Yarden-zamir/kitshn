@@ -1,7 +1,7 @@
 // An open Inbox follows only the requests of its person.
 import { describe, expect } from "vitest";
 import { putMember, putWire } from "../src/v3/db/store.ts";
-import { identityTag } from "../src/v3/identity/transport.ts";
+import { identityTag, inboxShows } from "../src/v3/identity/transport.ts";
 import {
   approval,
   disown,
@@ -88,6 +88,77 @@ describe("an open Inbox", () => {
     for (const [name, who] of Object.entries({ sam, third, kim })) await follow(name, who);
     await tells(["sam", "third"], () => disown(sam, id));
     expect(heard["kim"]!.length).toBeLessThanOrEqual(1);
+  });
+
+  scenario("hears of a request that ends by its time, from the alarm", async (f) => {
+    const { jo, kim, ask, heard, follow, tells } = await start(f);
+    const id = await ask();
+    await follow("jo", jo);
+    await follow("kim", kim);
+    expect(await jo.inbox()).toHaveLength(1);
+    const over = Date.now() - 1;
+    f.sql.exec(
+      "UPDATE request_parents SET expires_at=?1, frozen=json_set(frozen,'$.expiresAt',?1) WHERE id=?2",
+      over,
+      id,
+    );
+    await tells(["jo"], () => f.map.alarm());
+    expect(f.sql.exec("SELECT closed FROM request_parents").toArray()).toEqual([{ closed: "expired" }]);
+    expect(heard["kim"]).toEqual([]);
+  });
+
+  scenario("shows 200 requests, and hears when one of them is taken back", async (f) => {
+    const { kim, heard, follow, tells } = await start(f);
+    const people = await Promise.all(
+      Array.from({ length: 8 }, async (_, n) => {
+        const id = "asker" + n;
+        const externalId = id + "@example.com";
+        putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId, body: {} });
+        return id;
+      }),
+    );
+    const last: { who?: Login; id?: string } = {};
+    for (const id of people) {
+      await f.grant([approval], id);
+      const who = await f.login(id, true, 9);
+      for (let n = 0; n < 25; n++) {
+        const body = { ...input, name: `${id} ${n}` };
+        const reply = await who.op("room.rename", body, undefined, `${id}-${n}`);
+        last.id = (await reply.json<{ askId: string }>()).askId;
+      }
+      last.who = who;
+    }
+    await follow("owner", f.admin);
+    await follow("kim", kim);
+    expect(await f.admin.inbox()).toHaveLength(200);
+    const kept = f.state
+      .getWebSockets(identityTag)
+      .map((socket) => (socket.deserializeAttachment() as { shown: string[] }).shown.length);
+    expect(kept.toSorted((a, b) => a - b)).toEqual([0, 200]);
+    await tells(["owner"], () => last.who!.op("ask.cancel", { askId: last.id! }, undefined, "back"));
+    expect(heard["kim"]).toEqual([]);
+  });
+
+  scenario("hears of every request when it shows too many to keep, or cannot keep them", async (f) => {
+    const { jo, kim, ask, follow, tells } = await start(f);
+    await follow("jo", jo);
+    await follow("kim", kim);
+    const sockets = f.state.getWebSockets(identityTag);
+    const read = (socket: WebSocket) => socket.deserializeAttachment() as { session: string; shown: unknown };
+    const many = Array.from({ length: 301 }, () => crypto.randomUUID());
+    const { session } = read(sockets[1]!);
+    inboxShows(f.state, session, many);
+    expect(sockets.map((socket) => read(socket).shown)).toEqual([[], "all"]);
+    await tells(["jo", "kim"], () => ask());
+    // A socket that keeps nothing at all never breaks the reading.
+    const broken = {
+      deserializeAttachment: () => ({ session, shown: [] }),
+      serializeAttachment: () => {
+        throw new Error("too large");
+      },
+    };
+    const state = { getWebSockets: () => [broken] } as unknown as DurableObjectState;
+    expect(() => inboxShows(state, session, many)).not.toThrow();
   });
 
   scenario("goes on after an update, when its socket is from an older kitshn", async (f) => {

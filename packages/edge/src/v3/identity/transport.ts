@@ -30,6 +30,8 @@ export interface RequestActions {
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
     others: number;
   };
+  /** Closes the open requests of this person that these logins sent, and says how many. */
+  endRequests(logins: readonly string[]): number;
   answer(response: RequestResponse): boolean;
   answerRequirements(
     response: RequestResponse,
@@ -106,8 +108,12 @@ export const identityTag = "kitshn:identity";
 /** What the socket of an open Inbox keeps, also while this object sleeps: its login, and the requests that it shows. */
 interface InboxSocket {
   readonly session: string;
-  readonly shown: readonly string[];
+  /** The start of each ID. Two that start alike only make an Inbox read once more. `all`: too many to keep. */
+  readonly shown: readonly string[] | "all";
 }
+const short = (id: string) => id.slice(0, 8);
+/** Cloudflare keeps 16,384 bytes for a socket, and this takes a fifth of it. More than 256 requests are never open. */
+const SHOWN_MAX = 300;
 function inboxSocket(socket: WebSocket): InboxSocket {
   const kept: unknown = socket.deserializeAttachment();
   // An older kitshn kept only the login.
@@ -119,9 +125,20 @@ export function openInbox(ctx: DurableObjectState, socket: WebSocket, session: s
 }
 /** The Inbox of this login read its list. It hears of these requests from now on, also when one stops being for it. */
 export function inboxShows(ctx: DurableObjectState, session: string, shown: readonly string[]) {
+  const kept = shown.length > SHOWN_MAX ? "all" : shown.map(short);
   for (const socket of ctx.getWebSockets(identityTag))
-    if (inboxSocket(socket).session === session)
-      socket.serializeAttachment({ session, shown } satisfies InboxSocket);
+    try {
+      if (inboxSocket(socket).session !== session) continue;
+      try {
+        socket.serializeAttachment({ session, shown: kept } satisfies InboxSocket);
+      } catch (error) {
+        console.error("v3 an open Inbox hears of every request now", error);
+        socket.serializeAttachment({ session, shown: "all" } satisfies InboxSocket);
+      }
+    } catch (error) {
+      // The person reads their list, whatever becomes of the socket.
+      console.error("v3 an open Inbox does not know what it shows", error);
+    }
 }
 /** What changed: the map, for everybody, or some requests, and what only some people have, such as their devices. */
 export type Changed = "map" | { readonly requests: readonly string[]; readonly members: readonly string[] };
@@ -139,7 +156,9 @@ export function invalidate(ctx: DurableObjectState, runtime: Transport | null, c
       if (
         changed === "map" ||
         changed.members.includes(actor.member) ||
-        changed.requests.some((id) => shown.includes(id) || opens(runtime, actor, id))
+        changed.requests.some(
+          (id) => shown === "all" || shown.includes(short(id)) || opens(runtime, actor, id),
+        )
       )
         socket.send('{"type":"changed"}');
     } catch {
