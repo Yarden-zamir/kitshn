@@ -32,7 +32,7 @@ for (const file of readdirSync(source).filter((name) => name.endsWith(".md"))) {
   };
   if (file === "local-cli.md") split("## Run a command and check its Job", "remote.md");
   if (file === "active-sites.md")
-    split("## Five kinds of Active Site", "site-examples.md", "## Breaking changes");
+    split("## Five kinds of Active Site", "site-examples.md", "## Security and access notes");
   if (file === "agent-guide.md") guides.set("SKILL.md", header + "\n\n" + text.replace(/^# /, "## "));
   else guides.set(file, text.trimEnd() + "\n");
 }

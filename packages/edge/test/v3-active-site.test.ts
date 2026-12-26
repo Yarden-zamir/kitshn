@@ -47,6 +47,9 @@ import type { JsonObject } from "@kitshn/core";
 
 beforeEach(() => stubAccessCerts());
 
+/** All boards share one kitshn, and everybody in it can open a public Site, so each board has an Ana of its own. */
+const anaOf = (board: string) => `Ana of ${board}`;
+
 /**
  * A public site card (`everyone` views it) on `<name>.example.com`. Ana signs in with two emails behind one identity
  * and holds `use`; Bob holds `use` and sits in the set `crew`; Carol is a known person with no Wire of her own.
@@ -79,7 +82,7 @@ async function board(name: string, active: ActiveConfig | null) {
   };
   const identity = await made(
     "member.set",
-    { memberId: null, name: "Ana", kind: "identity", leafIds: [leaves.ana, leaves.anaPhone] },
+    { memberId: null, name: anaOf(name), kind: "identity", leafIds: [leaves.ana, leaves.anaPhone] },
     "memberId",
   );
   const crew = await made(
@@ -369,7 +372,7 @@ describe("an Active Site", () => {
         signedIn: true,
         principalId: identity,
         leafId: leaves.ana,
-        name: "Ana",
+        name: anaOf("me"),
         kind: "identity",
         sets: ["all:people"],
         level: "use",
@@ -666,7 +669,7 @@ describe("an Active Site", () => {
     expect(one.messages.at(-1)).toEqual({ type: "table", self: a, players: [{ id: a, choice: 255 }] });
     expect(other.messages).toHaveLength(1);
     expect(ordinary.messages.map((m) => m.type)).toEqual(["presence", "presence", "kv"]);
-    expect(ordinary.messages[1]).toMatchObject({ anonymous: 0, members: [{ name: "Ana" }] });
+    expect(ordinary.messages[1]).toMatchObject({ anonymous: 0, members: [{ name: anaOf("choices") }] });
     let closed = false;
     one.socket.addEventListener("close", () => {
       closed = true;
@@ -698,7 +701,7 @@ describe("an Active Site", () => {
       type: "presence",
       members: [
         { principalId: leaves.bob, name: expect.any(String), sockets: 1 },
-        { principalId: identity, name: "Ana", sockets: 1 },
+        { principalId: identity, name: anaOf("live"), sockets: 1 },
       ].sort((a, b) => (a.principalId < b.principalId ? -1 : 1)),
       anonymous: 1,
     });
@@ -868,6 +871,66 @@ describe("an Active Site hook", () => {
     await setPause("off");
   });
 
+  it("shows the name of a guest without the address, the same on every page and in a hook", async () => {
+    await hookToken("app-guests");
+    await appCard("app-guests");
+    const seen = targets(() => new Response("ok"));
+    const { host, cardId } = await board("guest-names", {
+      live: true,
+      hooks: { submit: toApp("app-guests") as never },
+    });
+    const guests = ["danna@gmail.example", "danna@hotmail.example"];
+    const share = (address: string) =>
+      op("wire.share", {
+        targetKind: "card",
+        targetId: cardId,
+        who: [{ create: { verifier: "person", externalId: address } }],
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    const nameOf = async (who: string) => (await json(await visit(host, "/_kitshn/me", who))).body["name"];
+    expect((await share(guests[0]!)).ok).toBe(true);
+    expect(await nameOf(guests[0]!)).toBe("danna");
+    expect((await share(guests[1]!)).ok).toBe(true);
+    const names = [await nameOf(guests[0]!), await nameOf(guests[1]!)];
+    for (const name of names) expect(name).toMatch(/^danna \(\d{2,}\)$/);
+    expect(new Set(names).size).toBe(2);
+
+    const stranger = await openLive(host, null);
+    const roster = () => {
+      const last = stranger.messages.filter(({ type }) => type === "presence").at(-1);
+      return ((last?.["members"] ?? []) as { name: string }[]).map(({ name }) => name).toSorted();
+    };
+    // Only one of the two is there, and still reads as in `me`.
+    const first = await openLive(host, guests[0]!);
+    await until(() => roster().length === 1, "the first guest");
+    expect(roster()).toEqual([names[0]]);
+    const second = await openLive(host, guests[1]!);
+    await until(() => roster().length === 2, "the second guest");
+    expect(roster()).toEqual(names.toSorted());
+
+    // A socket that was open before this version keeps what it had, and the next roster shows no address.
+    await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
+      for (const socket of state.getWebSockets()) {
+        const viewer = socket.deserializeAttachment() as { name: string | null };
+        if (viewer.name === names[0]) socket.serializeAttachment({ ...viewer, name: guests[0] });
+      }
+    });
+    second.socket.close(1000, "done");
+    await until(() => roster().length === 1, "the second guest to leave");
+    expect(roster()).toEqual(["danna"]);
+    expect(JSON.stringify(stranger.messages)).not.toContain("@");
+
+    expect((await call(host, "submit", guests[0]!, {})).status).toBe(200);
+    const sent = await seen[0]!.text();
+    expect(JSON.parse(sent)).toMatchObject({ actor: { name: names[0], kind: "person" } });
+    expect(sent).not.toContain("@");
+    for (const { socket } of [first, stranger]) socket.close(1000, "done");
+  });
+
   it("sends a private card only its own hook token, at its current address, and writes nothing", async () => {
     await hookToken("app-sync");
     await hookToken("app-other");
@@ -895,7 +958,7 @@ describe("an Active Site hook", () => {
       "kitshn",
     ]);
     expect(await sent?.json()).toMatchObject({
-      actor: { principalId: identity, name: "Ana", kind: "identity", sets: ["all:people"] },
+      actor: { principalId: identity, name: anaOf("hook-sync"), kind: "identity", sets: ["all:people"] },
       cardId,
       hook: "submit",
       payload: { summary: "done" },

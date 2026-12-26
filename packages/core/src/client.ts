@@ -19,6 +19,7 @@ export * from "./wire-policy.ts";
 export * from "./organize.ts";
 export * from "./guest.ts";
 export * from "./compile.ts";
+export * from "./site-name.ts";
 export * from "./signed-in.ts";
 export * from "./run-on.ts";
 export * from "./stranger-starts.ts";

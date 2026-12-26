@@ -742,6 +742,7 @@ curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt 
 
 These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
+- **A name holds no email address.** `name` in `/_kitshn/me`, in presence and in the `actor` of a hook reads `dana` for a guest who was invited as `dana@example.com`. A Site that took the address from the name finds none. Ask for it in a form. To tell people apart use `principalId`, which stays as it is.
 - **Uploads have no limit unless you set one.** Earlier releases stopped at 250 MB per Site. If strangers can upload, set `maxTotalBytes` and deploy again.
 - **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](#4-media-gallery-or-drop-box).
 - **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
@@ -750,6 +751,7 @@ These changes protect visitors’ data and files. Sites written for earlier rele
 
 ## Security and access notes
 
+- **Names.** A guest is named by the part before the `@` until you give them a name in **Who**. If two people who can open the Site would read alike, each gets a number, such as `danna (47)` and `danna (82)`. The number comes from their ID, so it stays the same when they leave and come back. It goes away while no other person of that name can open the Site. Everybody in your kitshn can open a public Site.
 - Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
 - A Pause refuses every write and hook call. Reads and open live sockets keep working.
 - On `GET`, `PATCH`, and `DELETE`, a caller who may touch only the rows or files that it wrote (an `author` rule) gets the same refusal for a missing id as for an id of someone else, so reads and edits never probe ids (a `POST ?id=` create still reports `exists` if an id is taken).

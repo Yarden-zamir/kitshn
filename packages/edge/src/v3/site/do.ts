@@ -54,6 +54,7 @@ import {
   type SubmissionReply,
 } from "./submissions.ts";
 import type { Level } from "@kitshn/core";
+import { withoutAddress } from "@kitshn/core/client";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
 import { ADMISSION_MS, SITE_CLOSED, SITE_MOVES } from "../shared/site-closed.ts";
@@ -203,7 +204,8 @@ function viewerOf(socket: WebSocket): LiveViewer {
   const attached = socket.deserializeAttachment() as Partial<LiveViewer> | null;
   return {
     principalId: typeof attached?.principalId === "string" ? attached.principalId : null,
-    name: typeof attached?.name === "string" ? attached.name : null,
+    // A socket from before this version can still hold an address, because it stays open through an update.
+    name: typeof attached?.name === "string" ? withoutAddress(attached.name) : null,
     level: levelOf(attached?.level),
     ...(attached?.player && { player: attached.player }),
   };

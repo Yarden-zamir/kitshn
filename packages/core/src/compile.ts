@@ -5,6 +5,7 @@ import { hasActiveFeatures } from "./active-features.ts";
 import type { ActiveConfig } from "./active-site.ts";
 import { buildGraph } from "./build.ts";
 import { signedInLevel } from "./signed-in.ts";
+import { siteName } from "./site-name.ts";
 import type { PolicyWire } from "./wire-policy.ts";
 import { normalizeWireRequirements } from "./wire-requirements.ts";
 import {
@@ -279,6 +280,7 @@ export interface ActiveSiteGrant {
 export interface SitePerson {
   /** The identity of the leaf, else the leaf itself. */
   readonly principalId: MemberId;
+  /** As the pages of the Site may show it to others (`siteName`). */
   readonly name: string;
   /** `identity` for a leaf inside an identity, else the verifier of the leaf. */
   readonly kind: string;
@@ -286,8 +288,8 @@ export interface SitePerson {
   readonly sets: readonly MemberId[];
 }
 
-export function sitePerson(graph: Graph, leafId: MemberId): SitePerson {
-  const { id: principalId, name, kind } = principalOf(graph, leafId);
+export function sitePerson(graph: Graph, leafId: MemberId, name: string): SitePerson {
+  const { id: principalId, kind } = principalOf(graph, leafId);
   const sets = [...graph.members.values()].filter(
     (member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true,
   );
@@ -304,6 +306,8 @@ export function daemonGrants(
   cardId: CardId,
   now: number,
   pauseMode: PauseMode = "off",
+  /** The map with each share (`siteName`), where `graph` holds fewer of them. */
+  everyWire: () => Graph = () => graph,
 ): DaemonGrants {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
   const publicView = everyoneViews(audience);
@@ -340,7 +344,10 @@ export function daemonGrants(
             paused: pauseMode !== "off",
             ...(hasActiveFeatures(data as ActiveConfig) && {
               people: Object.fromEntries(
-                [...rows.values()].map(({ leafId }) => [leafId, sitePerson(graph, leafId)]),
+                [...rows.values()].map(({ leafId }) => [
+                  leafId,
+                  sitePerson(graph, leafId, siteName(graph, everyWire, leafId, cardId, now)),
+                ]),
               ),
             }),
           },
@@ -390,10 +397,12 @@ export function placeGrantTable(
   placeId: CardId,
   now: number,
   pauseMode: PauseMode = "off",
+  everyWire?: () => Graph,
 ): ReadonlyMap<CardId, DaemonGrants> {
   const table = new Map<CardId, DaemonGrants>();
   for (const card of graph.cards.values())
-    if (ownerPlace(card) === placeId) table.set(card.id, daemonGrants(graph, card.id, now, pauseMode));
+    if (ownerPlace(card) === placeId)
+      table.set(card.id, daemonGrants(graph, card.id, now, pauseMode, everyWire));
   return table;
 }
 
@@ -486,7 +495,17 @@ export function externalProjection(
     wires.push({ ...scope, asks: null, needsPasskey: rows.length > 0 });
   }
   const graph = buildGraph({ ...input, wires });
-  const daemon = (id: CardId, now: number, mode: PauseMode) => daemonGrants(graph, id, now, mode);
+  // Who may open a Site at all, also after an approval, a passkey or a fresh login. Only its names need this.
+  let all: Graph | undefined;
+  const everyWire = () =>
+    (all ??= buildGraph({
+      ...input,
+      wires: input.wires.map((wire) => {
+        const { requirements: _, ...scope } = wire;
+        return { ...scope, asks: null, needsPasskey: false };
+      }),
+    }));
+  const daemon = (id: CardId, now: number, mode: PauseMode) => daemonGrants(graph, id, now, mode, everyWire);
   const access = (id: CardId, now: number, mode: PauseMode) => compileAccess(graph, id, now, mode);
 
   function siteLevel(
@@ -572,8 +591,10 @@ export function externalProjection(
     siteLevel,
     siteLogins,
     daemon,
+    everyWire,
     doors,
-    tables: (place: CardId, now: number, mode: PauseMode) => placeGrantTable(graph, place, now, mode),
+    tables: (place: CardId, now: number, mode: PauseMode) =>
+      placeGrantTable(graph, place, now, mode, everyWire),
     schedule: <T>(now: number, deadline: number, project: (at: number) => T, ends?: readonly number[]) =>
       machinePolicy(graph, now, deadline, project, ends),
   };
