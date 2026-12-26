@@ -934,6 +934,37 @@ describe("overlapping runs of one Action", () => {
     box.socket?.close(1000);
   });
 
+  it("replace: a stop that no machine confirmed goes out again at the next run, and one that it heard does not", async () => {
+    let stops = 0;
+    // The machine is gone before it answers the first one. It hears the others, and the program goes on.
+    const box = await machine("overlap-replace-lost", true);
+    const sync = { ...backup, concurrency: "replace" } as const;
+    expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
+    const now = Date.now();
+    await runSchedules(now + 2 * HOUR);
+    const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
+    const run = (at: number) =>
+      runInDurableObject(kernel(), (object) => {
+        const deps = (object as unknown as { scheduleDeps(): ScheduleDeps }).scheduleDeps();
+        const stopJob = async () => {
+          if (++stops === 1) throw new UnconfirmedJobRequest("connection lost");
+        };
+        return runDueSchedules(
+          { ...deps, startTimeoutMs: 20, runtime: { ...deps.runtime!, stopJob } },
+          now + at * HOUR,
+        );
+      });
+    for (const at of [4, 6, 8]) {
+      await run(at);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastOutcome: "skipped:running",
+        lastJobId: firstJob,
+      });
+    }
+    expect(stops).toBe(2);
+    box.socket?.close(1000);
+  });
+
   it("replace: skips if the old Job ends and another run starts while stop waits", async () => {
     const hold = holding("job-stop");
     const box = await machine("overlap-replace-reread", true, hold.ack);

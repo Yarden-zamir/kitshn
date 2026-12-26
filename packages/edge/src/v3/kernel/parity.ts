@@ -721,6 +721,7 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
     return asked === viewer || graphs.every((each) => showsJob(each, job, viewer, now));
   });
   const id = `job:${job.id}`;
+  const end = job.state === "lost" ? "got lost" : "failed";
   const batch = (title: string, to: readonly PushDeviceTarget[]): PushBatch => ({
     targets: to,
     message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" },
@@ -730,12 +731,12 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
       ? []
       : [
           batch(
-            `${job.kind} of ${cardTitle(card)} failed`,
+            `${job.kind} of ${cardTitle(card)} ${end}`,
             targets.filter(({ viewer }) => named.has(viewer)),
           ),
         ]),
     batch(
-      `${job.kind} failed`,
+      `${job.kind} ${end}`,
       targets.filter(({ viewer }) => !named.has(viewer)),
     ),
   ].filter((each) => each.targets.length > 0);

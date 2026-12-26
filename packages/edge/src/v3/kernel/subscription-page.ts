@@ -10,6 +10,7 @@ import {
   resolveRunOnRef,
   said,
   spanText,
+  timeText,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type ThingFacts,
@@ -446,7 +447,13 @@ export type StopOp = "subscriptions.end" | "subscriptions.delete" | "deliveries.
 /** The page for somebody who needs approvals to stop what an event starts for somebody else. */
 export function stopPage(
   op: StopOp,
-  { spec, owner }: Pick<Subscription, "spec" | "owner">,
+  {
+    id,
+    spec,
+    owner,
+    createdAt,
+    request,
+  }: Pick<Subscription, "id" | "spec" | "owner" | "createdAt" | "request">,
 ): Page & {
   readonly headline: string;
   readonly after: Aftermath;
@@ -462,7 +469,12 @@ export function stopPage(
     ],
     "subscriptions.delete": [
       `Delete ${what}`,
-      ["It starts nothing any more, and its open runs end.", "Only whoever set it up can make it again."],
+      [
+        "It starts nothing any more, and its open runs end.",
+        spec.recipe === undefined
+          ? "Only whoever set it up can make it again."
+          : `The next deploy of its recipe brings it back. ${request === undefined ? "To stop it for good, take it out of the recipe." : "To stop it for good, end it instead."}`,
+      ],
     ],
     "deliveries.cancel": [
       `Cancel one run of ${what}`,
@@ -473,10 +485,15 @@ export function stopPage(
   return {
     fields: [],
     headline,
-    after: op === "subscriptions.end" ? BY_CALL : lost("Nothing brings it back."),
+    after:
+      op === "subscriptions.end" || (op === "subscriptions.delete" && spec.recipe !== undefined)
+        ? BY_CALL
+        : lost("Nothing brings it back."),
     inputs: (names): AskLine[] => [
-      line.decides(said`Set up by ${names.member(owner)}`.text),
+      line.decides(said`Set up by ${names.member(owner)} on ${timeText(createdAt)}`.text),
+      line.decides(`It starts when ${whenOf(spec, names)}.`),
       ...lines.map((text) => line.decides(text)),
+      line.detail(`Its ID is ${id}.`),
       // The command can hold something that not every approver may read.
       line.detail(
         spec.handler.kind === "op"

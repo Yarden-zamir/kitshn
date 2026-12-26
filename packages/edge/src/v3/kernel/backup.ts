@@ -296,6 +296,8 @@ export function backups(config: BackupConfig): Backups {
       state: "running",
       progress: {
         ...runs,
+        // `createdAt` of the daily run is its start, and a card can come much later (`endForgotten`).
+        sentAt: Date.now(),
         ...executionContext(
           sql,
           {

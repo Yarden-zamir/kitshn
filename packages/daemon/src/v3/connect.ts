@@ -372,6 +372,11 @@ export class JobHub {
     if (this.#pendingResults.delete(id)) this.#save();
   }
 
+  /** The jobs that did not end yet, and those whose result kitshn did not confirm. */
+  unfinished(): number[] {
+    return [...this.#queued, ...this.#pendingResults.keys()];
+  }
+
   attach(connection: Connection) {
     this.#active = connection;
     if (this.#dirty) this.#save();
@@ -491,6 +496,7 @@ export class Connection {
       bootId: this.deps.bootId,
       ...(this.deps.installation === undefined ? {} : { installation: this.deps.installation }),
       generation: this.generation,
+      jobs: this.#jobHub.unfinished(),
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(sshProblem === undefined ? {} : { sshProblem }),

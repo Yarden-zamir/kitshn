@@ -66,6 +66,8 @@ export const DecisionSchema = Schema.Struct({
 
 export const CommandShown = Schema.Struct({
   argv: Schema.Array(Schema.String),
+  /** The word `at` of `argv` is a whole script, which the machine starts as a file of this name. */
+  script: Schema.optionalKey(Schema.Struct({ at: Schema.Int, name: Schema.String })),
   /** kitshn itself makes this HTTP call: `argv` is its method and address. */
   http: Schema.optionalKey(Schema.Literal(true)),
   /** It is a query on the data of an app: `argv` is its text, and `facts` are the values that go into it. */
@@ -94,7 +96,9 @@ export const RequestView = Schema.Struct({
   /**
    * When that login began, whether it is the one that reads this, and whether another one shares its Cloudflare sign-in
    * with it, so that signing it out ends both. `minutes`: how long a verification opens every share of that login that
-   * takes a passkey. Without it, a verification counts for this request only.
+   * takes a passkey. Without it, a verification counts for this request only. `ended`: it is signed out or over.
+   * `ports`: what signing it out does not close: a port for one IP address until its time, and a local port, with no
+   * `until`, until somebody stops it. `sites`: an Active Site asks this person to sign in, and that login stays too.
    */
   login: Schema.optionalKey(
     Schema.Struct({
@@ -102,12 +106,26 @@ export const RequestView = Schema.Struct({
       current: Schema.Boolean,
       shared: Schema.Boolean,
       minutes: Schema.optionalKey(Schema.Number),
+      ended: Schema.optionalKey(Schema.Literal(true)),
+      ports: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            card: Schema.String,
+            ip: Schema.optionalKey(Schema.String),
+            until: Schema.NullOr(Schema.Number),
+          }),
+        ),
+      ),
+      sites: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   op: Schema.String,
   target: Schema.String,
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** The person whose name it has said that they did not send it. */
+  disowned: Schema.optionalKey(Schema.Literal(true)),
   /** Why the caller asks, in its own words. */
   intent: Schema.optionalKey(Schema.String),
   /** A command, apart from the words around it, because it can hold any words itself. */

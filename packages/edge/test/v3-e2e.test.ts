@@ -1039,6 +1039,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
+              opener: {},
               machineClient: undefined,
               memberId: "owner" as never,
               preview: false,
@@ -1751,6 +1752,77 @@ describe("backup.run and backup.restore", () => {
     });
     expect(chained).toEqual([{ delivery_id: "d-backup", depth: 2 }]);
     daemon.socket.close();
+  });
+
+  it("ends a backup and a restore that the machine does not know any more, and tells people", async () => {
+    const key = await seedWithMachine();
+    const pushed: string[] = [];
+    const kitshn = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(kitshn, (instance) => {
+      const pushes = instance as unknown as { pushFailedJob(id: string): Promise<void> };
+      vi.spyOn(pushes, "pushFailedJob").mockImplementation(async (id) => void pushed.push(id));
+    });
+    const link = async () => {
+      const daemon = await connect();
+      await answer(daemon, key, V3_PROTOCOL);
+      await daemon.next("grants");
+      return daemon;
+    };
+    const status = (daemon: Awaited<ReturnType<typeof link>>, jobs?: number[]) =>
+      daemon.send({
+        type: "status",
+        version: "3.0.0",
+        os: "linux",
+        plugins: [],
+        bootId: "b1",
+        ...(jobs && { jobs }),
+      });
+    const start = async (name: string, input: object = {}) => {
+      const { body } = await op("owner", name, { cardId: "groceries", ...input });
+      return body.data as { jobId: string; runId: string };
+    };
+    const state = async (id: string) => (await jobOf(id))!.state;
+    const first = await link();
+    status(first, []);
+    const done = await start("backup.run");
+    first.send({
+      type: "jobResult",
+      id: Number(done.jobId),
+      result: {
+        ok: true,
+        output: "done",
+        backup: { ...report("snap-1", 10, [done.runId]), mode: "two-pass" },
+      },
+    });
+    await ended(done.jobId);
+    const backup = (await start("backup.run")).jobId;
+    const restore = (await start("backup.restore", { runId: done.runId, paths: ["data"] })).jobId;
+
+    // An older daemon says nothing about them, so nothing ends.
+    const older = await link();
+    status(older);
+    // The machine has the backup. The restore went into the dead connection.
+    const next = await link();
+    // Kitshn sends one more here before the first status comes, which cannot know it.
+    const fresh = (await start("backup.run")).jobId;
+    status(next, [Number(backup)]);
+    expect(await ended(restore)).toMatchObject({
+      state: "lost",
+      summary:
+        "The machine does not know this restore any more. It never got it, or it restarted in the middle. Look at the data of the app before you restore it again.",
+    });
+    expect([await state(backup), await state(fresh)]).toEqual(["running", "running"]);
+    // A restart in the middle: the new daemon knows none.
+    const last = await link();
+    status(last, []);
+    expect((await ended(backup)).state).toBe("lost");
+    expect((await ended(fresh)).summary).toContain("Start a new backup if you need one now.");
+    const mine = [restore, backup, fresh];
+    expect(pushed.filter((id) => mine.includes(id)).toSorted()).toEqual(mine.toSorted());
+    expect(pushed).not.toContain(done.jobId);
+    expect(await state(done.jobId)).toBe("succeeded");
+    vi.restoreAllMocks();
+    last.socket.close();
   });
 
   const report = (snapshotId: string, sizeBytes: number, kept: string[]) => ({
@@ -4985,6 +5057,32 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       opScope: "op",
     });
 
+  it("sends a script whole, and none to a machine that is too old or runs Windows", async () => {
+    const call = { cardId: "vps-1", script: { text: "#!/bin/bash -e\nls\n", args: ["x"] }, wait: true };
+    const says = async () => JSON.stringify((await op("owner", "exec.run", call)).body);
+    const old = await execDaemon([], "kitshn", "4.23.0");
+    expect(await says()).toContain("Update kitshn on it.");
+    old.socket.close();
+    const daemon = await execDaemon();
+    try {
+      const specs: unknown[] = [];
+      daemon.onRequest((message) => {
+        specs.push(message["spec"]);
+        return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+      });
+      expect(await says()).toContain('"exitCode":0');
+      expect(specs).toMatchObject([
+        { argv: ["/bin/bash", "-e", "script", "x"], script: { at: 2, text: call.script.text } },
+      ]);
+      daemon.send({ type: "status", version: "3.0.0", os: "win32 x64", plugins: [], user: "kitshn" });
+      let answer = "";
+      for (let i = 0; i < 50 && !answer.includes("Windows"); i++) answer = await says();
+      expect(answer).toContain("A script needs Linux or macOS, and this machine runs Windows.");
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("runs exec.run with wait on the daemon and answers its exit code and output, with a jobs row", async () => {
     const daemon = await execDaemon();
     try {
@@ -5304,6 +5402,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(shell.status).toBe(202);
       expect(await approval(shell)).toMatchObject({
         text: 'run the shell /bin/sh -c -- "a; b" in /srv on vps-1, with the variables A',
+      });
+      const { argv: _, ...rest } = base;
+      const scripted = await op("partner", "exec.run", {
+        ...rest,
+        script: { text: 'echo "$1"\nrm x\n', args: ["a b"] },
+      });
+      expect(await approval(scripted)).toMatchObject({
+        text: 'run a script of 2 lines with /bin/sh, with the words "a b" in /srv on vps-1, with the variables A, named script:\necho "$1"↵\nrm x↵\n',
       });
       expect((await approveOnce(askIdOf(asked))).status).toBe(200);
       for (const changed of [

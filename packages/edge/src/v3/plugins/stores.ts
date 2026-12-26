@@ -39,6 +39,7 @@ import {
   timeText,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import { previewProblem, type Asking } from "../kernel/preview-access.ts";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
 import { givenByBag } from "../../../../kitshn/src/v3/env-rules.ts";
 import { StoreConsumers as Consumers } from "../shared/reads.ts";
@@ -165,7 +166,7 @@ export interface StoreApps {
 
 export interface StoresConfig {
   /** Whether this Member has the card on their map, also through a share with several approvals. */
-  readonly sees?: (memberId: MemberId, cardId: CardId) => boolean;
+  readonly sees?: (memberId: MemberId) => (cardId: string) => boolean;
   /** A Worker secret: never stored in the Durable Object or its exports. */
   readonly masterKey: string;
   readonly cards: CardReader;
@@ -270,17 +271,17 @@ export const readAllNeed = (cardId: CardId) =>
 type Runs = (target: Target, level: Level, op: string) => boolean;
 
 const runsFor =
-  (graph: Graph, caller: { readonly memberId: string; readonly passkey: boolean }, now: number): Runs =>
-  (target, level, op) =>
-    evaluateRule(
-      graph,
-      {
-        caller: caller.memberId as Parameters<typeof evaluateRule>[1]["caller"],
-        passkey: caller.passkey,
-        requirements: [{ ...target, level, op }],
-      },
-      now,
-    ).verdict === "run";
+  (graph: Graph, caller: Omit<Asking, "memberId"> & { readonly memberId: string }, now: number): Runs =>
+  (target, level, op) => {
+    const memberId = caller.memberId as MemberId;
+    const asker = { caller: memberId, passkey: caller.passkey ?? false };
+    return (
+      evaluateRule(graph, { ...asker, requirements: [{ ...target, level, op }] }, now).verdict === "run" &&
+      // `previewProblem` decides for each card itself.
+      (target.targetKind !== "card" ||
+        previewProblem(graph, { ...caller, memberId }, "stores.env", target.targetId, now) === null)
+    );
+  };
 
 /** A copy without its recovery key keeps the name of a secret and an empty text in place of its value (kernel/return.ts). */
 const lostValue = (row: StoreValue | null) => row !== null && row.encrypted && row.value === "";
@@ -484,7 +485,7 @@ export const kernelProdEnv = (config: StoresConfig, cardId: CardId) =>
 export const callerProdEnv = (
   config: StoresConfig,
   cardId: CardId,
-  caller: { readonly memberId: string; readonly passkey: boolean; readonly now: number },
+  caller: Omit<Asking, "memberId"> & { readonly memberId: string; readonly now: number },
 ) => valueAccess(config).prodEnv(cardId, runsFor(config.graph(), caller, caller.now));
 
 const KeyEntry = Schema.Struct({
@@ -716,11 +717,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     const target = cardTarget(cardId);
     const exists = config.cards.get(cardId) !== null;
     const keysFor = (passkey: boolean) => {
-      const runs = runsFor(
-        config.graph(),
-        { memberId: context.caller.memberId, passkey },
-        context.now ?? Date.now(),
-      );
+      const runs = runsFor(config.graph(), { ...context.caller, passkey }, context.now ?? Date.now());
       const all =
         exists && (context.caller.basis?.kind === "request" || runs(target, "control", "secrets.list"));
       const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
@@ -1022,14 +1019,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
   const viewFor = (context: Pick<OpContext, "caller" | "now">): StoreView => {
     // All keys and preview checks already use the same graph for permission checks.
     const graph = config.graph();
-    return access.view(
-      runsFor(
-        graph,
-        { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-        context.now,
-      ),
-      (id) => graph.cards.has(id as CardId),
-    );
+    return access.view(runsFor(graph, context.caller, context.now), (id) => graph.cards.has(id as CardId));
   };
 
   /** A visitor with no login checks no env: what a card gives is not for the public, even of a public app. */
@@ -1078,7 +1068,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           const env = input.env ?? stored?.env;
           if (env === undefined)
             throw new PluginError("not-found", `${input.cardId} has no stored recipe yet; pass env.`);
-          return checkAppEnv(
+          const checked = await checkAppEnv(
             {
               cardId: input.cardId,
               previewCard: apps.isPreview(input.cardId),
@@ -1094,6 +1084,21 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
             },
             viewFor(context),
           );
+          if (context.caller.basis?.kind !== "request") return checked;
+          // In a look, a binding names only cards that the caller sees.
+          const sees = config.sees?.(context.caller.memberId) ?? (() => false);
+          const { stores: from, pins, aliases, ...rest } = checked.bindings;
+          const kept = <T>(all: Readonly<Record<string, T>>, idOf: (each: T) => string) =>
+            Object.fromEntries(Object.entries(all).filter(([, each]) => sees(idOf(each))));
+          return {
+            ...checked,
+            bindings: {
+              ...rest,
+              ...(from && { stores: from.filter(sees) }),
+              ...(pins && { pins: kept(pins, (id) => id) }),
+              ...(aliases && { aliases: kept(aliases, ({ storeId }) => storeId) }),
+            },
+          };
         },
       }),
       /** `use` on the app card: the values that a deploy gives it, from the keys that the caller may read. */
@@ -1192,16 +1197,12 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           access.metaOf(input.cardId);
           const graph = config.graph();
           const stores = viewFor(context);
-          const runs = runsFor(
-            graph,
-            { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-            context.now,
-          );
+          const runs = runsFor(graph, context.caller, context.now);
           // Several people let this caller look into the card (`card.look`).
           const looks = context.caller.basis?.kind === "request";
+          const sees = (looks && config.sees?.(context.caller.memberId)) || (() => false);
           const shown = (appCard: CardId) =>
-            runs(cardTarget(appCard), "view", "stores.consumers") ||
-            (looks && config.sees?.(context.caller.memberId, appCard) === true);
+            runs(cardTarget(appCard), "view", "stores.consumers") || sees(appCard);
           const appsThat = (counts: (appCard: CardId) => boolean) =>
             apps.appCards().flatMap((appCard) => {
               const stored = apps.envOf(appCard);
@@ -1227,7 +1228,10 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
             throw new PluginError("refused", "A look only shows how the keys are used now.");
           // The look covers the names of the keys of this card. Of an app that the caller does not see, only that it is one.
           const names = access.view(
-            (target, level, op) => target.targetId === input.cardId || runs(target, level, op),
+            // Never the right to read one, or the state of a key would tell about its value.
+            (target, level, op) =>
+              (target.targetId === input.cardId && ["stores.check", "secrets.list"].includes(op)) ||
+              runs(target, level, op),
             (id) => graph.cards.has(id as CardId),
           );
           const hidden = await storeConsumers(

@@ -51,6 +51,13 @@ export class PluginError extends Error {
   }
 }
 
+/** The machine may have done it already, so nothing sends the call again by itself (`OpError.unconfirmed`). */
+export class UnconfirmedCall extends PluginError {
+  constructor(message: string) {
+    super("internal", message);
+  }
+}
+
 // ── Identity verifier ─────────────────────────────────────────────────────
 
 /** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */
@@ -160,6 +167,12 @@ export interface PluginCaller {
   readonly memberId: MemberId;
   /** The client id with which the machine of the caller signed in this request (`Caller.machineClient`). */
   readonly machineClient?: string;
+  /** `Caller.login` */
+  readonly login?: import("../requests/authority.ts").StartedBy;
+  /** `Caller.signIn` */
+  readonly signIn?: string;
+  /** `Caller.unnamed` */
+  readonly unnamed?: string;
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;
@@ -321,6 +334,8 @@ interface OpBase<I extends Schema.Top> {
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
   readonly job?: JobKind;
+  /** It answers something that stays open after the call, such as a Session, which ends with the login of its caller. */
+  readonly opens?: true;
   /**
    * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
    * plan again goes on with the deploy that started, and needs no second approval. It refuses what no approval can
@@ -346,10 +361,13 @@ interface OpBase<I extends Schema.Top> {
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
   /**
-   * It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). The answer for a run in
-   * which nobody approved anything: it asks nobody and does nothing.
+   * It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). It asks nobody: `input`
+   * is the part that people approved, or null, and `kept` names what stays as it was.
    */
-  withDeploy?(input: I["Type"], caller: PluginCaller): object;
+  withDeploy?(
+    input: I["Type"],
+    approved: (cardId: string) => boolean,
+  ): { readonly input: I["Type"] | null; readonly kept: readonly string[] };
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
    * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and

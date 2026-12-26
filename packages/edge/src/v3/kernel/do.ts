@@ -1,4 +1,5 @@
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
+import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
@@ -30,7 +31,7 @@ import {
   type OperationRequest,
   type DeployRequests,
 } from "./operation-requests.ts";
-import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
+import { hasLoginCookie, identityHttp, operationSession, namedLogin } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
@@ -236,7 +237,15 @@ import {
   siteEntries,
   webhookName,
 } from "./site-standing.ts";
-import { allOf, type RunsOn, prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
+import {
+  allOf,
+  type EndedAccess,
+  type RunsOn,
+  prunePasses,
+  redeemPass,
+  type StoreEnv,
+  provenBy,
+} from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
   passHash,
@@ -890,6 +899,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private announceRequests(runtime: ReturnType<typeof transport>, before: number): void {
     invalidate(this.ctx, runtime, this.requestChanges !== before);
     this.pushLater("identity request", () => this.pushRequests(runtime));
+  }
+  /** Cloudflare sends the live logs of a Worker itself, so it has to stop them. */
+  private endTails({ outside }: EndedAccess): void {
+    const account = this.accountApi();
+    for (const each of outside)
+      if (account && "tail" in each)
+        this.ctx.waitUntil(
+          account
+            .call(
+              "DELETE",
+              `/accounts/${account.accountId}/workers/scripts/${each.tail.script}/tails/${each.tail.id}`,
+            )
+            .catch((error: unknown) => console.error("v3 live logs of a Worker not ended", error)),
+        );
   }
   private identityRuntime() {
     const bindings = this.identityBindings();
@@ -1792,7 +1815,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       cards: sqlCards(sql),
       rows: sqlValues(sql),
       graph: () => loadGraph(sql),
-      sees: (memberId, cardId) => this.deployRequests("any")?.sees(memberId, cardId) === true,
+      sees: (memberId) => {
+        const { cards } = policyMap(identitySnapshot(sql), memberId, Date.now()).visible;
+        const seen = new Set<string>(cards.map(({ id }) => id));
+        return (cardId) => seen.has(cardId);
+      },
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
       onKeyWritten: (change) => this.keyWritten(change),
@@ -2281,6 +2308,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
       checksInput: (placeId) => bridge.checksInput(placeId),
+      scriptProblem: (placeId) => bridge.scriptProblem(placeId),
       update: (placeId) => bridge.update(placeId, Date.now()),
       closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
@@ -2945,11 +2973,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a failed job to the people who see it in the bell (`jobPushes`). */
+  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in the bell (`jobPushes`). */
   private async pushFailedJob(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
-    if (job === null || job.state !== "failed") return;
+    if (job === null || !FAILED_JOB_STATES.has(job.state)) return;
     await Promise.all(
       jobPushes(sql, pushGraph(sql), job, Date.now()).map(({ targets, message }) =>
         this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
@@ -3235,6 +3263,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // Each check before the start takes time, and the hour can end meanwhile.
         current: () => Date.now() < until && proven(),
         onlyOn: request,
+        ...(session ? { login: sessions.starter(session.id) } : {}),
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
       const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
@@ -5490,11 +5519,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Sign in first.");
       const revision = store.getMeta(sql, "graph_revision");
       let changed = false;
+      let ended: EndedAccess | undefined;
       try {
-        return await identityHttp(this.ctx, runtime, request, proof, () => {
+        return await identityHttp(this.ctx, runtime, request, proof, (access) => {
           changed = true;
+          ended ??= access;
         });
       } finally {
+        // Somebody signed a login out. The machines close what it had open, and its map asks again who it is.
+        if (ended) {
+          this.endTails(ended);
+          this.publish([
+            ...ended.jobs.map(jobEvent),
+            { event: { type: "graph.changed", changeId: null }, to: "all" },
+          ]);
+          const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+          for (const socket of member ? this.ctx.getWebSockets(member) : []) socket.close(4001, "Reconnect");
+        }
         if (
           revision !== store.getMeta(sql, "graph_revision") &&
           store.getMeta(sql, SHARING_SYNC_KEY) !== null
@@ -5746,6 +5787,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await runtime.sessions.preparePlanning();
         const caller: Caller = {
           memberId: member as MemberId,
+          login: runtime.sessions.starter(actor.id),
+          ...(jwt === null ? {} : { signIn: digest(jwt) }),
           preview: false,
           passkey: false,
           plugin: null,
@@ -5918,7 +5961,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
     const leaf = findLeaf(graph, verifier, externalId);
-    const caller: Caller = {
+    let caller: Caller = {
       memberId,
       current: () =>
         !signedOut() &&
@@ -5942,6 +5985,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       plugin,
     };
     const now = Date.now();
+    if (jwt !== null && !passive && (postOp || tool !== null)) {
+      const { sessions } = this.identityRuntime() ?? {};
+      const signIn = digest(jwt);
+      const login = sessions?.sender(memberId, namedLogin(request.headers), signIn);
+      // The passkey login has a sign-in of its own, so only the named login says which device this is.
+      const unnamed =
+        sessions && !login && caller.passkey && sessions.hasLogins(memberId)
+          ? request.headers.has("origin")
+            ? "This browser has no login of kitshn yet, so kitshn could not close this for you later. Open the Inbox on the map, then try again."
+            : "This call names no login of kitshn, so kitshn could not close this for you later. Update kitshn on this computer, then run kitshn login."
+          : undefined;
+      if (sessions) caller = { ...caller, signIn, ...(login && { login }), ...(unnamed && { unnamed }) };
+    }
 
     // Before the op dispatch: `/op/passkey/machines/join-token` is the passkey path of this route (K-1723), not an op.
     if (joinToken) {
@@ -6881,7 +6937,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
       const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
-      if (event.state === "failed" && !quiet)
+      const lost = event.state === "lost" && (event.kind === "backup" || event.kind === "restore");
+      if ((event.state === "failed" || lost) && !quiet)
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
       this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
       // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
@@ -7752,9 +7809,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
-    // A server-closed identity socket may have lost its tags before this callback.
-    if (typeof socket.deserializeAttachment() !== "string" && this.isDaemon(socket))
-      this.bridge()?.closed(socket);
+    // A socket that kitshn closed may have lost its tags before this callback. Only a machine has a place.
+    const attachment: unknown = socket.deserializeAttachment();
+    if (isRecord(attachment) && "placeId" in attachment) this.bridge()?.closed(socket);
     // 1005 and 1006 only report how a socket closed; they cannot be sent back.
     socket.close(code === 1005 || code === 1006 ? 1000 : code, reason);
   }

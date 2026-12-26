@@ -288,6 +288,34 @@ it("never folds what can hurt, also when it names a row", () => {
   );
 });
 
+it("names the program of a script and its size in the title, and shows all of it below", () => {
+  const text = "#!/usr/bin/env python3\nprint('Approve once')\n";
+  render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "exec.run",
+        names: { caller: "Kim", target: "Studio" },
+        command: {
+          argv: ["/usr/bin/env", "python3", text, "staging"],
+          script: { at: 2, name: "deploy.py" },
+          facts: [],
+          variables: [],
+          input: "none",
+        },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "Run a script of 2 lines with python3 on Studio" }),
+  ).toBeTruthy();
+  const block = (name: string) => screen.getByRole("region", { name }).textContent;
+  expect(block("The script, 2 lines")).toContain("#!/usr/bin/env python3↵\nprint('Approve once')");
+  expect(block("How the script starts")).toContain("/usr/bin/env python3 deploy.py staging");
+});
+
 it("says of a service what it can reach, before its command and the red boxes", () => {
   const show = (op: string) => {
     const { container, unmount } = render(
@@ -617,38 +645,145 @@ it("offers it while others still have to answer, and says when it signs out this
   );
 });
 
-it.each(["pending", "ready", "stale"] as const)(
-  "offers to close a request until it is closed (%s)",
-  async (state) => {
-    const { source } = fixture();
-    const row = { ...approval, answered: state === "ready", actions: [], nonce: null };
-    const mine = {
-      ...request,
-      state,
-      originDevice: "Chrome on a Mac",
-      login: { since: Date.now() - 60_000, current: false, shared: false },
-      rows: [row],
-    };
-    source.load.mockResolvedValue({ ...account, requests: [mine] });
-    source.disown.mockImplementationOnce(async () => {
-      source.load.mockResolvedValue({ ...account, requests: [{ ...mine, state: "cancelled" }] });
-      throw new Error("no answer");
+/** A request that another login of this person sent. */
+const foreign = (more: Partial<RequestView>, login: object = {}): RequestView => ({
+  ...request,
+  originDevice: "Chrome on a Mac",
+  login: { since: Date.now() - 60_000, current: false, shared: false, ...login },
+  rows: [{ ...approval, answered: more.state !== "pending", actions: [], nonce: null }],
+  ...more,
+});
+
+it.each(["pending", "ready"] as const)("offers to close a request until it is closed (%s)", async (state) => {
+  const { source } = fixture();
+  source.load.mockResolvedValue({ ...account, requests: [foreign({ state })] });
+  source.disown.mockImplementationOnce(async () => {
+    source.load.mockResolvedValue({
+      ...account,
+      requests: [foreign({ state: "cancelled", disowned: true }, { ended: true })],
     });
-    render(<RequestInbox source={source} opened="one" />);
-    fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
-    // One that ended has nothing left to close.
-    expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toMatch(
-      state === "stale"
-        ? /^Sign out Chrome on a Mac\?/
-        : /^Close this request and sign out Chrome on a Mac\?/,
-    );
-    click("Sign it out");
-    // The reply got lost. The page does not guess, and the request itself says what happened.
-    await screen.findByText(/did not answer, so this may have worked/);
-    await screen.findByText(/^It was taken back/);
-    expect(screen.queryByText("This wasn’t me")).toBeNull();
-  },
-);
+    throw new Error("no answer");
+  });
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "Close this request and sign out Chrome on a Mac?",
+  );
+  click("Sign it out");
+  // The reply got lost. The page does not guess, and the request itself says what happened.
+  await screen.findByText(/did not answer, so this may have worked/);
+  await screen.findByText("The person whose name it has did not send it, so nothing happened.");
+  await screen.findByText(/That login is signed out\.$/);
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it.each([
+  [{ state: "denied" }, false],
+  [{ state: "cancelled" }, false],
+  [{ state: "stale" }, false],
+  [{ state: "expired" }, false],
+  [{ state: "consumed", ran: "refused" }, false],
+  [{ state: "consumed" }, true],
+  [{ state: "consumed", ran: "badly" }, true],
+] as const)("offers to sign out the login behind a request that ended: %j", async (more, ahead) => {
+  const { source } = fixture();
+  // Long after its time to answer.
+  const ended = foreign({ ...more, expiresAt: Date.now() - 86_400_000 });
+  source.load.mockResolvedValue({ ...account, requests: [ended] });
+  source.disown.mockResolvedValue("Chrome on a Mac is signed out.");
+  const own = { ...ended, login: { ...ended.login!, current: true } };
+  const view = render(<RequestInbox source={source} opened="one" />);
+  const button = await screen.findByRole("button", { name: "This wasn’t me" });
+  expect(
+    /and it went ahead\. Signing that login out does not take it back\./.test(document.body.textContent!),
+  ).toBe(ahead);
+  fireEvent.click(button);
+  const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
+  expect(question).toMatch(/^Sign out Chrome on a Mac\?/);
+  expect(question).toContain("This also closes what it has open, such as a terminal.");
+  expect(question.includes("This does not take back what the request did.")).toBe(ahead);
+  click("Sign it out");
+  await screen.findByText(/^Chrome on a Mac is signed out\. If you don't know/);
+  expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
+  view.unmount();
+  source.load.mockResolvedValue({ ...account, requests: [own] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByRole("button", { name: /Back|Close/ });
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it.each([
+  { state: "denied" },
+  { state: "expired" },
+  { state: "stale" },
+  { state: "cancelled", takenBackBy: "Dana" },
+  { state: "consumed", ran: "refused" },
+  { state: "consumed", ran: "unused" },
+] as const)("tells everybody that the person did not send a request that ended: %j", (more) => {
+  const { login: _, ...theirs } = foreign({ ...more, disowned: true });
+  render(<RequestPrompt request={theirs} onRespond={async () => {}} onClose={() => {}} />);
+  expect(document.body.textContent).toContain("The person whose name it has did not send it.");
+});
+
+const shownTo = (ran: NonNullable<RequestView["ran"]>, more: object = {}, login: object = {}) =>
+  render(
+    <RequestPrompt
+      request={foreign({ state: "consumed", ran, ...more }, login)}
+      onRespond={async () => {}}
+      onClose={() => {}}
+      onDisown={async () => {}}
+      onMap
+    />,
+  );
+
+it.each(["waits", "unsure"] as const)("does not say that a command went ahead: %s", (ran) => {
+  shownTo(ran);
+  expect(document.body.textContent).not.toContain("it went ahead");
+});
+
+it("says that a command that runs goes on, and where to stop it", () => {
+  shownTo("runs");
+  click("This wasn’t me");
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "A command that runs by itself goes on. You can stop this one in the Jobs of its card.",
+  );
+});
+
+it("names a port that stays open, before the person signs the login out", () => {
+  const until = Date.now() + 3 * 3_600_000;
+  shownTo(
+    "well",
+    {},
+    {
+      sites: true,
+      ports: [
+        { name: "Game server", card: "game", ip: "203.0.113.7", until },
+        { name: "Dev server", card: "dev", until: null },
+      ],
+    },
+  );
+  click("This wasn’t me");
+  const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
+  expect(question).toContain("A terminal that it joined closes too, also one of yours.");
+  expect(question).toContain("Dev server stays open at its address until somebody stops it.");
+  expect(question).toContain("If that login signed in to a Site, it stays signed in there.");
+  expect(screen.getByRole("link", { name: "Dev server" }).getAttribute("href")).toBe("/#card/dev");
+  expect(question).toMatch(/Game server stays open for 203\.0\.113\.7 until .+, because its machine cannot/);
+});
+
+it("says that the login behind a request that ran is signed out", () => {
+  shownTo("well", { disowned: true }, { ended: true });
+  expect(document.body.textContent).toContain("and it went ahead. That login is signed out.");
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it("tells everybody when the person did not send a request that ran", () => {
+  const ran = foreign({ state: "consumed", ran: "well", disowned: true });
+  const { login: _, ...theirs } = ran;
+  render(<RequestPrompt request={theirs} onRespond={async () => {}} onClose={() => {}} />);
+  screen.getByText("It ran and ended without an error. The person whose name it has did not send it.");
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
 
 it("shows the reason of kitshn for a refused answer", async () => {
   const { source } = fixture();

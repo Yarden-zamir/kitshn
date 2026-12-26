@@ -31,7 +31,7 @@ import {
   type EventEngine,
   type Subscription,
 } from "./pubsub.ts";
-import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
+import { approvalStands, endedByHand, requestNeeds, standsAlso, type StandingNeeds } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 import { listed, quoted } from "./things.ts";
 
@@ -303,7 +303,7 @@ export function landEvents(
   brought: readonly BroughtEvent[],
   now: number,
 ): number {
-  let stored = 0;
+  const stored: StandingNeeds[] = [];
   for (const { id, spec, needs, old } of brought) {
     const all = engine.allSubscriptions().filter((sub) => sub.owner === owner);
     const ids = new Set(recipeSubscriptions(all, owner, spec.recipe!).map((sub) => sub.id));
@@ -313,8 +313,8 @@ export function landEvents(
     if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
     if (own && own.id !== id) engine.deleteSubscription(own.id, now);
     engine.putSubscription(id, owner, spec, now, own?.id === id ? own.createdAt : now, request);
-    standsAlso(sql, request, { name: standingName(id), needs });
-    stored += 1;
+    stored.push({ name: standingName(id), needs });
   }
-  return stored;
+  standsAlso(sql, request, stored);
+  return stored.length;
 }

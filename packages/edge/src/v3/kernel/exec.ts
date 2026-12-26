@@ -2,6 +2,7 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { openerOf } from "./openers.ts";
 import { storeRequirements } from "./action-needs.ts";
 import {
   type AskNames,
@@ -57,6 +58,12 @@ import {
   leavesOf,
   line,
   utcTime,
+  NO_SCRIPT_NAME,
+  SCRIPT_ASK,
+  programName,
+  programText,
+  scriptLines,
+  scriptProgram,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -167,6 +174,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   readonly osUser: (placeId: CardId) => string | null;
   /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
   readonly checksInput: (placeId: CardId) => boolean;
+  /** Why the connected machine takes no script, or null. */
+  readonly scriptProblem: (placeId: CardId) => string | null;
   /** Why the machine still runs an older version, or null. */
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
@@ -353,10 +362,41 @@ export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
   return true;
 }
 
+/** The stops that wait for the answer of a machine. A restart of kitshn ends those calls too. */
+const stopsOut = new Set<string>();
+
+/** Sends the stop of a Job and keeps that its machine heard it. */
+export async function sendJobStop(
+  sql: SqlStorage,
+  runtime: Pick<ExecRuntime, "stopJob">,
+  placeId: CardId,
+  jobId: JobId,
+) {
+  stopsOut.add(jobId);
+  try {
+    await runtime.stopJob(placeId, jobId);
+  } finally {
+    stopsOut.delete(jobId);
+  }
+  const job = store.getJob(sql, jobId);
+  if (job && isRecord(job.progress) && jobExecution(job).state === "stopping")
+    store.putJob(sql, { ...job, progress: { ...job.progress, stopHeard: true } });
+}
+
+const isStopping = (job: store.Job | null) => job !== null && jobExecution(job).state === "stopping";
+
+/** Whether somebody stopped this Job, and no machine heard it and none will. */
+export function stopGotLost(sql: SqlStorage, jobId: string): boolean {
+  const job = store.getJob(sql, jobId);
+  return (
+    isStopping(job) && isRecord(job!.progress) && job!.progress["stopHeard"] !== true && !stopsOut.has(jobId)
+  );
+}
+
 export function clearJobStop(sql: SqlStorage, jobId: string) {
   const job = store.getJob(sql, jobId);
   if (!job || !isRecord(job.progress) || jobExecution(job).state !== "stopping") return;
-  const { stopped: _stopped, ...rest } = job.progress;
+  const { stopped: _stopped, stopHeard: _heard, ...rest } = job.progress;
   store.putJob(sql, { ...job, progress: Object.keys(rest).length === 0 ? null : rest });
 }
 
@@ -530,6 +570,7 @@ async function runOnce(
     name === "exec.ssh_key"
       ? await sshKeyPlan(sql, caller, rawInput, now, plugins)
       : planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
+  if (plan.session !== null) openerOf(caller);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
@@ -747,6 +788,31 @@ async function sshKeyPlan(
   };
 }
 
+/** A script of a call: `words` is its command, with `word` where the script stands. */
+function scriptCall({
+  text,
+  name = NO_SCRIPT_NAME,
+  args = [],
+}: NonNullable<ExecOpInput<"exec.run">["script"]>) {
+  const program = scriptProgram(text);
+  const count = scriptLines(text).length;
+  return {
+    text,
+    name,
+    at: program.length,
+    // Never the name of a program alone, which can stand for something else, such as a copy of files.
+    summary: `script with ${programName(program)}`,
+    words: (word: string) => [...program, word, ...args],
+    says: {
+      lines: count === 1 ? "1 line" : `${count} lines`,
+      program: showValue(program),
+      args: args.length === 0 ? "" : showValue(args),
+      name,
+      script: programText(text),
+    },
+  };
+}
+
 function planOf(
   sql: SqlStorage,
   graph: Graph,
@@ -783,6 +849,13 @@ function planOf(
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
       const card = targetCard(sql, graph, caller, input.cardId, "place", def.level, op, now);
       const requirements = [need(card.id, def.level, op), ...storeRequirements(graph, input.secrets)];
+      const script = input.script === undefined ? null : scriptCall(input.script);
+      // Before anybody is asked. An offline machine is refused later, by its own reason.
+      const problem = script && runtime.connected(card.id) ? runtime.scriptProblem(card.id) : null;
+      if (problem) throw invalid(problem);
+      const argv = script?.words(script.text) ?? input.argv ?? [];
+      const variables = Object.keys(input.env).sort();
+      const envNames = variables.join(" ");
       return launchPlan({
         sql,
         caller,
@@ -792,7 +865,8 @@ function planOf(
         placeId: card.id,
         spec: {
           kind: "run",
-          argv: [...input.argv],
+          argv: script?.words(script.name) ?? argv,
+          ...(script ? { script: { at: script.at, text: script.text } } : {}),
           cwd: input.cwd,
           env: { ...input.env },
           tty: false,
@@ -802,23 +876,26 @@ function planOf(
         options: input,
         requirements,
         // A7: the Ask names each variable, never its value.
-        text: textOf(input, card, requirements, {
-          envNames: Object.keys(input.env).sort().join(" "),
-          // Describe the executable the machine will receive, including the wrapper used by run --sync.
-          ...((input.argv[0] === "/bin/sh" || input.argv[0] === "sh") && input.argv[1] === "-c"
-            ? { argv: "the shell " + showValue(input.argv) }
-            : {}),
-        }),
+        text: script
+          ? renderCardText(SCRIPT_ASK, input, { ...script.says, envNames }, graph, card.id)
+          : textOf(input, card, requirements, {
+              envNames,
+              // Describe the executable the machine will receive, including the wrapper used by run --sync.
+              ...((argv[0] === "/bin/sh" || argv[0] === "sh") && argv[1] === "-c"
+                ? { argv: "the shell " + showValue(argv) }
+                : {}),
+            }),
         bound: input,
-        command: commandPage(sql, input.argv, Object.keys(input.env).sort(), input, {
+        command: commandPage(sql, argv, variables, input, {
           machine: card.id,
+          ...(script ? { script } : {}),
           user: runtime.osUser(card.id),
           folder: input.cwd,
           home: "the home folder",
           app: null,
           notify: notifyOf(input.notify, undefined),
         }),
-        summary: input.argv[0] ?? op,
+        summary: script?.summary ?? argv[0] ?? op,
         now,
         runtime,
         publish,
@@ -1108,6 +1185,7 @@ function planOf(
       // The machine keeps no log of a program that never started, and kitshn knows why it did not.
       const never = job.endedAt == null ? null : neverStarted(job);
       let sendStop = false;
+      let first = false;
       // A run stops in kitshn first, so no other machine starts it, and its own machine hears it also after a cut.
       const run = runOfJob(jobId);
       return {
@@ -1132,13 +1210,15 @@ function planOf(
           : {}),
         write: () => {
           if (op !== "jobs.stop") return;
-          sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
+          first = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
+          // The machine may not have heard the last one, and only the person knows that they want it once more.
+          sendStop = first || isStopping(store.getJob(sql, jobId));
         },
         finish: async () => {
           if (op === "jobs.stop") {
             if (!sendStop) return {};
             try {
-              await fromDaemon(() => runtime.stopJob(placeId, jobId));
+              await fromDaemon(() => sendJobStop(sql, runtime, placeId, jobId));
             } catch (error) {
               // The machine also learns it at its next heartbeat.
               if (run !== null) return {};
@@ -1149,7 +1229,7 @@ function planOf(
                 if (ended !== null) publish([jobEvent(ended)]);
                 return {};
               }
-              if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
+              if (first && !(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
             return {};
@@ -1579,7 +1659,15 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<
   Caller,
-  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction" | "current"
+  | "memberId"
+  | "machineClient"
+  | "login"
+  | "signIn"
+  | "passkey"
+  | "preview"
+  | "cause"
+  | "siteAction"
+  | "current"
 > & {
   readonly commandId?: string;
 };
@@ -1830,6 +1918,10 @@ function launchPlan(input: LaunchInput): Plan {
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
+        // Another daemon can have connected since the plan. An older one drops the script and starts its program alone.
+        const problem =
+          input.spec.script && runtime.connected(placeId) ? runtime.scriptProblem(placeId) : null;
+        if (problem) throw invalid(problem);
         const data = await fromDaemon(() =>
           runtime.startJob(
             placeId,
@@ -1968,6 +2060,7 @@ function sessionPlan(input: SessionInput): Plan {
           op: input.op,
           keyThumbprint: input.keyThumbprint,
           machineClient: caller.machineClient,
+          opener: openerOf(caller),
           basis,
           context: {
             caller: caller.memberId,

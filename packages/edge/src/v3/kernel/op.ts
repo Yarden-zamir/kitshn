@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { openerOf } from "./openers.ts";
+import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
@@ -25,6 +27,14 @@ import {
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
+import {
+  PREVIEW_OP,
+  PREVIEW_REMOVALS,
+  checkPreviews,
+  previewProblem,
+  removesOwnPreview,
+  runOf,
+} from "./preview-access.ts";
 import {
   SERVICE_STARTS,
   teardownProblem,
@@ -207,6 +217,7 @@ import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
   checksCallerItself,
   PluginError,
+  UnconfirmedCall,
   type OpContext,
   type PluginOff,
   type PluginOp,
@@ -303,7 +314,7 @@ import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare, passkeyShare } from "./limited-share.ts";
-import { deployCovers } from "./run-approvals.ts";
+import { deployCovers, recipeLine } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -420,6 +431,12 @@ export interface Caller {
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
    */
   readonly machineClient?: string;
+  /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
+  readonly login?: import("../requests/authority.ts").StartedBy;
+  /** The digest of the Access assertion of a person, also when the client named no login. */
+  readonly signIn?: string;
+  /** Why this call opens nothing that goes on after it: nobody could close it with its login (`openerOf`). */
+  readonly unnamed?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -810,6 +827,8 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 export function toOpError(error: unknown): OpError {
+  if (error instanceof UnconfirmedCall)
+    return { code: error.code, message: error.message, unconfirmed: true };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
@@ -847,7 +866,14 @@ export async function runOp(
       const call = plugins.registry.prepare(name, rawInput);
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
-        caller: { memberId, preview, passkey, noAsk: true, oidcRepoId: caller.oidcRepoId ?? null },
+        caller: {
+          memberId,
+          preview,
+          passkey,
+          noAsk: true,
+          oidcRepoId: caller.oidcRepoId ?? null,
+          oidcRunId: caller.oidcRunId ?? null,
+        },
         now,
         body: plugins.body,
       });
@@ -1181,6 +1207,9 @@ async function dispatch(
       caller = { ...caller, ask: { ...caller.ask, continuation } };
       rawInput = input;
     }
+    // Before anybody is asked. `openerOf` refuses the same at the moment that something opens.
+    if (lastsAnHour(name) || plugins.registry.ops.get(name)?.op.opens) openerOf(caller);
+    checkPreviews(storage.sql, caller, name, rawInput, now);
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
     if (isEventOp(name)) return await runEventOp(storage, caller, name, rawInput, now, plugins);
@@ -2036,7 +2065,7 @@ function zoneCardStays(graph: Graph, cardId: CardId, zones: readonly string[]): 
 }
 
 /** Ops that a closed `pull_request` run (no `refs/pull/<n>/merge` ref in its OIDC token) may run on a preview card. */
-const CLOSED_PR_TEARDOWN_OPS = new Set(["compose.remove", "cf-app.teardown"]);
+const CLOSED_PR_TEARDOWN_OPS = new Set<string>(PREVIEW_REMOVALS);
 
 /**
  * A merged or closed `pull_request` OIDC token has `ref = refs/heads/<base>`, so `oidcPr` is null while `oidcEvent`
@@ -2323,6 +2352,11 @@ export function gate(
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
+  // Undo and others reach a card that the call does not name.
+  for (const { targetKind, targetId } of call.requirements) {
+    const problem = targetKind === "card" ? previewProblem(graph, caller, call.op, targetId, now) : null;
+    if (problem) throw problem;
+  }
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
   // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
@@ -2713,6 +2747,9 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   basis,
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
+  ...(caller.login === undefined ? {} : { login: caller.login }),
+  ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
+  ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
@@ -2746,6 +2783,11 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
 
 const NOT_OF_COPY =
   "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
+
+const removesPreview = (graph: Graph, caller: Caller, input: unknown, now: number) => {
+  const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
+  return removesOwnPreview(graph, caller, cardId, previewCardId(cardId, pr), now);
+};
 
 async function runPrepared(
   storage: Storage,
@@ -2793,11 +2835,17 @@ async function runPrepared(
     text,
     deploy?.plan
       ? { plan: deploy.plan, live: deploy.live }
-      : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
+      : name === PREVIEW_OP
+        ? // Each push sends the same input.
+          { input: rawInput, run: runOf(caller) }
+        : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
+  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
-    : undefined;
+    : name === PREVIEW_OP
+      ? await askBinding(plugins.askKey, name + ".same", { app, pr })
+      : undefined;
   const sql = storage.sql;
   let verifyPreview: (() => string | null) | undefined;
   if (name === "deploy.preview_ensure" && isRecord(call.input)) {
@@ -2916,14 +2964,36 @@ async function runPrepared(
   }
   const covered =
     copied !== null ||
+    (name === "deploy.preview_remove" && removesPreview(graph, caller, call.input, now)) ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    const { verdict } = evaluateRule(graph, asker, now);
     const several = () => limitedShare(sql, graph, caller.memberId, call.requirements, now, name) !== null;
-    // Nobody approved anything in this run, so it changed nothing that belongs here either.
-    if (verdict === "ask" || (verdict === "refuse" && several()))
-      return { result: { ok: true, data: call.op.withDeploy(call.input, pluginCaller(caller)) }, events: [] };
+    // One person can still be asked for it alone.
+    if (evaluateRule(graph, asker, now).verdict === "refuse" && several()) {
+      const mine = (need: Requirement) => deployCovers(sql, graph, caller, [need], name, now);
+      const { input: part, kept } = call.op.withDeploy(call.input, (cardId) =>
+        call.requirements.every((need) => need.targetId !== cardId || mine(need)),
+      );
+      const says = (data: object) => ({ ...data, kept });
+      if (part === null)
+        return {
+          result: { ok: true, data: says({ repoId: caller.oidcRepoId, replaced: false }) },
+          events: [],
+        };
+      const stored = await runPrepared(
+        storage,
+        caller,
+        { ...call, input: part, requirements: call.requirements.filter(mine) },
+        part,
+        now,
+        plugins,
+        deploy,
+      );
+      return stored.result.ok
+        ? { ...stored, result: { ok: true, data: says(stored.result.data as object) } }
+        : stored;
+    }
   }
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
@@ -3678,7 +3748,8 @@ export function createAsk(
     };
   }
   const finished = ask.tryOut?.();
-  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now, finished);
+  const said = { ...ask, lines: [...(ask.lines ?? []), ...recipeLine(op, ask.repoRun)] };
+  const described = describeAsk(storage.sql, graph, caller, said, approver, argsHash, now, finished);
   const base: AskSpec = {
     ...described,
     pending: ask.pending.map(({ requirement }) => ({
@@ -3724,9 +3795,20 @@ export function createAsk(
       ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
           (each) =>
             each.id !== prior?.id &&
-            endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed",
+            // The code of an older push is out of date.
+            (op === PREVIEW_OP ||
+              endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
         )
       : [];
+    const newer = others.find(({ spec }) => {
+      const { repoRun } = decodeSpec(spec);
+      return op === PREVIEW_OP && repoRun && ask.repoRun && newerRun(repoRun, ask.repoRun);
+    });
+    if (newer && endOf(storage.sql, graph, newer, decodeSpec(newer.spec), now, true) === null)
+      throw new OpFailure(
+        "refused",
+        "A newer run of this pull request asks for its preview already, or got the approval. Nobody was asked about this older one.",
+      );
     const gone = [...(changed ? [prior] : []), ...others];
     for (const each of gone)
       storage.sql.exec(

@@ -175,6 +175,8 @@ export interface DeployedWorker {
 }
 
 export interface CfAppConfig {
+  /** Remembers who started live logs, so that they end with that login. */
+  readonly noteTail?: (caller: PluginCaller, tail: { readonly script: string; readonly id: string }) => void;
   readonly accountId: string;
   readonly api: CloudflareApi;
   /** The secret of this kitshn that names the files at Cloudflare (worker-files.ts). */
@@ -734,10 +736,12 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         },
       }),
       /**
-       * K-1807: a Cloudflare tail of the script. The browser opens `url` itself. Known limit: kitshn does not delete the
-       * tail; Cloudflare ends it after a few hours. Revisit when a script hits the limit on open tails.
+       * K-1807: a Cloudflare tail of the script. The browser opens `url` itself. kitshn deletes the tail when somebody signs out
+       * the login that started it. Known limit: any other one stays until Cloudflare ends it after a few hours. Revisit
+       * when a script hits the limit on open tails.
        */
       logs_live: callOp({
+        opens: true,
         description: "Start a live Cloudflare tail of the script of an app card. Answers a wss URL to open.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),
@@ -746,11 +750,12 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         unbound: ["key"],
         shows: { cardId: TARGET },
         after: READS,
-        async run(_context, input) {
+        async run(context, input) {
           const { script } = scriptOf(input.cardId);
           const { id, url } = await startWorkerTail(config.api.call, config.accountId, script);
           if (!url.startsWith("wss://"))
             throw new Error(`Cloudflare sent a tail address that is no wss URL.`);
+          config.noteTail?.(context.caller, { script, id });
           return { tailId: id, url };
         },
       }),

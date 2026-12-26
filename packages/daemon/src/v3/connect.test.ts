@@ -1232,6 +1232,43 @@ it("isolates policy revisions and results across joins and recovers the original
   await until(() => readFileSync(files.results, "utf8") === "[]", "the receipt");
 });
 
+it("names the jobs that did not end in each status, also after a reconnect, and none after a restart", async () => {
+  const files = recoveryFiles(tempFolder(), { server: "https://kit.example", machineId: "m1" });
+  const jobHub = new JobHub(files);
+  const go = Promise.withResolvers<{ ok: boolean; output: string }>();
+  const jobs: JobRunner = { run: () => go.promise };
+  const first = await setup({ jobs, extra: { jobHub } });
+  await handshake(first.worker);
+  expect(await first.worker.next("status")).toMatchObject({ jobs: [] });
+  const command = {
+    kind: "backup",
+    cardId: "app",
+    runId: "r1",
+    password: "secret",
+    bucketBytes: 0,
+    prune: false,
+  };
+  for (const id of [2, 3]) first.worker.send({ type: "job", id, command });
+  await until(() => jobHub.unfinished().length === 2, "the jobs");
+  first.connection().close();
+  const again = await setup({ jobs, extra: { jobHub } });
+  await handshake(again.worker);
+  expect(await again.worker.next("status")).toMatchObject({ jobs: [2, 3] });
+  go.resolve({ ok: true, output: "done" });
+  await until(
+    () => again.worker.texts.filter(({ type }) => type === "jobResult").length === 2,
+    "the results",
+  );
+  again.worker.send({ type: "result-ack", id: 2 });
+  await until(() => jobHub.unfinished().length === 1, "the receipt");
+  again.connection().close();
+  // The result that nobody confirmed is on the disk. What the daemon still worked on would not be.
+  const restarted = await setup({ extra: { jobHub: new JobHub(files) } });
+  await handshake(restarted.worker);
+  expect(await restarted.worker.next("status")).toMatchObject({ jobs: [3] });
+  restarted.connection().close();
+});
+
 it("replays an offline update failure before status until acknowledged, but never replays a swap", async () => {
   const files = recoveryFiles(tempFolder(), { server: "https://kit.example", machineId: "m1" });
   const jobHub = new JobHub(files);

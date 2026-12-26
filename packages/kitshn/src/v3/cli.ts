@@ -1723,8 +1723,10 @@ async function saveRecipe(
     io.err(
       `kitshn: warning: the compiled recipe was not stored (${"error" in answer ? answer.error.message : "it waits for approval"}).`,
     );
-  else if (isRecord(answer.data) && answer.data["stored"] === false)
-    io.err("kitshn: nobody approved a change in this run, so the stored recipe stays the one before.");
+  else if (isRecord(answer.data) && Array.isArray(answer.data["kept"]))
+    io.err(
+      `kitshn: nobody approved ${answer.data["kept"].join(", ")} in this run, so the stored recipe of it stays the one before.`,
+    );
 }
 
 // ── logs ─────────────────────────────────────────────────────────────────────
@@ -2004,6 +2006,7 @@ export const OPTIONS = {
   notify: { type: "boolean" },
   json: { type: "boolean" },
   sh: { type: "string" },
+  script: { type: "string" },
   timeout: { type: "string" },
   "wait-for-approval": { type: "string" },
   user: { type: "string" },
@@ -2332,6 +2335,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
       sh: values.sh,
+      ...(values.script === undefined ? {} : { script: values.script }),
     };
     switch (command) {
       case "usage": {

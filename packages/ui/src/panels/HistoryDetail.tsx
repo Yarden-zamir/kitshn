@@ -20,6 +20,7 @@ import { CardChip, ChangeSummary, MemberChip, RoomChip, type EntityNav } from ".
 import type { GateOptions } from "../rooms/impact.ts";
 import {
   LOST_TEXT,
+  saysLost,
   canStop,
   exitText,
   hasOutput,
@@ -391,7 +392,7 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
           <pre className={`history-code mono${summaryLabel === "Error" ? " err" : ""}`}>{job.summary}</pre>
         </section>
       )}
-      {job.state === "lost" && <p className="panel-note">{LOST_TEXT}</p>}
+      {saysLost(job) && <p className="panel-note">{LOST_TEXT}</p>}
       {point !== null && (
         <section className="history-section" aria-label="Backup report">
           <span className="label">Restore point</span>

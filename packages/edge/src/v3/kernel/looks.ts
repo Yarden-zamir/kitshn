@@ -3,7 +3,7 @@
 // projection of its request is the end: `holds` (operation-requests.ts) says no from then on, to a read as to a Session.
 import { LOOK_MS, TERMINALS, type CardId, type OpenLook } from "@kitshn/core";
 import { identityEnabled } from "../db/store.ts";
-import type { Projection } from "./operation-references.ts";
+import { changeReference, type Projection } from "./operation-references.ts";
 
 /** The looks that kitshn did not end yet, also one whose time ran out just now: its Sessions still have to close. */
 export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
@@ -39,16 +39,11 @@ export const openLooks = (sql: SqlStorage, now: number) =>
   looksToEnd(sql, now).filter(({ until }) => until > now);
 
 export const lookOpens = (sql: SqlStorage, id: string, until: number, from?: string) =>
-  void sql.exec(
-    "UPDATE request_operation_refs SET projection=json_patch(projection,?) WHERE parent=?",
-    JSON.stringify({ until, from }),
-    id,
-  );
+  changeReference(sql, id, "json_patch(projection,?)", JSON.stringify({ until, from }));
+const EARLIER = "'$.until',min(json_extract(projection,'$.until'),?)";
+/** Its time is over now. `endLooks` then closes what it opened. */
+export const lookStops = (sql: SqlStorage, id: string, now: number) =>
+  changeReference(sql, id, `json_set(projection,${EARLIER})`, now);
 /** For good: nothing gives a look its time again. */
 export const lookEnds = (sql: SqlStorage, id: string, now: number) =>
-  void sql.exec(
-    `UPDATE request_operation_refs SET projection=json_set(projection,
-      '$.until',min(json_extract(projection,'$.until'),?),'$.ended',json('true')) WHERE parent=?`,
-    now,
-    id,
-  );
+  changeReference(sql, id, `json_set(projection,${EARLIER},'$.ended',json('true'))`, now);

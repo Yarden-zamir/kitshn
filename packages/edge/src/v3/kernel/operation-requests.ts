@@ -36,6 +36,7 @@ import { methods } from "../requests/evidence.ts";
 import { decisionReasons, type Source } from "../requests/planning.ts";
 import {
   type Asker,
+  changeReference,
   currentIdentity,
   operationReference,
   type Described,
@@ -43,6 +44,7 @@ import {
   isMapOperation,
   projectIdentity,
   type Projection,
+  readOnce,
   type RecipePart,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
@@ -52,6 +54,7 @@ import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { endCode } from "./join.ts";
+import { recipeLine } from "./run-approvals.ts";
 import type { Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -334,7 +337,7 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "onlyOn">> & {
+  Partial<Pick<Caller, "ask" | "login" | "onlyOn">> & {
     noAsk?: boolean;
     repeats?: boolean;
     oidcRunAttempt?: string | null;
@@ -444,6 +447,7 @@ export function gateSeveral(
     ...call,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
+    lines: [...(call.lines ?? []), ...recipeLine(op, asks)],
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };
@@ -474,7 +478,11 @@ export function gateSeveral(
   const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
-  const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  const adapter = requestAdapter(s, kernel, {
+    identity: projection.identity,
+    login: hooks.login,
+    sentBy: caller.login,
+  });
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);
@@ -589,17 +597,13 @@ export function gateSeveral(
     use() {
       explained(() => adapter.take(id));
       if (hooks.login)
-        sql.exec(
-          "UPDATE request_operation_refs SET projection=json_set(projection,'$.usedBy',?) WHERE parent=?",
+        changeReference(
+          sql,
+          id,
+          "json_set(projection,'$.usedBy',?)",
           s.starter(hooks.login.sessionRef).login,
-          id,
         );
-      if (values !== undefined)
-        sql.exec(
-          "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
-          values,
-          id,
-        );
+      if (values !== undefined) changeReference(sql, id, "json_set(projection,'$.values',?)", values);
     },
     again,
   };
@@ -794,7 +798,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
       // A stop before the service is live ends all that its deploy brings.
       if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
-      return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
+      return hooks.enabled() && used
+        ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at))
+        : null;
     },
     /**
      * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
@@ -839,11 +845,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       }
       endRestart(sql, id);
-      sql.exec(
-        "UPDATE request_operation_refs SET projection=json_set(projection,'$.takenBackBy',?) WHERE parent=?",
-        memberId,
-        id,
-      );
+      changeReference(sql, id, "json_set(projection,'$.takenBackBy',?)", memberId);
       addChange(sql, {
         at: now,
         member: memberId,
@@ -930,15 +932,12 @@ export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: nu
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
 export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
   if (basis.kind !== "request") return;
-  const set = (table: string, column: string, path: string, value: string, id: string) =>
-    sql.exec(
-      `UPDATE ${table} SET ${column}=json_set(coalesce(${column},'{}'),?,?) WHERE ${table === "jobs" ? "id" : "parent"}=?`,
-      path,
-      value,
-      id,
-    );
-  set("request_operation_refs", "projection", "$.job", job, basis.id);
-  set("jobs", "progress", "$.request", basis.id, job);
+  changeReference(sql, basis.id, "json_set(projection,'$.job',?)", job);
+  sql.exec(
+    "UPDATE jobs SET progress=json_set(coalesce(progress,'{}'),'$.request',?) WHERE id=?",
+    basis.id,
+    job,
+  );
 }
 
 function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
@@ -973,9 +972,15 @@ export function requestCommand(
 ): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  // One that somebody took back never tried to start.
-  const waited = stored?.start && !stored.job && !stored.takenBackBy;
-  const restart = waited ? restartOf(sql, id) : undefined;
+  // One that somebody took back, or that its person did not send, never tried to start.
+  const cancelled = () =>
+    sql
+      .exec(
+        "SELECT 1 FROM request_parents WHERE id=? AND (closed='cancelled' OR json_extract(frozen,'$.disowned'))",
+        id,
+      )
+      .toArray().length > 0;
+  const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
@@ -1032,7 +1037,13 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-          : STATUS[view.state];
+          : view.disowned && view.state !== "consumed"
+            ? [
+                STATUS.cancelled[0],
+                "The person whose name this request has did not send it, so nothing ran.",
+                STATUS.cancelled[2],
+              ]
+            : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,

@@ -4,7 +4,10 @@ import {
   DATA_WORDS,
   lastsAnHour,
   lookMs,
+  programName,
+  scriptLines,
   wantWords,
+  wentAhead,
   type RequestAction,
   type RequestResponse,
   type RequestView,
@@ -38,7 +41,7 @@ export interface RequestPromptProps {
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
-  /** The person did not start it: close it and sign out the login that did. */
+  /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
   /** Whether the map, with its Jobs, is at the address of this page. */
   readonly onMap?: boolean;
@@ -77,6 +80,7 @@ const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
+const NOT_THEIRS = "The person whose name it has did not send it";
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
   verification: ["verify"],
@@ -133,7 +137,7 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
 
 /** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
 function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
-  const { argv, http, facts } = props.command;
+  const { argv, script, http, facts } = props.command;
   const on = <RequestText value={props.on} />;
   const action = http && facts.find(({ label }) => label === "Action")?.value;
   // A name takes the lines that it needs. Only a command is cut.
@@ -143,6 +147,16 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
         Run <bdi>{visibleText(action)}</bdi> for {on}
       </>
     );
+  if (script) {
+    const lines = scriptLines(argv[script.at] ?? "").length;
+    const [program = "", ...rest] = argv.slice(0, script.at);
+    return (
+      <>
+        Run a script of {lines} {lines === 1 ? "line" : "lines"} with{" "}
+        <bdi>{visibleText(programName([program, ...rest]))}</bdi> on {on}
+      </>
+    );
+  }
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>
@@ -163,13 +177,26 @@ function since(at: number) {
 function Disown({
   device,
   open,
+  ahead,
+  running,
+  ports,
+  sites,
+  onMap,
   shared,
   act,
   onKeep,
 }: {
   readonly device: string;
-  /** The request is still to be closed. */
   readonly open: boolean;
+  /** It did something, which stays. */
+  readonly ahead: boolean;
+  /** Its command did not end yet. */
+  readonly running: boolean;
+  /** What stays open, because no message closes it. */
+  readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
+  /** A Site asks this person to sign in. kitshn does not know whether that login did. */
+  readonly sites: boolean;
+  readonly onMap: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -185,8 +212,37 @@ function Disown({
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
         {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
+      <ul className="request-ends">
+        <li>
+          This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
+        </li>
+        <li>
+          A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
+          that this login sent.
+        </li>
+        <li>
+          A command that runs by itself goes on.
+          {running && " You can stop this one in the Jobs of its card."}
+        </li>
+        {ports.map(({ name, card, ip, until }) => (
+          <li key={card + ip}>
+            {onMap ? (
+              <a href={"/#card/" + encodeURIComponent(card)}>
+                <RequestText value={name} />
+              </a>
+            ) : (
+              <RequestText value={name} />
+            )}
+            {until === null
+              ? " stays open at its address until somebody stops it."
+              : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
+          </li>
+        ))}
+        {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
+        {ahead && <li>This does not take back what the request did.</li>}
+        {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
+      </ul>
       <div className="request-actions">
         <Button size="sm" disabled={busy} onClick={onKeep}>
           Keep it
@@ -241,7 +297,9 @@ function Review(props: RequestPromptProps) {
               .join(" ")
           : request.takenBackBy
             ? `${request.takenBackBy} took it back, so nothing happened.`
-            : outcomes[request.state]
+            : request.disowned && request.state === "cancelled"
+              ? `${NOT_THEIRS}, so nothing happened.`
+              : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))
@@ -297,20 +355,20 @@ function Review(props: RequestPromptProps) {
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
-  // A request that another login of this person started, whoever has to answer it. It did nothing so far. One that ended
-  // because something changed counts too, because that login still goes on.
-  const foreign =
-    ["pending", "ready", "stale"].includes(request.state) &&
-    now < request.expiresAt &&
-    onDisown !== undefined &&
-    request.login?.current === false;
+  const open = request.state === "pending" || request.state === "ready";
+  const ahead = request.state === "consumed" && wentAhead(request.ran);
+  /** Another login of this person started it. */
+  const foreign = onDisown !== undefined && request.login?.current === false;
+  /** The person can close it or sign that login out, as long as one of them is left to do. */
+  const disownable = foreign && (open || request.login.ended !== true);
   /** Nothing is left for this person, and others still have to answer. */
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
       ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
       : null;
-  const outcome = ended ?? waits;
+  const outcome =
+    ended && request.disowned && !ended.includes(NOT_THEIRS) ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
   const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"
@@ -544,7 +602,13 @@ function Review(props: RequestPromptProps) {
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
           {!verifies ? (
-            "Another login of yours started this request."
+            "Another login of yours started this request" +
+            (ahead ? ", and it went ahead." : ".") +
+            (request.login?.ended && !open
+              ? " That login is signed out."
+              : ahead
+                ? " Signing that login out does not take it back."
+                : "")
           ) : request.login?.minutes ? (
             <span>
               For {request.login.minutes} minutes after this,{" "}
@@ -557,17 +621,22 @@ function Review(props: RequestPromptProps) {
           ) : (
             "Only verify a request that you started."
           )}
-          {foreign && (
+          {disownable && (
             <Button size="sm" onClick={() => disown(true)}>
               This wasn’t me
             </Button>
           )}
         </p>
       )}
-      {disowning && foreign && (
+      {disowning && disownable && (
         <Disown
           device={request.originDevice ?? "that login"}
-          open={request.state !== "stale"}
+          open={open}
+          ahead={ahead}
+          running={request.ran === "runs" || request.ran === "starts"}
+          ports={request.login?.ports ?? []}
+          sites={request.login?.sites === true}
+          onMap={props.onMap === true}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}
