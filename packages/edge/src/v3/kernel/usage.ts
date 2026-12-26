@@ -4,6 +4,7 @@
 // `USAGE_TICK_MS` (`usageTick` of do.ts), and a read merges the counters in memory without a write.
 import { isRecord } from "@kitshn/core";
 import {
+  FREE_PLAN_REFUSES,
   USAGE_QUOTAS,
   anomaliesToNotify,
   detectAnomalies,
@@ -1174,9 +1175,9 @@ export function alertMessage(
         alert.tier === 100 && alert.metric === "r2Bytes"
           ? `${label} passed the free ${amount(alert.metric, alert.limit)}`
           : alert.tier === 100
-            ? `${label}: free plan limit reached`
+            ? `${label}: over the free plan's limit`
             : `${label} at ${alert.tier}% of the free plan`,
-      body: `${amount(alert.metric, alert.used)} of ${amount(alert.metric, alert.limit)}${daily ? " today (UTC)" : ""}, ${percent}%.${culprit === null ? "" : ` Top: ${culprit}.`}`,
+      body: `${amount(alert.metric, alert.used)} of ${amount(alert.metric, alert.limit)}${daily ? " today (UTC)" : ""}, ${percent}%.${alert.tier === 100 && daily ? ` ${FREE_PLAN_REFUSES} kitshn still ran when it sent this.` : ""}${culprit === null ? "" : ` Top: ${culprit}.`}`,
       path: "/#health",
     };
   }
@@ -1192,9 +1193,16 @@ export function alertMessage(
   };
 }
 
-/** A quota at 90% or more goes with high urgency: at 100% kitshn or its logins stop. More storage only costs money. */
+/**
+ * A quota at 90% goes with high urgency: on the free plan, kitshn stops at 100%. Past a daily limit it plainly still runs,
+ * because it sends this. Full seats lock new people out. More storage only costs money.
+ */
 export const alertUrgency = (alert: UsageAlert): "normal" | "high" =>
-  alert.kind === "quota" && alert.tier >= 90 && alert.metric !== "r2Bytes" ? "high" : "normal";
+  alert.kind === "quota" &&
+  alert.metric !== "r2Bytes" &&
+  (alert.tier === 90 || (alert.tier === 100 && !quotaOf(alert.metric).daily))
+    ? "high"
+    : "normal";
 
 /** The counters without the cards that the map does not hold: a card id of an op input is the caller's word. */
 export function onlyCards(pending: PendingUsage, holds: (cardId: string) => boolean): PendingUsage {

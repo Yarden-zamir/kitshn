@@ -478,8 +478,15 @@ describe("free-plan usage", () => {
       ["Durable Object requests at 90% of the free plan", "high"],
     ]);
     await configure(object, analyticsApi({ doRequests: 100_500 }));
-    expect((await tick(object, day + 3 * USAGE_TICK_MS)).map((m) => [m.title, m.urgency])).toEqual([
-      ["Durable Object requests: free plan limit reached", "high"],
+    const over = await tick(object, day + 3 * USAGE_TICK_MS);
+    expect(over[0]).toMatchObject({
+      body: expect.stringContaining(
+        "On the free plan, Cloudflare refuses requests until 00:00 UTC. kitshn still ran when it sent this.",
+      ),
+    });
+    expect(over.map((m) => [m.title, m.urgency])).toEqual([
+      // It runs, because it sends this. On a paid account it goes on running.
+      ["Durable Object requests: over the free plan's limit", "normal"],
     ]);
     expect(await tick(object, day + 4 * USAGE_TICK_MS)).toEqual([]);
     // A new UTC day starts the tiers again.

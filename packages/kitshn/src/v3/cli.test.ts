@@ -86,6 +86,24 @@ it("shows usage by caller to owners", async () => {
     "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
   ]);
 });
+it("says what is known once a daily limit is passed, and not that requests fail", async () => {
+  const passed = {
+    daily: true,
+    label: "SQL rows read",
+    used: 5300000,
+    limit: 5000000,
+    percent: 106,
+    tier: 100,
+  };
+  const json = { day: "2026-12-26", causes: [], quotas: [passed] };
+  expect(await cli(["usage"], () => ({ json }))).toBe(EXIT.ok);
+  expect(out[2]).toBe(
+    "Over the free plan's limit. On the free plan, Cloudflare refuses requests until 00:00 UTC. kitshn still answers now.",
+  );
+  // Storage only costs money.
+  await cli(["usage"], () => ({ json: { ...json, quotas: [{ ...passed, daily: false }] } }));
+  expect(out.filter((line) => line.startsWith("Over the free"))).toHaveLength(1);
+});
 it("shows where the rows went, and says when an amount is an estimate or has no cause", async () => {
   const causes = [
     { id: "cli:ask.read", hits: 20000, rowsRead: 3000000, rowsWritten: 0, httpRequests: 0, estimated: true },
