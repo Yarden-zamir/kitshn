@@ -26,6 +26,8 @@ import {
   decodeEventPayload,
   eventOps,
   isEventOpName,
+  leavesOf,
+  normalizeWireRequirements,
   machinePlace,
   type CardId,
   type ChangeId,
@@ -61,6 +63,7 @@ import {
   approvedFor,
   endStanding,
   holdsNeed,
+  approvedBy,
   standingBy,
   standsFor,
   type StandingNeeds,
@@ -94,6 +97,7 @@ import {
   keyNeeds,
   EventEngine,
   EventError,
+  OTHER_EVENT,
   codeProblem,
   eventProblem,
   fromMachine,
@@ -111,6 +115,7 @@ import {
   subscriberProblem,
   uploadSubscriptionProblem,
   waitsForMachine,
+  type Edited,
   type IsOnline,
   type Subscription,
 } from "./pubsub.ts";
@@ -733,6 +738,11 @@ const namesIn = (value: unknown, key = ""): readonly string[] =>
         ])
       : [];
 
+const CANCELED = "Canceled by ";
+/** The Member who cancelled this run, or no name. */
+const cancelledBy = (error: string | null) =>
+  error?.startsWith(CANCELED) ? error.slice(CANCELED.length, -1) : "";
+
 /** Which subscriptions a list shows. `looksAt`: the card that this caller looks into on approvals. */
 function listed(
   sql: SqlStorage,
@@ -746,8 +756,17 @@ function listed(
   const canEnd = ({ id, request }: Subscription) =>
     op === "subscriptions.list" &&
     request !== undefined &&
-    approvalStands(sql, request, standingName(id)) &&
-    standingBy(sql, request)?.by.includes(caller.memberId) === true;
+    approves() &&
+    approvedBy(sql, request, caller.memberId) &&
+    approvalStands(sql, request, standingName(id));
+  /** Whether a share names the caller as an approver. The approvals of anybody else ended with it, so nothing is read. */
+  let named: boolean | undefined;
+  const approves = () =>
+    (named ??= identitySnapshot(sql).wires.some((wire) =>
+      normalizeWireRequirements(wire).some(
+        (row) => row.kind === "approval" && leavesOf(graph, row.memberId).has(caller.memberId),
+      ),
+    ));
   const ordinary = (sub: Subscription, passkey = caller.passkey) =>
     manages(graph, { ...caller, passkey }, sub, op, now) || canEnd(sub);
   const looked = (sub: Subscription) => sub.spec.where.subject === looksAt;
@@ -773,7 +792,9 @@ function listed(
     /** Only the approvals of a look show it. */
     onlyLooked: (sub: Subscription) => !ordinary(sub) && looked(sub),
     hides,
-    outside: ({ spec: { where: _where, ...spec } }: Subscription) => namesIn(spec).some(hides),
+    // `seenView` hides the source of a recipe by itself, because each recipe names its repository.
+    outside: ({ spec: { where, recipe, ...spec } }: Subscription) =>
+      [...namesIn(spec), ...namesIn(where.match), ...namesIn(recipe?.repo)].some(hides),
   };
 }
 
@@ -993,20 +1014,31 @@ function run(
       if (!steps.length) return plain({ changed: 0, ...says });
       const changeId = storage.transactionSync(() => {
         const stand: StandingNeeds[] = [];
+        const edited: (readonly [string, Edited])[] = [];
         for (const step of steps) {
-          if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
+          if (step.kind === "delete") engine.deleteSubscription(step.id, now);
+          if (step.kind === "replace") engine.deleteSubscription(step.id, now, OTHER_EVENT);
           if (step.kind === "delete") continue;
           const old = step.kind === "update" ? current.get(step.id) : undefined;
           const id = old?.id ?? crypto.randomUUID();
           const needs = approved?.specs.get(step.spec);
           if (needs) stand.push({ name: standingName(id), needs });
           const createdAt = old?.createdAt ?? now;
-          engine.putSubscription(id, caller.memberId, step.spec, now, createdAt, requestOf(step.spec));
+          const open = engine.putSubscription(
+            id,
+            caller.memberId,
+            step.spec,
+            now,
+            createdAt,
+            requestOf(step.spec),
+          );
+          edited.push([id, open]);
         }
         if (approved) {
           approved.use(now);
           standsFor(storage.sql, approved.id, stand);
         }
+        for (const [id, open] of edited) engine.carryOver(graph, id, open, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),
@@ -1040,7 +1072,9 @@ function run(
           approved.use(now);
           standsFor(storage.sql, approved.id, [{ name: standingName(id), needs }]);
         }
-        engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now, approved?.id);
+        const createdAt = old?.createdAt ?? now;
+        const open = engine.putSubscription(id, caller.memberId, spec, now, createdAt, approved?.id);
+        engine.carryOver(graph, id, open, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),
@@ -1106,9 +1140,15 @@ function run(
         if (!list.onlyLooked(sub)) return viewFor(storage.sql, graph, caller, sub, now);
         const { on, where, handler } = sub.spec;
         const owner = (list.hides(sub.owner) ? "" : sub.owner) as MemberId;
-        if (list.outside(sub)) return view({ ...sub, owner, spec: { on, where, handler: OUTSIDE } });
+        if (list.outside(sub))
+          return view({ ...sub, owner, spec: { on, where: { subject: where.subject }, handler: OUTSIDE } });
         // The input of an operation can hold a command.
-        const spec = handler.kind === "op" ? { ...sub.spec, handler: { ...handler, input: {} } } : sub.spec;
+        const plain = handler.kind === "op" ? { ...sub.spec, handler: { ...handler, input: {} } } : sub.spec;
+        const { recipe } = plain;
+        const spec =
+          recipe && list.hides(recipe.source)
+            ? { ...plain, recipe: { ...recipe, source: OUTSIDE.run } }
+            : plain;
         return { ...viewFor(storage.sql, graph, caller, { ...sub, spec }, now), owner };
       };
       const all = engine.allSubscriptions();
@@ -1181,7 +1221,7 @@ function run(
             ...delivery,
             ...(waits === null ? {} : { error: waits }),
             ...(check === null ? {} : { check }),
-            // Its error can name what runs there.
+            // Its error can name what runs there, or who cancelled it.
             ...(sub !== null &&
             list.onlyLooked(sub) &&
             (list.outside(sub) ||
@@ -1189,7 +1229,9 @@ function run(
                 (id) => id !== null && list.hides(id),
               ))
               ? { placeId: null, executions: [], error: null }
-              : {}),
+              : sub !== null && list.onlyLooked(sub) && list.hides(cancelledBy(delivery.error))
+                ? { error: "Canceled." }
+                : {}),
           };
         }),
       });
@@ -1234,7 +1276,7 @@ function run(
       const changed =
         name === "deliveries.replay"
           ? engine.replay(input.deliveryId, now)
-          : engine.cancel(input.deliveryId, now, `Canceled by ${caller.memberId}.`);
+          : engine.cancel(input.deliveryId, now, `${CANCELED}${caller.memberId}.`);
       if (!changed)
         throw invalid(
           name === "deliveries.replay"

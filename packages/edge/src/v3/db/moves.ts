@@ -129,6 +129,7 @@ export const META_FATES = {
   operation_usage: "again",
   usage_state: "again",
   access_seats: "again",
+  sign_out_left: "again",
   token_waits: "again",
   bucket_measured_at: "again",
   github_webhook: "again",

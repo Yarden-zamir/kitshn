@@ -22,10 +22,13 @@ const STORES: readonly string[] = [
 ];
 const DEPLOYS = JSON.stringify(STORES);
 
-/** What the page of a workflow run says when its approvals cover the recipe too. Older requests did not say it. */
-const STORES_RECIPE = "Its recipe is stored for the map";
+/**
+ * What the page of a workflow run says when its approvals cover the recipe too. Older requests did not say it. It is
+ * no input of the call, although it stands in the details (`saysTheSame`).
+ */
+export const STORES_RECIPE = "Its recipe is stored for the map";
 export const recipeLine = (op: string, run: unknown): readonly AskLine[] =>
-  run !== undefined && STORES.includes(op) ? [line.change(STORES_RECIPE)] : [];
+  run !== undefined && STORES.includes(op) ? [line.detail(STORES_RECIPE)] : [];
 
 /**
  * Whether the caller has each access: of its own, or with a share whose approvals this run used for a deploy of that app.

@@ -240,6 +240,7 @@ export async function fixture(state: DurableObjectState) {
         };
         Object.assign(bridge, {
           socketOf: () => (sites.gone ? null : { socket, attachment }),
+          isSilent: () => false,
           report: () => ({
             protocol: "v3",
             connection: null,
@@ -681,7 +682,10 @@ export async function fixture(state: DurableObjectState) {
     /** kim owns kitshn instead of the owner. */
     dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
     cameOnline: (placeId: string) =>
-      (map as unknown as { machineCameOnline(placeId: string): void }).machineCameOnline(placeId),
+      (map as unknown as { machineCameOnline(placeId: string, connected: boolean): void }).machineCameOnline(
+        placeId,
+        true,
+      ),
     /** What every change of the map does. */
     /** The grants go to the machine, as they do after each change. */
     push: () => {

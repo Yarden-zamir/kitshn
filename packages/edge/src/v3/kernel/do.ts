@@ -200,7 +200,15 @@ import {
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
-import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import {
+  activeSiteRevision,
+  nextLook,
+  pendingSiteRoutes,
+  reserveSite,
+  saysWhyNow,
+  unconfirmed,
+  unconfirmedWaits,
+} from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
   beginBringing,
@@ -459,6 +467,7 @@ import {
   runRestarts,
   type CommandCall,
 } from "./run-restarts.ts";
+import { runWait } from "./run-waits.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
 import {
   dispatchWorkflow,
@@ -604,6 +613,10 @@ const startsDeliveries = (name: string, data: unknown) =>
       // The machine can have given its run back. The end of a run leaves room for the next one.
       name === "deliveries.complete" ||
       name === "deliveries.cancel" ||
+      // An edit starts a build again, and its old runs leave room.
+      name === "subscriptions.update" ||
+      name === "subscriptions.replace" ||
+      name === "subscriptions.delete" ||
       name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
@@ -1575,9 +1588,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (pauseModeOf(this.ctx.storage.sql) === "off")
       this.events().endStranded(now, graph, (placeId) => this.machineStatus(placeId).online);
     this.notifyEnded();
+    this.wakeForRuns(now);
+  }
+
+  private wakeForRuns(now: number): void {
     const bridge = this.bridge();
     if (bridge === null) return;
-    for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
+    const graph = () => unattendedGraph(this.ctx.storage.sql);
+    try {
+      for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
+    } catch (wakeError) {
+      console.error("v3 daemons not woken for their deliveries", wakeError);
+    }
   }
 
   /** Runs the due deliveries of `op` handlers, one drain at a time; a call during a drain makes it look once more. */
@@ -1746,6 +1768,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
           },
           paused: () => pauseModeOf(sql) !== "off",
+          waitsFor: (run) =>
+            runWait(
+              sql,
+              unattendedGraph(sql),
+              engine,
+              run,
+              Date.now(),
+              (placeId) => this.machineStatus(placeId).online,
+              (placeId) => this.bridge()?.heardAt(placeId) ?? null,
+            ),
           page: (run) => {
             const host = this.deployment()?.host;
             return host ? `https://${host}/#run/${run}` : null;
@@ -1993,7 +2025,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (events.length === 0) return false;
     try {
       const stored = storage.transactionSync(() => {
-        const count = landEvents(this.events(), sql, caller, request, events, now);
+        const isOnline = (placeId: CardId) => this.machineStatus(placeId).online;
+        const count = landEvents(
+          this.events(),
+          sql,
+          caller,
+          request,
+          events,
+          now,
+          unattendedGraph(sql),
+          isOnline,
+        );
         if (count > 0)
           commit(sql, new Writer(sql), caller, `subscriptions.replace ${count} changes`, now, null);
         return count;
@@ -2007,6 +2049,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const bridge = this.bridge();
     if (bridge) this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(sql), now));
+    // An edit can have started a build again.
+    this.notifyEnded();
+    this.deliveriesDue();
+    this.planInBackground(null);
     return true;
   }
 
@@ -2997,9 +3043,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The daemon of a place disconnected: the place waits for `MACHINE_OFFLINE_GRACE_MS`, and the alarm then pushes it
-   * when it is still offline. It never throws, because a socket close calls it. Known limit: a socket that ends with
-   * no close event, such as on a deploy of the Worker, starts no episode, so a machine that never connects again
-   * after it pushes nothing; the bell still shows it. Revisit when `/connect` records a last-seen time.
+   * when it is still offline. Its work goes to the others now. A daemon that starts again is away for a moment too, so
+   * this ends no run that only it could take. It never throws, because a socket close calls it.
+   * Known limit: a socket that ends with no close event, such as on a deploy of the Worker, starts no episode, so a
+   * machine that never connects again after it pushes nothing; the bell still shows it.
    */
   machineWentOffline(placeId: CardId, now: number): void {
     try {
@@ -3008,18 +3055,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
       return;
     }
+    this.wakeForRuns(now);
+    this.planInBackground(null);
+  }
+
+  /** A machine fell silent. It counts as offline, but it pushes nothing: a laptop sleeps and wakes many times. */
+  machineFellSilent(): void {
+    this.deliveriesDue();
     this.planInBackground(null);
   }
 
   /**
    * Pushes each machine whose grace time ended at `now` and that is still offline (`machinePush`). A machine that
-   * connected again, or whose place card went away, pushes nothing. The alarm calls it; tests call it with a chosen
+   * connected again, also one that is silent now, or whose place card went away, pushes nothing. The alarm calls it; tests call it with a chosen
    * time. Known limit: these pushes share the subrequests of the alarm run with the reconciler (K-406), so a push
    * over the limit fails and is logged. Revisit if offline pushes get lost.
    */
   async pushOfflineMachines(now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const due = takeOfflineDue(sql, now).filter((placeId) => !this.machineStatus(placeId).online);
+    const due = takeOfflineDue(sql, now).filter((placeId) => {
+      const { online, silent } = this.machineStatus(placeId);
+      return !online && !silent;
+    });
     if (due.length === 0) return;
     const graph = pushGraph(sql);
     await Promise.all(
@@ -3485,13 +3542,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       object: (id) => this.siteObject(id),
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
-      applyData: async (cardId, active) => {
+      applyData: async (cardId) => {
         await this.installSiteIndexes(cardId);
-        if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
-        await this.syncSiteCrons(
-          cardId,
-          Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
-        );
+        const active = this.siteConfig(cardId);
+        if (!active?.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
+        await this.syncSiteCrons(cardId, this.siteCrons(cardId));
       },
     }));
     const device = devicePlugin({
@@ -3731,7 +3786,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
-              (placeId) => this.machineCameOnline(placeId),
+              (placeId, connected) => this.machineCameOnline(placeId, connected),
               (placeId) => this.machineBooted(placeId),
               this.events(),
               (entries) => {
@@ -3803,6 +3858,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 connected: (placeId, computer) => this.copies.machineConnected(placeId, computer),
                 said: (placeId, says) => this.copies.machineSaid(placeId, says),
               },
+              () => this.machineFellSilent(),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -4038,6 +4094,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!placeId || machine === null || !this.machineStatus(placeId).online) return;
     const input = { call: "hookChanged", args };
     await this.deployBridge()?.machineCall(placeId, card.id, "site.data", machine, input);
+  }
+
+  /**
+   * The timed runs of a Site as its card has them now. Read them right before they go out: `site.configure` can change them
+   * while something else waits, and the older ones must not come last.
+   */
+  private siteCrons(siteId: string): readonly CronSchedule[] {
+    const crons = Object.entries(this.siteConfig(siteId)?.crons ?? {});
+    return crons.map(([name, cron]) => ({ name, schedule: cron.schedule }));
   }
 
   /** The `active` config of a site card now, or null. */
@@ -4407,13 +4472,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: applied }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
-    const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
-      name,
-      schedule: cron.schedule,
-    }));
     if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
-    if (hadCrons || crons.length > 0)
-      await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
+    if (hadCrons || Object.keys(active.crons ?? {}).length > 0)
+      await this.syncSiteCrons(cardId, this.siteCrons(cardId)).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
       });
     await this.reconcileSoon();
@@ -4543,6 +4604,51 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 moves of Sites not ended; the next alarm tries it again", error);
       // Past due, so `nextAlarm` waits its retry time.
       this.handoverDue = now;
+    }
+  }
+
+  /** When the alarm looks again at the live versions without a confirmed address. undefined: not read since then. */
+  private releaseLook: number | null | undefined;
+  private nextReleaseLook(sql: SqlStorage): number | null {
+    // A restart is no look, and must not count as one that failed either.
+    if (this.releaseLook === undefined)
+      this.releaseLook = nextLook(unconfirmed(sql), Math.max(this.alarmBegan, this.startedAt));
+    return this.releaseLook;
+  }
+  /** Whether the reconciler of this alarm saw one, so an idle kitshn reads them once. */
+  private unconfirmedLive = true;
+  /** It never throws. The reconciler confirms, so this adds only what comes before that, and tells the open maps. */
+  private lookAtReleases(now: number): void {
+    // A version that goes live after that plans an alarm of its own.
+    this.releaseLook = this.unconfirmedLive ? undefined : null;
+    if (!this.unconfirmedLive) return;
+    try {
+      const rows = unconfirmed(this.ctx.storage.sql);
+      if (rows.length === 0) return;
+      if (saysWhyNow(rows, now))
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.registry();
+      let asked = false;
+      let next = 0;
+      // Not awaited, so an app that does not answer holds up no other work of the alarm.
+      this.ctx.waitUntil(
+        this.release!.setUpData(rows, async (ready) => {
+          if (ready) {
+            // The first one goes on at once. One run of the reconciler serves all that follow within two seconds.
+            if (asked) return;
+            asked = true;
+            await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - Date.now())));
+            asked = false;
+            next = Date.now() + 2_000;
+            return this.reconcileSoon();
+          }
+          // The failure said when to look again.
+          this.releaseLook = undefined;
+          await this.scheduleAlarm(null);
+        }),
+      );
+    } catch (error) {
+      console.error("v3 live versions not looked at", error);
     }
   }
 
@@ -5179,17 +5285,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * A machine connected again: each site with a `queue` hook to one of its cards sends its waiting calls now instead
-   * of at their next retry. No other site wakes.
+   * A machine is back: each site with a `queue` hook to one of its cards sends its waiting calls now instead of at their
+   * next retry. No other site wakes. `connected`: on a new connection.
    */
-  private machineCameOnline(placeId: CardId): void {
+  private machineCameOnline(placeId: CardId, connected: boolean): void {
     if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
-    this.ctx.waitUntil(
-      runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
-        console.error(`v3 wake Actions of ${placeId} failed`, error);
-      }),
-    );
+    if (connected)
+      this.ctx.waitUntil(
+        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
+          console.error(`v3 wake Actions of ${placeId} failed`, error);
+        }),
+      );
+    // It asks for runs by itself when it connects.
+    else this.wakeForRuns(Date.now());
     let sites: CardId[];
     try {
       sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
@@ -5410,7 +5519,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               )(graph, memberId),
             ]),
         ),
-        waits: this.waitsFor(sql, graph, memberId, now, state.cards),
+        waits: this.waitsFor(
+          sql,
+          graph,
+          memberId,
+          now,
+          state.cards,
+          Object.values(state.siteReleases).some((each) => ["routing", "cleanup"].includes(each.state)),
+        ),
       });
     });
   }
@@ -5432,6 +5548,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     viewer: MemberId,
     now: number,
     cards: readonly Card[],
+    unconfirmedLive: boolean,
   ): CardWaits {
     const shown = new Set<string>(cards.map((card) => card.id));
     const mayUndo = (cardId: CardId) => {
@@ -5439,6 +5556,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
       runs: this.events().waitingRuns(
@@ -5456,7 +5574,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
-      ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
+      ...((address || releases?.size) && {
+        // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
+        address: Object.fromEntries(
+          [...(releases ?? []), ...(address ?? [])].filter(([id]) => shown.has(id)),
+        ),
+      }),
     };
   }
 
@@ -7290,6 +7413,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return;
       }
     }
+    // A new version of kitshn can finish what the one before left, so it looks at once.
+    if (settings !== this.alarmSettings && unconfirmed(sql).length > 0) return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -7416,6 +7541,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(check),
       next(purge),
       next(this.handoverDue),
+      // Without the usage tick, the caller knows of a look only after a full run. The check of a new kitshn reads little.
+      next(usage ? this.nextReleaseLook(sql) : (this.releaseLook ?? null)),
       next(goBack),
       next(restart),
       next(Number.isFinite(look) ? look : null),
@@ -7480,7 +7607,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
     const projection = currentProjection(sql);
     const graph = projection?.facts ?? loadGraph(sql);
-    const pending = pendingSiteRoutes(sql);
+    const live = unconfirmed(sql);
+    this.unconfirmedLive = live.length > 0;
+    const pending = pendingSiteRoutes(sql, live);
     const hooks = (index: Graph) => this.ensureHookTokens(index, now);
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
@@ -7719,6 +7848,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 unused join codes not cleaned", joinError);
       }
       this.endHandovers(now);
+      this.lookAtReleases(now);
       try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);

@@ -78,8 +78,10 @@ import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
 import { MOVES_NOW, SITE_CLOSED, isSiteClosed, isSiteMoving } from "./shared/site-closed.ts";
 import {
   atKitshn,
+  readerLoginRoute,
   routeActiveSite,
   safeNext,
+  toPasskeyLogin,
   type ActiveSiteVisit,
   type SiteServices,
   type UploadBucket,
@@ -96,7 +98,6 @@ import {
   SITE_MOVE_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
-  LOGIN_PASSKEY_PATH,
   LOGOUT_PATH,
   uploadsPrefix,
   type ActiveSiteBackend,
@@ -1429,6 +1430,17 @@ export async function serveHost(
           viewer,
           service,
         );
+  // The kernel answered for the host, so the same answer says whether this login opens a private Site.
+  if (active && (answer.kind === "private" || ("public" in answer && !answer.public))) {
+    if (url.protocol === "http:") return toHttps(request);
+    const route = readerLoginRoute(
+      request,
+      url,
+      { reads: answer.kind !== "private", passkeyLogin: answer.kind === "private" && !!answer.passkeyLogin },
+      viewer,
+    );
+    if (route !== null) return route;
+  }
   if (answer.kind === "objects") {
     const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
     return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
@@ -1436,16 +1448,8 @@ export async function serveHost(
   if (answer.kind === "private") {
     if (unchecked !== null) throw unchecked;
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
-    if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
-      const next = safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/";
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}`,
-          "cache-control": "no-store",
-        },
-      });
-    }
+    if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD"))
+      return toPasskeyLogin(safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/");
     const denied = text(
       answer.unprovenLogin === true
         ? `Your passkey login is older than the access rules of this address. Sign out at ${url.origin}${LOGOUT_PATH}, then open it again.`

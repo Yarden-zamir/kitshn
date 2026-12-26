@@ -89,7 +89,10 @@ export interface SiteWait {
   /** Undo opens the app again with its data of `at`. null: it cannot now. */
   readonly undo: { readonly change: number; readonly at: number } | null;
 }
-/** Why the address of a page does not open as the map says. `link`: where an owner of the account changes that. */
+/**
+ * Why the address of a page does not open as the map says, or why kitshn did not confirm it for some minutes. `link`: where
+ * an owner of the account changes that.
+ */
 export interface AddressWait {
   readonly text: string;
   readonly link?: string;
@@ -98,7 +101,7 @@ export interface AddressWait {
 export interface CardWaits {
   readonly runs: readonly RunsWait[];
   readonly closed: Readonly<Record<string, SiteWait>>;
-  /** Only a kitshn whose pages can live at `workers.dev` sends it. */
+  /** Why the address of a page or of a new version is not there yet. */
   readonly address?: Readonly<Record<string, AddressWait>>;
   /** Sites whose new files start nothing, because a handler of their Room cannot get them (`missesFiles`). */
   readonly files?: readonly CardId[];

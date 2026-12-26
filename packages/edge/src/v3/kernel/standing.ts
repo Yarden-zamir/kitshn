@@ -179,6 +179,17 @@ export function standingBy(
   return { at, by };
 }
 
+/** Whether this person approved the request. It reads the answers only, for a list that asks about many requests. */
+export const approvedBy = (sql: SqlStorage, id: string, member: MemberId): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM request_answers a JOIN request_rows r ON r.parent=a.parent AND r.id=a.row_id
+        WHERE a.parent=? AND json_extract(a.decision,'$.leaf')=? AND json_extract(r.requirement,'$.kind')='approval'`,
+      id,
+      member,
+    )
+    .toArray().length > 0;
+
 /** What runs by itself and names a request. `covers`: whether it still has all that it needs, also its owner's own part. */
 export interface Named {
   readonly name: string;

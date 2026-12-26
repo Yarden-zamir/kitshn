@@ -82,15 +82,27 @@ import {
 import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
+import { sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { commitOf, nextRound, oweCheck, oweWorkflow, workflowWaits } from "./commit-checks.ts";
+import {
+  commitOf,
+  editsOf,
+  nextRound,
+  oweCheck,
+  oweEdit,
+  oweWorkflow,
+  takeCheck,
+  workflowWaits,
+} from "./commit-checks.ts";
 import { ownRepoId, resolveRunOn } from "./placement.ts";
 
 /** A lease lasts 2 minutes; the daemon heartbeats on its 30 s `/connect` keepalive. */
 export const LEASE_MS = 120_000;
 /** GitHub Actions holds a run this long after the last look that saw it, so it survives a GitHub that is down for days. */
 const WORKFLOW_LEASE_MS = 3 * 24 * 60 * 60_000;
+/** How long a workflow that kitshn stops may keep its room and the release of its tag, while GitHub does not say that it ended. */
+const WORKFLOW_STOP_MS = 60 * 60_000;
 const leaseMs = (target: ExecutionTarget) => (target === "edge-fallback" ? WORKFLOW_LEASE_MS : LEASE_MS);
 /** The machines have this long to start a run before its fallback does. */
 export const FALLBACK_AFTER_MS = 5 * 60_000;
@@ -140,6 +152,31 @@ export interface Subscription {
 export const standingName = (id: string) => `event:${id}`;
 /** The end of a run that waited, or of a commit that came, after the approvals ended. The check of the commit says it. */
 export const APPROVALS_ENDED = "Its approvals ended.";
+export const SUBSCRIPTION_GONE = "The subscription is gone.";
+/** Every end of a build by an edit starts like this. */
+export const EDITED = "The settings of this build changed";
+const STARTS_AGAIN = `${EDITED}, and a new run took its place.`;
+const NOT_TAKEN = `${EDITED}, and it does not take this commit any more.`;
+const OTHER_KIND = `${EDITED}, and another kind of handler took its place.`;
+export const OTHER_EVENT = `${EDITED}, and it waits for another event now.`;
+/** A build can change its own subscription, and would start again for ever. */
+const MAX_EDITS = 3;
+const EDITED_TOO_OFTEN = `${EDITED} ${MAX_EDITS + 1} times while it ran, so it does not start again by itself.`;
+/** Those that name nothing private, so the commit may show them. */
+export const EDIT_ENDS: readonly string[] = [
+  STARTS_AGAIN,
+  NOT_TAKEN,
+  OTHER_KIND,
+  OTHER_EVENT,
+  EDITED_TOO_OFTEN,
+];
+const SUBSCRIPTION_EDITED = "The settings of this subscription changed";
+const EVENT_NOT_TAKEN = `${SUBSCRIPTION_EDITED}, and it does not take this event any more.`;
+/** The open runs of the version before an edit, for `carryOver`. */
+export interface Edited {
+  readonly old: SubscriptionSpec | null;
+  readonly runs: readonly string[];
+}
 
 type DeliveryRow = {
   id: string;
@@ -277,6 +314,8 @@ function rowProblem(
   const { repo, repoId } = event.data as EventPayload<"github.tagged">;
   if (oneChance(sub.spec) && card === undefined) return `The card ${event.subject} is gone.`;
   if (missed(graph, sub, card)) return missedFilesText([event.subject]);
+  if (card !== undefined && !isSubject(graph, sub.spec, card.id))
+    return `${event.subject} is not in the Room of this subscription any more.`;
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
@@ -782,6 +821,15 @@ export function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId):
   return card === undefined ? spec.where.subject === cardId : startsFrom(graph, card, spec);
 }
 
+/**
+ * Whether an edit changes nothing that the runs rest on. What already runs keeps the time limit and the code of the
+ * function that it started with. Each deploy moves that code (`revision`), also when the recipe says the same.
+ */
+const onlyLimits = (old: SubscriptionSpec, next: SubscriptionSpec): boolean => {
+  const rest = ({ timeout: _t, notify: _n, retry: _r, handler, ...same }: SubscriptionSpec) =>
+    canonicalJson({ ...same, handler: { ...handler, revision: null } });
+  return rest(old) === rest(next);
+};
 const matches = (spec: SubscriptionSpec, data: unknown) => matchesEvent(spec.where.match, data);
 
 export const checkNeed = (cardId: CardId): Requirement => ({
@@ -854,7 +902,9 @@ const NO_MACHINE: JobEnd = { notHere: true, reason: "GitHub had no machine free"
  * The end of a delivery whose attempt may still run: its machine kills it when the lease would have ended (K-2117), also
  * when nobody hears of it again. `next_at` keeps that time, and the alarm ends the attempt then.
  */
-const STOPPED_BY = "lease_until = NULL, next_at = CASE state WHEN 'leased' THEN lease_until END";
+const stoppedBy = (now: number) =>
+  `lease_until = NULL, next_at = CASE WHEN state = 'leased' THEN CASE target WHEN 'edge-fallback'
+     THEN min(lease_until, ${now + WORKFLOW_STOP_MS}) ELSE lease_until END END`;
 /** The condition of the index `deliveries_stopping`. */
 const STILL_STOPPING = "state NOT IN ('pending', 'leased') AND next_at IS NOT NULL";
 /**
@@ -876,7 +926,7 @@ const STARTED_AND_WAITS = `state = 'pending' AND target IN ('machine', 'edge-fal
 const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
 
 /** The machines that had this run since it was published or started again. Each lease is in the log of attempts. */
-const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
+export const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
   new Set(attemptsOf(row).flatMap(({ attempt, owner }) => (attempt > row.attempt_base ? [owner] : [])));
 
 /** What each machine said that had the run, for the person who reads why nothing ran it. */
@@ -1245,7 +1295,11 @@ export class EventEngine {
 
   // ── Subscriptions ──────────────────────────────────────────────────────────
 
-  /** The caller commits all changes and History in one transaction. Invalidate before any write that can roll back. */
+  /**
+   * The caller commits all changes and History in one transaction. Invalidate before any write that can roll back.
+   * An edit ends what runs, unless it changes only limits. The caller hands the answer to `carryOver`, once the approvals
+   * of the new version are stored.
+   */
   putSubscription(
     id: string,
     owner: MemberId,
@@ -1253,8 +1307,13 @@ export class EventEngine {
     now: number,
     created: number,
     approval?: string,
-  ): void {
+  ): Edited {
     const subject = subjectTarget(spec);
+    const old = this.subscription(id);
+    // What did not start before its approvals ended never runs, also not on new ones.
+    const stood = old === null || (this.#approved(old)?.stands ?? true);
+    if (old !== null && !stood) this.#drop(old, this.#unstarted(old), now);
+    let runs: readonly string[] = [];
     this.invalidate();
     this.#write(now, (exec) => {
       const [row] = exec(
@@ -1275,11 +1334,130 @@ export class EventEngine {
         now,
       ).rows;
       if (!row) throw new EventError("invalid", "The subscription identity changed.");
-      if (row["version"] !== 1) this.#fence(exec, id, now);
+      const version = Number(row["version"]);
+      if (version === 1) return;
+      if (old === null || !stood)
+        this.#fence(exec, id, stood ? `${SUBSCRIPTION_EDITED}.` : APPROVALS_ENDED, now);
+      else if (onlyLimits(old.spec, spec))
+        // From now on the new version decides whether they may go on.
+        exec(
+          "UPDATE deliveries SET subscription_version = ? WHERE subscription_id = ? AND state IN ('pending', 'leased')",
+          version,
+          id,
+        );
+      else {
+        runs = this.#sql
+          .exec<{ id: string }>(
+            "SELECT id FROM deliveries WHERE subscription_id = ? AND state IN ('pending', 'leased') ORDER BY created_at, id",
+            id,
+          )
+          .toArray()
+          .map((open) => open.id);
+        this.#fence(exec, id, `${SUBSCRIPTION_EDITED}.`, now, ["leased"]);
+      }
     });
+    return { old: old?.spec ?? null, runs };
   }
 
-  #fence(exec: Exec, id: string, now: number) {
+  /**
+   * Takes the open runs of an edited subscription over to its new version (`events/edited-build`), the oldest first. What
+   * waits moves there. A build that ran starts again as a new run of the same event, and goes on with its check. Both are
+   * judged like a new event: the filter here, the rights and the approvals here or at the claim.
+   */
+  carryOver(graph: Graph, id: string, { old, runs }: Edited, now: number, isOnline: IsOnline): void {
+    if (old === null || runs.length === 0) return;
+    const sub = this.subscription(id)!;
+    const { spec, owner } = sub;
+    const [was, build] = [oneChance(old), oneChance(spec)];
+    const approved = approvedOf(this.#sql, sub);
+    // A new `revision` is other code too, and the claim looks at that.
+    const code = ({ handler }: SubscriptionSpec) => canonicalJson({ ...handler, revision: null });
+    const sameCode = code(old) === code(spec);
+    const carry = (exec: Exec, row: DeliveryRow) => {
+      const waits = row.state === "pending";
+      // `#fence` ended it already, and gave the reason.
+      if (!waits && !was) return;
+      const event = JSON.parse(row.event) as EventEnvelope;
+      const ends = (error: string, state: DeliveryState = "canceled") =>
+        exec(
+          "UPDATE deliveries SET state = ?, next_at = CASE state WHEN 'pending' THEN NULL ELSE next_at END, error = ?, updated_at = ? WHERE id = ?",
+          state,
+          error,
+          now,
+          row.id,
+        );
+      if (was !== build) return ends(OTHER_KIND);
+      if (!matches(spec, event.data) || startsNothing(spec.handler, event))
+        return ends(was ? NOT_TAKEN : EVENT_NOT_TAKEN);
+      if (waits) return this.#move(exec, graph, sub, row, event, approved, now, isOnline, sameCode, ends);
+      if (editsOf(this.#sql, row.id) >= MAX_EDITS) return ends(EDITED_TOO_OFTEN);
+      const next = { ...event, id: crypto.randomUUID() };
+      const problem =
+        eventProblem(graph, owner, spec, now, approved) ?? rowProblem(graph, sub, next, now, approved);
+      const cause = { commandId: row.command_id, parentExecutionId: row.parent_execution_id };
+      const run =
+        problem === null ? this.#deliver(exec, graph, sub, next, now, isOnline, cause, { after: row }) : null;
+      if (run === null) return ends(`${EDITED}. ${problem ?? "Another run goes on."}`);
+      takeCheck(this.#sql, exec, row.id, run);
+      ends(STARTS_AGAIN);
+    };
+    this.#atomic(() =>
+      this.#write(now, (exec) => {
+        for (const run of runs) carry(exec, this.#row(run)!);
+      }),
+    );
+    // The transaction of the caller can still roll back.
+    this.invalidate();
+  }
+
+  /** A run that waits goes on under the new version, in its old place. A build gets each machine and each round anew. */
+  #move(
+    exec: Exec,
+    graph: Graph,
+    sub: Subscription,
+    row: DeliveryRow,
+    event: EventEnvelope,
+    approved: ReadonlySet<string>,
+    now: number,
+    isOnline: IsOnline,
+    sameCode: boolean,
+    ends: (error: string, state: DeliveryState) => unknown,
+  ) {
+    const { spec, owner } = sub;
+    const build = oneChance(spec);
+    let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
+    let place: string | null = null;
+    if (target === "machine") {
+      const machines = authorizedPlaces(graph, owner, spec, now, approved);
+      if ("problem" in machines) return ends(machines.problem, "dead");
+      // A machine that is away only for a moment gets it still, until `start_by`.
+      if (row.target === "edge-fallback" && spec.fallback !== undefined && !machines.places.some(isOnline))
+        target = "edge-fallback";
+      // A try that waits for its own machine (`wait-for-place`) goes on with that.
+      else if (!build && machines.places.some((each) => each === row.place_id)) place = row.place_id;
+    }
+    const key = keyOf(event.data, concurrencyOf(spec)?.key);
+    if (!this.#admits(exec, sub, event, key, now)) return ends("Another run goes on.", "dropped");
+    const starts = build || row.attempt === 0;
+    exec(
+      `UPDATE deliveries SET subscription_version = ?, target = ?, start_by = ?, concurrency_key = ?, debounce_key = ?,
+         throttle_key = ?, place_id = ?, checkpoint = ?, error = NULL, updated_at = ?
+         ${build ? ", attempt_base = attempt, snoozes = 0" : ""} WHERE id = ?`,
+      sub.version,
+      target,
+      target === "edge-fallback" || !starts ? null : startBy(spec, Math.max(now, row.next_at ?? now)),
+      key,
+      policyKey(spec.debounce, event.data),
+      policyKey(spec.throttle, event.data),
+      place,
+      sameCode ? row.checkpoint : null,
+      now,
+      row.id,
+    );
+    if (build) oweEdit(exec, row.id, now);
+  }
+
+  #fence(exec: Exec, id: string, reason: string, now: number, states = ["pending", "leased"]) {
     this.#noteJobs(
       exec(
         `UPDATE jobs SET ${STOPPING} WHERE state='running'
@@ -1288,18 +1466,19 @@ export class EventEngine {
       ).rows,
     );
     exec(
-      `UPDATE deliveries SET state='canceled', ${STOPPED_BY}, error='Subscription version retired.', updated_at=?,
+      `UPDATE deliveries SET state='canceled', ${stoppedBy(now)}, error=?, updated_at=?,
       attempts=CASE WHEN state='leased' AND json_array_length(attempts)>0 THEN json_set(attempts,'$[#-1].state','stopping') ELSE attempts END
-      WHERE subscription_id=? AND state IN ('pending','leased')`,
+      WHERE subscription_id=? AND state IN (${sqlList(states)})`,
+      reason,
       now,
       id,
     );
   }
 
-  deleteSubscription(id: string, now: number): void {
+  deleteSubscription(id: string, now: number, reason = SUBSCRIPTION_GONE): void {
     this.invalidate();
     this.#write(now, (exec) => {
-      this.#fence(exec, id, now);
+      this.#fence(exec, id, reason, now);
       exec("UPDATE event_subscriptions SET retired_at = ? WHERE id = ?", now, id);
     });
   }
@@ -1474,7 +1653,8 @@ export class EventEngine {
 
   /**
    * One subscription takes one event: the policies decide whether a row is written. Returns the id of the run, or null.
-   * `again`: a person starts it, so neither `debounce` nor `throttle` counts it.
+   * `again`: a person starts it, so neither `debounce` nor `throttle` counts it. `after`: it takes the place of this run,
+   * which passed both before. It keeps the place of that one in the line, and waits for a machine that is away.
    */
   #deliver(
     exec: Exec,
@@ -1484,11 +1664,12 @@ export class EventEngine {
     now: number,
     isOnline: IsOnline,
     cause: ExecutionCause,
-    again = false,
+    { again, after }: { readonly again?: true; readonly after?: DeliveryRow } = {},
   ): string | null {
     const { spec } = sub;
     if (startsNothing(spec.handler, event)) return null;
-    const { debounce, throttle }: Pick<SubscriptionSpec, "debounce" | "throttle"> = again ? {} : spec;
+    const { debounce, throttle }: Pick<SubscriptionSpec, "debounce" | "throttle"> =
+      again || after ? {} : spec;
     const concurrency = concurrencyOf(spec);
     // Guard against a cached subscription whose row was cascade-deleted by a card/Room/Member delete trigger.
     if (
@@ -1536,7 +1717,7 @@ export class EventEngine {
           json,
           state,
           nextAt,
-          target === "edge-fallback" || nextAt === null ? null : startBy(spec, nextAt),
+          target === "edge-fallback" || nextAt === null ? null : startBy(spec, Math.max(now, nextAt)),
           event.causationId,
           event.depth,
           keyOf(event.data, concurrency?.key),
@@ -1547,7 +1728,7 @@ export class EventEngine {
           sub.version,
           cause.commandId,
           cause.parentExecutionId,
-          now,
+          after?.created_at ?? now,
           now,
         ).rowsWritten > 0;
       if (!written) return null;
@@ -1591,7 +1772,9 @@ export class EventEngine {
       if (authorized.places.some((place) => isOnline(place))) {
         // One of them takes it.
       } else if (spec.fallback !== undefined) target = "edge-fallback";
-      else if (oneChance(spec) && spec.catchUp !== true) nobody = true;
+      else if (after !== undefined) {
+        // It waits, because the edit is no reason to lose the commit.
+      } else if (oneChance(spec) && spec.catchUp !== true) nobody = true;
       else {
         // Every machine is offline. A run about one item waits for a machine, and every item gets its own. Any other
         // event is skipped, or keeps one run, of the newest event.
@@ -1643,29 +1826,8 @@ export class EventEngine {
         .toArray();
       if (recent.length >= throttle.limit) return null;
     }
-    // `queue` counts only leases, and only when a machine claims.
-    if (concurrency !== undefined && concurrency.mode !== "queue") {
-      const key = keyOf(event.data, concurrency.key);
-      // The second condition lets SQLite use `deliveries_concurrency`. With no key at most `limit` runs are open.
-      const running = open(
-        `state IN ('pending', 'leased') AND ${key === "" ? "" : "concurrency_key != '' AND "}concurrency_key = ?`,
-        key,
-      );
-      if (concurrency.mode === "drop" && running.length >= (concurrency.limit ?? 1)) return null;
-      if (concurrency.mode === "cancel-previous")
-        for (const row of running)
-          exec(
-            `UPDATE deliveries SET state = 'canceled', ${STOPPED_BY}, error = ?, attempts=?, updated_at = ?
-             WHERE id = ? AND state = ? AND attempt = ?`,
-            `Canceled by the newer event ${event.id}.`,
-            this.#finish(exec, row, "stopping", now),
-            now,
-            row.id,
-            row.state,
-            row.attempt,
-          );
-    }
-    let nextAt = now;
+    if (!this.#admits(exec, sub, event, keyOf(event.data, concurrency?.key), now)) return null;
+    let nextAt = after?.created_at ?? now;
     if (debounce !== undefined) {
       // Only a delivery that never ran is superseded; a retry keeps its turn.
       exec(
@@ -1682,6 +1844,35 @@ export class EventEngine {
     return nobody
       ? insert("failed", null, "No machine is online that can run it.")
       : insert("pending", nextAt, null);
+  }
+
+  /** Whether `drop` lets one more run in. `cancel-previous` makes room for it. `queue` counts only leases, at the claim. */
+  #admits(exec: Exec, sub: Subscription, event: EventEnvelope, key: string | null, now: number): boolean {
+    const concurrency = concurrencyOf(sub.spec);
+    if (concurrency === undefined || concurrency.mode === "queue") return true;
+    // The second condition lets SQLite use `deliveries_concurrency`. With no key at most `limit` runs are open.
+    const running = this.#sql
+      .exec<DeliveryRow>(
+        `SELECT * FROM deliveries WHERE subscription_id = ? AND subscription_version = ? AND state IN ('pending', 'leased')
+           AND ${key === "" ? "" : "concurrency_key != '' AND "}concurrency_key = ? ORDER BY created_at`,
+        sub.id,
+        sub.version,
+        key,
+      )
+      .toArray();
+    if (concurrency.mode === "drop") return running.length < (concurrency.limit ?? 1);
+    for (const row of running)
+      exec(
+        `UPDATE deliveries SET state = 'canceled', ${stoppedBy(now)}, error = ?, attempts=?, updated_at = ?
+         WHERE id = ? AND state = ? AND attempt = ?`,
+        `Canceled by the newer event ${event.id}.`,
+        this.#finish(exec, row, "stopping", now),
+        now,
+        row.id,
+        row.state,
+        row.attempt,
+      );
+    return true;
   }
 
   // ── Leases ─────────────────────────────────────────────────────────────────
@@ -1833,6 +2024,7 @@ export class EventEngine {
         }
       }
       if (sub.spec.files !== undefined && this.#writesTag(row, sub.spec)) continue;
+      if (this.#stillStops(row, sub.spec)) continue;
       if (sub.request !== undefined && holds) {
         let stand: boolean;
         try {
@@ -1870,11 +2062,13 @@ export class EventEngine {
         // A started delivery has no `startTimeout` left: a retry or a snooze never drops.
         leased = exec(
           `UPDATE deliveries SET state = 'leased', attempt = attempt + 1, lease_until = ?, next_at = NULL,
-               place_id = ?, last_place_id = NULL, start_by = NULL, attempts=?, receipt=NULL, updated_at = ?
+               place_id = ?, last_place_id = NULL, start_by = NULL, attempts=?, receipt=NULL, checkpoint = ?, updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ? RETURNING *`,
           leaseUntil,
           placeId,
           JSON.stringify(attempts),
+          // Other code may not understand what the last try kept.
+          (attemptsOf(row).at(-1)?.revision ?? null) === attempt.revision ? row.checkpoint : null,
           now,
           row.id,
           row.attempt,
@@ -1906,7 +2100,18 @@ export class EventEngine {
           row.concurrency_key,
         )
         .toArray().length;
-    return runs("state = 'leased'") + (waitsForStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0);
+    // Whatever stops can still write, so it keeps its room until it is gone. An edit can have changed the key since.
+    const stops = this.#sql
+      .exec<{ event: string }>(
+        `SELECT event FROM deliveries INDEXED BY deliveries_stopping WHERE ${STILL_STOPPING} AND subscription_id = ?`,
+        row.subscription_id,
+      )
+      .toArray()
+      .filter(
+        ({ event }) =>
+          keyOf((JSON.parse(event) as EventEnvelope).data, spec.concurrency?.key) === row.concurrency_key,
+      ).length;
+    return stops + runs("state = 'leased'") + (waitsForStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0);
   }
 
   /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
@@ -1914,7 +2119,24 @@ export class EventEngine {
     const { concurrency, files } = spec;
     return (
       (concurrency?.mode === "queue" && this.#beside(row, spec) >= (concurrency.limit ?? 1)) ||
-      (files !== undefined && this.#writesTag(row, spec))
+      (files !== undefined && this.#writesTag(row, spec)) ||
+      this.#stillStops(row, spec)
+    );
+  }
+
+  /** Whether a run of the same commit, which an edit stopped, may still go on. The end of its lease ends the wait. */
+  #stillStops(row: DeliveryRow, spec: SubscriptionSpec): boolean {
+    if (!oneChance(spec)) return false;
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM deliveries INDEXED BY deliveries_stopping WHERE ${STILL_STOPPING} AND subscription_id = ?
+             AND error = ? AND json_extract(event, '$.data') = json_extract(?, '$.data') LIMIT 1`,
+          row.subscription_id,
+          STARTS_AGAIN,
+          row.event,
+        )
+        .toArray().length > 0
     );
   }
 
@@ -2025,7 +2247,7 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = ?, ${execution === "stopping" ? STOPPED_BY : "lease_until = NULL, next_at = NULL"}, error = ?, attempts=?, updated_at = ?
+          `UPDATE deliveries SET state = ?, ${execution === "stopping" ? stoppedBy(now) : "lease_until = NULL, next_at = NULL"}, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
@@ -2329,6 +2551,8 @@ export class EventEngine {
           this.#write(now, (exec) => this.#toGitHub(exec, row, now));
           continue;
         }
+        // An edit gave it each machine anew, so it waits as one that never started.
+        if (had.size === 0 && left.length > 0) continue;
         const offline = left.map((place) => ` ${place} is offline.`).join("");
         this.#end(row, "failed", `No machine is left that can run it. ${row.error ?? ""}${offline}`, now);
       }
@@ -2962,7 +3186,7 @@ export class EventEngine {
     let run = null as string | null;
     this.#atomic(() =>
       this.#write(now, (exec) => {
-        run = this.#deliver(exec, graph, sub, event, now, isOnline, cause, true);
+        run = this.#deliver(exec, graph, sub, event, now, isOnline, cause, { again: true });
       }),
     );
     if (run === null) throw refuse(`Delivery ${id} runs again already, or another run goes on.`);
@@ -2982,7 +3206,7 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'canceled', ${STOPPED_BY}, error = ?, attempts=?, updated_at = ?
+          `UPDATE deliveries SET state = 'canceled', ${stoppedBy(now)}, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           reason,
           this.#finish(exec, row, "stopping", now),

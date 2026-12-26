@@ -3,8 +3,9 @@ import { describe, expect, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { addMemberEdge, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { openLooks } from "../src/v3/kernel/looks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import {
   FILES,
   type Fixture,
@@ -484,9 +485,284 @@ describe("what the lists of a look read", () => {
     const ten = await reads();
     apps(10, 40);
     const forty = await reads();
-    console.log("COST", JSON.stringify({ ten, forty }));
     expect(forty.consumers - ten.consumers).toBeLessThanOrEqual(30 * 2);
     expect(forty.subscriptions).toBe(ten.subscriptions);
     expect(forty.deliveries).toBe(ten.deliveries);
+  });
+});
+
+const compose = { file: "compose.yml", hostname: "x.example.com" };
+const save = (f: Fixture, run: string, cards: Record<string, string>) =>
+  f.run(run, FILES, {
+    name: "deploy.recipe_save",
+    input: {
+      ...RECIPE,
+      apps: Object.fromEntries(Object.keys(cards).map((key) => [key, { compose }])),
+      cards,
+    },
+  });
+
+describe("a login that somebody signs out", () => {
+  for (const restart of [false, true])
+    scenario(`ends the look with its events and keys, restart: ${restart}`, async (f) => {
+      hidden(f);
+      putCard(f.sql, card("vault", { roomId: "garden", capabilities: { values_meta: {} } }));
+      await make(f);
+      wakes(f);
+      f.share(TWO, { who: "kim" });
+      f.changed();
+      const reads = [
+        ["subscriptions.list", cardId],
+        ["deliveries.list", cardId],
+        ["stores.consumers", "vault"],
+      ] as const;
+      const read = (op: string, id: string) => f.own("kim", op, { cardId: id });
+      const requests: string[] = [];
+      for (const [op, id] of [reads[0], reads[2]]) {
+        const asked = await read(op, id);
+        expect(asked, op).toMatchObject(asks);
+        await both(f, asked.askId);
+        requests.push(asked.askId!);
+        expect(await read(op, id), op).toMatchObject({ ok: true });
+      }
+      expect((await read("subscriptions.list", cardId)).data.subscriptions).toHaveLength(1);
+      expect((await read("deliveries.list", cardId)).data.deliveries).toHaveLength(1);
+      // kim signs in on another device, and says that the first one was somebody else.
+      f.newLogin("kim");
+      f.advance(2000);
+      expect(await read("deliveries.list", cardId)).toMatchObject({ ok: true });
+      const { message } = await f.identity<{ message: string }>("kim", "disown", { requestId: requests[0] });
+      expect(message).toContain("closed what it had open");
+      expect(openLooks(f.sql, Date.now())).toEqual([]);
+      if (restart) f.restart();
+      for (const [op, id] of reads) {
+        const after = await read(op, id);
+        expect(after, op).toMatchObject(asks);
+        expect(requests, op).not.toContain(after.askId);
+      }
+      expect((await f.own("kim", "subscriptions.list", {})).data.subscriptions).toEqual([]);
+    });
+  scenario("takes its approvals to stop something with it", async (f) => {
+    hidden(f);
+    const subscriptionId = await make(f);
+    f.share(TWO, { who: "kim" });
+    f.changed();
+    const send = () => f.own("kim", "subscriptions.delete", { subscriptionId });
+    const asked = await send();
+    await both(f, asked.askId);
+    f.newLogin("kim");
+    f.advance(2000);
+    await f.identity("kim", "disown", { requestId: asked.askId });
+    expect((await send()).ok).toBe(false);
+    expect((await f.op("owner", "subscriptions.list", {})).data.subscriptions).toHaveLength(1);
+  });
+});
+
+describe("something outside", () => {
+  const onHidden = (f: Fixture) => {
+    // app runs on a machine that bot does not see.
+    f.sql.exec("UPDATE cards SET place_id='attic-card' WHERE id='app'");
+    f.changed();
+    return make(f, { on: "job.ended", where: { subject: "app", match: { placeId: "attic-card" } } });
+  };
+  scenario("names no machine in what it waits for", async (f) => {
+    hidden(f);
+    await onHidden(f);
+    expect(JSON.stringify(await look(f, "subscriptions.list", "app"))).not.toMatch(/attic/i);
+  });
+  scenario("the page to stop it names no such machine to the caller", async (f) => {
+    hidden(f);
+    const subscriptionId = await onHidden(f);
+    f.share(TWO, { who: "kim" });
+    f.changed();
+    const asked = await f.own("kim", "subscriptions.delete", { subscriptionId });
+    expect(asked).toMatchObject(asks);
+    const page = JSON.stringify(await f.view("kim", asked.askId!));
+    expect(page).not.toMatch(/attic/i);
+  });
+  scenario("a run that ended names no person that the caller does not see", async (f) => {
+    hidden(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "zed",
+      verifier: "person",
+      externalId: "zed@example.com",
+      body: {},
+    });
+    f.grant("garden", "zed");
+    f.grant("shed", "zed");
+    f.changed();
+    await make(f, {}, "zed");
+    wakes(f);
+    const { id } = (await f.op("zed", "deliveries.list", {})).data.deliveries[0];
+    expect(await f.op("zed", "deliveries.cancel", { deliveryId: id })).toMatchObject({ ok: true });
+    const list = JSON.stringify(await look(f));
+    const runs = JSON.stringify((await f.op("bot", "deliveries.list", { cardId })).data);
+    expect({ list: /zed/.test(list), runs: /zed/.test(runs) }).toEqual({ list: false, runs: false });
+  });
+  scenario("a recipe on cards that the caller sees still shows", async (f) => {
+    hidden(f);
+    // The repository has a share here, so bot sees it.
+    f.grant("garden", "shop");
+    f.changed();
+    await make(f, { recipe: { source: "acme/shop", name: "nightly" } });
+    const { subscriptions } = await look(f);
+    expect(subscriptions[0].spec).toMatchObject({ runOn: "studio", recipe: { name: "nightly" } });
+  });
+});
+
+describe("the recipe in part", () => {
+  byRun("stores nothing of an app that nobody approved, also if there was no recipe before", async (f) => {
+    await both(f, (await f.run("1")).askId);
+    expect(await f.run("1")).toMatchObject({ ok: true });
+    expect(await save(f, "1", { app: "site", other: "api" })).toMatchObject({
+      ok: true,
+      data: { kept: ["other"] },
+    });
+    const { cards, apps } = recipeByRepoId(f.sql, "777")!.current;
+    expect({ cards, apps: Object.keys(apps) }).toEqual({ cards: { app: "site" }, apps: ["app"] });
+  });
+  scenario("stores the app that the run may change alone, beside one that nobody approved", async (f) => {
+    putCard(f.sql, card("own", { roomId: "shed" }));
+    f.share(TWO, { who: "shop" });
+    f.grant("shed", "shop");
+    f.changed();
+    const saved = await save(f, "1", { own: "own", app: "site" });
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, data: { kept: ["app"] } });
+    expect(recipeByRepoId(f.sql, "777")!.current.cards).toEqual({ own: "own" });
+  });
+});
+
+scenario("one person is asked once for a deploy and its recipe", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { asks: "owner" });
+  f.changed();
+  const asked = await f.run("1");
+  f.restart();
+  expect((await f.run("1")).askId).toBe(asked.askId);
+  const answer = {
+    askId: asked.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+  expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+  expect(await f.run("1")).toMatchObject({ ok: true });
+  expect(await save(f, "1", { app: "site" })).toMatchObject({ ok: true });
+  expect(f.asks()).toHaveLength(1);
+});
+
+scenario("one person is asked once for the Actions of a workflow run", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { asks: "owner" });
+  machineOf(f);
+  f.changed();
+  const tidy = { kind: "http", title: "Tidy", level: "use", url: "https://up.example.org/", method: "GET" };
+  const send = () =>
+    f.run("1", FILES, { name: "actions.configure", input: { cardId: "app", append: { tidy } } });
+  const asked = await send();
+  expect(asked.askId, JSON.stringify(asked)).toBeDefined();
+  expect(JSON.stringify(f.asks())).toContain("Its recipe is stored for the map");
+  const answer = {
+    askId: asked.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+  expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+  expect(await send()).toMatchObject({ ok: true });
+});
+
+describe("one read of a workflow run", () => {
+  scenario("counts once, for this run, and tells nothing about an unseen card", async (f) => {
+    hidden(f);
+    await make(f);
+    f.share(TWO, { who: "shop" });
+    f.changed();
+    const read = (run: string, id: string = cardId) =>
+      f.run(run, FILES, { name: "subscriptions.list", input: { cardId: id } });
+    const asked = await read("1");
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const other = await read("2");
+    const first = await read("1");
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+    expect(first.data.subscriptions).toHaveLength(1);
+    expect(await read("1")).toMatchObject(asks);
+    expect(await read("1", "attic-card")).toEqual(await read("1", "nothing"));
+    // Last, because it says how the approvals of one run count for another one.
+    expect(other).toMatchObject(asks);
+  });
+});
+
+describe("a look at the events of a recipe", () => {
+  const build = (source: string) => ({
+    on: "github.pushed",
+    where: { subject: "repo-card" },
+    runOn: "studio",
+    handler: { kind: "command", run: "make check" },
+    recipe: { source, name: "check" },
+  });
+  for (const [what, source, grant] of [
+    ["of a repository that has a share of the same Room", "acme/shop", true],
+    ["of a repository without a share there", "acme/shop", false],
+    ["with a name that no Member has", "acme/other", true],
+  ] as const)
+    scenario("a look shows a build from the recipe " + what, async (f: Fixture) => {
+      hidden(f);
+      const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+      putCard(f.sql, card("repo-card", { roomId: "garden", capabilities: { repo } as never }));
+      if (grant) f.grant("garden", "shop");
+      f.changed();
+      const made = await f.op("owner", "subscriptions.replace", {
+        source,
+        expected: [],
+        keep: [],
+        specs: [build(source)],
+      });
+      expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+      f.share(TWO);
+      const read = () => f.op("bot", "subscriptions.list", { cardId: "repo-card" });
+      const asked = await read();
+      expect(asked).toMatchObject(asks);
+      await both(f, asked.askId);
+      // bot sees the repository, the machine and the Room.
+      expect((await read()).data.subscriptions[0].spec).toMatchObject({
+        runOn: "studio",
+        recipe: { name: "check" },
+      });
+    });
+});
+
+describe("the cost of the list of subscriptions", () => {
+  scenario("does not grow with what others approved, and little for whoever approved it", async (f) => {
+    hidden(f);
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: TWO }]);
+    f.grant("garden", "bot", { level: "view" });
+    f.changed();
+    const add = async (from: number, to: number) => {
+      for (let n = from; n < to; n++) {
+        const send = () =>
+          f.own("kim", "subscriptions.create", wake({ handler: { kind: "command", run: "x" + n } }));
+        await both(f, (await send()).askId);
+        expect(await send()).toMatchObject({ ok: true });
+      }
+    };
+    const read = async (who: string) => {
+      const list = () => f.op(who, "subscriptions.list", {});
+      const { data } = await list();
+      return { shown: data.subscriptions.length, rows: (await f.costOf(list)).rowsRead };
+    };
+    await add(0, 2);
+    const [some, jos] = [await read("bot"), await read("jo")];
+    await add(2, 12);
+    const [all, alls] = [await read("bot"), await read("jo")];
+    expect([some.shown, all.shown, jos.shown, alls.shown]).toEqual([0, 0, 2, 12]);
+    expect(some.rows).toBeLessThanOrEqual(3);
+    expect(all.rows).toBe(some.rows);
+    // Each one that it shows says who approved it.
+    expect(alls.rows).toBeLessThanOrEqual(12 * 12);
   });
 });

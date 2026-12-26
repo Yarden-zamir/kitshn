@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { siteLogins } from "./active-site.ts";
 import { buildGraph } from "./build.ts";
-import { CONTENT_MFA_MS as day, externalProjection } from "./compile.ts";
+import { CONTENT_MFA_MS as day, compileAccess, externalProjection } from "./compile.ts";
 import { C, M, W, card, onCard, onRoom, set, wire, world } from "./testkit.ts";
 import type { PolicyWire } from "./wire-policy.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
@@ -103,6 +103,36 @@ describe("external Wire projection", () => {
     expect(p.daemon(id, 0, "lockdown").activeSite?.everyoneLevel).toBeNull();
     expect(p.doors(id, 0, "lockdown")).toMatchObject({ openToAll: false, people: [] });
     expect(p.access(id, 0, "lockdown").bypass).toBe(false);
+  });
+  it("gives a private Site without a feature a passkey login only for whom nothing else opens it", () => {
+    const plain = (more: Record<string, unknown> = { placeId: null }) =>
+      card(id, "work", {
+        capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
+        ...more,
+      });
+    const logins = (wires: PolicyWire[], target = plain(), mode: "off" | "pause" | "lockdown" = "off") => {
+      const cards = input.cards.map((each) => (each.id === id ? target : each));
+      const projected = externalProjection({ ...input, cards, wires }, day).siteLogins(id, 0, mode);
+      const graph = buildGraph(world(wires as never, { cards: [target], members }));
+      // The Worker and the reconciler read either one, so they must never disagree.
+      expect(siteLogins(graph, id, compileAccess(graph, id, 0, mode), 0)).toEqual(projected);
+      expect(projected.plain).toBeNull();
+      return projected.passkey?.allow.map(({ leafId, needsPasskey }) => [leafId, needsPasskey]) ?? null;
+    };
+    const owner = wire("owner", onRoom("work"), "alice", { level: "control", needsPasskey: true });
+    const alice = [["alice", true]];
+    for (const mode of ["off", "pause", "lockdown"] as const) {
+      expect(logins([owner], plain(), mode)).toEqual(alice);
+      expect(logins([owner, wire("all", onCard(id), "everyone")], plain(), mode)).toBeNull();
+    }
+    expect(logins([owner, wire("bob", onCard(id), "bob")])).toEqual(alice);
+    // An ordinary login opens it for these.
+    expect(logins([owner, wire("too", onCard(id), "alice")])).toBeNull();
+    expect(logins([owner, wire("any", onCard(id), "all:signed-in")])).toBeNull();
+    expect(logins([wire("bob", onCard(id), "bob")])).toBeNull();
+    // Its machine reads the proof from the login of the host.
+    expect(logins([owner], plain({ placeId: "box" }))).toBeNull();
+    expect(logins([{ ...owner, ops: ["files.read"] }])).toBeNull();
   });
   it("admits any login to a Site on Cloudflare only while a Wire to Anyone who signs in is active", () => {
     const site = (more: Record<string, unknown> = {}) =>

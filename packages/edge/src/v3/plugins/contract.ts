@@ -367,6 +367,7 @@ interface OpBase<I extends Schema.Top> {
   withDeploy?(
     input: I["Type"],
     approved: (cardId: string) => boolean,
+    repoId: string,
   ): { readonly input: I["Type"] | null; readonly kept: readonly string[] };
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
