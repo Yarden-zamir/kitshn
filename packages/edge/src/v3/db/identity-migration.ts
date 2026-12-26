@@ -1,5 +1,6 @@
 import { INITIAL_VERIFICATION_AGE_MS } from "@kitshn/core/client";
 import { signedCheckSchema } from "../plugins/signed-check.ts";
+import { graphTriggers } from "./graph-revision.ts";
 import { identitySchema } from "./identity-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
 
@@ -122,6 +123,5 @@ export const identityMigration = [
     providers TEXT NOT NULL CHECK(json_valid(providers) AND json_type(providers)='array')
   ) STRICT`,
   `INSERT INTO trust_settings VALUES (1,hex(randomblob(16)),${INITIAL_VERIFICATION_AGE_MS},'[]')`,
-  `CREATE TRIGGER graph_trust AFTER UPDATE ON trust_settings BEGIN
-    UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+  ...IDENTITY_TABLES.flatMap(graphTriggers),
 ] as const;

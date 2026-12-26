@@ -378,18 +378,8 @@ describe("the ordinary rules and combined approvals read one map", () => {
     ["ordinary", "combined"],
     ["combined", "ordinary"],
   ] as const;
-  const EACH = [
-    "card_capabilities",
-    "card_links",
-    "card_tags",
-    "cards",
-    "member_edges",
-    "members",
-    "rooms",
-    "wires",
-  ];
   for (const order of ORDERS) {
-    it(`reads each table once after a change, ${order[0]} first`, () =>
+    it(`reads only the changed table, and once, ${order[0]} first`, () =>
       withDb((sql, storage) => {
         seed(sql, storage);
         both(sql, order);
@@ -400,7 +390,7 @@ describe("the ordinary rules and combined approvals read one map", () => {
           ["first", "second"],
           ["first", "second"],
         ]);
-        expect(tables.sort()).toEqual(EACH);
+        expect(tables).toEqual(["wires"]);
         expect(both(sql, order).tables).toEqual([]);
       }));
     it(`sees the same moment in a transaction, and the one before after it is taken back, ${order[0]} first`, () =>
@@ -458,6 +448,23 @@ describe("the ordinary rules and combined approvals read one map", () => {
         expect(combined).toContain("proved");
       }
     }));
+  it("reads only what changed again, also in a kitshn that came back from a copy", async () => {
+    const copy = await withDb((sql, storage) => {
+      seed(sql, storage);
+      return copyOf(sql);
+    });
+    await withEmpty(async (sql, storage) => {
+      await returnInto(storage, copy);
+      expect(graphRowsAt(readerOf(sql).handle, getMeta(sql, "graph_revision"))).toEqual(
+        graphRowsAt(sql, null),
+      );
+      // The first change after it does not know the tables apart.
+      putRoom(sql, room("one"));
+      both(sql, ORDERS[0]);
+      putRoom(sql, room("two"));
+      expect(both(sql, ORDERS[0]).tables).toEqual(["rooms"]);
+    });
+  });
   it("neither reader changes the rows that both use", () =>
     withDb((sql, storage) => {
       seed(sql, storage);
