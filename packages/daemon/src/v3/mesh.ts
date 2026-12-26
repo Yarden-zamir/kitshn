@@ -30,6 +30,7 @@ import {
   peerAddress,
 } from "./link.ts";
 import { writeJsonFile } from "./job-shim.ts";
+import { withLastingPort } from "./lasting-port.ts";
 import { readJson } from "./plugins/common.ts";
 import { HOSTNAME, type MeshRoute, type Peer, type Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
@@ -925,8 +926,9 @@ export class CardMeshSockets {
         ),
       this.#listenerOptions(cardId),
     );
+    const open = (port: number) => listen(listener, { host: "127.0.0.1", port }, lasting);
     try {
-      await listen(listener, { host: "127.0.0.1", port: kept?.port ?? 0 }, lasting);
+      await (kept === undefined ? withLastingPort(this.#options.data, open) : open(kept.port));
       listener.on("error", (error: Error) =>
         this.#options.log(`the proxy bridge of ${cardId} failed: ${errorText(error)}`),
       );

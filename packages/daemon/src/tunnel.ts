@@ -30,7 +30,7 @@ export const unlessTunnelRemoved = async (data: string, work: () => Promise<void
   if (!isTunnelRemoved(data)) await work();
 };
 
-/** Listens on `port` (0 picks a free one) and gives the port back, or null when it is busy. */
+/** Listens on `port` for a moment and gives it back, or null when it is busy. */
 export const bindMetricsPort = (port: number) =>
   new Promise<number | null>((done) => {
     const server = createServer();

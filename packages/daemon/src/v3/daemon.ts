@@ -56,6 +56,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
+import { withLastingPort } from "./lasting-port.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
@@ -255,12 +256,12 @@ export async function keptPort(
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   if (holds({ host: "127.0.0.1", port: kept })) return kept;
-  const port =
-    (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
-    (await bindMetricsPort(0));
-  if (port === null) throw new Error(`no free loopback port for ${name}`);
-  writeFileSync(file, String(port), { mode: 0o600 });
-  return port;
+  if (Number.isInteger(kept) && kept > 0 && kept < 65536 && (await bindMetricsPort(kept)) !== null)
+    return kept;
+  return withLastingPort(data, (port) => {
+    writeFileSync(file, String(port), { mode: 0o600 });
+    return port;
+  });
 }
 
 /**
