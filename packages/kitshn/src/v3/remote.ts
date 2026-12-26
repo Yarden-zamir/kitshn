@@ -90,6 +90,7 @@ import {
   closeText,
   dialOf,
   directProblem,
+  isPassing,
   pumpJob,
   relayProblem,
   sessionKey,
@@ -1400,8 +1401,12 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     if (!place) return copyEndpoint(argv, remote.io.cwd, stdin, stdout, () => abort.signal.throwIfAborted());
     const key = await sessionKey();
     const input = { cardId: place.placeId, argv, stdin: true, key: key.thumbprint };
-    // Nobody waits for an approval in the middle of a copy, so a new try never asks for one.
-    const call = callData(remote.client, "exec.run", input, file.again ? { noAsk: true } : {});
+    // Nobody waits for an approval in the middle of a copy, so a new try never asks for one. When the other side goes
+    // away during the wait, the wait ends too, because its approval would start a copy that has no source.
+    const call = callData(remote.client, "exec.run", input, {
+      stopWaiting: abort.signal,
+      ...(file.again ? { noAsk: true } : {}),
+    });
     const grant = grantOf("exec.run", await passing(call));
     abort.signal.throwIfAborted();
     const { local: _local, ...tunnel } = grant;
@@ -1466,7 +1471,13 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     }).then(() => {
       if (!data.finished) throw new CliError("The receiver ended before the source.");
     });
-    await Promise.all([read, write]);
+    // The first bytes wait for a receiver, and so does `pumpJob`. Until then, only the Session says that it ended.
+    const gone = sessions.map(async ({ ended }) => {
+      const { code, reason } = await ended;
+      if (file.started) return new Promise<never>(() => {});
+      throw new SessionError(closeText(code, reason), isPassing(code));
+    });
+    await Promise.race([Promise.all([read, write]), ...gone]);
     return true;
   } catch (error) {
     stop(error);

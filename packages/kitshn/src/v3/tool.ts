@@ -4,7 +4,7 @@
 import { INTENT_ARG, RAW_BODY_META } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
-import { afterApproval } from "./approval.ts";
+import { afterApproval, startsItself } from "./approval.ts";
 import { checkPlan, type Credentials, type Fetch, type OpAnswer } from "./client.ts";
 import type { Remote } from "./remote.ts";
 import { EXIT, askedError, dataOf, isRecord, usage, type CliIo } from "./common.ts";
@@ -166,17 +166,30 @@ export async function toolCall(
     const asked = structuredOf(data);
     if (!isRecord(asked) || typeof asked["askId"] !== "string") return { ok: true, data };
     askUrl = typeof asked["askUrl"] === "string" ? asked["askUrl"] : undefined;
+    // An older kitshn says only in the link that several people answer.
+    const several = asked["identityRequest"] === true || askUrl?.endsWith("?request=1") === true;
+    const itself = { identityRequest: several, startsItself: asked["startsItself"] };
     return {
       ok: false,
       askId: asked["askId"],
-      // Only the link says here that several people answer.
-      ...(askUrl?.endsWith("?request=1") ? { identityRequest: true } : {}),
+      ...(several ? { identityRequest: true } : {}),
+      ...(startsItself(name, args, itself) ? { startsItself: true } : {}),
       ...(asked["requestRecovery"] === "unavailable" ? { requestRecovery: "unavailable" } : {}),
     };
   };
   const answer = await afterApproval(remote, name, await send(), send);
   if (!answer.ok && "askId" in answer) throw askedError(target.server, name, answer, askUrl);
-  const result = dataOf(remote.client, name, answer) as Record<string, unknown>;
+  const data = dataOf(remote.client, name, answer) as Record<string, unknown>;
+  // The approval started the Job, so no call of this command got a result. This is what the tool answers without one.
+  const started = { ok: true, data };
+  const result =
+    data["kind"] === "started"
+      ? {
+          content: [{ type: "text", text: JSON.stringify(started) }],
+          structuredContent: started,
+          isError: false,
+        }
+      : data;
   const structured = structuredOf(result);
   if (result["isError"] === true) {
     if (options.json) io.out(JSON.stringify(result, null, 2));

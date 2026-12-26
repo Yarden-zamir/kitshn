@@ -78,7 +78,7 @@ export type FlagSpec = {
   | {
       /** The placeholder of its value; a flag with none is a switch. */
       readonly value: string;
-      /** The value of a bare flag. The next word is its value only if it is a number (`withDefaults`). */
+      /** The value of a bare flag. The next word is its value only if it is a time (`withDefaults`). */
       readonly bare?: string;
       readonly completes: Completes;
     }
@@ -400,6 +400,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         completes: "text",
         about: "also check plugin configs, env values and the stored recipe",
       },
+      serverFlag(WAIT_FLAG),
     ],
     examples: ["kitshn check", "kitshn check --dir apps/web --server https://kitshn.example.com"],
   },
@@ -419,6 +420,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         completes: "text",
         about: "add the Rooms, Members, store keys and plugins of that kitshn",
       },
+      serverFlag(WAIT_FLAG),
     ],
     examples: ["kitshn types", "kitshn types --server https://kitshn.example.com"],
   },
@@ -456,6 +458,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         completes: "text",
         about: "warn about values that the stored recipe does not trust",
       },
+      serverFlag(WAIT_FLAG),
     ],
     examples: ["kitshn try", "kitshn try --app web --port 3000 --env DEBUG=1", "kitshn try --check"],
   },
@@ -1675,8 +1678,13 @@ const prefixFlags = (scope: Scope) => {
 };
 const valueFlags = { app: prefixFlags("app"), daemon: prefixFlags("daemon") };
 
-/** Whether a word after a flag that can stand alone is its value. */
-export const isNumber = (word: string | undefined) => word !== undefined && /^\d+(\.\d+)?$/.test(word);
+/**
+ * Whether the word after a flag that can stand alone is its value: a number. `5m` and `1h30m` are values too, which the
+ * flag then refuses, so that no such word ends up in a remote command.
+ */
+export const isSeconds = (word: string | undefined) =>
+  word !== undefined &&
+  /^(\d+(\.\d+)?|(\d+(\.\d+)?(ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?))+)$/i.test(word);
 
 /** Gives each bare flag its value, `--wait-for-approval=300`, so that every reader of the line sees the same words. */
 export function withDefaults(argv: readonly string[]): readonly string[] {
@@ -1687,7 +1695,7 @@ export function withDefaults(argv: readonly string[]): readonly string[] {
   for (let i = 0; i < own.length; i++) {
     const word = own[i]!;
     if (word !== "--" + WAIT_FLAG) words.push(word);
-    else if (isNumber(own[i + 1])) words.push(`${word}=${own[++i]}`);
+    else if (isSeconds(own[i + 1])) words.push(`${word}=${own[++i]}`);
     else words.push(`${word}=${serverFlag(WAIT_FLAG).bare}`);
   }
   return [...words, ...argv.slice(own.length)];
@@ -1697,7 +1705,7 @@ export function prefixValueFlag(word: string, next: string | undefined, scope: S
   // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
   if (word === "--env" && (next === "ssh-agent" || next?.startsWith("-"))) return;
   const flag = valueFlags[scope].get(word);
-  return flag?.bare !== undefined && !isNumber(next) ? undefined : flag;
+  return flag?.bare !== undefined && !isSeconds(next) ? undefined : flag;
 }
 export function commandIndex(words: readonly string[]): number | undefined {
   for (let i = 0; i < words.length; i++) {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo } from "./common.ts";
 import { OPS_REQUEST, opLine, toolArguments } from "./tool.ts";
-import { fakeKitshn, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+import { fakeKitshn, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let server: FakeKitshn | undefined;
 let dir: string;
@@ -170,6 +170,45 @@ describe("kitshn tool call", () => {
     expect(err[0]?.split("\n")[0]).toContain("Approve it here: https://kitshn.example.com/ask/a1");
     expect(err.join("\n")).toContain("Save the Ask link");
     expect(err.at(-1)).toBe("Waits for approval. Nothing ran yet.");
+  });
+
+  describe("of a command that its approval starts", () => {
+    const call = ["tool", "call", "exec.run", '{"cardId":"box","argv":["x"],"detach":true}'];
+    const answers = (several: boolean) => (request: Recorded) =>
+      request.path === "/op/ask.read"
+        ? run({
+            askId: "a1",
+            op: "exec.run",
+            state: "approved",
+            job: "Job j7 started.",
+            used: true,
+            nextAction: { kind: "followJob", cardId: "box", jobId: "j7" },
+          })
+        : rpc(
+            request,
+            toolResult({
+              ok: false,
+              askId: "a1",
+              askUrl: "https://kitshn.example.com/ask/a1",
+              ...(several ? { identityRequest: true, startsItself: true } : {}),
+            }),
+          );
+
+    it.each([false, true])("never says to send it again (several people: %s)", async (several) => {
+      expect(await cli(call, answers(several))).toBe(EXIT.asked);
+      expect(err.join("\n")).toContain("Do not send it again");
+      expect(err.join("\n")).not.toContain("Run the same command again");
+    });
+
+    it.each([false, true])("prints the Job after a wait (several people: %s)", async (several) => {
+      const data = { kind: "started", jobId: "j7" };
+      expect(await cli([...call, "--wait-for-approval"], answers(several)), err.join("\n")).toBe(EXIT.ok);
+      expect(JSON.parse(out.join("\n"))).toEqual(data);
+      expect(server!.calls.filter(({ path }) => path === "/mcp")).toHaveLength(1);
+      out = [];
+      expect(await cli([...call, "--wait-for-approval", "--json"], answers(several))).toBe(EXIT.ok);
+      expect(JSON.parse(out.join("\n"))).toEqual(toolResult({ ok: true, data }));
+    });
   });
 
   it("exits 1 with the message of a JSON-RPC error, such as an unknown tool", async () => {

@@ -178,7 +178,7 @@ async function sync(
   for (const step of steps) io.out(`kitshn: subscription ${step.name}: ${PAST[step.kind]}`);
   if (isRecord(answer) && Array.isArray(answer["stopped"])) sayStopped(answer["stopped"]);
   if (isRecord(answer) && typeof answer["askId"] === "string")
-    io.out(
+    io.err(
       `kitshn: one more machine can run the builds after an approval: ${askLink(client.server, answer["askId"])}`,
     );
   if (isRecord(answer) && typeof answer["warning"] === "string")

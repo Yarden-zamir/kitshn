@@ -20,6 +20,8 @@ export interface Stopped {
   readonly stopped: "pending" | "aborted" | "denied" | "expired" | "resubmit" | "verify";
   readonly askId: string;
   readonly problem?: string | undefined;
+  /** What kitshn says about a request that got no approval, such as who took it back. */
+  readonly next?: string | undefined;
 }
 /** The call can go out: on the approval of `askId`, or `again` because that request ended and nothing ran on it. */
 export interface Ready {
@@ -123,7 +125,8 @@ function waits(remote: Remote, options: WaitOptions) {
       if (!startsItself && gaveShare(data, askId, asked))
         return { stopped: null, askId, again: false, lasting: true };
       if (decision === "retryExact") return { stopped: "verify", askId };
-      if (decision !== "resubmit") return { stopped: decision, askId };
+      if (decision !== "resubmit")
+        return { stopped: decision, askId, next: isRecord(data) ? nextOf(data) : undefined };
       const newer = askResubmits(data)?.askId ?? null;
       if (newer !== null && newer !== askId) {
         // The same call went out from somewhere else already.
@@ -167,20 +170,39 @@ export async function runApproved<T>(
   }
 }
 
+/** The sentence of `ask.read` about a request. */
+export const nextOf = ({ next }: Readonly<Record<string, unknown>>) =>
+  typeof next === "string" && next.trim() !== "" ? safeText(next) : undefined;
+
 /** Why a call that needed an approval did not run. */
-export const stoppedText = (op: string, stopped: "denied" | "expired" | "resubmit" | "verify"): string =>
+export const stoppedText = (
+  op: string,
+  { stopped, next }: Omit<Stopped, "stopped"> & { stopped: "denied" | "expired" | "resubmit" | "verify" },
+): string =>
   stopped === "resubmit"
     ? `The request for ${op} ended because something that it decides on changed. Nothing ran. Run the same command again.`
     : stopped === "verify"
       ? `The approval of ${op} was used already, or it is for something else, so this command did not send it again. Look at the target and its Jobs before you run it again.`
-      : `${op} approval ${stopped}.`;
+      : next === undefined
+        ? `${op} approval ${stopped}.`
+        : `${op}: ${next}`;
 
-/** What an approval of this call starts by itself (`runsOnApproval` of the kernel). An ordinary request does not say so. */
-const startsOnApproval = (name: string, input: unknown) =>
-  (name === "exec.run" || name.startsWith("action.")) &&
-  isRecord(input) &&
-  input["detach"] === true &&
-  Object.keys(isRecord(input["env"]) ? input["env"] : {}).length === 0;
+/**
+ * Whether the approval of this call starts it (`runsOnApproval` of the kernel). A request of several people says so
+ * itself, and an ordinary one does not.
+ */
+export const startsItself = (
+  name: string,
+  input: unknown,
+  asked: { readonly identityRequest?: unknown; readonly startsItself?: unknown },
+): boolean =>
+  asked.identityRequest === true
+    ? asked.startsItself === true
+    : (name === "exec.run" || name.startsWith("action.")) &&
+      isRecord(input) &&
+      input["detach"] === true &&
+      input["stdin"] !== true &&
+      Object.keys(isRecord(input["env"]) ? input["env"] : {}).length === 0;
 
 /** Whether a call that kitshn answered did something, so that "Nothing ran yet" would be wrong after it. */
 const didSomething = (name: string, data: unknown) =>
@@ -217,7 +239,10 @@ export async function afterApproval<T>(
   });
   if (result.stopped === null) return result.answer;
   if (result.stopped !== "pending" && result.stopped !== "aborted")
-    throw new NotApproved(stoppedText(name, result.stopped), result.stopped === "verify");
+    throw new NotApproved(
+      stoppedText(name, { ...result, stopped: result.stopped }),
+      result.stopped === "verify",
+    );
   say(
     result.stopped === "aborted"
       ? `Stopped waiting for the approval of ${name}.`
@@ -244,7 +269,7 @@ export function withApprovals<R extends Remote>(remote: R, { label = "", resumes
       if (answer.ok || !("askId" in answer)) return answer;
       return {
         ...answer,
-        ...(!answer.identityRequest && startsOnApproval(name, body) ? { startsItself: true as const } : {}),
+        ...(startsItself(name, body, answer) ? { startsItself: true as const } : {}),
         ...(ran ? { later: true as const } : {}),
       };
     };

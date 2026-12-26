@@ -2233,11 +2233,14 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       if (values.server === undefined) return null;
       if (!URL.canParse(values.server)) return usage("--server takes the address of a kitshn.");
       const fetcher = io.fetch ?? fetch;
-      return opClient(
+      const login = io.login ?? systemStore(io.env);
+      const client = opClient(
         values.server,
-        io.credentials ?? credentials(values.server, io.env, fetcher, io.login ?? systemStore(io.env)),
+        io.credentials ?? credentials(values.server, io.env, fetcher, login),
         fetcher,
       );
+      const approvalMs = approvalWait(values["wait-for-approval"], io.env);
+      return withApprovals({ client, io, fetch: fetcher, login, approvalMs }).client;
     };
     if (command === "check") {
       const params = io.env["KITSHN_PARAMS_JSON"] ? readDeployParams(io, true).values : null;

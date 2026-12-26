@@ -477,10 +477,14 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     const requestId = workflow === null ? randomUUID() : await numbered(from.cardId);
     return save({ ...from, requestId, digest, live: false, host: live ? null : from.host });
   };
-  const declined = (from: Saved): never => {
+  const declined = (from: Saved, next?: string): never => {
     if (from.cardId) save({ ...from, digest: "", live: from.host === null });
     else store?.forget();
-    return fail(`The request for the page ${from.name} was declined. The same command asks again.`);
+    return fail(
+      next === undefined
+        ? `The request for the page ${from.name} was declined. The same command asks again.`
+        : `The page ${from.name}: ${next}`,
+    );
   };
 
   let saved: Saved = page;
@@ -601,7 +605,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
               : await restart(saved);
           continue;
         }
-        if (step.stopped === "denied") return declined(saved);
+        if (step.stopped === "denied") return declined(saved, step.next);
         if (step.stopped === "verify") {
           // The approval ran something. The request says what, and the same request ID only continues it.
           row = await inspect(saved.requestId, saved.cardId);
@@ -613,7 +617,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
           continue;
         }
         if (step.stopped === "resubmit" || step.stopped === "expired")
-          return fail(stoppedText("the page", step.stopped));
+          return fail(stoppedText("the page", { ...step, stopped: step.stopped }));
         ({ askId, problem } = step);
       }
       const askUrl = urlOf(askId);

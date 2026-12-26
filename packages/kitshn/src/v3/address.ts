@@ -220,7 +220,7 @@ export async function address(
         continue;
       }
       if (step.stopped === "denied" || step.stopped === "expired" || step.stopped === "resubmit")
-        return fail(stoppedText("the new address", step.stopped));
+        return fail(stoppedText("the new address", { ...step, stopped: step.stopped }));
       ({ askId, problem: unread } = step as { askId: string; problem?: string });
     }
     if (unread !== undefined) say(askStaysOpen(unread));
