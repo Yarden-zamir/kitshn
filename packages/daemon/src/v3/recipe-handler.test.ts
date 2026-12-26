@@ -48,7 +48,12 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
     credentials: {
       secrets: { API_KEY: "s3cret", MODE: "production" },
       secretKeys: ["API_KEY"],
-      repo: { fullName: "acme/app", token: "t0k", expiresAt: "x", defaultBranch: "main" },
+      repo: {
+        fullName: "acme/app",
+        token: "fake-token-that-reads-the-shop",
+        expiresAt: "x",
+        defaultBranch: "main",
+      },
     },
     file: null,
     signal: new AbortController().signal,
@@ -94,7 +99,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     expect(seen[0]!.env).toMatchObject({ API_KEY: "s3cret", KITSHN_DELIVERY_ID: "d1", KITSHN_ATTEMPT: "1" });
     expect(seen[0]!.start).not.toHaveProperty("file");
     // The token never reaches the callback.
-    expect(JSON.stringify(seen[0]!.env)).not.toContain("t0k");
+    expect(JSON.stringify(seen[0]!.env)).not.toContain("fake-token-that-reads-the-shop");
 
     const pr = {
       repo: "acme/app",
