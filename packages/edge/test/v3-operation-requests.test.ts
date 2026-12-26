@@ -1310,6 +1310,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
     online: true,
     lost: false,
     checks: true,
+    scripts: null as string | null,
     started: [] as { env?: object }[],
     onInject: () => {},
   };
@@ -1324,6 +1325,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
     },
     osUser: () => "shop",
     checksInput: () => state.checks,
+    scriptProblem: () => state.scripts,
     inject: async () => {
       state.onInject();
       return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
@@ -1333,7 +1335,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
   const call = (args: object = {}, requestId = "first") =>
     run("sam", { exec, requestId }, {}, "exec.run", {
       cardId: "studio",
-      argv: ["npm", "run", "db:migrate"],
+      ...("script" in args ? {} : { argv: ["npm", "run", "db:migrate"] }),
       env: { DATABASE_URL: "sensitive" },
       secrets: ["keys"],
       detach: true,
@@ -1386,6 +1388,41 @@ test("one approver gets the same request for a command as several", async (f) =>
   pending(await call({}, "detached"));
   pending(await call({ detach: false, wait: true }, "off"));
   expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
+});
+
+test("a script shows whole, and its approvals count for exactly this one", async (f) => {
+  const { state, call, approve } = machine(f);
+  const text = "#!/usr/bin/env python3\nprint('hi')\n";
+  const script = { text, name: "deploy.py", args: ["staging"] };
+  const send = (other: object = {}, id = "one") => call({ script: { ...script, ...other } }, id);
+  const id = pending(await send());
+  const { command } = requestCommand(f.sql, id);
+  expect(command?.argv).toEqual(["/usr/bin/env", "python3", text, "staging"]);
+  expect(command?.script).toEqual({ at: 2, name: "deploy.py" });
+  approve(id, "owner", "rita");
+  const others = [{ text: text + " " }, { args: ["production"] }, { args: [] }, { name: "x.py" }];
+  for (const [at, other] of others.entries()) {
+    expect(await send(other)).toMatchObject({ ok: false });
+    expect(pending(await send(other, `other-${at}`))).not.toBe(id);
+  }
+  expect(state.started).toEqual([]);
+  expect(await send()).toMatchObject({ ok: true, data: { kind: "started" } });
+  expect(state.started).toMatchObject([
+    { argv: ["/usr/bin/env", "python3", "deploy.py", "staging"], script: { at: 2, text } },
+  ]);
+  // History and the list of Jobs name the program and never the script.
+  expect(f.sql.exec("SELECT summary FROM jobs").toArray()).toEqual([{ summary: "python3" }]);
+});
+
+test("a machine that takes no script is named before anybody is asked", async (f) => {
+  const { state, call } = machine(f);
+  state.scripts = "Update kitshn on it.";
+  expect(await call({ script: { text: "ls" } })).toMatchObject({
+    ok: false,
+    error: { code: "invalid", message: "Update kitshn on it." },
+  });
+  expect(f.count("asks")).toBe(0);
+  expect(await call()).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
 test("another value of a variable is another command, and never runs on the approvals of the first", async (f) => {
@@ -1743,8 +1780,9 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     notify: true,
     input: { bytes: 3, sha256: "0".repeat(64) },
   };
-  // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
-  const elsewhere = ["cardId", "key", "stdinByDefault"];
+  // The card is the machine of the page. The key belongs to one Session, and its Pass binds it. A script takes the place
+  // of `argv`, and "a script shows whole" is its test.
+  const elsewhere = ["cardId", "key", "stdinByDefault", "script"];
   for (const op of ["exec.run", "action.run"] as const)
     for (const field of Object.keys(execOps[op].input.fields)) {
       // An Action has these in its definition, or they are part of its command line.
@@ -2240,6 +2278,18 @@ test("redeeming the Pass is not a start report", async (f) => {
   expect(requestCommand(f.sql, id).ran).toBe("starts");
   startedJob(f.sql, jobId);
   expect(requestCommand(f.sql, id).ran).toBe("runs");
+});
+
+test("an older machine gets no script when the Session opens", async (f) => {
+  const { redeem } = await approvedSession(f, { script: { text: "ls" } });
+  expect(await redeem("4.23.0")).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("Update kitshn"),
+  });
+  expect(await redeem("4.24.0")).toMatchObject({
+    ok: true,
+    job: { spec: { script: { at: 1, text: "ls" } } },
+  });
 });
 
 test("checks the version of the machine when the Session opens, not only when somebody asked", async (f) => {

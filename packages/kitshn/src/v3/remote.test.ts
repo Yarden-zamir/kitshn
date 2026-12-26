@@ -3171,6 +3171,90 @@ it.each(
   expect({ code, sent: Boolean(op("exec.run")) }).toEqual({ code: EXIT.usage, sent: false });
 });
 
+describe("run --script", () => {
+  const send = async (args: readonly string[], more: Partial<CliIo> = {}) => {
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(["run", "box", ...args], (call) => machine.grant(call), machine, {
+      input: () => chunks(),
+      ...more,
+    });
+    return { code, input: op("exec.run")?.input as Record<string, unknown> | undefined };
+  };
+  const text = `#!/usr/bin/env -S sh -eu\necho "$1" 'it''s' \\\\ ↵\n`;
+
+  it("sends the file as it is, in place of a command, with the words after --", async () => {
+    writeFileSync(join(dir, "deploy.sh"), text);
+    const { code, input } = await send(["--script", "deploy.sh", "--", "a b", "--flag"], {
+      input: () => chunks(Buffer.from("typed")),
+    });
+    expect(code).toBe(0);
+    expect(input).toMatchObject({
+      script: { text, name: "deploy.sh", args: ["a b", "--flag"] },
+      stdin: true,
+    });
+    expect(input).not.toHaveProperty("argv");
+    // The script stays out of every message.
+    expect(lines.join("\n")).not.toContain("echo");
+  });
+
+  it("reads the script from stdin, which then is no input of it", async () => {
+    const { code, input } = await send(["--script", "-"], {
+      input: () => chunks(Buffer.from(text.slice(0, 9)), Buffer.from(text.slice(9))),
+    });
+    expect([code, input]).toMatchObject([0, { script: { text }, stdin: false }]);
+    expect(input!["script"]).toEqual({ text });
+  });
+
+  it("leaves out a file name that is not safe in a path or a text", async () => {
+    writeFileSync(join(dir, "my script.sh"), "ls");
+    expect((await send(["--script", "my script.sh"])).input!["script"]).toEqual({ text: "ls" });
+  });
+
+  it.each([
+    ["a missing file", null, "cannot read"],
+    ["an empty file", "", "not empty"],
+    ["a program", Buffer.from([0x7f, 0x45, 0xff, 0]), "takes a text file"],
+    ["a zero byte", "a\0b", "not empty"],
+    ["a file that is too large", "x".repeat(64 * 1024 + 1), "at most 64 KB"],
+    ["a first line that ends as on Windows", "#!/bin/sh\r\nls\r\n", "LF line ends"],
+  ])("refuses %s before anything is sent", async (_, content, says) => {
+    if (content !== null) writeFileSync(join(dir, "s"), content);
+    const { code, input } = await send(["--script", "s"]);
+    expect({ code, input, calls: server?.calls.length ?? 0 }).toEqual({
+      code: EXIT.usage,
+      input: undefined,
+      calls: 0,
+    });
+    expect(lines.join("\n")).toContain(says);
+  });
+
+  it.each([
+    ["--script", "s", "--sh", "ls"],
+    ["--script", "s", "--sync"],
+    ["--script", "-", "--stdin"],
+    ["--script", "-", "--stdin-file", "s"],
+  ])("refuses %s %s with %s", async (...args) => {
+    writeFileSync(join(dir, "s"), "ls");
+    expect(await send(args)).toEqual({ code: EXIT.usage, input: undefined });
+  });
+
+  it("waits for its end, or goes on alone", async () => {
+    writeFileSync(join(dir, "s"), "ls");
+    for (const [flag, field] of [
+      ["--json", "wait"],
+      ["--detach", "detach"],
+    ] as const) {
+      await server?.close();
+      await cli(["run", "box", "--script", "s", flag], () => run({ kind: "started", jobId: "j" }), null);
+      expect(op("exec.run")?.input).toMatchObject({
+        script: { text: "ls", name: "s" },
+        stdin: false,
+        [field]: true,
+      });
+    }
+  });
+});
+
 describe("timed terminal endings", () => {
   it("keeps the SSH exit code without recommending a repeat after a normal exit", async () => {
     const bin = join(dir, "bin");

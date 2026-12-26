@@ -288,6 +288,34 @@ it("never folds what can hurt, also when it names a row", () => {
   );
 });
 
+it("names the program of a script and its size in the title, and shows all of it below", () => {
+  const text = "#!/usr/bin/env python3\nprint('Approve once')\n";
+  render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "exec.run",
+        names: { caller: "Kim", target: "Studio" },
+        command: {
+          argv: ["/usr/bin/env", "python3", text, "staging"],
+          script: { at: 2, name: "deploy.py" },
+          facts: [],
+          variables: [],
+          input: "none",
+        },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "Run a script of 2 lines with python3 on Studio" }),
+  ).toBeTruthy();
+  const block = (name: string) => screen.getByRole("region", { name }).textContent;
+  expect(block("The script, 2 lines")).toContain("#!/usr/bin/env python3↵\nprint('Approve once')");
+  expect(block("How the script starts")).toContain("/usr/bin/env python3 deploy.py staging");
+});
+
 it("says of a service what it can reach, before its command and the red boxes", () => {
   const show = (op: string) => {
     const { container, unmount } = render(

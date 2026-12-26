@@ -74,9 +74,10 @@ import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { checkouts } from "./event-checkout.ts";
+import { CommandPath } from "./command-path.ts";
 import { commandHandler, daemonEnv } from "./event-command.ts";
 import { eventFiles } from "./event-file.ts";
-import { recipeRuntime } from "kitshn/recipe-callback";
+import { recipeChildEnv, recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
@@ -171,6 +172,8 @@ export interface DaemonOptions {
   readonly onDropped?: () => void;
   /** The external plugin names that may register on the plugin socket (`allowedPlugins`). */
   readonly allowedPlugins: ReadonlySet<string>;
+  /** What commands find on this machine. Missing: they get the PATH of the daemon. */
+  readonly commandPath?: CommandPath;
   /** The argv that starts this binary for a job-shim (`shimLauncher`). */
   readonly shimCommand?: () => Promise<Argv>;
   /**
@@ -619,8 +622,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     onReport: () => reportSoon(),
     protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
   });
+  /** What every command of a person starts with. The daemon itself keeps its own PATH, also to choose a runtime. */
+  const { commandPath } = options;
+  const commandEnv = () => commandPath?.env() ?? daemonEnv();
   const service = servicePlugin({
     data,
+    get baseEnv() {
+      return commandEnv();
+    },
     access,
     log,
     onPublished: () => host.refreshExposures(),
@@ -695,7 +704,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     data: recovery.folder,
     shimCommand: options.shimCommand ?? shimLauncher(log),
     log,
-    report: (jobId, event) => current?.reportJob(jobId, event) ?? false,
+    report: (jobId, event) => {
+      // It can have installed something.
+      if (event.kind !== "start") commandPath?.look();
+      return current?.reportJob(jobId, event) ?? false;
+    },
   });
   // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
   await jobs.recover();
@@ -715,6 +728,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     redeem: (request) => redeemOverLink(() => current, request),
     log,
     home: homedir(),
+    get env() {
+      return commandEnv();
+    },
     projectOf: (cardId) => activeProjectOf(data, cardId),
     serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
@@ -970,6 +986,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             },
             composeGuard: true,
             localRoute: true,
+            otherKitshn: commandPath?.other() ?? null,
             lanDoors: lanDoors.list(),
           };
         },
@@ -1043,7 +1060,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // Events (section 1.6): local events with their offline triggers and outbox, and the delivery worker.
   const ops = machineOps(identity);
   const triggers = new Triggers({ data, server: identity.server, placeId, log });
-  const localEvents = new LocalEvents({ placeId, outbox: new Outbox(data, log), triggers, ops, log });
+  const localEvents = new LocalEvents({
+    placeId,
+    outbox: new Outbox(data, log),
+    triggers,
+    ops,
+    log,
+    env: commandEnv,
+  });
   // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
   // sends the signals of its app as events of that card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
@@ -1151,11 +1175,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
-      command: commandHandler(jobs, checkout, releasePublisher(), functions),
+      command: commandHandler(jobs, checkout, releasePublisher(), functions, commandEnv),
       recipe: recipeHandler({
         checkouts: checkout,
         zone: functions.zone,
         child: spawnEventRun(undefined, resolveRecipeRuntime),
+        baseEnv: async () => recipeChildEnv(commandEnv()) as Record<string, string>,
       }),
     },
     files: eventFiles({ data, identity, log, local: (site, id) => sites.uploadFile(site as CardId, id) }),
@@ -1192,6 +1217,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       },
       exec: execPort(jobs, sessions, {
         home: homedir(),
+        get env() {
+          return commandEnv();
+        },
         serviceContext: (cardId) => serviceActionContext(data, cardId),
       }),
       health,
@@ -1383,10 +1411,17 @@ export async function startMachine(
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
   watch.start();
+  const [program, ...source] = selfCommand();
   const stop = await startDaemon({
     identity,
     version,
     data: config.data,
+    commandPath: new CommandPath({
+      data: config.data,
+      home: homedir(),
+      log,
+      ...(source.length === 0 ? { program } : {}),
+    }),
     fastRetryUntil,
     // Known limit: the address that the internet sees (K-2003) is not refreshed, so a declared address always counts.
     // Revisit when the ports plugin opens doors on a machine behind NAT.

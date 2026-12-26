@@ -320,6 +320,10 @@ const KEEPS: AskNames = {
 };
 /** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
 const SILENT: Readonly<Record<string, readonly string[]>> = {
+  "A call holds a command or a script, and the page shows the one that it holds.": [
+    "exec.run.argv",
+    "exec.run.script",
+  ],
   "The switch is off, so the call does no more than its other lines say.": [
     "action.run.detach",
     "action.run.notify",
@@ -484,6 +488,11 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
   [
     "exec.run",
     { argv: ["ls"], env: {}, secrets: [], cwd: null },
+    ["Runs on the machine itself, in the home folder"],
+  ],
+  [
+    "exec.run",
+    { script: { text: "ls\n", name: "a.sh", args: ["x"] }, env: {}, secrets: [], cwd: null },
     ["Runs on the machine itself, in the home folder"],
   ],
   [

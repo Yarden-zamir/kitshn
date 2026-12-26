@@ -52,6 +52,8 @@ export interface LocalEventsOptions {
   readonly log: (text: string) => void;
   /** Missing: the command line through the shell (`runCommandLine`), with no secret and no delivery. */
   readonly runTrigger?: TriggerRunner;
+  /** What such a command line starts with, besides the event. */
+  readonly env?: () => Record<string, string>;
   readonly graceMs?: number;
   readonly retryMs?: (attempt: number) => number;
   readonly now?: () => number;
@@ -223,6 +225,8 @@ export class LocalEvents {
             { event: envelopeOf(which, this.#source), deliveryId: "", attempt, checkpoint: null },
           ),
           abort,
+          undefined,
+          this.options.env,
         ));
     let error = "";
     let attempts = 0;

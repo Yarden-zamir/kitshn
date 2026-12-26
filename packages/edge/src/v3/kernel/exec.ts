@@ -57,6 +57,12 @@ import {
   leavesOf,
   line,
   utcTime,
+  NO_SCRIPT_NAME,
+  SCRIPT_ASK,
+  programName,
+  programText,
+  scriptLines,
+  scriptProgram,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -167,6 +173,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   readonly osUser: (placeId: CardId) => string | null;
   /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
   readonly checksInput: (placeId: CardId) => boolean;
+  /** Why the connected machine takes no script, or null. */
+  readonly scriptProblem: (placeId: CardId) => string | null;
   /** Why the machine still runs an older version, or null. */
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
@@ -747,6 +755,30 @@ async function sshKeyPlan(
   };
 }
 
+/** A script of a call: `words` is its command, with `word` where the script stands. */
+function scriptCall({
+  text,
+  name = NO_SCRIPT_NAME,
+  args = [],
+}: NonNullable<ExecOpInput<"exec.run">["script"]>) {
+  const program = scriptProgram(text);
+  const count = scriptLines(text).length;
+  return {
+    text,
+    name,
+    at: program.length,
+    runner: programName(program),
+    words: (word: string) => [...program, word, ...args],
+    says: {
+      lines: count === 1 ? "1 line" : `${count} lines`,
+      program: showValue(program),
+      args: args.length === 0 ? "" : showValue(args),
+      name,
+      script: programText(text),
+    },
+  };
+}
+
 function planOf(
   sql: SqlStorage,
   graph: Graph,
@@ -783,6 +815,13 @@ function planOf(
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
       const card = targetCard(sql, graph, caller, input.cardId, "place", def.level, op, now);
       const requirements = [need(card.id, def.level, op), ...storeRequirements(graph, input.secrets)];
+      const script = input.script === undefined ? null : scriptCall(input.script);
+      // Before anybody is asked. An offline machine is refused later, by its own reason.
+      const problem = script && runtime.connected(card.id) ? runtime.scriptProblem(card.id) : null;
+      if (problem) throw invalid(problem);
+      const argv = script?.words(script.text) ?? input.argv ?? [];
+      const variables = Object.keys(input.env).sort();
+      const envNames = variables.join(" ");
       return launchPlan({
         sql,
         caller,
@@ -792,7 +831,8 @@ function planOf(
         placeId: card.id,
         spec: {
           kind: "run",
-          argv: [...input.argv],
+          argv: script?.words(script.name) ?? argv,
+          ...(script ? { script: { at: script.at, text: script.text } } : {}),
           cwd: input.cwd,
           env: { ...input.env },
           tty: false,
@@ -802,23 +842,26 @@ function planOf(
         options: input,
         requirements,
         // A7: the Ask names each variable, never its value.
-        text: textOf(input, card, requirements, {
-          envNames: Object.keys(input.env).sort().join(" "),
-          // Describe the executable the machine will receive, including the wrapper used by run --sync.
-          ...((input.argv[0] === "/bin/sh" || input.argv[0] === "sh") && input.argv[1] === "-c"
-            ? { argv: "the shell " + showValue(input.argv) }
-            : {}),
-        }),
+        text: script
+          ? renderCardText(SCRIPT_ASK, input, { ...script.says, envNames }, graph, card.id)
+          : textOf(input, card, requirements, {
+              envNames,
+              // Describe the executable the machine will receive, including the wrapper used by run --sync.
+              ...((argv[0] === "/bin/sh" || argv[0] === "sh") && argv[1] === "-c"
+                ? { argv: "the shell " + showValue(argv) }
+                : {}),
+            }),
         bound: input,
-        command: commandPage(sql, input.argv, Object.keys(input.env).sort(), input, {
+        command: commandPage(sql, argv, variables, input, {
           machine: card.id,
+          ...(script ? { script } : {}),
           user: runtime.osUser(card.id),
           folder: input.cwd,
           home: "the home folder",
           app: null,
           notify: notifyOf(input.notify, undefined),
         }),
-        summary: input.argv[0] ?? op,
+        summary: script?.runner ?? argv[0] ?? op,
         now,
         runtime,
         publish,

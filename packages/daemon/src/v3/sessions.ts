@@ -90,6 +90,7 @@ export interface SessionDeps {
   readonly log: (text: string) => void;
   /** The folder where a command that names no `cwd` runs: the daemon user's home. */
   readonly home: string;
+  /** What a command starts with. Read at each start, so it can be a getter. */
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** The Compose project that serves a card now (`activeProjectOf`), for an Action of a Compose service. */
   readonly projectOf?: (cardId: CardId) => string;
@@ -155,6 +156,7 @@ export function processOf(
     stdin: spec.stdin,
     maskValues,
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+    ...(spec.kind === "run" && spec.script ? { script: spec.script } : {}),
   };
 }
 

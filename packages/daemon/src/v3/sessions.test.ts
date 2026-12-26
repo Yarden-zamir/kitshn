@@ -27,7 +27,8 @@ import { selfCommand } from "./self.ts";
 import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
 import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
-import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
+import { Schema } from "effect";
+import { type JobCommand, JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
 import { largePasses } from "./session-health.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
@@ -170,6 +171,14 @@ const run = (script: string, stdin = false): JobSpec => ({
 });
 
 describe("processOf", () => {
+  it("hands the script of a command to the shim, apart from its argv", () => {
+    const script = { at: 1, text: "echo secret-line" };
+    const spec = { ...run(""), argv: ["/bin/sh", "a.sh", "x"], script } as Extract<JobSpec, { kind: "run" }>;
+    const made = processOf(Schema.decodeUnknownSync(JobSpec)(spec) as typeof spec, "/home/me", {});
+    expect(made).toMatchObject({ argv: ["/bin/sh", "a.sh", "x"], script });
+    expect(made.argv.join(" ")).not.toContain("secret-line");
+  });
+
   it("runs an Action of a Compose service inside it, with its variables by name only", () => {
     const action: JobSpec = {
       kind: "action",
