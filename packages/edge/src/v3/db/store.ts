@@ -1376,7 +1376,9 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
       value.caller,
     )
     .one();
-  if (pending >= PENDING_ASKS_PER_CALLER) return { kind: "capped" };
+  // Nobody's other requests keep them from asking for a Pause.
+  const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
+  if (pending >= places) return { kind: "capped" };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
