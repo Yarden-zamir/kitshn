@@ -33,6 +33,7 @@ import {
   CardIssueSchema,
   HealthcheckSchema,
   OfflineTriggerSchema,
+  ScriptText,
   STATS_MAX_POINTS,
   STATS_MIN_POINTS,
   STATS_WINDOWS,
@@ -90,8 +91,11 @@ import { Schema } from "effect";
  * Minor 4.22 opens a port for one IP address on approvals, and closes it at their end (`doorOp`).
  *
  * Minor 4.23 keeps the approvals of a local port with it (`Exposure.approved`), so kitshn knows a port that comes back.
+ *
+ * Minor 4.24 takes a whole script with a command (`script` of a job spec). An older daemon would start its program without
+ * it, so it gets no script (`speaksScripts`).
  */
-export const V3_PROTOCOL = "4.23.0";
+export const V3_PROTOCOL = "4.24.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -143,6 +147,9 @@ export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
 
 /** Whether a daemon checks an input with its size and digest before it starts the command (4.21 or later). */
 export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
+
+/** Whether a daemon runs a script that comes with its Job (4.24 or later). */
+export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
@@ -575,7 +582,14 @@ const ProcessSpec = {
  * - `op`: a Session of a plugin op of `mode: "session"`, which the daemon hands to its plugin.
  */
 export const JobSpec = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("run"), ...ProcessSpec }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    ...ProcessSpec,
+    /** The word `at` of `argv` is the name of this script. The machine puts it into a file and gives its path instead. */
+    script: Schema.optionalKey(
+      Schema.Struct({ at: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 })), text: ScriptText }),
+    ),
+  }),
   Schema.Struct({
     kind: Schema.Literal("action"),
     supervised: Schema.optionalKey(Schema.Boolean),
@@ -1463,6 +1477,8 @@ export interface LocalStatus {
     readonly uidCheck?: UidCheckMode;
     readonly routes: readonly MeshRoute[];
   };
+  /** Another `kitshn` that a terminal of this person starts instead of this one (`CommandPath.other`). */
+  readonly otherKitshn?: string | null;
   /** This daemon passes `LOCAL_ROUTE_HEADER` of an attested call on. */
   readonly localRoute?: true;
   /** Whether this daemon enforces the Compose containment guard (`K-818`). */

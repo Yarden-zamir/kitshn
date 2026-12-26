@@ -55,6 +55,7 @@ function world(
   publish: Publish = noPublish,
   functions: Functions = noFunctions,
   limits: Pick<CheckoutOptions, "idleMs" | "slowMs" | "now" | "manyPacks"> = {},
+  baseEnv?: () => Record<string, string>,
 ) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
@@ -65,7 +66,7 @@ function world(
     remoteUrl: typeof remote === "string" ? () => remote : remote,
     ...limits,
   });
-  const handler = commandHandler(jobs, checkout, publish, functions);
+  const handler = commandHandler(jobs, checkout, publish, functions, baseEnv);
   let runs = 0;
   const start = (
     type: string,
@@ -143,6 +144,15 @@ const gone = (pid: number) => {
 };
 
 describe.skipIf(process.platform === "win32")("the command of an event", () => {
+  it("starts with the PATH of a command, read at its start", async () => {
+    let path = "/usr/bin:/bin";
+    const { start } = world("", undefined, undefined, undefined, undefined, () => ({ PATH: path }));
+    path += ":/of/the/person";
+    const { end, log } = start("card.changed", {}, 'echo "$PATH"');
+    expect(await end).toMatchObject(passed);
+    expect(log()).toBe("/usr/bin:/bin:/of/the/person\n");
+  });
+
   it(
     "runs in a clean checkout of exactly the commit of its event, and leaves nothing behind",
     async () => {

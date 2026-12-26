@@ -5,6 +5,7 @@ import { type IncomingMessage, get } from "node:http";
 import { type AddressInfo, Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { freePort } from "../../../kitshn/src/try.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors } from "./lan-doors.ts";
 import { ReachTable } from "./link.ts";
@@ -18,13 +19,6 @@ const HOST = "127.0.0.1";
 const MB = 1_000_000;
 const cardId = C("app");
 const portOf = (server: { address(): unknown }) => (server.address() as AddressInfo).port;
-async function freePort() {
-  const server = createServer().listen(0, HOST);
-  await once(server, "listening");
-  const port = portOf(server);
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 type Kind = "TCP" | "HTTP" | "WebSocket";
 const HEAD = {
