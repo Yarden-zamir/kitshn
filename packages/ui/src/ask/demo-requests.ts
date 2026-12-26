@@ -110,6 +110,41 @@ const answered = (now: number): RequestView => ({
   })),
 });
 
+/** Not in the list: `/ask/request-ran?demo=1&request=1` shows a request of another login that ran already. */
+const ran = (now: number): RequestView => ({
+  id: "request-ran",
+  installation: "home",
+  caller: "you@example.com",
+  originDevice: "Chrome on a Mac",
+  login: { since: now - 90 * MINUTE, current: false, shared: false },
+  op: "exec.run",
+  target: "card:studio",
+  names: { caller: "you@example.com", target: "Studio" },
+  text: "run a command on Studio",
+  command: {
+    argv: ["brew", "upgrade"],
+    facts: [{ label: "Folder", value: "/Users/you" }],
+    variables: [],
+    input: "none",
+  },
+  ran: "well",
+  effects: [],
+  decision: { headline: null, lines: [], undo: "call", access: "none" },
+  expiresAt: now - 10 * MINUTE,
+  state: "consumed",
+  rows: [
+    {
+      id: "dana",
+      kind: "approval",
+      label: "Dana",
+      answered: true,
+      validUntil: null,
+      actions: [],
+      nonce: null,
+    },
+  ],
+});
+
 const BACKUP = `#!/usr/bin/env -S bash -euo pipefail
 # Copies the photos to the second disk and checks the copy.
 from=/srv/photos
@@ -206,6 +241,7 @@ export function demoRequests(): RequestSource {
   let requests = [
     ...seeded(now),
     answered(now),
+    ran(now),
     ...[
       script(now, "request-script", COUNT, "count.py", []),
       script(now, "request-script-long", BACKUP, "backup.sh", ["2026-12-26"]),
@@ -225,8 +261,11 @@ export function demoRequests(): RequestSource {
     respond: answer,
     verify: answer,
     disown: async (id) => {
+      const ended = requests.find((request) => request.id === id)?.state === "consumed";
       requests = requests.filter((request) => request.id !== id);
-      return "Chrome on a Mac is signed out, and the request is closed.";
+      return ended
+        ? "Chrome on a Mac is signed out. What the request did stays. Undo it by hand."
+        : "Chrome on a Mac is signed out, and the request is closed.";
     },
     reconnect: async () => {},
   };

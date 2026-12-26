@@ -6,12 +6,31 @@ import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
-import { distinctName, refusalNames, refusalText, type MemberId, type Refusal } from "@kitshn/core";
+import {
+  distinctName,
+  refusalNames,
+  refusalText,
+  type MemberId,
+  type Refusal,
+  utcTime,
+  wentAhead,
+} from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
+import { operationReference } from "../kernel/operation-references.ts";
+import { requestCommand } from "../kernel/operation-requests.ts";
+import { openPorts } from "../kernel/openers.ts";
+import { hasStart } from "../kernel/starts.ts";
+import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
-import { decodeResponse, decodeViews, identityTag, type Transport } from "./transport.ts";
+import {
+  decodeResponse,
+  decodeViews,
+  identityTag,
+  type RequestActions,
+  type Transport,
+} from "./transport.ts";
 
 const cookie = "__Host-kitshn-login";
 const accepted = { accepted: true };
@@ -42,6 +61,9 @@ function loginCookies(h: Headers) {
 export function hasLoginCookie(h: Headers) {
   return loginCookies(h).length !== 0;
 }
+/** The login that a request names, whoever sends it: a browser in its cookie, any other client in a header. */
+export const namedLogin = (h: Headers) =>
+  h.get("Kitshn-Login") ?? loginCookies(h)[0]?.slice(cookie.length + 1);
 function credentials(request: Request, s: Sessions) {
   const h = request.headers;
   const origin = h.get("origin");
@@ -164,6 +186,64 @@ function otherSessions(s: Sessions, actor: Session) {
     .toArray()
     .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
 }
+/** What the person reads after "This wasn't me". */
+function disowned(
+  sql: SqlStorage,
+  id: string,
+  { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
+  { jobs, closes, looks, outside }: EndedAccess,
+) {
+  const login = ended ? `${name} is signed out` : `${name} was signed out already`;
+  const undone =
+    undo === "history"
+      ? "What kitshn can undo is in History."
+      : undo === "nothing"
+        ? "It only read something, and nobody can take that back."
+        : typeof undo === "object" && undo !== null
+          ? "It cannot be undone."
+          : undo === "call"
+            ? "Undo it by hand."
+            : "";
+  const { ran } = requestCommand(sql, id);
+  const job = operationReference(sql, id)?.job ?? "";
+  const closed = closes.length + looks.length + outside.filter((each) => "tail" in each).length > 0;
+  /** The hour of a terminal or a port did nothing else than to open it. */
+  const opens = looks.includes(id) || closes.includes(job);
+  const did =
+    before !== "consumed" || opens
+      ? ""
+      : jobs.some((each) => each.id === job)
+        ? "What it asked for did not start, and cannot start any more."
+        : ran === "unsure"
+          ? "It is not known whether what it asked for started. Look at the Jobs of its card."
+          : hasStart(sql, id)
+            ? "The deploy that it started still goes on."
+            : ran === "runs" || ran === "starts"
+              ? "The command still goes on. You can stop it in the Jobs of its card."
+              : wentAhead(ran)
+                ? `What the request did stays. ${undone}`.trim()
+                : "";
+  return [
+    before !== null
+      ? `${login}.`
+      : ended
+        ? `${login}, and the request is closed.`
+        : `The request is closed. ${login}.`,
+    ...(did ? [did] : []),
+    ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
+    ...openPorts(sql, outside).map((port) =>
+      port.until === null
+        ? `${port.name} stays open at its address until somebody stops it.`
+        : `${port.name} stays open for ${port.ip} until ${utcTime(port.until)}, because its machine cannot close that before.`,
+    ),
+    ...(others === 0
+      ? []
+      : [
+          `${others === 1 ? "Its other open request is" : `Its ${others} other open requests are`} closed too.`,
+        ]),
+    ...(here ? ["You are signed out here too."] : []),
+  ].join(" ");
+}
 function revoke(runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, bindings } = runtime;
   const target = string(body.target);
@@ -262,7 +342,8 @@ export async function identityHttp(
   runtime: Transport,
   request: Request,
   passkey: boolean,
-  changed: () => void,
+  /** `ended`: what ended with a login that somebody signed out. */
+  changed: (ended?: EndedAccess) => void,
 ) {
   const { sessions: s, requests } = runtime;
   const url = new URL(request.url);
@@ -368,21 +449,33 @@ export async function identityHttp(
       allow(requests, { reason: "switched-off" });
       const actions = requests.actions(actor);
       const id = string(body.requestId);
+      let access: EndedAccess = NOTHING_ENDED;
       const message = s.store.transactionSync(() => {
-        const { name, ended, here } = actions.disown(id);
+        const done = actions.disown(id);
+        access = endAccess(s.sql, done.ends, s.now());
+        const more =
+          done.others +
+            access.jobs.length +
+            access.closes.length +
+            access.looks.length +
+            access.outside.length >
+          0;
         // Every owner reads History, and only this person may read the name of their login.
-        addChange(s.sql, {
-          at: s.now(),
-          member: actor.member as MemberId,
-          summary: "request.disown",
-          patch: encodePatch([]),
-          undoes: null,
-          undoBlocked: "The request is closed. Send it again instead.",
-        });
-        if (!ended) return `The request is closed. ${name} was signed out already.`;
-        return `${name} is signed out, and the request is closed.${here ? " You are signed out here too." : ""}`;
+        if (done.before === null || done.ended || more)
+          addChange(s.sql, {
+            at: s.now(),
+            member: actor.member as MemberId,
+            summary: "request.disown",
+            patch: encodePatch([]),
+            undoes: null,
+            undoBlocked:
+              done.before === null
+                ? "The request is closed. Send it again instead."
+                : "The login is signed out. Sign in there again instead.",
+          });
+        return disowned(s.sql, id, done, access);
       });
-      changed();
+      changed(access);
       return json({ message });
     }
     let reply: Response;

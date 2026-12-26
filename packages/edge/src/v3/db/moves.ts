@@ -208,6 +208,8 @@ export const KV_FATES = {
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */
   "site-go-back": "never",
+  /** What a login has open outside of kitshn. Each ends by itself. */
+  opened: "never",
   /** The workflow runs that somebody allowed. Each ends by itself. */
   github: "never",
 } as const satisfies Record<string, Fate>;
