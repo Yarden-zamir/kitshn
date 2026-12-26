@@ -27,7 +27,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { addChange, getJob, identityEnabled } from "../db/store.ts";
+import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -969,8 +969,10 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
 
 const consumed = (sql: SqlStorage, id: string) =>
   sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='consumed'", id).toArray().length > 0;
-/** When somebody asked, or null for a request that is not one of several people. */
+/** When somebody asked one person or several, or null for a request that is gone. */
 export const requestedAt = (sql: SqlStorage, id: string): number | null => {
+  const ask = getAsk(sql, id);
+  if (ask !== null) return ask.createdAt;
   const [row] = sql.exec<{ end: number }>("SELECT expires_at AS end FROM request_parents WHERE id=?", id);
   return row === undefined ? null : row.end - ASK_TTL_MS;
 };
@@ -1082,7 +1084,8 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
-const CODE: Record<NonNullable<RequestView["code"]>, string> = {
+/** What became of the join code that a request gave. */
+export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
   open: "It gave a code for a machine. No computer has used the code yet.",
   used: "It gave a code for a machine, and a computer used it.",
   ended: "It gave a code for a machine, which ended before a computer used it. The next call asks again.",

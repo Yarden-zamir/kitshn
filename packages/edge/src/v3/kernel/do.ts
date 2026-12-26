@@ -506,6 +506,7 @@ import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   cleanJoins,
+  codeHolds,
   codeRequests,
   endCode,
   exchangeJoin,
@@ -6389,16 +6390,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now: Date.now(),
       account: this.accountApi(),
       prepare: async () => {
-        if (codeRequests(this.ctx.storage.sql).length > 0) await this.deployRequests("any")?.prepare();
+        if (codeRequests(this.ctx.storage.sql).length > 0)
+          await inTime(this.deployRequests("any")?.prepare());
       },
-      holds: (request, at) => {
-        try {
-          return this.deployRequests("any")?.holds(allOf(request), at) === true;
-        } catch (error) {
-          console.error("v3 request of a join code not checked", error);
-          return false;
-        }
-      },
+      holds: (request, at) =>
+        codeHolds(
+          this.ctx.storage.sql,
+          request,
+          at,
+          (id) => this.deployRequests("any")?.holds(allOf(id), at) === true,
+        ),
     };
     if (path === JOIN_EXCHANGE_PATH) {
       const response = await this.settle(await exchangeJoin(request, context));
@@ -7148,7 +7149,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { id } of over) lookEnds(sql, id, now);
     // A code that lost an approval never works again, also when somebody gives it back.
     for (const request of codeRequests(sql))
-      if (!on || !this.sessionHolds(allOf(request), now)) endCode(sql, request, now);
+      if (!codeHolds(sql, request, now, (id) => on && this.sessionHolds(allOf(id), now)))
+        endCode(sql, request, now);
     // Its address goes away with it.
     if (over.some(({ terminal }) => terminal === "localhost.share"))
       this.ctx.waitUntil(

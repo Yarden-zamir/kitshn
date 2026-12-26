@@ -481,6 +481,8 @@ interface Plan {
   readonly bound: unknown;
   /** The text that it binds, where the text of the page changes by itself. */
   readonly boundText?: string;
+  /** Its `check` runs before anybody is asked, also where one person approves. */
+  readonly checksFirst?: true;
   readonly read: boolean;
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
@@ -642,6 +644,7 @@ async function runOnce(
         inputs,
         ...(run === undefined ? {} : { run }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
+        ...(plan.checksFirst ? { beforeAsk: () => plan.check(true) } : {}),
       },
       paused,
       now,
@@ -993,12 +996,14 @@ function planOf(
           ? [{ jobId, what: openWork(job, follows), who: null }]
           : [],
       );
+      // A Job that the machine does not call open yet can be open once somebody approved, so it counts too.
+      const listed = work.length + input.jobIds.length - asked().length;
       const said =
-        work.length === 0
+        listed === 0
           ? "what is open"
-          : named.length === work.length
+          : named.length === listed
             ? openText({ count: named.length, open: named })
-            : `${work.length} open ${work.length === 1 ? "thing" : "things"}`;
+            : `${listed} open ${listed === 1 ? "thing" : "things"}`;
       let jobIds: JobId[] = [];
       let marked: JobId[] = [];
       return {
@@ -1008,6 +1013,7 @@ function planOf(
         // The approvals go on while something of it closes by itself. They hold its exact Jobs.
         boundText: textOf(input, card, requirements, { work: "what is open" }).text,
         headline: "Start the waiting update now",
+        checksFirst: true,
         bound: input,
         read: false,
         lowersAccess: false,

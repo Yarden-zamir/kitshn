@@ -81,6 +81,13 @@ export const mayConnectAgain = (graph: Graph, snapshot: RoomsSnapshot, placeId: 
     pauseMode: snapshot.pauseMode,
   }).kind !== "deny";
 
+/** Cutting off asks one person at most: a stolen computer cannot wait for several. */
+const mayCutOff = (graph: Graph, snapshot: RoomsSnapshot, placeId: CardId, now: number) => {
+  const call = { op: "machine.join", input: { placeId, cutOff: true } } as const;
+  const gate = kernelGate(graph, snapshot.viewer, call, now, gateOptionsOf(snapshot));
+  return gate.kind !== "deny" && !(gate.kind === "ask" && gate.several);
+};
+
 export interface JoinDialogProps {
   /** The machine that connects again; without it, a new machine joins. */
   readonly again?: Card | undefined;
@@ -260,6 +267,7 @@ export function JoinDialog(props: JoinDialogProps) {
               card={again}
               connected={connected}
               paused={paused}
+              mayCutOff={mayCutOff(graph, snapshot, again.id, now)}
               cutOff={cutOff}
               onCutOff={setCutOff}
             />
@@ -301,10 +309,11 @@ function ConnectAgain(props: {
   readonly card: Card;
   readonly connected: boolean;
   readonly paused: boolean;
+  readonly mayCutOff: boolean;
   readonly cutOff: boolean;
   readonly onCutOff: (cutOff: boolean) => void;
 }) {
-  const { card, connected, paused, cutOff, onCutOff } = props;
+  const { card, connected, paused, mayCutOff, cutOff, onCutOff } = props;
   const { title } = cardFace(card);
   return (
     <>
@@ -316,7 +325,7 @@ function ConnectAgain(props: {
         {connected && !cutOff && `${title} stays connected until then. `}
         Apps on the same computer keep running. On another computer, deploy them again.
       </p>
-      {machineKey(card) !== null && (
+      {machineKey(card) !== null && mayCutOff && (
         <>
           <Switch
             label="Lost or stolen? Cut the old computer off now"

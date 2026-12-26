@@ -283,6 +283,8 @@ const AskSpec = Schema.Struct({
   jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
+  /** A computer used the join code that this approval gave. */
+  codeUsed: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Why the caller asks, in its own words (`INTENT_HEADER`); null when it gave none. Shown as the caller's text, never
    * trusted.

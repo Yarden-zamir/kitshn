@@ -578,3 +578,43 @@ describe("an app that is closed", () => {
     expect(await closed("may-view@example.com")).toEqual({ groceries: { ...wait, undo: null } });
   });
 });
+
+describe("an update that one person approves", () => {
+  const start = async (id: string) => {
+    const box = await connected(id);
+    const email = id + "@example.com";
+    const who = await person(email);
+    const ops = ["place.update"];
+    const wired = { wireId: null, targetKind: "card", targetId: id, who, level: "control", ops };
+    await made("wire.set", { ...wired, needsPasskey: false, asks: "owner", endsAt: null }, "wireId");
+    await wire(id, who, "view", ["jobs.list"]);
+    await job(id + "-ssh", id, "owner");
+    await job(id + "-run", id, "owner", { kind: "exec.run" });
+    const jobIds = [id + "-ssh", id + "-run"];
+    const send = async () =>
+      (await op("place.update", { cardId: id, jobIds }, email)) as unknown as { ok: boolean; askId?: string };
+    const approve = async (askId: string) => {
+      const spec = await inSql((sql) => store.getAsk(sql, askId)!.spec);
+      const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await op("ask.answer", answer)).toMatchObject({ ok: true });
+      return spec as unknown as { text: string };
+    };
+    return { ...box, jobIds, send, approve };
+  };
+  it("closes no more than the page named", async () => {
+    const { report, jobIds, send, approve, daemon } = await start("rev-a");
+    await report(waiting([jobIds[0]!]));
+    const { text } = await approve((await send()).askId!);
+    expect(text).toContain("close 2 open things");
+    await report(waiting(jobIds));
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 2 } });
+    daemon.socket.close();
+  });
+  it("asks nobody before an update waits", async () => {
+    const { send, daemon } = await start("rev-b");
+    const answer = await send();
+    expect(answer.askId).toBeUndefined();
+    expect(answer).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+    daemon.socket.close();
+  });
+});

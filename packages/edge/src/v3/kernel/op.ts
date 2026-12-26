@@ -24,6 +24,7 @@ import {
   tryOut,
   type OperationRequest,
   type SeveralCall,
+  CODE,
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
@@ -403,7 +404,9 @@ import {
 import {
   joinHeadline,
   joinLines,
+  codeOf,
   codeRequests,
+  endCode,
   cutOffComputer,
   endCodes,
   newJoinCode,
@@ -1878,8 +1881,7 @@ async function run(
         call.input,
         joinCode,
         {
-          approved: used !== null,
-          request: used === null ? (gated.id ?? undefined) : undefined,
+          request: used?.id ?? gated.id ?? undefined,
           login: caller.login?.login,
           signIn: caller.signIn,
         },
@@ -4974,6 +4976,11 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
       };
     }
   }
+  // It ran when it gave a join code. Until a computer uses that, taking it back still stops everything.
+  if (ask.state === "approved" && endCode(sql, askId, now)) {
+    sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId);
+    return { result: { ok: true, data: {} }, events: [] };
+  }
   // The page of a request that ended leads to the one that takes its place.
   if (ask.state === "pending" && askState(sql, graph, ask, now) === "expired")
     throw refused({ reason: "request-closed", state: "stale" }, "invalid");
@@ -5072,6 +5079,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
+      if (spec.usedAt !== null && spec.op === "machine.join")
+        return step(CODE[codeOf(sql, ask.id, now)], { kind: "verify", reason: "consumed" });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
@@ -5459,7 +5468,7 @@ function joinMachine(
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
   /** What let it run, an approval of one person or the request of several, and the login that gets the code. */
-  by: Pick<Parameters<typeof storeJoin>[3], "approved" | "request" | "login" | "signIn">,
+  by: Pick<Parameters<typeof storeJoin>[3], "request" | "login" | "signIn">,
   now: number,
 ): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;

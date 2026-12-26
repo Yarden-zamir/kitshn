@@ -38,6 +38,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
+import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
@@ -1144,6 +1145,8 @@ export async function signOutAll(
 ): Promise<Response> {
   // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
   signOutEverybody(sql, now);
+  // Whoever signs everything out expects no new computer after it.
+  endCodes(sql, now, () => true);
   signedOut();
   if (client === null) return ok({ revoked: [], left: [] });
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler

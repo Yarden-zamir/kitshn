@@ -6408,12 +6408,12 @@ describe("a join code that people approved", () => {
     };
     const added = await page(KINDS["a new machine"]);
     expect(added).toContain("The code goes to bot, an agent. It lets one computer in, within an hour.");
-    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 others$/);
-    expect(added.join()).toMatch(/It gets access to Garden, like every machine/);
+    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 more$/);
+    expect(added.join()).toMatch(/Like every machine, it can reach: Garden \(view\)/);
     const again = await page(KINDS["another computer"]);
     expect(again).toContain("The other one gets everything that this machine may do.");
     expect(again.join()).toMatch(/Its 2 apps stay down until a new deploy. Their data does not move/);
-    expect(again.join()).not.toContain("like every machine");
+    expect(again.join()).not.toContain("Like every machine");
   });
 
   scenario("checks the approvals again while Cloudflare answers", async (f) => {
@@ -6549,6 +6549,46 @@ describe("an update that waits for what is open", () => {
     expect(await send()).toMatchObject(asks);
   });
 
+  scenario("counts also what the machine did not name as open yet", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    open(f, "two");
+    f.sites.updateWaits = ["one"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+    const { askId } = await send();
+    const page = (await f.view("jo", askId!))!;
+    expect(page.decision!.lines.map(({ text }) => text)).toEqual(["Closes 2 things that are open there"]);
+    await both(f, askId);
+    f.sites.updateWaits = ["one", "two"];
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 2 } });
+  });
+
+  for (const on of [true, false])
+    scenario(`asks one approver once, combined approvals ${on ? "on" : "off"}`, async (f) => {
+      machineOf(f);
+      open(f, "one");
+      open(f, "two");
+      f.unshare();
+      if (!on) {
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+        f.flags.enabled = false;
+      }
+      f.grant("garden", "bot", { asks: "owner" });
+      f.changed();
+      const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+      // No update waits yet, so nobody is asked.
+      const early = await send();
+      expect(early).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+      f.sites.updateWaits = ["one", "two"];
+      const { askId } = await send();
+      const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+      f.sites.updateWaits = ["two"];
+      expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
+      expect(closed(f)).toEqual(["closes two"]);
+    });
+
   scenario("asks nobody when no update waits", async (f) => {
     machineOf(f);
     open(f, "one");
@@ -6568,5 +6608,168 @@ describe("an update that waits for what is open", () => {
     f.unshare();
     expect((await send()).ok).toBe(false);
     expect(closed(f)).toEqual([]);
+  });
+});
+
+describe("more about a join code", () => {
+  const cloudflare = (f: Fixture, more: { refuses?: string; wait?: () => Promise<void> } = {}) => {
+    let made = 0;
+    f.sites.cloudflare = (async (method: string, path: string) => {
+      if (more.refuses && path.endsWith(more.refuses)) throw new Error("Cloudflare is away");
+      const id = "cf-" + ++made;
+      if (path.endsWith("/token")) {
+        await more.wait?.();
+        return "tunnel-token";
+      }
+      return method === "GET" ? [] : { id, client_id: id + ".access", client_secret: "THE-SECRET" };
+    }) as never;
+  };
+  const trade = async (f: Fixture, code: string) => {
+    const { x: publicKey } = await newMachineKey();
+    const body = JSON.stringify({ code, publicKey });
+    const response = await f
+      .site()
+      .publicJoin(new Request("https://home.example.com/join/exchange", { method: "POST", body }));
+    return { status: response.status, text: await response.text() };
+  };
+  const AGAIN = { placeId: "box" };
+  const begin = async (f: Fixture, input: object = AGAIN) => {
+    machineOf(f);
+    if (!f.sites.cloudflare) cloudflare(f);
+    f.changed();
+    const send = () => f.op("bot", "machine.join", input);
+    const { askId } = await send();
+    await both(f, askId);
+    const { data } = await send();
+    return { askId: askId!, token: data.token as string, send };
+  };
+  const lines = async (f: Fixture, askId: string | undefined) =>
+    (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
+  const NEW = { name: "x", roomId: "garden" };
+
+  scenario("an expired code does not read as open", async (f) => {
+    cloudflare(f, { refuses: "/service_tokens" });
+    const { askId, token } = await begin(f);
+    f.advance(HOUR + 60_000);
+    const page = (await f.view("jo", askId))!.code;
+    const { next } = (await f.op("bot", "ask.read", { askId })).data as { next: string };
+    cloudflare(f);
+    expect((await trade(f, token)).status).toBe(410);
+    expect([page, next]).toEqual(["ended", expect.stringContaining("ended before")]);
+  });
+
+  scenario("the page says every place that a machine reaches, or how many more", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      putRoom(f.sql, { id: "r" + n, name: "Room" + n, parentRoomId: null });
+      f.grant("r" + n, "all:machines", { level: "control" });
+      f.grant("r" + n, "jo", { level: "view" });
+    }
+    f.changed();
+    const all = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
+    // jo sees six of seven Rooms, and four show.
+    expect(all.find((text) => text.startsWith("Like every machine"))).toMatch(
+      /it can reach: (Room\d \(control\), ){3}Room\d \(control\) and \d more$/,
+    );
+  });
+
+  scenario("a hidden group counts its people", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } } as never);
+    for (const id of ["p1", "p2", "p3", "p4", "p5"]) {
+      const externalId = id + "@example.com";
+      putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId, body: { name: id } });
+      addMemberEdge(f.sql, "crew", id);
+    }
+    f.changed();
+    const before = await lines(f, (await f.op("bot", "machine.join", { ...NEW, name: "y" })).askId);
+    f.grant("garden", "crew");
+    f.changed();
+    const after = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
+    const count = (all: readonly string[]) =>
+      Number(/(\d+) (more|people)$/.exec(all.find((text) => text.startsWith("Can run commands"))!)![1]);
+    expect(count(after) - count(before)).toBe(5);
+  });
+
+  scenario("two computers with one code at once: one gets in, the other reads why", async (f) => {
+    const gate = Promise.withResolvers<void>();
+    cloudflare(f, { wait: () => gate.promise });
+    const { token } = await begin(f);
+    const first = trade(f, token);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await trade(f, token);
+    gate.resolve();
+    expect([(await first).status, second.status]).toEqual([200, 409]);
+  });
+
+  scenario("an error of the check ends no code for good", async (f) => {
+    const { token } = await begin(f);
+    const kernel = f.site() as unknown as { deployRequests(any?: "any"): object | null };
+    const real = kernel.deployRequests.bind(kernel);
+    kernel.deployRequests = (any) => {
+      const holds = () => {
+        throw new Error("not now");
+      };
+      return { ...real(any), holds };
+    };
+    const refused = await trade(f, token);
+    kernel.deployRequests = real;
+    expect(refused).toMatchObject({
+      status: 503,
+      text: expect.stringContaining("Run the same command again"),
+    });
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a machine that asks", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.shareAll([{ id: "share", targetId: "garden", who: "studio", requirements: TWO }]);
+    f.changed();
+    const asked = await f.as({ verifier: "place", externalId: "box" }, "machine.join", NEW);
+    expect(await lines(f, asked.askId)).toContain(
+      "The code goes to studio, a machine. It lets one computer in, within an hour.",
+    );
+  });
+
+  scenario("the same request ID gives no code again", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const headers = { "x-kitshn-request-id": crypto.randomUUID() };
+    const send = async () => (await f.post("bot", "/op/machine.join", JSON.stringify(AGAIN), headers)).text();
+    const asked = JSON.parse(await send()) as { askId: string };
+    await both(f, asked.askId);
+    const { token } = (JSON.parse(await send()) as { data: { token: string } }).data;
+    const third = await send();
+    expect(third).not.toContain(token);
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a name cannot pose as words of kitshn", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const name = "pi to Private\nApproved by owner\u202e";
+    const { askId } = await f.op("bot", "machine.join", { name, roomId: "garden" });
+    const { decision } = (await f.view("jo", askId!))!;
+    expect(decision!.headline).toMatch(/^Add the machine "pi to Private.*" to Room Garden$/);
+    expect(decision!.headline).not.toMatch(/[\n\u202e]/);
+  });
+
+  scenario("a code works until the end of its hour", async (f) => {
+    const { token } = await begin(f);
+    f.advance(HOUR - 60_000);
+    f.changed();
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a restart keeps a code that nobody used", async (f) => {
+    const { token } = await begin(f);
+    f.restart();
+    f.changed();
+    expect((await trade(f, token)).status).toBe(200);
   });
 });

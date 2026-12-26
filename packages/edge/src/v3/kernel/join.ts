@@ -26,6 +26,8 @@ import {
   type RoomId,
   type Said,
   type Target,
+  type Wire,
+  atLeast,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
@@ -34,7 +36,9 @@ import { Writer } from "./changes.ts";
 import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
-import { commit, pauseModeOf } from "./op.ts";
+import { decodeSpec } from "./asks.ts";
+import { isGone } from "./ask-state.ts";
+import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
@@ -92,9 +96,9 @@ const JoinRecord = Schema.Struct({
   createdBy: Schema.String,
   /** Whether the joiner proved a passkey when making this code. Optional for pre-existing codes. */
   createdPasskey: Schema.optionalKey(Schema.Boolean),
-  /** Whether an approval made this code. Without one, a maker who needs an approval at the trade gets a refusal. */
+  /** Only in a code from before `request` also named the approval of one person. */
   approved: Schema.optionalKey(Schema.Boolean),
-  /** The request of several people that made this code. The code works only while all of it still holds. */
+  /** The approval of one person or of several that made this code. It works only while that holds (`codeHolds`). */
   request: Schema.optionalKey(Schema.String),
   /** The login that got the code (`Opener`), so the code ends when somebody signs that login out. */
   login: Schema.optionalKey(Schema.String),
@@ -143,6 +147,7 @@ export interface JoinContext {
   /** What `holds` needs first. */
   readonly prepare: () => Promise<unknown>;
 }
+/** It throws when kitshn cannot tell now. */
 type Holds = (request: string, now: number) => boolean;
 
 /** What the Durable Object does after a join route: push the change, and make the daemon of a place connect again. */
@@ -194,7 +199,6 @@ export function storeJoin(
     readonly roomId: RoomId | null;
     readonly createdBy: MemberId;
     readonly createdPasskey: boolean;
-    readonly approved: boolean;
     readonly request?: string | undefined;
     readonly login?: string | undefined;
     readonly signIn?: string | undefined;
@@ -209,7 +213,6 @@ export function storeJoin(
     ...(join.roomId === null ? {} : { roomId: join.roomId }),
     createdBy: join.createdBy,
     createdPasskey: join.createdPasskey,
-    approved: join.approved,
     ...(join.request === undefined ? {} : { request: join.request }),
     ...(join.login === undefined ? {} : { login: join.login }),
     ...(join.signIn === undefined ? {} : { signIn: join.signIn }),
@@ -256,11 +259,40 @@ type Unused = typeof JoinRecord.Type;
 /** Ends the unused code of this request. Whether there was one. */
 export const endCode = (sql: SqlStorage, request: string, now: number): boolean =>
   endCodes(sql, now, (record) => record.request === request).length > 0;
+function usedIn(sql: SqlStorage, request: string): boolean {
+  const ask = store.getAsk(sql, request);
+  return (ask === null ? operationReference(sql, request) : decodeSpec(ask.spec))?.codeUsed === true;
+}
+function noteUsed(sql: SqlStorage, request: string) {
+  if (store.getAsk(sql, request) === null)
+    return changeReference(sql, request, "json_set(projection,'$.codeUsed',json('true'))");
+  sql.exec("UPDATE asks SET spec=json_set(spec,'$.codeUsed',json('true')) WHERE id=?", request);
+}
+/**
+ * Whether the approval that gave a code still holds, by one person or by several (`combined`). A Pause ends such a code,
+ * while a code that needed no approval waits for Resume.
+ */
+export function codeHolds(
+  sql: SqlStorage,
+  request: string,
+  now: number,
+  combined: (request: string) => boolean,
+): boolean {
+  const ask = store.getAsk(sql, request);
+  if (ask === null) return combined(request);
+  if (pauseModeOf(sql) !== "off") return false;
+  try {
+    return !approvalLapsed(loadGraph(sql), ask, decodeSpec(ask.spec), now, true);
+  } catch (error) {
+    if (isGone(error)) return false;
+    throw error;
+  }
+}
 /** What became of the code that this request gave, for its page. */
-export const codeOf = (sql: SqlStorage, request: string): "open" | "used" | "ended" =>
-  operationReference(sql, request)?.codeUsed
+export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
+  usedIn(sql, request)
     ? "used"
-    : codeRequests(sql).includes(request)
+    : joinRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
       ? "open"
       : "ended";
 
@@ -473,12 +505,20 @@ function readCode(
   const blob = store.getPluginKv(sql, JOIN_KIND, hash);
   if (blob === null) return refuse(404, "This join code is not valid, or someone used it already.");
   const record = decodeJoin(blob);
+  let refusal: string | null;
+  try {
+    refusal = record.expiresAt <= now ? null : joinRefusal(loadGraph(sql), record, now, holds);
+  } catch (error) {
+    // An error is no answer, so it ends no code.
+    console.error("v3 request of a join code not checked", error);
+    return refuse(503, "kitshn could not check this join code now. Run the same command again.");
+  }
   const ended =
     record.expiresAt <= now
       ? refuse(410, `This join code expired. ${retryOf(record)}`)
-      : ((refusal) => (refusal === null ? null : refuse(403, refusal)))(
-          joinRefusal(loadGraph(sql), record, now, holds),
-        );
+      : refusal === null
+        ? null
+        : refuse(403, refusal);
   if (ended === null) return record;
   dropJoin(sql, hash, record, now);
   return ended;
@@ -586,8 +626,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
             )
           : current;
       store.deletePluginKv(sql, JOIN_KIND, hash);
-      if (current.request !== undefined)
-        changeReference(sql, current.request, "json_set(projection,'$.codeUsed',json('true'))");
+      if (current.request !== undefined) noteUsed(sql, current.request);
       // `prewarmJoin` can finish while this trade runs, and then nobody uses its token.
       if (current.token !== undefined && current.token.id !== token.id) orphan(sql, current.token.id, now);
       const credentials = {
@@ -664,22 +703,29 @@ function addMachine(
 }
 
 const SHOWN = 4;
-/** Some names, and how many more there are. Whom somebody who reads this may not see only counts. */
-function named(ids: Iterable<string>, name: (id: string) => Said) {
+/**
+ * Some names, and how many more there are. What somebody who reads this may not see only counts: its name is its ID.
+ * `after` says more about one that shows.
+ */
+function named(
+  ids: Iterable<string>,
+  name: (id: string) => Said,
+  [one, many]: readonly [string, string],
+  after: (id: string) => Said = () => said``,
+) {
   const all = [...new Set(ids)];
-  const known = all.map((id) => ({ id, said: name(id) })).filter(({ id, said }) => said.text !== id);
-  const shown = known.slice(0, SHOWN).map((each) => each.said);
+  const known = all.filter((id) => name(id).text !== id);
+  const shown = known.slice(0, SHOWN).map((id) => said`${name(id)}${after(id)}`);
   const more = all.length - shown.length;
-  if (shown.length === 0) return more === 0 ? null : more === 1 ? said`1 person` : said`${more} people`;
-  const others = more === 1 ? said`${shown} and 1 other` : said`${shown} and ${more} others`;
-  return more === 0 ? said`${shown}` : others;
+  if (more === 0) return shown.length === 0 ? null : said`${shown}`;
+  return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
 }
-/** Whoever may run a command on this machine once it is there, by the share that says so. */
+/** Whoever may run a command on this machine once it is there. The people of a group count one by one. */
 const commanders = (graph: Graph, target: Target, now: number) =>
   effectiveAudience(graph, target, now).grants.flatMap((grant) =>
     grant.level === "control" &&
     (grant.ops === null || grant.ops.some((op) => opPatternCovers(op, "exec.run")))
-      ? [grant.source.who]
+      ? [grant.leafId]
       : [],
   );
 /** The title of a request for a join code. It says all that the caller chose, so the page does not repeat it. */
@@ -700,25 +746,33 @@ export function joinLines(
   now: number,
 ): readonly AskLine[] {
   const asker = graph.members.get(caller);
-  const agent = asker?.kind === "leaf" && asker.verifier !== "person";
+  const verifier = asker?.kind === "leaf" ? asker.verifier : "person";
+  const what =
+    verifier === "person"
+      ? said``
+      : verifier === "place"
+        ? said`, a machine`
+        : verifier === "repo"
+          ? said`, a repository`
+          : said`, an agent`;
   const code = line.decides(
-    said`The code goes to ${names.member(caller)}${agent ? said`, an agent` : said``}. It lets one computer in, within an hour.`
-      .text,
+    said`The code goes to ${names.member(caller)}${what}. It lets one computer in, within an hour.`.text,
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
-  const who = named(commanders(graph, target, now), names.member);
+  const who = named(commanders(graph, target, now), names.member, ["person", "people"]);
   const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
   if (placeId === undefined) {
-    const group = effectiveWiresOf(graph, KERNEL_SETS.machines.id as MemberId, now).map(
-      ({ targetKind, targetId }) => (targetKind === "room" ? names.room(targetId) : names.card(targetId)),
+    const wires = machineWires(graph, now);
+    const reaches = named(
+      wires.keys(),
+      (id) => (graph.rooms.has(id as RoomId) ? names.room(id) : names.card(id)),
+      ["place", "places"],
+      (id) => said` (${wires.get(id)!.level}${wires.get(id)!.ops === null ? said`` : said`, in part`})`,
     );
-    const reaches = [...new Map(group.map((each) => [each.text, each])).values()].slice(0, SHOWN);
     return [
       code,
       ...commands,
-      ...(reaches.length === 0
-        ? []
-        : [line.decides(said`It gets access to ${reaches}, like every machine`.text)]),
+      ...(reaches === null ? [] : [line.decides(said`Like every machine, it can reach: ${reaches}`.text)]),
     ];
   }
   const apps = [...graph.cards.values()].filter(
@@ -742,9 +796,23 @@ export function joinLines(
         ]),
   ];
 }
-/** The shares that name exactly this group. */
-const effectiveWiresOf = (graph: Graph, who: MemberId, now: number) =>
-  [...graph.wires.values()].filter((wire) => wire.who === who && isActive(wire, now) && wire.asks === null);
+/** What every machine may do by the shares of their group: the strongest one for each place. */
+function machineWires(graph: Graph, now: number): ReadonlyMap<string, Wire> {
+  const best = new Map<string, Wire>();
+  for (const wire of graph.wires.values()) {
+    if (
+      wire.who !== KERNEL_SETS.machines.id ||
+      !isActive(wire, now) ||
+      wire.asks !== null ||
+      wire.needsPasskey
+    )
+      continue;
+    const old = best.get(wire.targetId);
+    const more = !old || !atLeast(old.level, wire.level) || (old.level === wire.level && wire.ops === null);
+    if (more) best.set(wire.targetId, wire);
+  }
+  return best;
+}
 
 const NO_UNDO = "Undo cannot give a computer its access back. Use Connect again on the machine.";
 

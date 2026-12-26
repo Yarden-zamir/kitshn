@@ -1020,7 +1020,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
     description:
-      "Take back your pending Ask, or abandon an unused one-time Wire approval. A request that several people approve can also be taken back by an owner of what it is about, until it runs, and one for a machine until a computer uses its code. Every approval given so far ends with it.",
+      "Take back your pending Ask, or abandon an unused one-time Wire approval. A request that several people approve can also be taken back by an owner of what it is about, until it runs, and one for a machine until a computer uses its code, which then ends. Every approval given so far ends with it.",
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),
