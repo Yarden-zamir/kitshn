@@ -16,6 +16,7 @@ import {
   evaluateRule,
   higherLevel,
   isFullGrant,
+  siteName,
   sitePerson,
   signedInLevel,
   type Card,
@@ -801,7 +802,11 @@ export function siteVisit(
           }
         : (() => {
             return {
-              ...sitePerson(graph, leafId),
+              ...sitePerson(
+                graph,
+                leafId,
+                siteName(graph, projection?.everyWire ?? (() => graph), leafId, cardId, viewer.now),
+              ),
               signedIn: true,
               leafId,
               level: held(leafId, { login: login !== null, passkey: login?.passkey === true }),

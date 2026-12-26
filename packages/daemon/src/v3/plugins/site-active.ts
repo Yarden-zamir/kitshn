@@ -13,7 +13,14 @@ import {
   type LiveViewer,
   type SiteUpload,
 } from "@kitshn/core/active-site";
-import { EVERYONE_MEMBER_ID, atLeast, higherLevel, type CardId, type Level } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  atLeast,
+  higherLevel,
+  withoutAddress,
+  type CardId,
+  type Level,
+} from "@kitshn/core/client";
 import { bestLogin, contentTokens, type ContentLogin } from "@kitshn/edge/content-login";
 import { DiskSiteBackend, SiteData, type LiveSocket } from "@kitshn/edge/site-data";
 import {
@@ -320,6 +327,7 @@ export async function visitOf(
     return best;
   };
   const leaf = rows[0];
+  const person = leaf && active.people?.[leaf.leafId];
   const caller: SiteCaller =
     visitor === null || leaf === undefined
       ? {
@@ -334,12 +342,9 @@ export async function visitOf(
           passkeyLevel: levelOf(false),
         }
       : {
-          ...(active.people?.[leaf.leafId] ?? {
-            principalId: leaf.leafId,
-            name: visitor.externalId,
-            kind: visitor.verifier,
-            sets: [],
-          }),
+          ...(person ?? { principalId: leaf.leafId, kind: visitor.verifier, sets: [] }),
+          // An older kitshn sends the whole address of a guest, or no name.
+          name: withoutAddress(person?.name ?? visitor.externalId, visitor.verifier === "person"),
           signedIn: true,
           leafId: leaf.leafId,
           level: levelOf(visitor.passkey),

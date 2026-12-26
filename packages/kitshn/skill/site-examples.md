@@ -459,3 +459,14 @@ curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt 
 - **Every program of that OS user can do the same.** Give the machine only the level that the script needs.
 - **A Site that everybody can open** without a login does not learn which machine calls. There a script can do only what everybody can. Use an [inbound webhook with a secret](site-examples.md#5-live-tracker-with-inbound-webhooks-crons-and-notifications), or take the public Wire away.
 - **A token Member** opens no page and no data of a Site at Cloudflare, only an inbound webhook with `auth: "wire"`.
+
+## Breaking changes
+
+These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
+
+- **A name holds no email address.** `name` in `/_kitshn/me`, in presence and in the `actor` of a hook reads `dana` for a guest who was invited as `dana@example.com`. A Site that took the address from the name finds none. Ask for it in a form. To tell people apart use `principalId`, which stays as it is.
+- **Uploads have no limit unless you set one.** Earlier releases stopped at 250 MB per Site. If strangers can upload, set `maxTotalBytes` and deploy again.
+- **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](site-examples.md#4-media-gallery-or-drop-box).
+- **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
+- **Guests no longer follow queued hook calls live.** Live `hook` events go only to the signed-in sender and to Site control. `GET /_kitshn/delivery/<id>` (`kitshn.deliveryStatus(id)`) answers 404 to a guest, as it does for any delivery the caller did not send. On a public Site, `kitshn.hook(...).onStatus(...)` no longer fires for a guest. To show progress to guests, prepare a handle with `kitshn.prepare("hook", name)`, send with `kitshn.submitHook(name, payload, handle)` and poll `kitshn.status(handle)`. It answers with the delivery’s status in the same browser, which holds the recovery cookie. Signed-in senders can keep using `onStatus`.
+- **A referenced file cannot be deleted.** `DELETE /_kitshn/uploads/<id>` (`kitshn.deleteUpload(id)`) answers 409 `attached` while any row’s ID or JSON contains the upload ID. Remove or replace the reference in the row first, then delete the file.

@@ -59,7 +59,7 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
     },
   ]);
   /** `people`: whether kitshn says yet who stands behind the logins. */
-  const grant = (people: boolean) =>
+  const grant = (people: boolean, person: object = PERSON) =>
     grants.replace(
       [
         {
@@ -77,11 +77,11 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
             everyoneLevel: "view",
             paused: false,
             logins: { plain: true, passkey: true },
-            ...(people ? { people: { laptop: PERSON, phone: PERSON } } : {}),
+            ...(people ? { people: { laptop: person, phone: person } } : {}),
           },
         } as unknown as PlacedGrants,
       ],
-      people ? "with" : "without",
+      people ? "with " + JSON.stringify(person) : "without",
     );
   grant(true);
   const sent: { path: string; request: Request; text: string }[] = [];
@@ -154,6 +154,19 @@ const answered = (value: unknown, status = 200, headers = {}) =>
   Response.json(value, { status, headers: { [SITE_ANSWER_HEADER]: "1", ...headers } });
 
 describe("a Site on a machine and its kitshn", () => {
+  it("shows no address as a name, also with a kitshn that sends one or none", async () => {
+    const site = await board();
+    const login = await token("laptop@x.io");
+    const name = async () => (await site.call("me", login, { method: "GET" })).body["name"];
+    expect(await name()).toBe("Ana");
+    site.grant(true, { ...PERSON, name: "danna (47)" });
+    expect(await name()).toBe("danna (47)");
+    site.grant(true, { ...PERSON, name: "laptop@x.io" });
+    expect(await name()).toBe("laptop");
+    site.grant(false);
+    expect(await name()).toBe("laptop");
+  });
+
   it("passes on a hook with the login alone, and keeps rows, keys and cookies here", async () => {
     const site = await board(() =>
       answered({ status: "delivered" }, 200, {
