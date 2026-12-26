@@ -166,6 +166,12 @@ export function spaceLabel({ kind, name }: UsageSpace): string {
   return name === "" ? "Cloudflare gave no name" : `Another Worker: ${name}`;
 }
 
+/** Why some amounts say "about", or null when kitshn counted all of them one by one. */
+export const estimateNote = ({ causes }: Pick<UsageSummary, "causes">): string | null =>
+  causes.some((row) => row.estimated)
+    ? "A line with “about” is an estimate. kitshn counts only some of these requests and works out the rest from them."
+    : null;
+
 /** What kitshn cannot explain, once it matters: 1% of a daily limit. Cloudflare counts some minutes late. */
 export function unexplainedRows({ unexplained }: Pick<UsageSummary, "unexplained">): string | null {
   if (!unexplained) return null;
@@ -175,7 +181,7 @@ export function unexplainedRows({ unexplained }: Pick<UsageSummary, "unexplained
     ...(rowsWritten >= quotaOf("sqlRowsWritten").limit / 100 ? [`${fmt(rowsWritten)} rows written`] : []),
   ];
   if (parts.length === 0) return null;
-  return `kitshn cannot say what used ${parts.join(" and ")}. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.`;
+  return `kitshn cannot explain ${parts.join(" and ")}. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.`;
 }
 
 /** What fills R2, as the last daily run measured it. `cards`: the largest ones first, with their backups. */

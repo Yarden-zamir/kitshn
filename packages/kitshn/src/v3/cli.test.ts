@@ -104,7 +104,8 @@ it("shows where the rows went, and says when an amount is an estimate or has no 
   expect(await cli(["usage"], () => ({ json }))).toBe(EXIT.ok);
   expect(out.slice(2)).toEqual([
     "CLI and agents: read an approval request · about 3,000,000 rows read · 0 written · 20,000 requests",
-    "kitshn cannot say what used 1,000,000 rows read. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.",
+    "A line with “about” is an estimate. kitshn counts only some of these requests and works out the rest from them.",
+    "kitshn cannot explain 1,000,000 rows read. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.",
     "Rows by Durable Object, counted by Cloudflare",
     "Control plane of kitshn · 4,000,000 rows read · 100 written",
     "Another Worker: feed · Store · 50 rows read · 0 written",

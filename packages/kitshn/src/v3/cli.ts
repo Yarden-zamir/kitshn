@@ -1,7 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
-import { causeLabel, spaceLabel, unexplainedRows, type UsageSummary } from "@kitshn/core/usage";
+import { causeLabel, estimateNote, spaceLabel, unexplainedRows, type UsageSummary } from "@kitshn/core/usage";
 import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
@@ -2372,6 +2372,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
               `${safeText(causeLabel(row.id))} · ${row.estimated ? "about " : ""}${count(row.rowsRead)} rows read · ${count(row.rowsWritten)} written · ${count(row.hits)} requests`,
             );
           }
+          const estimates = estimateNote(report);
+          if (estimates !== null) io.out(estimates);
           const unexplained = unexplainedRows(report);
           if (unexplained !== null) io.out(unexplained);
           if (report.spaces?.length) io.out("Rows by Durable Object, counted by Cloudflare");

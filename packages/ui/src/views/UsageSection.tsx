@@ -1,8 +1,8 @@
 // The Cloudflare free plan of this kitshn in the Health view: one bar per quota, the anomalies with their culprit, and
 // the busiest cards and operations of today. The Worker measures it (`GET /api/usage`); the view only shows it.
 import type { CardId, Graph } from "@kitshn/core/client";
-import { causeLabel, spaceLabel, unexplainedRows } from "@kitshn/core/usage";
-import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSpace, UsageSummary } from "@kitshn/core/usage";
+import { causeLabel, estimateNote, spaceLabel, unexplainedRows } from "@kitshn/core/usage";
+import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSummary } from "@kitshn/core/usage";
 import { useId, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -49,6 +49,7 @@ export function UsageSection(props: {
   const headId = useId();
   const note = analyticsNote(usage);
   const unexplained = unexplainedRows(usage);
+  const estimates = usage.causes ? estimateNote(usage) : null;
   const measured = usage.analytics.status === "ok";
   return (
     <section className="usage-card" aria-labelledby={headId}>
@@ -97,6 +98,7 @@ export function UsageSection(props: {
         ) : (
           <p className="muted usage-top-empty">Nothing counted yet today.</p>
         )}
+        {estimates !== null && <span className="muted usage-source">{estimates}</span>}
         {unexplained !== null && <p className="usage-note">{unexplained}</p>}
       </section>
       {!!usage.spaces?.length && (
