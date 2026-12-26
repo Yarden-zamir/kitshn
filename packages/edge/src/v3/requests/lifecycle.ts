@@ -758,7 +758,7 @@ export class Requests {
   }
 
   sweep(now: number) {
-    return this.storage.transactionSync(() => {
+    this.storage.transactionSync(() => {
       const due = this.sql
         .exec<{ id: string }>(
           "SELECT id FROM request_parents WHERE closed IS NULL AND expires_at<=? ORDER BY expires_at LIMIT 32",
@@ -766,28 +766,28 @@ export class Requests {
         )
         .toArray();
       for (const { id } of due) this.close(this.load(id, now).review, "expired");
-      const old = this.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM request_parents
-            WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32`,
-          now - RECEIPT_TTL,
-          this.kept(),
-        )
-        .toArray();
-      for (const { id } of old)
-        try {
-          // Each one alone, so that half of a move never stays.
-          this.storage.transactionSync(() => {
-            const { review, closed, closedAt } = this.load(id, now);
-            if (closed && closedAt !== null) this.authority.past?.(review, closed, closedAt);
-            this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
-          });
-        } catch (error) {
-          if (dailyLimit(error)) throw error;
-          this.keepLater(id, now, error);
-        }
-      if (old.length > 0) forgetAudiences(this.sql);
     });
+    const old = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents
+          WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32`,
+        now - RECEIPT_TTL,
+        this.kept(),
+      )
+      .toArray();
+    for (const { id } of old)
+      try {
+        // Each one alone, so that half of a move never stays.
+        this.storage.transactionSync(() => {
+          const { review, closed, closedAt } = this.load(id, now);
+          if (closed && closedAt !== null) this.authority.past?.(review, closed, closedAt);
+          this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
+        });
+      } catch (error) {
+        if (dailyLimit(error)) throw error;
+        this.keepLater(id, now, error);
+      }
+    if (old.length > 0) forgetAudiences(this.sql);
   }
   /** What stops one move can go over, so it comes up again later, behind the others. Some days later its page is lost. */
   private keepLater(id: string, now: number, error: unknown) {
