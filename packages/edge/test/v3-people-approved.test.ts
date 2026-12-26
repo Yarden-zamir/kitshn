@@ -54,7 +54,9 @@ const page = async (f: Fixture, op: string, input: object) => {
   const asked = await f.op("bot", op, input);
   expect(asked, JSON.stringify(asked)).toMatchObject(asks);
   const { decision } = (await f.view("jo", asked.askId!))!;
-  return [decision!.headline, ...decision!.lines.map(({ kind, text }) => `${kind}: ${text}`)];
+  // The exact terms of each share are folded.
+  const open = decision!.lines.filter(({ kind }) => kind !== "detail");
+  return [decision!.headline, ...open.map(({ kind, text }) => `${kind}: ${text}`)];
 };
 const set = (more: object) => ({ kind: "set", memberId: null, name: "Crew", memberIds: [], ...more });
 const leaf = (more: object) => ({
@@ -192,18 +194,37 @@ describe("who counts as an approver", () => {
         expect(JSON.stringify(late ?? null)).not.toContain('"ok":false');
       },
     );
-  scenario("a login never approves what the one who brought it asks", async (f) => {
+  scenario("the open line says when they can approve what the caller asks", async (f) => {
     people(f);
-    const { memberId } = await done(f, "member.set", leaf({}));
-    expect(getMember(f.sql, memberId!)!.body).toMatchObject({ broughtBy: "bot" });
-    // An owner who needs nobody vouches for it.
-    expect(await f.op("owner", "member.set", leaf({ memberId }))).toMatchObject({ ok: true });
-    expect(getMember(f.sql, memberId!)!.body).not.toHaveProperty("broughtBy");
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "bots", targetId: "garden", who: "bot", requirements: [approval("judges"), approval("robin")] },
+    ]);
+    f.changed();
+    expect(await page(f, ...CASES["joins the approvers"]!)).toEqual([
+      "Add Sam to Judges",
+      "power: Sam can then approve requests, also those of bot, for: Garden, Yard",
+    ]);
+    expect(await page(f, ...CASES["a login for an account"]!)).toContain(
+      "power: Tablet then acts as Robin, also to approve what bot asks.",
+    );
   });
-  scenario("a login that joins an account does not approve for whoever added it", async (f) => {
+  scenario("a group that everybody joins opens to the internet", async (f) => {
     people(f);
-    await done(f, ...CASES["a login for an account"]!);
-    expect(getMember(f.sql, "tablet")!.body).toMatchObject({ broughtBy: "bot" });
+    const lines = await page(
+      f,
+      "member.set",
+      set({ memberId: "family", name: "Family", memberIds: ["ada", "everyone"] }),
+    );
+    expect(lines.find((text) => text!.startsWith("public: "))).toMatch(
+      /gets: Garden \(control\), Yard \(view\)$/,
+    );
+  });
+  scenario("the details hold the exact terms of each share", async (f) => {
+    people(f);
+    const { askId } = await f.op("bot", ...CASES["another address"]!);
+    const details = (await f.view("jo", askId!))!.decision!.lines.filter(({ kind }) => kind === "detail");
+    expect(details.map(({ text }) => text)).toEqual(["Yard through Sam: control with approval from Judges"]);
   });
   for (const one of [true, false])
     scenario(`nobody approves what gives them more, ${one ? "one approver" : "several"}`, async (f) => {
@@ -307,8 +328,7 @@ describe("the invite code of a device", () => {
         const { status, body } = await pair(f, made.code);
         expect(status === 200, JSON.stringify(body)).toBe(works);
         if (!works) return expect([404, 410]).toContain(status);
-        const row = getMember(f.sql, body["memberId"]!)!.body;
-        expect("broughtBy" in (row as object)).toBe(kind !== "nobody");
+        expect(getMember(f.sql, body["memberId"]!)).not.toBeNull();
         expect((await pair(f, made.code)).status).toBe(404);
         if (made.askId)
           expect(JSON.stringify((await f.op("bot", "ask.read", { askId: made.askId })).data)).toMatch(

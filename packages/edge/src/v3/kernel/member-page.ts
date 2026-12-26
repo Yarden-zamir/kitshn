@@ -1,6 +1,7 @@
 // What a change of people says to whoever approves it, and who gets more by it. `member.set`, `member.delete` and
 // `device.invite` share it, for one approver as for several.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
   cardTarget,
@@ -21,7 +22,7 @@ import {
   type Wire,
 } from "@kitshn/core";
 import { automaticMemberships } from "../db/schema.ts";
-import { approvalsOf } from "./asks.ts";
+import { approvalsOf, permission } from "./asks.ts";
 import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 
 type Members = ReadonlyMap<MemberId, Member>;
@@ -81,6 +82,17 @@ export const places = (graph: Graph, wires: Iterable<Wire>, sees: Sees): Said | 
     },
   );
 };
+
+/** The exact terms of each share, for the details. */
+const termsOf = (graph: Graph, wires: Iterable<Wire>, sees: Sees): readonly AskLine[] =>
+  [...wires]
+    .filter((wire) => sees(targetOf(graph, wire.targetId)))
+    .map((wire) =>
+      line.detail(
+        said`${placeName(graph)(wire.targetId)} through ${nameOf(graph, wire.who)}: `.text +
+          permission(graph, wire),
+      ),
+    );
 
 /** This Member and every group or account that it is in, also through another group. */
 function holdersOf(members: Members, id: MemberId): ReadonlySet<MemberId> {
@@ -252,6 +264,7 @@ export function joinRows(
   plan: Pick<Plan, "graph" | "before" | "after">,
   joins: Move,
   who: Said,
+  caller: MemberId,
   sees: Sees,
   now: number,
 ): readonly AskLine[] {
@@ -271,6 +284,12 @@ export function joinRows(
     ["place", "places"],
     (id) => sees(targetOf(plan.graph, id)),
   );
+  const asker = nameIn(plan.graph, plan.before)(caller);
+  /** Whether an approval of theirs counts for what the caller asks. The caller may know them well. */
+  const answersCaller = (wires: readonly Wire[]) =>
+    wires.some((wire) => loginsOf(plan.before, wire.who).includes(caller));
+  // Whoever did not sign in gets it too.
+  const open = joins.who.some((id) => loginsOf(plan.after, id).includes(EVERYONE_MEMBER_ID));
   return [
     ...(whole.length === 0
       ? []
@@ -285,19 +304,32 @@ export function joinRows(
       ? []
       : [
           line.power(
-            (joins.acts.login === ""
-              ? said`${who} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve.`
-              : said`Whoever signs in as ${joins.acts.login} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve.`
-            ).text,
+            said`${joins.acts.login === "" ? who : said`Whoever signs in as ${joins.acts.login}`} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve${
+              answersCaller(dutiesOf(plan.graph, holdersOf(plan.after, joins.acts.as), now))
+                ? said` what ${asker} asks`
+                : said``
+            }.`.text,
           ),
         ]),
-    ...(waits === null ? [] : [line.power(said`${who} can then approve requests for: ${waits}`.text)]),
+    ...(waits === null
+      ? []
+      : [
+          line.power(
+            said`${who} can then approve requests${answersCaller(duties) ? said`, also those of ${asker},` : said``} for: ${waits}`
+              .text,
+          ),
+        ]),
     // The lines above say the rest.
     ...(gets !== null
-      ? [line.change(said`${who} ${joins.who.length === 1 ? "gets" : "get"}: ${gets}`.text)]
+      ? [
+          line[open ? "open" : "change"](
+            said`${who} ${joins.who.length === 1 ? "gets" : "get"}: ${gets}`.text,
+          ),
+        ]
       : whole.length > 0 || waits !== null || joins.acts !== undefined
         ? []
         : [line.change(said`${who} ${joins.who.length === 1 ? "gets" : "get"} nothing yet.`.text)]),
+    ...termsOf(plan.graph, wires, sees),
   ];
 }
 
@@ -341,6 +373,7 @@ const many = (n: number, one: string, more = one + "s") => said`${n} ${n === 1 ?
 export function memberLines(
   sql: SqlStorage,
   graph: Graph,
+  caller: MemberId,
   input: MemberChange,
   sees: Sees,
   now: number,
@@ -353,7 +386,7 @@ export function memberLines(
     const { who } = plan.joins;
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
       lines.push(line.change(said`Signs in as ${input.externalId}`.text));
-    lines.push(...joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, sees, now));
+    lines.push(...joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, caller, sees, now));
   }
   if (plan.full !== null)
     lines.unshift(
@@ -375,13 +408,17 @@ export function memberLines(
       });
       const gone = places(plan.graph, new Set(lose), sees);
       const who = named(plan.leaves, old, ["person", "people"])!;
-      lines.push(line.change(losesText(who, plan.leaves.length, gone)));
+      lines.push(
+        line.change(losesText(who, plan.leaves.length, gone)),
+        ...termsOf(plan.graph, new Set(lose), sees),
+      );
     }
     return lines;
   }
   const id = plan.deletes;
   const member = plan.before.get(id);
-  const gone = places(plan.graph, wiresOf(plan.graph, holdersOf(plan.before, id), now), sees);
+  const lost = wiresOf(plan.graph, holdersOf(plan.before, id), now);
+  const gone = places(plan.graph, lost, sees);
   const inside = member ? childrenOf(member) : [];
   const who = (member?.kind === "set" ? named(inside, old, ["person", "people"]) : null) ?? old(id);
   const events = count(
@@ -418,5 +455,6 @@ export function memberLines(
     ...(asks > 0
       ? [line.final(said`${many(asks, "open request")} of theirs end. Undo does not bring them back.`.text)]
       : []),
+    ...termsOf(plan.graph, lost, sees),
   ];
 }

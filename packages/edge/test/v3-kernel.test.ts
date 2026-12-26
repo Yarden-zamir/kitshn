@@ -1189,6 +1189,9 @@ describe("Asks", () => {
       "Whoever signs in as new@example.com then acts as bob, also to approve.",
       "bob can then approve requests for: team",
       "bob gets: lab (control), team (view)",
+      // The exact terms are folded.
+      "lab through bob: control with passkey",
+      "team through crew: view",
     ]);
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));

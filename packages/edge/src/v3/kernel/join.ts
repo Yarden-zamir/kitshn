@@ -24,10 +24,7 @@ import {
   type OpInput,
   type Requirement,
   type RoomId,
-  type Said,
   type Target,
-  type Wire,
-  atLeast,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";

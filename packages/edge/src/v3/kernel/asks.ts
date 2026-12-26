@@ -1179,7 +1179,7 @@ export const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[]
 const approversOf = (graph: Graph, wire: Permission) =>
   approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
-const permission = (graph: Graph, grant: Permission) => {
+export const permission = (graph: Graph, grant: Permission) => {
   const approvers = approvalsOf(graph, grant).map(
     ({ memberId, self }) =>
       showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),

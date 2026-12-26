@@ -170,7 +170,6 @@ export const toMember = (
     verifier: row.verifier,
     externalId: row.externalId,
     ...(store.isGuestBody(row.body) ? { guest: true as const } : {}),
-    ...store.broughtBy(row.body),
   });
 };
 

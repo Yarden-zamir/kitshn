@@ -79,8 +79,7 @@ export const askable = (
 /**
  * Whether `leaf` may give the approval of `approval`. For a request of their own, a person may only if `self` says so,
  * and from a login of theirs, never from a token. A guest can only confirm a request of their own (`access/guest`).
- * Nobody approves what gives them more (`gains`), and no login approves what the one who brought it here asks: they may
- * hold it themselves.
+ * Nobody approves what gives them more (`gains`).
  */
 export function isApprover(
   graph: Graph,
@@ -94,9 +93,6 @@ export function isApprover(
   const principal = (id: MemberId) => principalOf(graph, id).id;
   const own = principal(leaf) === principal(caller);
   if (gains.some((id) => graph.members.has(id) && principal(id) === principal(leaf))) return false;
-  const { broughtBy } = member;
-  if (broughtBy !== undefined && graph.members.has(broughtBy) && principal(broughtBy) === principal(caller))
-    return false;
   if (own ? !self || member.verifier !== "person" : !mayHoldDuty(member)) return false;
   const members = leavesOf(graph, approval);
   return [...callerLeaves(graph, leaf)].some((id) => members.has(id));

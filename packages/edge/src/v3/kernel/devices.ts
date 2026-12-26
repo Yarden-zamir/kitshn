@@ -4,13 +4,11 @@
 import {
   roomTarget,
   KITSHN_ROOM_ID,
-  buildGraph,
   cardTarget,
   effectiveAudience,
   evaluateRule,
   said,
   everyoneViews,
-  hasFullControl,
   higherLevel,
   line,
   showValue,
@@ -45,7 +43,7 @@ import {
 } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep } from "./join.ts";
-import { gainersOf, joinRows, withMembers } from "./member-page.ts";
+import { joinRows, withMembers } from "./member-page.ts";
 import { commit, pauseModeOf } from "./op.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
@@ -207,7 +205,7 @@ function inviteEffects(
   const sees = () => true;
   const acts = home.identity === null ? {} : { acts: { as: home.identity.id, login: "" } };
   return [
-    ...joinRows(plan, { who: [NEW_DEVICE], ...acts }, said`${name}`, sees, now),
+    ...joinRows(plan, { who: [NEW_DEVICE], ...acts }, said`${name}`, inviter, sees, now),
     line.change(
       said`${nameOf(plan.graph, inviter)} gets the link and can use it instead. It works once, for 15 minutes.`
         .text,
@@ -286,11 +284,13 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           return inviteEffects(graph, memberId, input.name, deviceHome(graph, memberId, input), Date.now());
         },
         headline:
-          ({ name, identityId }) =>
+          ({ name, identityId, memberSetId }) =>
           (names) =>
-            (identityId === undefined
-              ? said`Pair ${name}`
-              : said`Pair ${name} as ${names.member(identityId)}`
+            (identityId !== undefined
+              ? said`Pair ${name} as ${names.member(identityId)}`
+              : memberSetId !== undefined
+                ? said`Pair ${name}, in ${names.member(memberSetId)}`
+                : said`Pair ${name}`
             ).text,
         joins(input, memberId) {
           const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
@@ -554,7 +554,6 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
             name: record.name,
             serviceTokenId: token.id,
             device: true,
-            ...(record.request === undefined ? {} : { broughtBy: record.createdBy }),
           },
         },
         memberIds: [],

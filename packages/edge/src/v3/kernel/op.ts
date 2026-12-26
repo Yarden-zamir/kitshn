@@ -448,7 +448,6 @@ export interface Caller {
    */
   readonly machineClient?: string;
   /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
-  readonly onApproval?: true;
   readonly login?: import("../requests/authority.ts").StartedBy;
   /** The digest of the Access assertion of a person, also when the client named no login. */
   readonly signIn?: string;
@@ -1610,14 +1609,14 @@ async function run(
     kernelOps[call.op];
   // `bindDrop` lets a page name nothing but its Room, address and files. Its request says the first two in its own lines.
   const pageDraft = draft?.siteDrop;
-  const inputs: Inputs = pageDraft
+  const inputs: Inputs | undefined = pageDraft
     ? () => pageFiles(pageDraft.files)
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
       : call.op === "member.set" || call.op === "member.delete"
         ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
-          () => []
+          undefined
         : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
@@ -1625,7 +1624,7 @@ async function run(
     hash,
     requirements,
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
-    inputs,
+    ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
@@ -1771,7 +1770,7 @@ async function run(
     const data = execute(
       sql,
       graph,
-      used !== null || request !== null ? { ...caller, onApproval: true } : caller,
+      caller,
       call,
       now,
       plugins.capabilityRules ?? rulesOf,
@@ -1855,7 +1854,7 @@ async function run(
           hash,
           requirements,
           after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
-          inputs,
+          ...(inputs ? { inputs } : {}),
           recheckOnly: true,
         },
         false,
@@ -2350,7 +2349,7 @@ export function gate(
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     /** What the call sends, in the words of its contract. The op may not leave it out. */
-    inputs: Inputs;
+    inputs?: Inputs;
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
     named?: (names: AskNames) => string;
@@ -2584,11 +2583,14 @@ function askOne(
     decodeSpec(approval.spec).sources === sources &&
     // The run compares all of such a page with what really happens (`OtherMap`).
     ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
+      // Without such lines, the review alone binds it (`reviewKey`).
+      call.inputs === undefined ||
       saysTheSame(
         approval,
         call.inputs,
         askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
         allSee(graph, approval.approver as MemberId, now),
+        call.reviewed,
       ))
   ) {
     command?.requireExactAsk(approval.id);
@@ -3697,7 +3699,7 @@ export function describeAsk(
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
     (member && {
-      lines: memberLines(sql, graph, ask.memberChange!, allSee(graph, readers, now), now),
+      lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, allSee(graph, readers, now), now),
       gained: member.gained,
     }) ??
     (approver === null && isDeploy(op)
@@ -4371,9 +4373,12 @@ function saysTheSame(
   inputs: Inputs,
   names: AskNames,
   sees: Parameters<Inputs>[2],
+  /** The lines that the op gives itself (`oneTimeReview`). They can stand in the details and are no input either. */
+  reviewed: readonly AskLine[] = [],
 ): boolean {
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
+  const own = new Set([STORES_RECIPE, ...reviewed.map(({ text }) => text)]);
   const { effects = [], kinds = [], headline } = spec;
   // As the page says them, with one line for what is true for several things.
   const now = new Set(
@@ -4381,7 +4386,7 @@ function saysTheSame(
   );
   // `createAsk` leaves out an input that another line says already.
   return (
-    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || text === STORES_RECIPE) &&
+    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || own.has(text)) &&
     [...now].every((text) => effects.includes(text))
   );
 }
@@ -6107,7 +6112,7 @@ function execute(
       return { changeId: done(`wire.delete ${wireId}`) };
     }
     case "member.set":
-      return memberSet(sql, writer, graph, callerSession, call.input, now, done);
+      return memberSet(sql, writer, graph, call.input, now, done);
     case "member.delete":
       return memberDelete(sql, writer, graph, call.input.memberId, now, done);
     case "pause.set": {
@@ -6149,7 +6154,6 @@ function memberSet(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
-  { memberId: caller, onApproval }: Caller,
   input: OpInput<"member.set">,
   now: number,
   done: (summary: string) => ChangeId,
@@ -6213,34 +6217,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const moved =
-    next.kind === "leaf" &&
-    (existing?.kind !== "leaf" ||
-      existing.externalId !== next.externalId ||
-      existing.verifier !== next.verifier);
-  // Whoever needs nobody for this vouches for the login, so an older mark goes.
-  const brought =
-    next.kind !== "leaf" || !onApproval
-      ? {}
-      : moved
-        ? { broughtBy: caller }
-        : store.broughtBy(found(store.getMember(sql, memberId), "member", memberId).body);
-  const body = {
-    name: input.name,
-    ...tokenBody(sql, existing, input),
-    ...(guest ? { guest } : {}),
-    ...brought,
-  };
-  // A login that joins an account answers as that person from then on.
-  if (next.kind === "identity" && onApproval)
-    for (const leafId of next.leafIds) {
-      if (existing && childrenOf(existing).includes(leafId)) continue;
-      const row = found(store.getMember(sql, leafId), "member", leafId);
-      writer.member(leafId, {
-        member: { ...row, body: { ...(row.body as Record<string, store.Json>), broughtBy: caller } },
-        memberIds: [],
-      });
-    }
+  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
       input.kind === "leaf"
