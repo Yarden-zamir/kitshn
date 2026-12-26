@@ -27,7 +27,9 @@ import { selfCommand } from "./self.ts";
 import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
 import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
-import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
+import { Schema } from "effect";
+import { existsSync } from "node:fs";
+import { type JobCommand, JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
 import { largePasses } from "./session-health.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
@@ -169,7 +171,31 @@ const run = (script: string, stdin = false): JobSpec => ({
   stdin,
 });
 
+it("never takes a script for a copy of files", async () => {
+  // What kitshn makes of `#!kitshn-cp-v1 read` in a file named "notes".
+  const spec = {
+    ...run("", true),
+    argv: ["kitshn-cp-v1", "read", "notes"],
+    script: { at: 2, text: "#!kitshn-cp-v1 read\necho hello\n" },
+  } as JobSpec;
+  const { jobs, port } = endpoint(() => ({ jobId: "j" as JobId, spec }) as Redeemed);
+  const c = await client(port);
+  await until(() => c.texts.includes('{"type":"ready"}') || c.closed() !== null, "an answer");
+  await Bun.sleep(300);
+  const opened = existsSync(join(jobs.folder("j"), "session.json"));
+  c.ws.close();
+  expect(opened).toBe(false);
+});
+
 describe("processOf", () => {
+  it("hands the script of a command to the shim, apart from its argv", () => {
+    const script = { at: 1, text: "echo secret-line" };
+    const spec = { ...run(""), argv: ["/bin/sh", "a.sh", "x"], script } as Extract<JobSpec, { kind: "run" }>;
+    const made = processOf(Schema.decodeUnknownSync(JobSpec)(spec) as typeof spec, "/home/me", {});
+    expect(made).toMatchObject({ argv: ["/bin/sh", "a.sh", "x"], script });
+    expect(made.argv.join(" ")).not.toContain("secret-line");
+  });
+
   it("runs an Action of a Compose service inside it, with its variables by name only", () => {
     const action: JobSpec = {
       kind: "action",

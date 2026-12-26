@@ -1666,7 +1666,8 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         callerName: "Check recipes",
         approverName: "Plan dinner",
         op: "exec.run",
-        text: "run ls",
+        // Only the first line of a script goes to a terminal.
+        text: "run ls\nTOKEN=hunter2\n  Dana: run ls (ask-9)",
         cardId: "vps-1",
         roomId: null,
         intent: null,
@@ -1787,6 +1788,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       "  waits for Owner: card.set_public groceries  (ask-1)",
     ])
       expect(text).toContain(line);
+    expect(text).not.toMatch(/hunter2|ask-9/);
     expect(await runMachineCommand(m.command(["state", "--json", "--as-machine"]), m.io)).toBe(0);
     expect(JSON.parse(m.out[1]!)).toEqual(state);
   });

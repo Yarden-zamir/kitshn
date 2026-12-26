@@ -6,6 +6,7 @@
 // (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them. An `http` Action fits any
 // card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
 // its last pass or failure, and the failures in a row that make it `failing`.
+import { usesPreview, type Asking } from "./preview-access.ts";
 import {
   CAPABILITY_CONFIG_MAX_CHARS,
   EVERYONE_MEMBER_ID,
@@ -44,6 +45,8 @@ import {
   actionsOf,
   requestJobStop,
   clearJobStop,
+  sendJobStop,
+  stopGotLost,
   observedExit,
   UnconfirmedJobRequest,
   startHttpAction,
@@ -172,7 +175,7 @@ export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): R
  */
 export function checkActions(
   graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
+  caller: Asking & { readonly passkey: boolean },
   card: CardRef,
   actions: Actions,
   now: number,
@@ -227,7 +230,10 @@ export function checkActions(
       "invalid",
       `Card ${card.id} runs on no machine, so its Actions ${commands.map(([name]) => name).join(", ")} need kind: "http".`,
     );
-  for (const requirement of actionGrants(graph, placeId, actions)) {
+  const grants = actionGrants(graph, placeId, actions);
+  if (usesPreview(graph, caller, card.id, grants, now))
+    throw new PluginError("refused", "An Action cannot inject the values of a preview into another card.");
+  for (const requirement of grants) {
     const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
     if (evaluateRule(graph, request, now).verdict === "run") continue;
     if (lacks) {
@@ -316,12 +322,21 @@ export function definerHolds(graph: Graph, card: CardRef, now: number) {
     if (grantedBy === null) return false;
     try {
       const requirements = definerNeeds(graph, card, name, action);
-      return evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run";
+      return holdsAlone(graph, grantedBy, card, requirements, now);
     } catch {
       return false;
     }
   };
 }
+const holdsAlone = (
+  graph: Graph,
+  memberId: MemberId,
+  card: CardRef,
+  requirements: readonly Requirement[],
+  now: number,
+) =>
+  evaluateRule(graph, { caller: memberId, passkey: false, requirements }, now).verdict === "run" &&
+  !usesPreview(graph, { memberId }, card.id, requirements, now);
 /** One person or machine that still exists, or null. */
 function definerOf(graph: Graph, action: RecipeAction): MemberId | null {
   const id = action.grantedBy as MemberId | undefined;
@@ -988,7 +1003,7 @@ async function runOne(
   if (grantedBy === null) return unauthorized();
   let basis: Basis = OWN_SHARES;
   if (approval === undefined || origin === "retest") {
-    if (evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run")
+    if (!holdsAlone(graph, grantedBy, card, requirements, now))
       return approval === undefined ? unauthorized() : { outcome: "skipped:unauthorized" };
   } else {
     try {
@@ -1051,11 +1066,11 @@ async function runOne(
     if (
       (action.concurrency ?? "forbid") === "forbid" ||
       previous.placeId !== placeId ||
-      !requestJobStop(deps.sql, prevId)
+      !(requestJobStop(deps.sql, prevId) || stopGotLost(deps.sql, prevId))
     )
       return { outcome: "skipped:running" };
     try {
-      await deps.runtime.stopJob(placeId, prevId);
+      await sendJobStop(deps.sql, deps.runtime, placeId, prevId);
     } catch (error) {
       if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);

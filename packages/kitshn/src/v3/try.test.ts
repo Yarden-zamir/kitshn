@@ -517,7 +517,7 @@ describe("kitshn try: an Active Site", () => {
         return fake.deps.start(argv, start);
       },
       fetch: (url, init) => fetch(url, init),
-      // The OS may reissue the front port before the listener starts.
+      // It can name the front port, which `try` then leaves out.
       freePort: vi.fn(freePort).mockResolvedValueOnce(port),
     };
     const seen: Promise<[unknown, string]>[] = [];
@@ -548,6 +548,24 @@ describe("kitshn try: an Active Site", () => {
     expect(page).toBe("static");
     expect(out.some((line) => line.includes("answers /_kitshn/ here"))).toBe(true);
     expect(fake.started[0]!.argv).not.toContain(String(port));
+  });
+});
+
+describe("freePort", () => {
+  it("gives a port that no system gives out, another one each time, and none that is busy", async () => {
+    const first = await freePort();
+    const after = first === 19_999 ? 10_000 : first + 1;
+    // Another program on every address, as macOS allows it beside one on 127.0.0.1.
+    const busy = createServer();
+    await new Promise<void>((done) => busy.once("error", () => done()).listen(after, done));
+    try {
+      const ports = [first, await freePort(), await freePort()];
+      expect(ports).not.toContain(after);
+      expect(new Set(ports).size).toBe(3);
+      for (const port of ports) expect(port >= 10_000 && port <= 19_999, `${port}`).toBe(true);
+    } finally {
+      busy.close();
+    }
   });
 });
 

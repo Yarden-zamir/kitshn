@@ -985,7 +985,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
               ? "The machine lost the process of the command."
               : `The command ended by the signal ${exited.signal}.`
             : exited.why
-              ? `The build failed: ${exited.why}`
+              ? `${notHere ? "The machine gave it back" : "The build failed"}: ${exited.why}`
               : `The command ended with exit code ${exited.code}.`;
   if (oneChance(spec)) {
     if (exited !== null && !notHere)

@@ -79,9 +79,8 @@ export type Fixture = Awaited<ReturnType<typeof fixture>>;
 export async function fixture(state: DurableObjectState) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
-  let offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
+  vi.setSystemTime(Date.now());
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
   const background = new Background(state);
@@ -627,9 +626,8 @@ export async function fixture(state: DurableObjectState) {
     /** The alarm runs, and kitshn is done with each run that is due. */
     settle: async () => {
       await map.alarm();
-      await expect
-        .poll(() => sql.exec("SELECT 1 FROM run_restarts WHERE due<=?", Date.now()).toArray().length)
-        .toBe(0);
+      await background.done();
+      expect(sql.exec("SELECT 1 FROM run_restarts WHERE due<=?", Date.now()).toArray().length).toBe(0);
     },
     share,
     post,
@@ -785,8 +783,10 @@ export async function fixture(state: DurableObjectState) {
       // Else the alarm would come again at once, for ever.
       expect(requests.nextDue() ?? Infinity).toBeGreaterThan(Date.now());
     },
+    /** What the map started and did not wait for is done. */
+    done: () => background.done(),
     advance: (ms: number) => {
-      offset += ms;
+      vi.setSystemTime(Date.now() + ms);
     },
   };
 }
@@ -933,7 +933,10 @@ export const RECIPE = {
   cards: { app: "shop" },
 };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 // Only the alarm of the object under test runs, when the test asks for it. The one behind it wakes for the alarm that it
 // left, also when its test is over, and a thousand of those slow down the tests that still run.
