@@ -1841,9 +1841,7 @@ describe("a Compose app under a share that needs two approvals", () => {
           expect(texts.join()).toContain(`Function ${name} · Runs directly on box, not in a container.`);
         expect(texts).toContain("Function welcome · Comes from the recipe of app, commit aaaaaaa.");
         expect(texts.join()).toContain("Action backup · Runs by itself");
-        expect(texts).toContain(
-          '"backup", "welcome" and "tidy" can do everything on box, and bot could copy the key of box.',
-        );
+        expect(texts).toContain("All 3 can do everything on box, and bot could copy the key of box.");
         // Nothing changes before the app is live.
         expect(await all(f)).toEqual([]);
         await lands(f, data);
@@ -13730,9 +13728,7 @@ describe("an event on approvals, step by step", () => {
     expect(lines).toContain(
       "Whoever can push to shop writes the code of this command. So can another repository, if an owner links it.",
     );
-    expect(lines).toContain(
-      "Command · Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
-    );
+    expect(lines).toContain("Whoever sees the commit on GitHub reads the end of the log of this command.");
     await approved(f);
     const repo = { owner: "evil", name: "other", slug: "other", repoId: "999", defaultBranch: "main" };
     putCard(f.sql, card("shop", { roomId: "garden", capabilities: { repo } as never }));
@@ -14371,6 +14367,10 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
       "Everybody on the internet can send data to an address outside",
     );
     expect(page.join()).toContain("Webhook ci · Everybody on the internet can call it, with that key.");
+    // Whoever sends "mail" waits for its answer. `contact` has a queue.
+    const open = decision!.lines.filter(({ of }) => of === undefined).map(({ text }) => text);
+    expect(open).toContain('Everybody on the internet who sends "mail" reads the answer of mailer.');
+    expect(open.join()).not.toContain('who sends "contact"');
     expect(page.join()).not.toContain("can change later");
   });
 
