@@ -35,6 +35,7 @@ import {
   commandFirst,
   flagsFor,
   isServerUrl,
+  isNumber,
   prefixValueFlag,
   specsNamed,
   specsOf,
@@ -391,6 +392,7 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
   let server: string | null = null;
   let asMachine = false;
   let pending: FlagSpec | null = null;
+  let open: FlagSpec | null = null;
   let kind: string | undefined;
   const positionals: string[] = [];
   const used = new Set<string>();
@@ -437,7 +439,12 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
       if (flag?.name === AS_MACHINE_FLAG.name) asMachine = true;
       if (flag?.name === "kind" && equals > 0) kind = word.slice(equals + 1);
       if (word.startsWith("--server=")) server = word.slice(equals + 1);
-      if (flag?.value !== undefined && equals < 0) pending = flag;
+      if (flag?.value !== undefined && equals < 0) {
+        const next = before[index + 1];
+        // The next word is the value of such a flag only if it is a number. The last one can still be either.
+        if (flag.bare === undefined || isNumber(next)) pending = flag;
+        else if (next === undefined && /^\d*$/.test(current)) open = flag;
+      }
       continue;
     }
     if (command === null) command = word;
@@ -534,7 +541,11 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
   // Once every word that must come is there, a flag can come too.
   const needsSub = form.subcommands !== undefined && form.arity === undefined && sub === undefined;
   const next = !needsSub && ready(sub ?? form) ? [...separator(), ...flags()] : [];
-  return plan({ ...merged, candidates: [...(merged.candidates ?? []), ...next] });
+  const values = open?.completes === undefined ? undefined : planOf(open.completes, "", current, [], scope);
+  return plan({
+    ...merged,
+    candidates: [...(values?.candidates ?? []), ...(merged.candidates ?? []), ...next],
+  });
 }
 
 // ── names from kitshn ───────────────────────────────────────────────────────

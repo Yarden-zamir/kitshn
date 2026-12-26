@@ -12,14 +12,22 @@ import {
 import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
-import { askLink } from "./client.ts";
-import { EXIT, askStaysOpen, callData, dataOf, nameWithId, safeText, usage } from "./common.ts";
+import {
+  EXIT,
+  askStaysOpen,
+  askUrlOf,
+  callData,
+  dataOf,
+  nameWithId,
+  safeText,
+  usage,
+  waitsText,
+} from "./common.ts";
 import { findPage, noPage } from "./publish.ts";
 import { configOf, readState, type CardRef, type Remote } from "./remote.ts";
 
 export interface AddressOptions {
   readonly json: boolean;
-  readonly approvalMs: number | null;
 }
 
 const OP = "card.set_capability";
@@ -83,11 +91,13 @@ export async function address(
   const host = hostOfInput(hostname);
   const say = (line: string) => io.err(safeText(line));
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  let identityRequest: true | undefined;
+  const requestUrl = (askId: string) => askUrlOf(client.server, { askId, identityRequest });
   const waiting = (askId: string, lost: boolean) => {
-    say(`Waiting for approval: ${askLink(client.server, askId)}`);
+    say(`Waiting for approval: ${requestUrl(askId)}`);
     if (lost) say(ASK_RECOVERY_LIMIT);
   };
-  const next = options.approvalMs === null ? null : approvals(remote, { ms: options.approvalMs, waiting });
+  const next = remote.approvalMs === null ? null : approvals(remote, { ms: remote.approvalMs, waiting });
   /** The address that the first look found, which this command replaces. */
   let previous: string | null | undefined;
   /** The page that the first look found. The command never takes another one, whatever its name is later. */
@@ -192,14 +202,16 @@ export async function address(
       return dataOf(client, OP, answer) as never;
     }
     let { askId } = answer;
+    ({ identityRequest } = answer);
     let unread: string | undefined;
     // One approval that does not run the change never starts a loop.
-    if (next === null || answer.identityRequest || approved.has(askId))
-      waiting(askId, answer.requestRecovery === "unavailable");
+    if (next === null || approved.has(askId)) waiting(askId, answer.requestRecovery === "unavailable");
     else {
       const step = await next(OP, askId, answer.requestRecovery === "unavailable");
       if (step.stopped === null) {
         if (!step.again) approved.add(askId);
+        // Until its end, such an approval also covers the same change over what somebody else sets meanwhile.
+        if (step.lasting) unsure = { version };
         continue;
       }
       if (step.stopped === "verify") {
@@ -217,8 +229,9 @@ export async function address(
     );
     report("waiting", {
       askId,
-      askUrl: askLink(client.server, askId) + (answer.identityRequest ? "?request=1" : ""),
+      askUrl: requestUrl(askId),
     });
+    say(waitsText(false));
     return EXIT.asked;
   }
 }

@@ -78,9 +78,11 @@ export type FlagSpec = {
   | {
       /** The placeholder of its value; a flag with none is a switch. */
       readonly value: string;
+      /** The value of a bare flag. The next word is its value only if it is a number (`withDefaults`). */
+      readonly bare?: string;
       readonly completes: Completes;
     }
-  | { readonly value?: undefined; readonly completes?: undefined }
+  | { readonly value?: undefined; readonly bare?: undefined; readonly completes?: undefined }
 );
 
 interface Operands {
@@ -129,6 +131,12 @@ export function isServerUrl(text: string): boolean {
 export const serverUrlError = (source: "--server" | "KITSHN_SERVER") =>
   source + " takes an HTTP or HTTPS URL without embedded credentials.";
 
+export const WAIT_FLAG = "wait-for-approval";
+/** The same for a whole shell or agent. */
+export const WAIT_ENV = "KITSHN_WAIT_FOR_APPROVAL";
+/** A request stays open for a day at most. */
+export const APPROVAL_MAX_S = 86_400;
+
 /** The flags of every command that calls kitshn. */
 export const SERVER_FLAGS: readonly FlagSpec[] = [
   {
@@ -144,7 +152,16 @@ export const SERVER_FLAGS: readonly FlagSpec[] = [
     completes: "text",
     about: "tell the approver why, if the call waits for approval",
   },
+  {
+    name: WAIT_FLAG,
+    value: "s",
+    bare: "300",
+    completes: { like: ["120", "600"] },
+    about: "wait this many seconds for each approval, then go on (default 300, maximum 86400)",
+  },
 ];
+/** One of them for a part of a command. */
+const serverFlag = (name: string) => SERVER_FLAGS.find((flag) => flag.name === name)!;
 
 /** `--as-machine` of the daemon binary: act as this whole machine, with the token of machine.json. */
 export const AS_MACHINE_FLAG: FlagSpec = {
@@ -448,20 +465,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "deploy each app of the recipe",
     server: true,
-    usage: ["deploy [--dir <app>] [--app <key>] [--wait-for-approval <s>]"],
+    usage: ["deploy [--dir <app>] [--app <key>]"],
     flags: [
       DIR,
       { name: "app", value: "key", completes: "text", about: "deploy only this app of the recipe" },
-      {
-        name: "wait-for-approval",
-        value: "s",
-        completes: { like: ["120", "600"] },
-        about: "wait up to this many seconds for each approval of a local deploy (maximum 86400)",
-      },
     ],
     notes: [
       "Without --app, deploy targets every app in the recipe. To validate without deploying, use kitshn check.",
-      "With --wait-for-approval, choose Once at the link. The CLI then goes on by itself. A timeout exits 3.",
+      "In GitHub Actions, --wait-for-approval changes nothing: kitshn starts the run again after the approval.",
       "A production deploy also keeps the subscriptions of the recipe in step, as you: it creates, changes and deletes the ones that it made before.",
     ],
     examples: ["kitshn deploy", "kitshn deploy --app web", "kitshn deploy --app api --wait-for-approval 120"],
@@ -640,14 +651,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
       { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
       ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ACCESS_CONDITIONS })),
-      {
-        name: "wait-for-approval",
-        value: "s",
-        completes: { like: ["120", "600"] },
-        only: ACCESS_CHANGES,
-        about: "wait up to this many seconds for the approval, then finish the change",
-      },
-      { ...SERVER_FLAGS.find((flag) => flag.name === "intent")!, only: ACCESS_CHANGES },
+      { ...serverFlag(WAIT_FLAG), only: ACCESS_CHANGES },
+      { ...serverFlag("intent"), only: ACCESS_CHANGES },
     ],
     examples: [
       "kitshn access groceries",
@@ -672,7 +677,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: [
-      "publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--wait-for-approval <s>] [--json]",
+      "publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]",
       "publish <file|folder> --to <page|address>",
     ],
     args: ["file"],
@@ -693,12 +698,6 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
       { name: "room", value: "room", about: "the Room of a new page (default Private)", completes: "room" },
       { name: "public", about: "choose a Room that everyone can open already" },
-      {
-        name: "wait-for-approval",
-        value: "s",
-        completes: { like: ["120", "600"] },
-        about: "wait for the approval, then continue",
-      },
       { name: "json", about: "print the page, its address, its version and who can open it" },
     ],
     examples: [
@@ -719,17 +718,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "give a page another address",
     server: true,
     arity: 2,
-    usage: ["address <page|address> <hostname> [--wait-for-approval <s>] [--json]"],
+    usage: ["address <page|address> <hostname> [--json]"],
     args: [{ look: ["site", "file"] }, { text: "the whole new address, such as report.example.com" }],
-    flags: [
-      {
-        name: "wait-for-approval",
-        value: "s",
-        completes: { like: ["120", "600"] },
-        about: "wait for the approval, then continue",
-      },
-      { name: "json", about: "print the page, its address and the one before" },
-    ],
+    flags: [{ name: "json", about: "print the page, its address and the one before" }],
     examples: ["kitshn address report trip.example.com", "kitshn address old.example.com new.example.com"],
     notes: [
       "The old address stops answering at once. Nothing else about the page changes.",
@@ -746,17 +737,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: [
-      "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
+      "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
     args: [{ text: "the local port to share, such as 3000" }],
     flags: [
-      {
-        name: "wait-for-approval",
-        value: "s",
-        completes: { like: ["120", "600"] },
-        about: "wait for the approval of each step",
-      },
       {
         name: "ttl",
         value: "dur",
@@ -772,7 +757,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         value: "id",
         about: "give a local-port card that stays an address",
         completes: "card",
-        not: ["ttl", "room", "public", "machine", "wait-for-approval"],
+        not: ["ttl", "room", "public", "machine"],
       },
     ],
     examples: ["kitshn share 3000", "kitshn share 3000 --ttl 30m --public"],
@@ -1115,8 +1100,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         only: [""],
         value: "s",
         completes: { like: ["120", "600"] },
-        about:
-          "how long a signature waits for its Ask (default 120), and the start for several approvals (default 900)",
+        about: "how long a signature waits for its approval while the command runs (default 120)",
       },
       {
         name: "for",
@@ -1253,10 +1237,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       JSON_FLAG,
       {
-        ...SERVER_FLAGS.find((flag) => flag.name === "intent")!,
+        ...serverFlag("intent"),
         only: ["call"],
         about: "with call: tell the approver why. Omit this flag when the input includes _intent",
       },
+      { ...serverFlag(WAIT_FLAG), only: ["call"] },
       {
         name: "input",
         only: ["call"],
@@ -1335,17 +1320,25 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "asks",
     scope: "app",
     group: "Publish & access",
-    summary: "your pending Asks, or wait for one",
+    summary: "your open requests, or look at one, wait for it or take it back",
     server: true,
+    serverFlags: ["server", "passkey", "intent"],
     arity: 0,
-    usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>] [--json]"],
+    usage: [
+      "asks [--json]",
+      "asks show <askId|link> [--json]",
+      "asks wait <askId|link> [--timeout <s>] [--json]",
+      "asks cancel <askId|link> [--json]",
+    ],
     subcommands: [
+      { name: "show", arity: 1, about: "what it is about, its state and what to do next", args: ["ask"] },
       {
         name: "wait",
         arity: 1,
         about: "wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting",
         args: ["ask"],
       },
+      { name: "cancel", arity: 1, about: "take back a request of yours", args: ["ask"] },
     ],
     flags: [
       JSON_FLAG,
@@ -1357,7 +1350,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "with wait: how long to wait, in seconds",
       },
     ],
-    examples: ["kitshn asks", "kitshn asks wait ask-123 --timeout 300"],
+    examples: ["kitshn asks", "kitshn asks show ask-123", "kitshn asks wait ask-123 --timeout 300"],
   },
   {
     name: "state",
@@ -1366,7 +1359,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the Rooms, cards, places, Wires and Asks you reach",
     server: true,
     usage: ["state [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn state", "kitshn state --as-machine --json"],
     notes: IDENTITY_NOTES,
   },
@@ -1379,7 +1372,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [0, 1],
     usage: ["inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
     args: ["card"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn inspect", "kitshn inspect my-app-prod --json"],
     notes: IDENTITY_NOTES,
   },
@@ -1390,7 +1383,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the edge and machine plugins and their ops",
     server: true,
     usage: ["plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
+    flags: [JSON_FLAG, serverFlag(WAIT_FLAG), AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn plugins"],
     notes: IDENTITY_NOTES,
   },
@@ -1625,7 +1618,7 @@ export const commandNames = (scope: Scope, withHidden = false): readonly string[
   ...new Set(specsOf(scope).flatMap((spec) => (spec.hidden && !withHidden ? [] : [spec.name]))),
 ];
 
-/** Every flag of a command, with `--server`, `--passkey` and `--intent` for one that calls kitshn, and `--help`. */
+/** Every flag of a command, with `SERVER_FLAGS` for one that calls kitshn, and `--help`. */
 export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
   ...spec.flags,
   ...(spec.server && spec.scope === "app"
@@ -1682,10 +1675,29 @@ const prefixFlags = (scope: Scope) => {
 };
 const valueFlags = { app: prefixFlags("app"), daemon: prefixFlags("daemon") };
 
+/** Whether a word after a flag that can stand alone is its value. */
+export const isNumber = (word: string | undefined) => word !== undefined && /^\d+(\.\d+)?$/.test(word);
+
+/** Gives each bare flag its value, `--wait-for-approval=300`, so that every reader of the line sees the same words. */
+export function withDefaults(argv: readonly string[]): readonly string[] {
+  const end = argv.indexOf("--");
+  const own = end < 0 ? argv : argv.slice(0, end);
+  if (!own.includes("--" + WAIT_FLAG)) return argv;
+  const words: string[] = [];
+  for (let i = 0; i < own.length; i++) {
+    const word = own[i]!;
+    if (word !== "--" + WAIT_FLAG) words.push(word);
+    else if (isNumber(own[i + 1])) words.push(`${word}=${own[++i]}`);
+    else words.push(`${word}=${serverFlag(WAIT_FLAG).bare}`);
+  }
+  return [...words, ...argv.slice(own.length)];
+}
+
 export function prefixValueFlag(word: string, next: string | undefined, scope: Scope) {
   // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
   if (word === "--env" && (next === "ssh-agent" || next?.startsWith("-"))) return;
-  return valueFlags[scope].get(word);
+  const flag = valueFlags[scope].get(word);
+  return flag?.bare !== undefined && !isNumber(next) ? undefined : flag;
 }
 export function commandIndex(words: readonly string[]): number | undefined {
   for (let i = 0; i < words.length; i++) {

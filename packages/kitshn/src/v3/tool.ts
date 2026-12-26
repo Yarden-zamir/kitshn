@@ -1,11 +1,13 @@
 // `kitshn tool list` and `kitshn tool call`: the MCP tools of kitshn (`POST /mcp`, docs/v3/architecture.md section
 // 6.1) from a shell, with the same credentials as every other command. `kitshn mcp` (mcp-stdio.ts) sends its messages
 // through `postMcp` too.
-import { INTENT_ARG, ASK_RECOVERY_LIMIT, RAW_BODY_META } from "@kitshn/core/client";
+import { INTENT_ARG, RAW_BODY_META } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
-import { askLink, checkPlan, type Credentials, type Fetch } from "./client.ts";
-import { AskedError, EXIT, isRecord, usage, type CliIo } from "./common.ts";
+import { afterApproval } from "./approval.ts";
+import { checkPlan, type Credentials, type Fetch, type OpAnswer } from "./client.ts";
+import type { Remote } from "./remote.ts";
+import { EXIT, askedError, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 
 /** Where `postMcp` sends: the kitshn server and the credentials of each call. */
 export interface McpTarget {
@@ -149,28 +151,33 @@ export function toolArguments(json: string | undefined, args: readonly string[])
  * exits 1; an Ask prints its link and exits 3, as `kitshn op` does.
  */
 export async function toolCall(
+  remote: Remote,
   target: McpTarget,
-  io: CliIo,
   name: string,
   args: Record<string, unknown>,
   options: { readonly json: boolean; readonly intent: string | undefined },
 ): Promise<number> {
+  const { io } = remote;
   if (options.intent !== undefined && Object.hasOwn(args, INTENT_ARG)) return usage(INTENT_CONFLICT);
   const withIntent = options.intent === undefined ? args : { ...args, [INTENT_ARG]: options.intent };
-  const result = await request(target, "tools/call", { name, arguments: withIntent });
+  let askUrl: string | undefined;
+  const send = async (): Promise<OpAnswer<Record<string, unknown>>> => {
+    const data = await request(target, "tools/call", { name, arguments: withIntent });
+    const asked = structuredOf(data);
+    if (!isRecord(asked) || typeof asked["askId"] !== "string") return { ok: true, data };
+    askUrl = typeof asked["askUrl"] === "string" ? asked["askUrl"] : undefined;
+    return {
+      ok: false,
+      askId: asked["askId"],
+      // Only the link says here that several people answer.
+      ...(askUrl?.endsWith("?request=1") ? { identityRequest: true } : {}),
+      ...(asked["requestRecovery"] === "unavailable" ? { requestRecovery: "unavailable" } : {}),
+    };
+  };
+  const answer = await afterApproval(remote, name, await send(), send);
+  if (!answer.ok && "askId" in answer) throw askedError(target.server, name, answer, askUrl);
+  const result = dataOf(remote.client, name, answer) as Record<string, unknown>;
   const structured = structuredOf(result);
-  if (isRecord(structured) && typeof structured["askId"] === "string") {
-    if (options.json) io.out(JSON.stringify(result, null, 2));
-    const url =
-      typeof structured["askUrl"] === "string"
-        ? structured["askUrl"]
-        : askLink(target.server, structured["askId"]);
-    throw new AskedError(
-      `${name} waits for approval. Approve it here: ${url}` +
-        (structured["requestRecovery"] === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
-      structured["askId"],
-    );
-  }
   if (result["isError"] === true) {
     if (options.json) io.out(JSON.stringify(result, null, 2));
     const error = isRecord(structured) && isRecord(structured["error"]) ? structured["error"] : null;

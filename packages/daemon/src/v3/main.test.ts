@@ -1878,9 +1878,25 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     );
 
     const asked = joined({ KITSHN_TOKEN: "a:b" }, { "/op/diagnostics.read": { ok: false, askId: "ask-9" } });
-    expect(await runMachineCommand(asked.command(["inspect"]), asked.io)).toBe(1);
-    expect(asked.calls[0]?.body).toBe("{}");
-    expect(asked.err.at(-1)).toContain("waits for the Ask ask-9");
+    expect(await runMachineCommand(asked.command(["inspect", "--json"]), asked.io)).toBe(3);
+    expect(asked.calls.map(({ body }) => body)).toEqual(["{}"]);
+    expect(asked.err.at(-2)).toContain("/ask/ask-9");
+    expect(asked.err.at(-1)).toBe("Waits for approval. Nothing ran yet.");
+    expect(JSON.parse(asked.out[0]!)).toMatchObject({ state: "waiting", askId: "ask-9" });
+    const waited = joined(
+      { KITSHN_TOKEN: "a:b", KITSHN_WAIT_FOR_APPROVAL: "60" },
+      {
+        ...answers,
+        "/op/plugins.list": { ok: false, askId: "ask-9" },
+        "/op/ask.read": {
+          ok: true,
+          data: { askId: "ask-9", op: "plugins.list", state: "denied", job: null, used: false },
+        },
+      },
+    );
+    expect(await runMachineCommand(waited.command(["plugins"]), waited.io)).toBe(1);
+    expect(waited.err.join("\n")).toContain("plugins.list waits for approval: ");
+    expect(waited.err.at(-1)).toContain("denied");
 
     const old = joined(
       { KITSHN_TOKEN: "a:b" },

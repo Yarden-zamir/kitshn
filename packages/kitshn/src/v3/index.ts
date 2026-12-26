@@ -21,7 +21,16 @@ export {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
-export { askStaysOpen, nameWithId, OpFailedError, safeText } from "./common.ts";
+export {
+  AskedError,
+  askStaysOpen,
+  askedError,
+  nameWithId,
+  OpFailedError,
+  safeText,
+  waitsText,
+} from "./common.ts";
+export { afterApproval, approvalWait } from "./approval.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type CliIo } from "./cli.ts";
 export { OPS_REQUEST, opLine } from "./tool.ts";
 export { runSshShim } from "./ssh-shim.ts";

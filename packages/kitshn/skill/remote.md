@@ -75,7 +75,7 @@ A folder with `index.html` becomes a site. The address of a folder without it sh
 
 ### When a page needs an approval
 
-The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval and whose access the same approver did not approve too, or when the page got another address. If the page changes while the request waits, the request ends and the command sends a new one. **Revoke now** on the request and Lockdown both end the day.
+The command prints the request link and exits 3. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval and whose access the same approver did not approve too, or when the page got another address. If the page changes while the request waits, the request ends and the command sends a new one. **Revoke now** on the request and Lockdown both end the day.
 
 ### When something goes wrong
 
@@ -248,7 +248,7 @@ kitshn ssh-agent list --target home                                # the keys th
 
 Each signature is the op `ssh-agent.sign` on the place card of `home`, at level `control` (so broad `use` Wires never gain SSH signing by surprise). For a VPS that should sign with approval and have no shell access, give it two narrow Wires to `home`: `view` with `ops: ["ssh-agent.identities"]` (silent key listing) and `control` with `ops: ["ssh-agent.sign"]` plus an approver (and optional passkey).
 
-If only several approvals together open the key, kitshn asks before it starts the command, and then signs for 15 minutes. See [combined approvals](combined-approvals.md).
+If only several approvals together open the key, kitshn asks before it starts the command, and then signs for 15 minutes. Run the same command again after the approval, or [let it wait](local-cli.md#wait-for-an-approval). See [combined approvals](combined-approvals.md).
 
 When a signature asks for approval, the agent prints the `/ask` link and a short `#digest` tag and waits (`--ask-timeout`, default 120 seconds); if the client disconnects or times out, the pending Ask is cancelled. The approver reads what the bytes sign—such as `SSH login as deploy on host SHA256:... (#a1b2c3d4)` or `SSHSIG git (#a1b2c3d4)`—and can match the `#digest` tag against the terminal. Approving **Once** binds that exact payload; timed approvals (`10m`, `forever`, etc.) grant `ssh-agent.sign` for any payload during that window. Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
 

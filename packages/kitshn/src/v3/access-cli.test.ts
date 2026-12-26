@@ -331,7 +331,7 @@ describe("access dispatch", () => {
       const r = await cli(args, [catalog(), ok(state), ok(view)]);
       expect(r.paths).toEqual(reads);
       expect(r.code, r.error).toBe(code);
-      if (code === 3) expect(r.text).toContain("/ask/pending");
+      if (code === 3) expect(r.error).toContain("/ask/pending");
     }
   });
   it("shows the approval needed after caller proof without dispatch", async () => {
@@ -354,8 +354,25 @@ describe("access dispatch", () => {
     expect(r.paths).toEqual([...reads, "/op/wire.set"]);
     expect(r.code).toBe(3);
     expect(r.error).toContain("/ask/new");
-    expect(JSON.parse(r.text).link).toBe("https://example.invalid/ask/new");
+    expect(JSON.parse(r.text)).toMatchObject({
+      state: "waiting",
+      askId: "new",
+      askUrl: "https://example.invalid/ask/new",
+    });
     expect(r.text).not.toContain("private");
+  });
+  it("goes on with the request that is open for the same change, when it waits", async () => {
+    const denied = { askId: "pending", op: "wire.set", state: "denied", job: null, used: false };
+    const r = await cli(create + " --wait-for-approval 60", [
+      catalog(),
+      ok(state),
+      ok({ ...impact, ...approval, pendingProposals: ["pending"] }),
+      { ok: false, askId: "pending" },
+      ok({ ...denied, nextAction: { kind: "stop", reason: "denied" } }),
+    ]);
+    expect(r.paths).toEqual([...reads, "/op/wire.set", "/op/ask.read"]);
+    expect(r.code).toBe(1);
+    expect(r.error).toContain("/ask/pending");
   });
   it("keeps the committed answer when verification fails or disagrees", async () => {
     for (const read of [ok({ ...scope, kind: "unavailable" }), ok({ ...card, caller: "other" }), ok(card)]) {

@@ -43,10 +43,8 @@ import {
   fail,
 } from "../cli-error.ts";
 import {
-  type OpAnswer,
   HttpAnswerError,
   askLink,
-  withoutStdin,
   credentials,
   hasOidc,
   opClient,
@@ -62,7 +60,6 @@ import {
   askStaysOpen,
   callData,
   couldNotRead,
-  NO_INPUT,
   dataOf,
   isRecord,
   cardsAndMachines,
@@ -73,7 +70,6 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
-import { runApproved, stoppedText } from "./approval.ts";
 import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import { onOwnNetwork } from "./local-network.ts";
@@ -109,6 +105,8 @@ export interface Remote {
   readonly io: CliIo;
   readonly fetch: Fetch;
   readonly login: LoginStore;
+  /** How long a call waits for its approval (`approvalWait`). null: the command ends with the link and exit 3. */
+  readonly approvalMs: number | null;
 }
 
 // ── GitHub Actions masks ────────────────────────────────────────────────────
@@ -829,59 +827,6 @@ async function finishRun(
   );
 }
 
-/** How long a command waits for its approvals, for an agent as for a person. */
-const APPROVALS_MS = 15 * 60_000;
-
-/** The data of a read that may need the approvals of several people first, for an agent as for a person. */
-export const readApproved = async (remote: Remote, name: string, input: object, options?: CallOptions) =>
-  dataOf(remote.client, name, await callApproved(remote, name, input, options));
-
-/** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
-export async function callApproved(
-  remote: Remote,
-  name: string,
-  input: object,
-  options?: CallOptions,
-): Promise<OpAnswer> {
-  const { io, client } = remote;
-  const answer = await client.call(name, input, options);
-  if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
-  const send = (repeats: boolean) =>
-    client.call(name, answer.withoutInput ? withoutStdin(input) : input, { ...options, repeats });
-  const { data } = await pollAsk(remote, answer.askId, 0);
-  const asked = isRecord(data) ? data : {};
-  const who = text(asked["approverName"]);
-  io.err(
-    safeText(
-      who
-        ? `Waiting for ${who} to approve: ${text(asked["text"]) || name}`
-        : `Waiting for the approvals of ${name}.`,
-    ),
-  );
-  const result = await runApproved(remote, name, answer, {
-    ms: options?.requestWait?.timeoutMs ?? APPROVALS_MS,
-    combined: true,
-    send,
-    waiting: (askId) => {
-      io.err(`${askLink(client.server, askId)}?request=1`);
-      if (answer.withoutInput) io.err(NO_INPUT);
-    },
-  });
-  if (result.stopped === null) return result.answer;
-  if (result.stopped === "verify")
-    throw new NotApproved(
-      `The approval of ${name} was used already. Look at the Jobs before you run it again.`,
-    );
-  if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
-    throw new NotApproved(stoppedText(name, result.stopped));
-  if (result.unreadable)
-    return fail(
-      `Cannot wait for the approvals of ${name}: ${result.problem} Nothing ran. This is the request: ${askLink(client.server, result.askId)}?request=1`,
-    );
-  // Nobody answered in time. The request stays open, and the same command goes on with it.
-  return { ok: false, askId: result.askId, identityRequest: true };
-}
-
 /** `kitshn run <word>` of a caller that kitshn tells no machines: the word may be the machine or the command. */
 export const noCommand = (word: string) =>
   new UsageError(
@@ -918,7 +863,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
     safeText(target) === target
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
-  const answer = await callApproved(remote, "exec.run", { cardId, argv: command, ...input });
+  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
@@ -946,7 +891,7 @@ export async function doAction(
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key, file } = await runInput(flags);
-  const data = dataOf(remote.client, name, await callApproved(remote, name, { cardId, params, ...input }));
+  const data = await callData(remote.client, name, { cardId, params, ...input });
   return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
 
@@ -1123,7 +1068,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
     const data = await step(
-      readApproved(remote, "exec.ssh", {
+      callData(remote.client, "exec.ssh", {
         cardId: placeId,
         ...(login === null ? {} : { user: login }),
         sshPublicKey,
@@ -1235,7 +1180,7 @@ export async function forward(remote: Remote, target: string, ports: string) {
   const cardId = await placeOf(remote.client, target);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await readApproved(remote, "exec.forward", { cardId, port, key: key.thumbprint });
+  const data = await callData(remote.client, "exec.forward", { cardId, port, key: key.thumbprint });
   const again = ["forward", target, ports];
   const session = await openTimed(remote, "exec.forward", data, [key, route], "connection", again);
   return serveDials(remote.io, session, port, local, localPort === undefined);
@@ -1255,7 +1200,7 @@ export async function connect(remote: Remote, target: string, local: number | nu
     typeof body["port"] === "number" ? body["port"] : fail(`the port card ${label} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await readApproved(remote, "ports.connect", { cardId, key: key.thumbprint });
+  const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
   const session = await openTimed(remote, "ports.connect", data, [key, route], "connection", [
     "connect",
     target,
@@ -1616,7 +1561,7 @@ export async function cp(remote: Remote, from: string, to: string) {
   };
   const file = await copyRegular(remote, source, sink);
   if (file !== null) return done(file.size, file.sent, file.ways);
-  // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
+  // Without a wait, both calls come first, so an Ask of either opens no Session.
   const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
     const place = await machineOf(remote.client, end.target);
     const windows = onWindows(place, end.path);
@@ -1634,7 +1579,6 @@ export async function cp(remote: Remote, from: string, to: string) {
     return { key, grant: grantOf("exec.run", await callData(remote.client, "exec.run", input)) };
   };
   const reading = source.kind === "remote" ? await start(source, false) : null;
-  const writing = sink.kind === "remote" ? await start(sink, true) : null;
   const stderr = stderrOf(remote.io);
   const missingTar = "kitshn cp needs tar on this machine.";
 
@@ -1646,7 +1590,10 @@ export async function cp(remote: Remote, from: string, to: string) {
       sessions.push(session);
       return session;
     };
-    const readSession = await open(reading);
+    // A Pass lasts a minute, and a wait for the approval of the other side can take longer.
+    const early = remote.approvalMs === null ? null : await open(reading);
+    const writing = sink.kind === "remote" ? await start(sink, true) : null;
+    const readSession = early ?? (await open(reading));
     const writeSession = await open(writing);
     const bytes = channel();
     let produced: Promise<number>;
@@ -1790,7 +1737,7 @@ export async function jobs(
   const [cardId, jobId] = args;
   if (cardId === undefined) return usage("jobs needs a machine or a card.");
   if (command === null && jobId === undefined) {
-    const data = await readApproved(remote, "jobs.list", { cardId });
+    const data = await callData(remote.client, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];
     if (flags.json) io.out(JSON.stringify(rows));
     else
@@ -1815,16 +1762,16 @@ export async function jobs(
   if (jobId === undefined) return usage(`jobs ${command} needs a Job id.`);
   switch (command) {
     case null:
-      io.out(JSON.stringify(await readApproved(remote, "jobs.get", { cardId, jobId }), null, 2));
+      io.out(JSON.stringify(await callData(remote.client, "jobs.get", { cardId, jobId }), null, 2));
       return EXIT.ok;
     case "stop":
-      await readApproved(remote, "jobs.stop", { cardId, jobId });
+      await callData(remote.client, "jobs.stop", { cardId, jobId });
       io.err(`kitshn: stopped ${jobId}.`);
       return EXIT.ok;
     case "attach": {
       const route = await sessionRoute(remote);
       const key = await sessionKey();
-      const data = await readApproved(remote, "jobs.attach", { cardId, jobId, key: key.thumbprint });
+      const data = await callData(remote.client, "jobs.attach", { cardId, jobId, key: key.thumbprint });
       const again = ["jobs", "attach", cardId, jobId, ...(flags.stdin ? ["--stdin"] : [])];
       const session = await openTimed(remote, "jobs.attach", data, [key, route], "connection", again);
       try {
@@ -1841,7 +1788,7 @@ export async function jobs(
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
       const read = (name: string, input: object) =>
-        readApproved(remote, name, input, flags.follow ? { limitMs: READ_MS } : {});
+        callData(remote.client, name, input, flags.follow ? { limitMs: READ_MS } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
@@ -2004,6 +1951,78 @@ export async function waitAsk(remote: Remote, value: string, timeoutMs: number |
       : EXIT.asked;
 }
 
+/** What a person can do now, in the words of this CLI. The server speaks to whoever sent the call over the API. */
+function nextCommand(data: Record<string, unknown>): string {
+  const { nextAction: next } = data;
+  const kind = isRecord(next) ? next["kind"] : null;
+  if (kind === "followJob" && isRecord(next)) {
+    const { cardId, jobId } = next;
+    if ([cardId, jobId].every((id) => typeof id === "string" && REQUEST_ID.test(id)))
+      return `It started a Job. Read it with: kitshn jobs logs ${String(cardId)} ${String(jobId)} --follow`;
+  }
+  if (kind === "wait")
+    return isRecord(next) && next["onApproval"] === "startJob"
+      ? "Share the link with an approver. The last approval starts it, so do not send it again."
+      : "Share the link with an approver. Run the same command again after the approval.";
+  if (kind === "retryExact") return "Run the same command again now. It runs once.";
+  if (kind === "verify" && isRecord(next) && next["reason"] === "grants")
+    return "The approval counts for a time. Run the same command again.";
+  if (kind === "resubmit") {
+    const newer = askResubmits(data)?.askId;
+    return newer
+      ? `Something that it decides on changed, so it ended and nothing ran. A new request took its place: kitshn asks show ${newer}`
+      : "Something that it decides on changed, so it ended and nothing ran. Run the same command again.";
+  }
+  return safeText(text(data["next"]));
+}
+
+const linkOf = (client: OpClient, askId: string, data: Record<string, unknown>) =>
+  text(data["askUrl"]) || askLink(client.server, askId);
+
+/** `kitshn asks show <askId|link>`: what a request is about, its state and what to do next. */
+export async function showAsk(remote: Remote, value: string, json: boolean) {
+  const { client, io } = remote;
+  const askId = askIdOf(value);
+  const data = await askData(remote, askId);
+  if (json) {
+    io.out(JSON.stringify(data));
+    return EXIT.ok;
+  }
+  const say = (label: string, value: string) => value && io.out(`${label}: ${safeText(value)}`);
+  const at = (value: unknown) => (typeof value === "number" ? new Date(value).toISOString() : "");
+  const answer = isRecord(data["answer"]) ? data["answer"] : null;
+  io.out(safeText(`${text(data["callerName"])} asks to ${text(data["text"]) || text(data["op"])}`));
+  for (const line of Array.isArray(data["effects"]) ? data["effects"] : [])
+    io.out(`  · ${safeText(text(line))}`);
+  say("State", text(data["state"]) + (data["used"] === true ? ", used" : ""));
+  say(answer ? "Answered by" : "Approver", text(answer?.["byName"]) || text(data["approverName"]));
+  if (data["state"] === "pending") say("Open until", at(data["expiresAt"]));
+  say("Link", linkOf(client, askId, data));
+  say("Next", nextCommand(data));
+  return EXIT.ok;
+}
+
+/** `kitshn asks cancel <askId|link>`: takes back a request of the caller that nobody answered yet. */
+export async function cancelAsk(remote: Remote, value: string, json: boolean) {
+  const { client, io } = remote;
+  const askId = askIdOf(value);
+  const answer = await client.call("ask.cancel", { askId });
+  if (!answer.ok && "error" in answer && answer.error.code === "not-found") {
+    // Only an ordinary request can be taken back. One of several people reads as missing there.
+    const data = await askData(remote, askId);
+    if (data["state"] !== "pending")
+      return fail(`This request is ${safeText(text(data["state"]))} already. ${nextCommand(data)}`);
+    const ends = typeof data["expiresAt"] === "number" ? new Date(data["expiresAt"]).toISOString() : null;
+    return fail(
+      `kitshn cannot take back a request of several people yet. ${ends === null ? "It ends by itself" : `It ends by itself at ${ends}`} if nobody answers it: ${linkOf(client, askId, data)}`,
+    );
+  }
+  dataOf(client, "ask.cancel", answer);
+  if (json) io.out(JSON.stringify({ askId, state: "cancelled" }));
+  else io.out("Taken back. Nobody can approve it any more, and nothing ran.");
+  return EXIT.ok;
+}
+
 /** kitshn has no such Ask for this caller. */
 class NoSuchAsk extends CliError {}
 
@@ -2011,6 +2030,15 @@ class NoSuchAsk extends CliError {}
 const ASK_LIFE_MS = 24 * 60 * 60_000;
 /** The last read before `--timeout` still gets this long. */
 const LAST_READ_MS = 3000;
+
+/** A request that this command only looks at. */
+async function askData({ client }: Remote, askId: string): Promise<Record<string, unknown>> {
+  const answer = await client.call("ask.read", { askId });
+  if (!answer.ok && "error" in answer && answer.error.code === "not-found")
+    throw new UsageError(answer.error.message, false);
+  const data = dataOf(client, "ask.read", answer);
+  return isRecord(data) ? data : fail("ask.read answered no request.");
+}
 
 /** One read of an Ask: its data, or why there is none and whether another read can help. */
 async function readAsk(
@@ -2034,18 +2062,18 @@ async function readAsk(
  * Reads `ask.read` until kitshn answers the Ask, or until `timeoutMs` (null: as long as an Ask can stay open). A read
  * that fails is no answer, so the wait goes on; it ends early only for a refusal, which another read cannot get past.
  * `pending`: no answer yet, with the `problem` when the last read failed. `aborted`: `signal` ended it. `waited`: some
- * read found the Ask open.
+ * read found the Ask open, and `open` heard about it once.
  */
 export async function pollAsk(
   remote: Remote,
   askId: string,
   timeoutMs: number | null,
   signal?: AbortSignal,
+  open?: (request: Readonly<Record<string, unknown>>) => void,
 ): Promise<{
   readonly state: string;
   readonly data: unknown;
   readonly problem?: string;
-  readonly unreadable?: boolean;
   readonly waited: boolean;
 }> {
   const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
@@ -2064,11 +2092,11 @@ export async function pollAsk(
       last = read.data;
       failing = false;
       const state = text(last["state"]);
+      if (state === "pending" && !waited) open?.(last);
       if (state !== "pending" || over) return { state, data: last, waited };
       waited = true;
     } else {
-      if (over || !read.again)
-        return { state: "pending", data: last, problem: read.problem, waited, unreadable: !read.again };
+      if (over || !read.again) return { state: "pending", data: last, problem: read.problem, waited };
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
@@ -2334,7 +2362,7 @@ export async function logsLive(
   // fails before the op mints a Pass or makes an Ask. Like `logsInput`, the CLI knows only the built-in kinds.
   const route = kind === "cf-app" ? null : await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await readApproved(remote, name, { cardId, key: key.thumbprint });
+  const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
     const session = await openSession(
       remote,

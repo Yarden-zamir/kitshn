@@ -24,7 +24,7 @@ For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find
 
 Run `kitshn publish <path> --json` for a file or a folder and give the person the `address`. One request covers the page, its address, these files and who can open it.
 
-- **Request (exit 3).** Give the person `askUrl`. Run the same command again after the approval, or add `--wait-for-approval 300`. Changed files need a new request.
+- **Request (exit 3).** Give the person `askUrl`. The same command finishes after the approval. Changed files need a new request.
 - **Lost reply.** Run the same command again. It continues with the same page.
 - **Existing page.** The same path updates its page. From elsewhere add `--to <address>`. `kitshn address <page> <hostname>` replaces its address: the old one stops at once.
 - **Audience.** Whoever can open the Room can open the page: `--room Family`. `--public` only chooses a Room already open to everyone. If none exists, tell the person and grant no access.
@@ -48,7 +48,7 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 - An address that nobody has becomes a guest in the same change. Do not create the person first with `member.set`: that makes a full Member, who can open everything that all people can.
 - Take the level and the end from the request. If it names no end, ask, or choose a short one and say so. Use `--permanent` only when the person asked for access with no end.
-- Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval <seconds>` the same command finishes by itself.
+- Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval` the command finishes by itself.
 - When the reply is lost, repeat the command with the `--until <time>` that it printed. The same share again changes nothing and gives the same invitation. A guest approves no request of others, so never name one as `--approver`.
 - A machine goes by `machine:<name>` instead.
 - kitshn sends no message. Hand `people[].invitation` and `until` to the person who asked you.
@@ -77,8 +77,8 @@ Only if the child may receive **every key**, use `kitshn vault run <store> -- <c
 ## Recover without repeating a write
 
 - **Refusal without an Ask.** Nothing is waiting for approval. For bad arguments (exit 2), check command help. For missing access, the error names what you need. If the person wants the action, propose the smallest grant at once: `kitshn access grant <card> <your ID from whoami> --level control --op exec.run --until 1h`. Its Ask is the question to the approver, so do not ask in chat first. If the proposal is refused too, name who can grant it: `kitshn access <card>` shows who has `control`.
-- **Ask link (exit 3).** Share the link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means pending, never denied. Until then, send nothing again and schedule no checks.
-- **Approved.** Follow the `nextAction` that it prints. One-time consent can create a lasting Wire.
+- **Ask link (exit 3).** Nothing ran yet. Share the link, name the operation and run the same command again after the approval. To wait, add `--wait-for-approval` or set `KITSHN_WAIT_FOR_APPROVAL=300`, never write a loop. `kitshn asks show <id>` says what to do next, `asks cancel` takes it back.
+- **Approved.** Follow the `nextAction` of `asks show --json`. One-time consent can create a lasting Wire.
   - `retryExact`: run the same command again with the same files.
   - `followJob`: run `kitshn jobs logs <card> <job> --follow`.
   - `returnToClient`: continue in the app or workflow that asked.
