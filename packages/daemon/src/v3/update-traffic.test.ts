@@ -296,8 +296,9 @@ async function t3Server() {
   servers.push({ close: () => process.kill(-running.pid!, "SIGKILL") });
   for (let up = false, tries = 0; !up; await Bun.sleep(250)) {
     if (++tries > 480) throw new Error("the T3 server did not start");
+    // Its port is open before it serves anything. Until then T3 answers each request with 503.
     up = await fetch(`http://127.0.0.1:${port}/`).then(
-      () => true,
+      ({ status }) => status !== 503,
       () => false,
     );
   }
