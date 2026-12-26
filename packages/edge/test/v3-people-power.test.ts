@@ -60,6 +60,7 @@ describe("what the page names", () => {
     f.changed();
     const { text } = await page(f, "member.set", set("owners", "Owners", ["owner", ...ids]));
     for (const id of ids) expect(text.toLowerCase()).toContain(id);
+    expect(text).toMatch(/^Add 5 people to Owners\n/);
   });
   scenario("a group joins the owners: its people are named", async (f) => {
     setUp(f);
