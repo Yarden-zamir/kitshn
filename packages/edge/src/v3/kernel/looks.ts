@@ -40,11 +40,10 @@ export const openLooks = (sql: SqlStorage, now: number) =>
 
 export const lookOpens = (sql: SqlStorage, id: string, until: number, from?: string) =>
   changeReference(sql, id, "json_patch(projection,?)", JSON.stringify({ until, from }));
+const EARLIER = "'$.until',min(json_extract(projection,'$.until'),?)";
+/** Its time is over now. `endLooks` then closes what it opened. */
+export const lookStops = (sql: SqlStorage, id: string, now: number) =>
+  changeReference(sql, id, `json_set(projection,${EARLIER})`, now);
 /** For good: nothing gives a look its time again. */
 export const lookEnds = (sql: SqlStorage, id: string, now: number) =>
-  changeReference(
-    sql,
-    id,
-    "json_set(projection,'$.until',min(json_extract(projection,'$.until'),?),'$.ended',json('true'))",
-    now,
-  );
+  changeReference(sql, id, `json_set(projection,${EARLIER},'$.ended',json('true'))`, now);
