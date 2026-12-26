@@ -129,9 +129,9 @@ export function nextRound(sql: SqlStorage, exec: Exec, run: string, attempt: num
 }
 
 /**
- * Why a workflow run failed. `no-machine`: at least one job got no machine of GitHub, and no job failed on one. GitHub
- * ends such a job after about 15 minutes, as `cancelled` or `failure`. `goes-on`: somebody started it again since.
- * Whatever kitshn does not know is a failure.
+ * Why a workflow run failed. `no-machine`: at least one job got no machine of GitHub, and every other one passed or was
+ * skipped. GitHub ends such a job after 15 to 20 minutes. `goes-on`: somebody started the workflow again since. Whatever
+ * kitshn does not know is a failure.
  */
 export function whyFailed(
   jobs: readonly WorkflowJob[] | null,
@@ -139,16 +139,10 @@ export function whyFailed(
 ): "failure" | "no-machine" | "goes-on" {
   if (jobs === null) return "failure";
   if (jobs.some((job) => !job.ended || job.attempt > attempt)) return "goes-on";
-  const without = jobs.filter(
-    ({ taken, conclusion }) => !taken && ["failure", "cancelled"].includes(conclusion ?? ""),
-  );
-  const harmless = ({ conclusion, brokeStep }: WorkflowJob) =>
-    // A matrix also stops the jobs beside one that got no machine.
-    ["success", "skipped", "neutral"].includes(conclusion ?? "") ||
-    (conclusion === "cancelled" && !brokeStep);
-  return without.length > 0 && jobs.every((job) => without.includes(job) || harmless(job))
-    ? "no-machine"
-    : "failure";
+  const others = jobs.filter(({ conclusion }) => conclusion !== "success" && conclusion !== "skipped");
+  const gotNone = ({ taken, conclusion }: WorkflowJob) =>
+    !taken && (conclusion === "cancelled" || conclusion === "failure");
+  return others.length > 0 && others.every(gotNone) ? "no-machine" : "failure";
 }
 
 /** Whether GitHub Actions has this run, and did not say yet that it started. */

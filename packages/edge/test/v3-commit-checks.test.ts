@@ -37,19 +37,25 @@ interface Run {
   attempt: number;
   jobs: object[];
 }
-/** One job as GitHub sends it: these fields come from real runs. */
+/** One job, field for field as GitHub answered for a real run whose Mac jobs got no machine. */
 const job = (conclusion: string | null, taken: boolean, steps: (string | null)[] = []) => ({
+  run_attempt: 1,
   status: conclusion === null ? "queued" : "completed",
   conclusion,
-  run_attempt: 1,
-  steps: steps.map((each) => ({ conclusion: each })),
-  // A job that was skipped has null here.
+  created_at: "2026-12-26T08:14:18Z",
+  started_at: "2026-12-26T08:14:18Z",
+  completed_at: "2026-12-26T08:35:16Z",
+  labels: [taken ? "ubuntu-latest" : "xcode-27"],
+  steps: steps.map((each, index) => ({ number: index + 1, status: "completed", conclusion: each })),
+  runner_group_id: 0,
   ...(taken
-    ? { runner_id: 1000087693, runner_name: "GitHub Actions 1000087693" }
-    : { runner_id: conclusion === "skipped" ? null : 0, runner_name: conclusion === "skipped" ? null : "" }),
+    ? { runner_id: 1000088519, runner_name: "GitHub Actions 1000088519", runner_group_name: "GitHub Actions" }
+    : conclusion === "skipped"
+      ? { runner_id: null, runner_name: null, runner_group_name: null }
+      : { runner_id: 0, runner_name: "", runner_group_name: "" }),
 });
-const passed = job("success", true, ["success"]);
-/** GitHub ends a job so that got no machine for 15 minutes. The run counts as failed. */
+const passed = job("success", true, ["success", "success", "success"]);
+/** GitHub ends a job so that got no machine for 15 to 20 minutes. The run counts as failed. */
 const unborn = job("cancelled", false);
 
 /** GitHub, as its API answers now. */
@@ -1291,9 +1297,9 @@ describe("GitHub Actions without a free machine", () => {
   const summary = () => github.checks[0]!.output.summary;
 
   it.each<[string, object[]]>([
-    ["cancelled by GitHub", [passed, unborn, job("skipped", false)]],
-    ["failed", [job("failure", false)]],
-    ["and its matrix stopped with it", [unborn, job("cancelled", true, ["success", "cancelled"])]],
+    ["two Mac jobs beside a small one that passed", [unborn, unborn, passed]],
+    ["and the jobs after it were skipped", [passed, unborn, job("skipped", false)]],
+    ["GitHub calls it failed", [job("failure", false)]],
   ])("tries again when a job got no machine: %s", async (_, all) => {
     const object = await seed(FALLBACK, false);
     await tag(object);
@@ -1309,6 +1315,12 @@ describe("GitHub Actions without a free machine", () => {
     [
       "a job failed in a step",
       [unborn, job("failure", true, ["success", "failure"])],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "a job stopped on a machine",
+      [unborn, job("cancelled", true, ["success", "cancelled"])],
       "failure",
       "failure: Failed",
     ],

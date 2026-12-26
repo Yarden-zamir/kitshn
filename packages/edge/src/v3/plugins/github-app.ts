@@ -288,8 +288,6 @@ export interface WorkflowJob {
   readonly conclusion: string | null;
   /** A machine took it. */
   readonly taken: boolean;
-  /** A step of it failed. */
-  readonly brokeStep: boolean;
 }
 
 const workflowJob = (job: unknown): WorkflowJob | null => {
@@ -301,7 +299,6 @@ const workflowJob = (job: unknown): WorkflowJob | null => {
     conclusion: typeof conclusion === "string" ? conclusion : null,
     // Without a machine GitHub sends the id 0 and an empty name, and no steps.
     taken: Boolean(id) || Boolean(name) || steps.length > 0,
-    brokeStep: steps.some((step) => isRecord(step) && step["conclusion"] === "failure"),
   };
 };
 
