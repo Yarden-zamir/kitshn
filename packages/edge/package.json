@@ -32,7 +32,8 @@
     "./site-machine": "./src/v3/site/machine.ts",
     "./site-router": "./src/v3/shared/site-router.ts",
     "./site-submissions": "./src/v3/site/submissions.ts",
-    "./store-env": "./src/v3/shared/store-env.ts"
+    "./store-env": "./src/v3/shared/store-env.ts",
+    "./visitor-page": "./src/v3/shared/visitor-page.ts"
   },
   "version": "0.0.0"
 }

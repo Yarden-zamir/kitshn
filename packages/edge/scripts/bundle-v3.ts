@@ -37,8 +37,8 @@ packRelease({
     ...filesIn(join(root, "../kitshn/skill"))
       .filter(({ name }) => name.endsWith(".md"))
       .map(({ path, name }) => ({ path, name: "skill/" + name })),
-    // The machine join scripts (K-602), the bootstrap (K-1201) and the offline page of live sites (K-1108).
-    ...["join", "join.ps1", "install", "offline.html"].map((name) => ({ path: join(publicDir, name), name })),
+    // The machine join scripts (K-602) and the bootstrap (K-1201).
+    ...["join", "join.ps1", "install"].map((name) => ({ path: join(publicDir, name), name })),
   ],
   out: join(root, "dist/release-v3"),
   tarball: join(root, "dist/kitshn-v3-edge.tar.gz"),
