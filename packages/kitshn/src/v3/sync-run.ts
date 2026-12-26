@@ -400,13 +400,15 @@ export async function syncRun(
     const tar = packLocal(sync.dir, files);
     const packed = exitOf(tar, "kitshn run --sync needs tar on this machine.");
     packed.catch(() => {});
-    let code: number;
+    let code: number = EXIT.remote;
     try {
       const files = tar.stdout! as AsyncIterable<Uint8Array>;
       const job = { cardId, jobId: grant.jobId };
       code = await runJobSession(io, session, files, flags.timeoutMs, undefined, job, waited);
     } finally {
-      if (tar.exitCode === null) tar.kill();
+      // After a success the machine has the whole archive, and this tar can still need a moment to end. Then its own
+      // exit code counts, because a kill would look like a failure of tar.
+      if (code !== 0 && tar.exitCode === null) tar.kill();
     }
     const packCode = await packed;
     if (packCode !== 0 && code === 0) {
