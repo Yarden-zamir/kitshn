@@ -1,156 +1,100 @@
-import { buildGraph } from "@kitshn/core";
-import { M, world } from "../../../../core/src/testkit.ts";
-import { it, expect } from "vitest";
-import { prepareConsent, type AuthorizationContext } from "./authorization.ts";
+import { expect, it } from "vitest";
+import { answerUrl, readAuthorization } from "./authorization.ts";
 import { registerClient } from "./registration.ts";
-import { authorizationEndpoint, readResource } from "./discovery.ts";
+import { registrationKey } from "./tokens.ts";
 
 const issuer = "https://kit.example.com";
-const redirect = "https://agent.example.org/callback";
-const graph = buildGraph(world());
-async function proposal(refresh = true) {
-  const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256", length: 256 }, false, [
-    "sign",
-    "verify",
-  ]);
-  if (!("type" in key)) throw new Error("Expected a symmetric key");
-  const response = await registerClient(
-    new Request(issuer + "/oauth/register", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        client_name: "Reader",
-        redirect_uris: [redirect],
-        grant_types: refresh ? ["authorization_code", "refresh_token"] : ["authorization_code"],
-        response_types: ["code"],
-        token_endpoint_auth_method: "none",
-        scope: "mcp:read",
-      }),
-    }),
-    issuer,
-    key,
-  );
-  expect(response.status).toBe(201);
-  const { client_id } = (await response.json()) as { client_id: string };
-  const context: AuthorizationContext = {
-    issuer,
-    key,
-    personId: M("alice"),
-    current: () => ({ graph, mode: "off" }),
+const key = await registrationKey("master");
+const registered = async (redirect_uris: string[]) => {
+  const body = {
+    client_name: "Lunch helper",
+    redirect_uris,
+    grant_types: ["authorization_code", "refresh_token"],
   };
-  const url = new URL(authorizationEndpoint(issuer));
-  url.search = new URLSearchParams({
-    client_id,
-    redirect_uri: redirect,
-    resource: readResource(issuer),
-    response_type: "code",
-    code_challenge: "a".repeat(42) + "A",
-    code_challenge_method: "S256",
-    state: "random + value & %",
-    scope: "mcp:read",
-  }).toString();
-  const prepare = (target = url, ctx = context) => prepareConsent(new Request(target), ctx);
-  return { prepare, url, context };
-}
-it("binds only the registered return URL, read scope and signed-in person to a proposal", async () => {
-  const { prepare, url } = await proposal();
-  for (const scope of [null, "mcp:read", "mcp:read offline_access"]) {
-    if (scope === null) url.searchParams.delete("scope");
-    else url.searchParams.set("scope", scope);
-    expect(await prepare()).toMatchObject({
-      ok: true,
-      request: {
-        initiatorId: "alice",
-        allowsRefresh: true,
-        returnOrigin: "https://agent.example.org",
-        redirectUri: redirect,
-        state: "random + value & %",
-        scope: "mcp:read",
-        resource: readResource(issuer),
-      },
-    });
-  }
+  return (await (await registerClient(body, issuer, key)).json<{ client_id: string }>()).client_id;
+};
+const clientId = await registered([
+  "https://app.example/back?from=1",
+  "http://127.0.0.1/cb",
+  "http://localhost/cb",
+]);
+const fields = {
+  response_type: "code",
+  client_id: clientId,
+  redirect_uri: "https://app.example/back?from=1",
+  code_challenge: "c".repeat(43),
+  code_challenge_method: "S256",
+  resource: issuer + "/oauth/mcp",
+  state: "s t&=",
+};
+const read = (changes: Record<string, string | null> = {}, more = "") => {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ ...fields, ...changes }))
+    if (value !== null) query.set(name, value);
+  return readAuthorization(`${issuer}/oauth/authorize?${query.toString()}${more}`, issuer, key);
+};
+
+it("reads what an app asks for, and takes older clients that name no resource", async () => {
+  const request = {
+    clientId,
+    clientName: "Lunch helper",
+    allowsRefresh: true,
+    redirectUri: fields.redirect_uri,
+    state: fields.state,
+    challenge: fields.code_challenge,
+  };
+  expect(await read()).toEqual({ ok: true, request });
+  expect(await read({ resource: null, scope: "openid mcp offline_access" })).toEqual({ ok: true, request });
+  expect(await read({ resource: "HTTPS://KIT.example.com/oauth/mcp" })).toEqual({ ok: true, request });
+  expect(await read({ state: null })).toEqual({ ok: true, request: { ...request, state: null } });
 });
-it("rejects conflicting parameters and unsupported authority without a callback", async () => {
-  const { prepare, url } = await proposal();
-  for (const key of url.searchParams.keys()) {
-    const duplicate = new URL(url);
-    duplicate.searchParams.append(key, duplicate.searchParams.get(key)!);
-    expect(await prepare(duplicate)).toEqual({ ok: false, status: 400, error: "invalid_request" });
-  }
-  for (const [key, value] of [
-    ["response_type", "token"],
-    ["response_mode", "fragment"],
-    ["code_challenge_method", "S256 "],
-    ["request_uri", "https://other.example/params"],
-    ["scope", "mcp:read mcp:read"],
-    ["code_challenge", "short"],
-    ["code_challenge_method", "plain"],
-    ["scope", "mcp:action"],
-    ["resource", issuer + "/mcp"],
-    ["client_id", "unknown"],
-    ["redirect_uri", redirect + "/"],
-    ["state", "s".repeat(1025)],
-  ] as const) {
-    const changed = new URL(url);
-    changed.searchParams.set(key, value);
-    const result = await prepare(changed);
-    expect(result).toMatchObject({ ok: false, status: 400 });
-    expect(result).not.toHaveProperty("request");
-  }
+
+it("takes the exact address that the app registered, with another port only on this computer", async () => {
+  for (const redirect_uri of ["http://127.0.0.1:52001/cb", "http://localhost:9/cb"])
+    expect(await read({ redirect_uri })).toMatchObject({ ok: true, request: { redirectUri: redirect_uri } });
+  for (const redirect_uri of [
+    "https://app.example/back",
+    "https://app.example:8443/back?from=1",
+    "https://app.example.evil.example/back?from=1",
+    "http://127.0.0.1:52001/other",
+    "http://127.0.0.2/cb",
+    "http://localhost.evil.example/cb",
+    "http://localhost@evil.example/cb",
+    "javascript:alert(1)",
+    "",
+  ])
+    expect(await read({ redirect_uri }), redirect_uri).toMatchObject({ ok: false });
 });
-it("requires an interactive person and rechecks availability after client verification", async () => {
-  const { prepare, url, context } = await proposal();
-  for (const personId of [null, M("ci"), M("everyone"), M("missing")])
-    expect(await prepare(url, { ...context, personId })).toEqual({
-      ok: false,
-      error: "person_required",
-      status: 401,
-    });
-  for (const mode of ["disabled", "lockdown", "pause"] as const) {
-    let reads = 0;
-    const result = await prepare(url, {
-      ...context,
-      current: () => ({ graph, mode: ++reads === 1 ? "off" : mode }),
-    });
-    expect(result).toMatchObject({
-      ok: false,
-      status: mode === "disabled" ? 404 : mode === "lockdown" ? 503 : 423,
-    });
+
+it("says in words what is wrong, and never sends the browser away for it", async () => {
+  for (const [changes, more] of [
+    [{ client_id: clientId.slice(0, -1) + (clientId.endsWith("A") ? "B" : "A") }],
+    [{ client_id: null }],
+    [{ response_type: "token" }],
+    [{ response_mode: "fragment" }],
+    [{ code_challenge_method: "plain" }],
+    [{ code_challenge: null }],
+    [{ resource: "https://other.example/oauth/mcp" }],
+    [{ resource: issuer + "/oauth/mcp#x" }],
+    [{ state: "a\nb" }],
+    [{}, "&client_id=again"],
+    [{}, "&x=" + "a".repeat(17_000)],
+  ] as [Record<string, string | null>, string?][]) {
+    const answer = await read(changes, more);
+    expect(answer, JSON.stringify(changes)).toEqual({ ok: false, message: expect.any(String) });
+    expect(JSON.stringify(answer)).not.toContain("app.example");
   }
 });
 
-it("checks availability before method or identity", async () => {
-  const { url, context } = await proposal();
-  for (const [mode, status] of [
-    ["disabled", 404],
-    ["lockdown", 503],
-    ["pause", 423],
-    ["off", 405],
-  ] as const) {
-    const result = await prepareConsent(new Request(url, { method: "POST" }), {
-      ...context,
-      personId: null,
-      current: () => ({ graph, mode }),
-    });
-    expect(result).toMatchObject({ ok: false, status });
-  }
-});
-it("keeps refresh optional and binds authorization to the original installation", async () => {
-  const { prepare, url, context } = await proposal(false);
-  url.searchParams.delete("state");
-  url.searchParams.set("response_mode", "query");
-  expect(await prepare()).toMatchObject({ ok: true, request: { allowsRefresh: false, state: null } });
-  const other = "https://other.example.org";
-  const moved = new URL(url);
-  moved.host = new URL(other).host;
-  moved.searchParams.set("resource", readResource(other));
-  expect(await prepare(moved, { ...context, issuer: other })).toMatchObject({
-    ok: false,
-    error: "invalid_client",
+it("names itself in every answer, also in a refusal", () => {
+  const to = { redirectUri: fields.redirect_uri, state: fields.state };
+  const yes = new URL(answerUrl(to, issuer, { code: "abc" }));
+  expect(Object.fromEntries(yes.searchParams)).toEqual({
+    from: "1",
+    code: "abc",
+    state: "s t&=",
+    iss: issuer,
   });
-  url.searchParams.set("scope", "mcp:read offline_access");
-  expect(await prepare()).toMatchObject({ ok: false, error: "invalid_scope" });
-  url.searchParams.set("state", "x".repeat(16384));
-  expect(await prepare()).toMatchObject({ ok: false, status: 414 });
+  const no = new URL(answerUrl({ ...to, state: null }, issuer, { error: "access_denied" }));
+  expect(Object.fromEntries(no.searchParams)).toEqual({ from: "1", error: "access_denied", iss: issuer });
 });

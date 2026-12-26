@@ -198,12 +198,12 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     if (![...targets].some((t) => t.id === next.targetId)) return unavailable;
     const known = { ...graph, members: new Map([...graph.members].filter(([id]) => !unseen.includes(id))) };
     if (
-      guestApproverProblem(known, next.asks) !== null ||
       (next.targetKind === "room" && next.targetId === PRIVATE_ROOM_ID) ||
       [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(known.members.get(id))) ||
       signedInWireProblem(graph, next) !== null
     )
       return blocked("invalid-wire");
+    if (guestApproverProblem(known, next.asks) !== null) return blocked("invalid-approver");
     if (!isActive(next, now) || (next.endsAt !== null && !Number.isFinite(new Date(next.endsAt).getTime())))
       return blocked("invalid-expiry");
   }

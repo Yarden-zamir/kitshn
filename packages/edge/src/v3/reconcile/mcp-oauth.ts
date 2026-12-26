@@ -1,4 +1,6 @@
-// Provider provisioning stays disabled until consent, revocation and live verification are ready.
+// The Access application and policy that let the addresses for connected apps through, and nothing else. It changes only
+// the two objects whose ids kitshn wrote down when it made them. Whatever it cannot be sure of, it leaves alone and says
+// why. `oauth/addresses.ts` runs it.
 import { MCP_ACCESS_PATHS as paths } from "../shared/mcp-paths.ts";
 import type { CfObject } from "../db/store.ts";
 import type { mcpInventory } from "./mcp-inventory.ts";
@@ -17,6 +19,8 @@ import { ACCESS_NAME_PREFIX, type DesiredCfObject, type PlanInput } from "./plan
 export const MCP_OAUTH_KEY = ":mcp-oauth";
 const policyKey = `${MCP_OAUTH_KEY}:bypass`;
 const name = `${ACCESS_NAME_PREFIX}mcp oauth` as const;
+export const MCP_OAUTH_NAME = name;
+export const NO_ADMIN = "missing admin application";
 const policyName = `${name} bypass` as const;
 
 const policyBody = {
@@ -225,7 +229,7 @@ export function planMcpOAuth(input: Simulation): Plan {
     if (uris.some((uri) => overlaps(host, uri)))
       return { status: "blocked", reason: "Access destination conflict" };
   }
-  if (enable && !admin) return { status: "blocked", reason: "missing admin application" };
+  if (enable && !admin) return { status: "blocked", reason: NO_ADMIN };
   return {
     status: "planned",
     objects: enable ? desired(host) : [],
@@ -294,12 +298,16 @@ const savedObject = Schema.decodeUnknownOption(
   }),
 );
 
+/** Cloudflare gave no id and no clear no, so the object can exist. */
+const unanswered = (row: CfObject) =>
+  row.applied === null && row.error !== null && !decodeError(row.error)?.refused;
+
 // Read only the two reserved rows. An unanswered creation has no trusted identity. A failed
 // deletion retains its identity and can be resolved by a fresh listing.
 function savedAccess(app: CfObject | null, policy: CfObject | null): Simulation["applied"] {
   function read(row: CfObject | null) {
     if (!row) return null;
-    if (row.applied === null) return row.error === null || decodeError(row.error)?.refused ? null : undefined;
+    if (row.applied === null) return unanswered(row) ? undefined : null;
     const value = Option.getOrUndefined(savedObject(row.applied));
     return value?.id.trim() ? value : undefined;
   }
@@ -360,12 +368,29 @@ async function reconcileMcpAccess(input: {
   const before = structuredClone(snapshot());
   const applied = savedAccess(before.app, before.policy);
   const blocked = (reason: string, calls = 0) => ({ status: "blocked" as const, reason, calls });
-  if (applied === "unknown") return blocked("unknown applied state");
+  const limit = Math.min(input.budget, CALLS_PER_RUN);
+  if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
+  if (applied === "unknown") {
+    // Cloudflare never answered a creation. Only a full list without that name proves that nothing came of it.
+    const lost = [before.app, before.policy].filter((row) => row !== null && unanswered(row)) as CfObject[];
+    if (lost.length === 0) return blocked("unknown applied state");
+    const { inventory, calls } = await input.inventory(limit);
+    const listed = inventory ? Option.getOrNull(decodeInventory(inventory.listing)) : null;
+    if (!listed) return blocked("incomplete Access inventory", calls);
+    if (!sameJson(before, snapshot())) return blocked("state changed during Access inventory", calls);
+    const exists = (row: CfObject) =>
+      row.kind === "access_app"
+        ? listed.apps.some((app) => app.name === name)
+        : listed.policies.some((policy) => policy.name === policyName);
+    if (lost.some(exists)) return blocked("unconfirmed Access ownership", calls);
+    for (const row of lost) store.remove(row.kind, row.key);
+    return { status: "reconciled" as const, settled: false, calls, nextRetryAt: input.now };
+  }
   const { ownerEnabled, pauseMode } = before.settings;
   const active = ownerEnabled && pauseMode !== "lockdown";
   if (active && !validHost(before.settings.adminHost ?? "")) return blocked("unsupported host");
-  const limit = Math.min(input.budget, CALLS_PER_RUN);
-  if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
+  // Without its id, the login application of kitshn itself looks like one of somebody else.
+  if (active && !before.settings.adminId) return blocked(NO_ADMIN);
   // A change of desired state cancels backoff. Otherwise avoid even an inventory read.
   const wanted = active && before.settings.adminHost ? desired(before.settings.adminHost) : [];
   for (const row of [before.app, before.policy]) {

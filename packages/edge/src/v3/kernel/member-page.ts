@@ -34,7 +34,7 @@ import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission } from "./asks.ts";
-import type { RowPatch } from "./changes.ts";
+import { movedLogin, type RowPatch } from "./changes.ts";
 import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom } from "./top-room.ts";
@@ -892,6 +892,22 @@ export function loginTaken(graph: Graph, input: OpInput<"member.set">): boolean 
   return holder !== null && holder !== input.memberId;
 }
 
+/** The apps that end because their person goes, or signs in with something else from then on (`endAppsOfMovedLogins`). */
+export function appsEnd(sql: SqlStorage, before: Members, after: Members, now: number): readonly AskLine[] {
+  const ids = [...before.values()].filter((was) => {
+    const is = after.get(was.id);
+    return was.kind === "leaf" && (is === undefined || movedLogin(was, is));
+  });
+  if (ids.length === 0) return [];
+  const apps = count(
+    sql,
+    "SELECT count(*) AS n FROM oauth_connections WHERE granted_by IN (SELECT value FROM json_each(?)) AND state='connected' AND expires_at>?",
+    JSON.stringify(ids.map(({ id }) => id)),
+    now,
+  );
+  return apps > 0 ? [line.final(said`Ends for good: ${many(apps, "connected app")} of theirs.`.text)] : [];
+}
+
 export function memberLines(
   sql: SqlStorage,
   graph: Graph,
@@ -974,7 +990,9 @@ export function memberLines(
         ...termsOf(plan.graph, new Set(lose), sees),
       );
     }
-    return lines;
+    // From the whole map: the readers of this page need not see the address before.
+    const { before, after } = planOf(sql, graph, input);
+    return [...lines, ...appsEnd(sql, before, after, now)];
   }
   const id = plan.deletes;
   const member = plan.before.get(id);
@@ -1002,12 +1020,6 @@ export function memberLines(
         now,
       )
     : 0;
-  const apps = count(
-    sql,
-    "SELECT count(*) AS n FROM oauth_connections WHERE granted_by=? AND state='connected' AND expires_at>?",
-    id,
-    now,
-  );
   // The logins of one account go on without each other.
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
@@ -1019,7 +1031,7 @@ export function memberLines(
         : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
     ),
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
-    ...(apps > 0 ? [line.final(said`Ends for good: ${many(apps, "connected app")} of theirs.`.text)] : []),
+    ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
       ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
       : []),

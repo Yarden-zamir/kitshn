@@ -108,6 +108,7 @@ const reasons = {
   "above-caller": ["refused", "review-wire", "Reduce the grant or shorten its lifetime."],
   "no-approver": ["refused", "review-access", "No eligible approver covers this change."],
   "invalid-wire": ["refused", "review-wire", "Choose an editable Wire and a valid recipient."],
+  "invalid-approver": ["refused", "review-wire", "Choose a person or an agent who can approve requests."],
   "invalid-expiry": ["needs-input", "review-wire", "Choose a future expiry."],
   stale: ["refused", "review-wire", "The Wire changed. Review it again."],
   "owner-lockout": ["refused", "review-wire", "Keep an owner in control."],

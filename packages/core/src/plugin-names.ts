@@ -30,6 +30,7 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "deploy",
   "release",
   "device",
+  "oauth",
   "identity",
   "copies",
   "backup",

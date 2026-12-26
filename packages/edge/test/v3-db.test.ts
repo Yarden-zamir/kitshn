@@ -556,192 +556,126 @@ it("serves fresh rows when SQLite refuses a snapshot write and retries on the ne
 
 describe("private OAuth storage", () => {
   const hash = "a".repeat(64);
-  const insertRequest = (sql: SqlStorage, id: string) => {
+  const seed = (sql: SqlStorage) => {
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "delegated", body: {} });
+    putRoom(sql, room("team"));
+    putCard(sql, card("calendar", "team"));
+    putWire(sql, wire("ordinary"));
+    putWire(sql, wire("delegated-read", { who: "delegated", level: "view", endsAt: NOW + DAY }));
+    sql.exec(
+      `INSERT INTO oauth_connections
+      (id,client_id,client_name,redirect_host,member_id,granted_by,state,generation,refresh_hash,renewed_at,created_at,expires_at)
+      VALUES ('connection','client','Example','app.example','delegated','ana','connected',1,?,?,?,?)`,
+      hash,
+      NOW,
+      NOW,
+      NOW + DAY,
+    );
     sql.exec(
       `INSERT INTO oauth_auth_requests
-      (id,client_id,redirect_uri,redirect_host,state_param,browser_hash,issuer,resource,scope,allows_refresh,
-       code_challenge,code_challenge_method,initiator_id,status,created_at,expires_at)
-      VALUES (?,'client','https://app.example/cb','app.example','private-state',?,
-        'https://home.example','https://home.example/oauth/mcp','mcp:read',1,?,'S256','ana','proposed',?,?)`,
-      id,
-      hash,
+      (id,client_id,client_name,redirect_uri,state_param,allows_refresh,code_challenge,initiator_id,status,created_at,expires_at)
+      VALUES ('request','client','Example','https://app.example/cb','private-state',1,?,'ana','proposed',?,?)`,
       "X".repeat(43),
       NOW,
       NOW + 60000,
     );
   };
-  const seed = (sql: SqlStorage) => {
-    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
-    putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "connection", body: {} });
-    putRoom(sql, room("team"));
-    putCard(sql, card("calendar", "team"));
-    putWire(sql, wire("ordinary"));
-    putWire(
-      sql,
-      wire("delegated-read", {
-        who: "delegated",
-        targetKind: "card",
-        targetId: "calendar",
-        level: "view",
-        ops: ["card.read"],
-        endsAt: NOW + DAY,
-      }),
-    );
-    sql.exec(
-      `INSERT INTO oauth_clients
-      (client_id, kind, client_name, redirect_uris, token_endpoint_auth_method, allows_refresh, metadata, created_at, last_used_at)
-      VALUES ('client','dcr','Example','["https://app.example/cb"]','none',1,'{}',?,?)`,
-      NOW,
-      NOW,
-    );
-    insertRequest(sql, "request");
-    sql.exec(
-      `INSERT INTO oauth_connections
-      (id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,member_id,granted_by,state,created_at,expires_at)
-      VALUES ('connection','client','Example','app.example','https://home.example','https://home.example/oauth/mcp',
-        'mcp:read',1,'["calendar"]','delegated','ana','connected',?,?)`,
-      NOW,
-      NOW + DAY,
-    );
-    sql.exec(
-      `INSERT INTO oauth_tokens
-      (token_hash,connection_id,kind,family_id,generation,issuer,resource,issued_at,expires_at)
-      VALUES (?,'connection','access','family',1,'https://home.example','https://home.example/oauth/mcp',?,?)`,
-      "b".repeat(64),
-      NOW,
-      NOW + 60000,
-    );
-  };
 
-  it("adds strict private tables to a current store without changing the version or losing data on restart", () =>
+  it("replaces the tables of the closed code, and an older kitshn that comes back still starts", () =>
     withDb((sql, storage) => {
-      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
-      for (const name of ["oauth_tokens", "oauth_auth_requests", "oauth_connections", "oauth_clients"])
-        sql.exec(`DROP TABLE ${name}`);
-      putMember(sql, leaf("legacy"));
-      const version = getMeta(sql, "v3_schema_version");
+      const old = (table: string, columns: string) => {
+        sql.exec(`DROP TABLE IF EXISTS ${table}`);
+        sql.exec(`CREATE TABLE ${table} (${columns}) STRICT, WITHOUT ROWID`);
+      };
+      const again = () => sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      again();
+      old("oauth_auth_requests", "id TEXT PRIMARY KEY, card_ids TEXT");
+      old("oauth_connections", "id TEXT PRIMARY KEY, card_ids TEXT NOT NULL");
+      old("oauth_clients", "client_id TEXT PRIMARY KEY");
+      old(
+        "oauth_tokens",
+        "token_hash TEXT PRIMARY KEY, connection_id TEXT REFERENCES oauth_connections (id)",
+      );
       migrateV3(storage);
       seed(sql);
+      const names = () =>
+        sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'oauth_*' ORDER BY name",
+          )
+          .toArray()
+          .map(({ name }) => name);
+      expect(names()).toEqual(["oauth_auth_requests", "oauth_connections"]);
+      // The older one makes its two other tables and its indexes. Then this one comes again, with the rows as they were.
+      old("oauth_clients", "client_id TEXT PRIMARY KEY");
+      old(
+        "oauth_tokens",
+        "token_hash TEXT PRIMARY KEY, connection_id TEXT REFERENCES oauth_connections (id)",
+      );
+      for (const index of [
+        "a ON oauth_auth_requests (initiator_id, status, expires_at)",
+        "b ON oauth_auth_requests (expires_at) WHERE status NOT IN ('completed', 'denied', 'expired')",
+        "c ON oauth_auth_requests (code_hash) WHERE code_hash IS NOT NULL",
+        "d ON oauth_connections (state, expires_at)",
+        "e ON oauth_connections (granted_by, state)",
+      ])
+        sql.exec("CREATE INDEX " + index);
+      again();
       migrateV3(storage);
-      expect(getMeta(sql, "v3_schema_version")).toBe(version);
-      expect(getMember(sql, "legacy")).toEqual(leaf("legacy"));
-      const definitions = sql
-        .exec<{ name: string; sql: string }>(
-          "SELECT name, sql FROM sqlite_master WHERE type='table' AND name GLOB 'oauth_*'",
-        )
-        .toArray();
-      expect(definitions).toHaveLength(4);
-      for (const table of definitions) {
-        expect(table.sql).toContain("STRICT, WITHOUT ROWID");
-        expect(sql.exec(`SELECT 1 FROM ${table.name}`).toArray()).toHaveLength(1);
-      }
-      expect(
-        sql.exec("SELECT browser_hash,state_param,allows_refresh FROM oauth_auth_requests").one(),
-      ).toEqual({ browser_hash: hash, state_param: "private-state", allows_refresh: 1 });
+      expect(names()).toEqual(["oauth_auth_requests", "oauth_connections"]);
+      expect(sql.exec("SELECT state FROM oauth_connections").toArray()).toEqual([{ state: "connected" }]);
     }));
 
-  it("rejects plaintext credentials, broader scopes, invalid selections and duplicate code digests", () =>
+  it("rejects plaintext credentials, a code without a choice and tokens after the end", () =>
     withDb((sql) => {
       seed(sql);
       for (const assignment of [
-        "browser_hash='raw-cookie'",
         "code_hash='raw-code'",
-        "scope='mcp:write'",
-        "code_challenge_method='plain'",
-        "status='approved_awaiting_return'",
+        "status='code_issued'",
         "allows_refresh=2",
-        "resource='https://elsewhere.example/oauth/mcp'",
+        "choice='{'",
       ])
         expect(() => sql.exec(`UPDATE oauth_auth_requests SET ${assignment}`)).toThrow("CHECK");
       for (const assignment of [
-        "scope='mcp:write'",
-        "card_ids='[]'",
-        "card_ids='{}'",
+        "refresh_hash='raw'",
+        "state='revoked'",
         "expires_at=created_at",
+        "generation=0",
       ])
         expect(() => sql.exec(`UPDATE oauth_connections SET ${assignment}`)).toThrow("CHECK");
-      expect(() => sql.exec("UPDATE oauth_tokens SET token_hash='raw-token'")).toThrow("CHECK");
-      expect(() =>
-        sql.exec("UPDATE oauth_clients SET token_endpoint_auth_method='client_secret_basic'"),
-      ).toThrow("CHECK");
-      insertRequest(sql, "other");
-      sql.exec(
-        `UPDATE oauth_auth_requests SET status='code_issued',card_ids='["calendar"]',grant_expires_at=?,
-        code_hash=?,code_issued_at=?,code_expires_at=? WHERE id='request'`,
-        NOW + DAY,
-        hash,
-        NOW,
-        NOW + 30000,
-      );
-      expect(() => sql.exec("UPDATE oauth_auth_requests SET code_hash=? WHERE id='other'", hash)).toThrow(
-        "UNIQUE",
-      );
     }));
 
-  it("keeps private data, delegated Members, Wires and pending consent out of ordinary restores", () =>
-    withDb((sql) => {
-      seed(sql);
-      putMember(sql, set("group"));
-      for (const id of ["private-ask", "ordinary-ask"])
-        createAsk(
-          sql,
-          {
-            id,
-            caller: "ana",
-            approver: "ana",
-            shape: "call",
-            target: "card:calendar",
-            spec: {},
-            argsHash: id,
-            expiresAt: NOW + DAY,
-          },
-          NOW,
-        );
-      sql.exec("UPDATE oauth_auth_requests SET ask_id='private-ask'");
-      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
-      const rows = copiedRows(sql);
-      expect(JSON.stringify(rows)).not.toMatch(
-        /private-state|delegated|private-ask|oauth_|graph_snapshot|graph_revision/,
-      );
-      expect(rows.members.map((row) => row["id"])).toEqual(expect.arrayContaining(["ana", "group"]));
-      expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
-      expect(rows).not.toHaveProperty("asks");
-      expect(getWire(sql, "delegated-read")).not.toBeNull();
-    }));
-
-  it("brings back no delegated grant, also while the connection still holds", async () => {
+  it("keeps private data and delegated Members out of a copy, and brings none back", async () => {
     const copy = await withDb((sql) => {
       seed(sql);
-      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
+      const rows = copiedRows(sql);
+      expect(JSON.stringify(rows)).not.toMatch(/private-state|delegated|oauth_/);
+      expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
       return copyOf(sql);
     });
     await withEmpty(async (sql, storage) => {
       await returnInto(storage, copy);
       expect(sql.exec("SELECT id FROM members WHERE verifier='oauth'").toArray()).toHaveLength(0);
       expect(getWire(sql, "delegated-read")).toBeNull();
-      for (const graph of [loadGraph(sql), wokenGraph(sql, storage).graph]) {
-        expect(
-          [...graph.members.values()].filter((m) => m.kind === "leaf" && m.verifier === "oauth"),
-        ).toHaveLength(0);
-        expect([...graph.wires.keys()]).toContain("ordinary");
-        expect([...graph.wires.keys()]).not.toContain("delegated-read");
-      }
+      expect([...wokenGraph(sql, storage).graph.wires.keys()]).not.toContain("delegated-read");
     });
   });
 
-  it("preserves the audit row on Member removal and cascades grantor deletion to credentials", () =>
+  it("ends the connection with its Member, and removes it with the person who made it", () =>
     withDb((sql) => {
       seed(sql);
-      expect(() => sql.exec("DELETE FROM oauth_clients")).toThrow("FOREIGN KEY");
       deleteMember(sql, "delegated");
-      expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toEqual([]);
-      expect(getWire(sql, "delegated-read")).toBeNull();
-      expect(sql.exec("SELECT member_id,state FROM oauth_connections").one()).toEqual({
+      expect(
+        sql.exec("SELECT member_id, state, refresh_hash, ended_reason FROM oauth_connections").one(),
+      ).toEqual({
         member_id: null,
         state: "revoked",
+        refresh_hash: null,
+        ended_reason: "disconnected",
       });
       deleteMember(sql, "ana");
-      for (const table of ["oauth_auth_requests", "oauth_connections", "oauth_tokens"])
+      for (const table of ["oauth_auth_requests", "oauth_connections"])
         expect(sql.exec(`SELECT 1 FROM ${table}`).toArray()).toEqual([]);
     }));
 });

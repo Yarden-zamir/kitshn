@@ -53,7 +53,7 @@ it.each(["kit.example.com", "kitshn.sample-team.workers.dev"])(
 it("preserves map assets, login, unrelated discovery and the previous admin host", async () => {
   for (const path of [
     "/",
-    "/oauth/authorize?client_id=test",
+
     "/.well-known/openid-configuration",
     "/oauth/tokenizer",
     "/.well-known/oauth-protected-resource-other",
@@ -62,6 +62,12 @@ it("preserves map assets, login, unrelated discovery and the previous admin host
     const response = await worker.fetch(new Request("https://kit.example.com" + path), settings);
     expect(await response.text()).toBe("map");
   }
+  // Where an app sends a person needs a login, also when Access lets a request through.
+  const sent = await worker.fetch(
+    new Request("https://kit.example.com/oauth/authorize?client_id=x"),
+    settings,
+  );
+  expect(sent.status).toBe(401);
   const old = await worker.fetch(new Request("https://old.example.com/oauth/mcp"), settings);
   expect(await old.text()).toBe("map");
 });
