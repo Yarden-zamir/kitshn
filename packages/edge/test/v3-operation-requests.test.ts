@@ -651,7 +651,7 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   },
   "change.undo": {},
 };
-// `card.look_end` needs the open look of somebody else ("a look inside" in v3-site-two-approvals.test.ts).
+// `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts).
 for (const [op, named] of mapOperations
   .filter((op) => op !== "card.look_end")
   .flatMap((op) => [[op, true] as const, [op, false] as const]))
