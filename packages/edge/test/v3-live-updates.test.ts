@@ -204,6 +204,77 @@ describe("an open page (map/live-after-passkey)", () => {
 });
 
 describe("a Job follows its card (jobs/follow-card)", () => {
+  const RUN = {
+    placeId: MAC!,
+    kind: "deploy",
+    state: "failed",
+    progress: null,
+    summary: null,
+    createdAt: 1,
+  } as const;
+  const updated = (job: Job): Broadcast => ({
+    event: {
+      type: "job.updated",
+      jobId: job.id,
+      state: job.state,
+      cardId: job.cardId,
+      kind: job.kind,
+      progress: null,
+    },
+    to: { job },
+  });
+
+  it("shows whoever is no Member any more not even the Jobs that they started", async () => {
+    // An owner takes the last share of a guest away, and somebody removes a Member. Their pages stay open.
+    const object = await seed({ guest: {}, member: {} }, [VAULT!]);
+    const jobs = ["guest", "member"].map((caller) => ({ ...RUN, id: caller, cardId: VAULT!, caller }));
+    await inDb(object, (sql) => {
+      const guest = {
+        id: "guest",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "guest@example.com",
+      } as const;
+      putMember(sql, { ...guest, body: { guest: true } });
+      for (const job of jobs) putJob(sql, job);
+    });
+    const send = await pages(object, ["ana", "guest", "member"]);
+    for (const job of jobs)
+      expect([...(await send(updated(job))).keys()], job.id).toEqual(["ana", "guest", "member"]);
+    for (const [name, input] of [
+      ["wire.delete", { wireId: "guest-vault" }],
+      ["member.delete", { memberId: "member" }],
+    ] as const) {
+      const init = { method: "POST", body: JSON.stringify(input) };
+      expect(await (await as(object, "ana", `/op/${name}`, init)).json(), name).toMatchObject({ ok: true });
+    }
+    for (const job of jobs) {
+      expect((await as(object, job.caller, "/api/jobs")).status, job.id).toBe(403);
+      expect([...(await send(updated(job))).keys()], job.id).toEqual(["ana"]);
+      await inDb(object, (sql) => {
+        const reader = jobReader(loadGraph(sql), job.caller as MemberId, Date.now());
+        expect(deploysSince(sql, { placeId: MAC!, reader }, 0), job.id).toEqual([]);
+      });
+    }
+  });
+
+  it("tells a subscriber of the machine only of the Jobs of the machine itself", async () => {
+    const object = await seed({ machine: {} }, [MAC!]);
+    const handler = { kind: "op", op: "files.delete", input: { cardId: MAC, path: "x" } };
+    const body = JSON.stringify({ on: "job.ended", where: { subject: MAC }, handler });
+    const made = await as(object, "machine", "/op/subscriptions.create", { method: "POST", body });
+    expect(await made.json()).toMatchObject({ ok: true });
+    for (const cardId of [HIDDEN!, null, MAC!]) {
+      const job = { ...RUN, id: `of-${cardId}`, cardId, caller: "ana" };
+      await inDb(object, (sql) => putJob(sql, job));
+      await runInDurableObject(stub(object), (instance) => instance.publish([updated(job)]));
+    }
+    const jobs = await inDb(object, (sql) =>
+      sql.exec("SELECT json_extract(event, '$.data.jobId') AS job FROM deliveries").toArray(),
+    );
+    expect(jobs).toEqual([{ job: "of-mac" }]);
+  });
+
   /** Each Job ran on the machine. The card of `gone` was deleted, and its text still names it. */
   const JOBS = [
     { id: "of-vault", cardId: VAULT!, caller: "ana" },

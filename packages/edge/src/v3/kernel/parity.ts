@@ -38,7 +38,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
-import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
@@ -714,10 +714,11 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
   const named = new Set<MemberId>();
   const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
+  // As `liveAudience`: no push of a Job that the list does not show.
+  const graphs = [graph, loadGraph(sql)];
   const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
     if (card !== undefined && reach.has(card.id)) named.add(viewer);
-    const cards = holdsTopRoom(graph, viewer, READ_MAP, now) ? null : reach;
-    return asked === viewer || showsJob(job, { viewer, cards });
+    return asked === viewer || graphs.every((each) => showsJob(each, job, viewer, now));
   });
   const id = `job:${job.id}`;
   const batch = (title: string, to: readonly PushDeviceTarget[]): PushBatch => ({

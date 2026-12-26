@@ -313,6 +313,8 @@ const Exited = Schema.Struct({
 const NotStarted = Schema.Struct({
   _tag: Schema.Literal("not-started"),
   reason: Schema.String.check(Schema.isMaxLength(1000)),
+  /** The part of the reason that names nothing, for whoever sees the commit or the Jobs of the app. */
+  shown: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
 });
 /** What a machine reports at the end of a run: the outcome of a function, or how a command ended. */
 export const RunEndSchema = Schema.Union([...OutcomeSchema.members, Exited, NotStarted]);
@@ -545,7 +547,12 @@ export const eventOps = {
       "For a machine: lease the next delivery that it should run, for 2 minutes. Each lease counts a new attempt.",
   }),
   "deliveries.heartbeat": defineEventOp({
-    input: Schema.Struct({ ...Lease.fields, checkpoint: Schema.optionalKey(Checkpoint) }),
+    input: Schema.Struct({
+      ...Lease.fields,
+      checkpoint: Schema.optionalKey(Checkpoint),
+      /** Whether the machine still gets the code of the commit. It says so only when that takes long. */
+      gettingCode: Schema.optionalKey(Schema.Boolean),
+    }),
     output: Schema.Struct({
       status: Schema.Literals(["ok", "fenced", "canceled"]),
       /** Milliseconds remaining on the server lease when `status` is `ok`, so the daemon matches kitshn's deadline even when a write is skipped. */

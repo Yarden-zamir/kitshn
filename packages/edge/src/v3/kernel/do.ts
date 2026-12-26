@@ -1393,7 +1393,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!this.events().subscribed("job.ended")) return;
       const sql = this.ctx.storage.sql;
       const job = store.getJob(sql, jobId);
-      const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;
+      // Never its machine: a Job whose card is gone stays with its caller (`jobs/follow-card`).
+      const subject = (job?.cardId ?? null) as CardId | null;
       if (job === null || subject === null) return;
       this.publishKernelEvent(
         "job.ended",

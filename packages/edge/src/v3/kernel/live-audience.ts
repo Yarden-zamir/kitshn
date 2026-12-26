@@ -2,7 +2,7 @@ import type { CardId, Graph, MemberId } from "@kitshn/core";
 import type { Broadcast } from "./events.ts";
 import { loadGraph } from "./graph.ts";
 import { showsJob } from "./job-view.ts";
-import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
+import { seesKey } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import { pushGraph, unattendedGraph } from "./unattended.ts";
 
@@ -20,24 +20,12 @@ export function liveAudience(sql: SqlStorage) {
     return () => (graph ??= load(sql));
   };
   const [heard, listed, unattended] = [once(pushGraph), once(loadGraph), once(unattendedGraph)];
-  const showsJobIn = (
-    graph: Graph,
-    job: Extract<Audience, { job: unknown }>["job"],
-    viewer: MemberId,
-    now: number,
-  ) =>
-    showsJob(job, {
-      viewer,
-      cards: holdsTopRoom(graph, viewer, READ_MAP, now)
-        ? null
-        : { has: (id) => seesCard(graph, viewer, id as CardId, now) },
-    });
   return {
     /** For what an event may name only to somebody who needs no passkey for it. */
     unattended,
     has(to: Audience, viewer: MemberId, now: number): boolean {
       // The list of Jobs leaves out a share that kitshn cannot check there, such as one with its own time limit.
-      if ("job" in to) return [heard, listed].every((graph) => showsJobIn(graph(), to.job, viewer, now));
+      if ("job" in to) return [heard, listed].every((graph) => showsJob(graph(), to.job, viewer, now));
       const card = to.card as CardId;
       if (to.key === undefined) return seesCard(heard(), viewer, card, now);
       return (

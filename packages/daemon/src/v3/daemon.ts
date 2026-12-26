@@ -56,6 +56,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
+import { withLastingPort } from "./lasting-port.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
@@ -255,12 +256,12 @@ export async function keptPort(
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   if (holds({ host: "127.0.0.1", port: kept })) return kept;
-  const port =
-    (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
-    (await bindMetricsPort(0));
-  if (port === null) throw new Error(`no free loopback port for ${name}`);
-  writeFileSync(file, String(port), { mode: 0o600 });
-  return port;
+  if (Number.isInteger(kept) && kept > 0 && kept < 65536 && (await bindMetricsPort(kept)) !== null)
+    return kept;
+  return withLastingPort(data, (port) => {
+    writeFileSync(file, String(port), { mode: 0o600 });
+    return port;
+  });
 }
 
 /**
@@ -1143,7 +1144,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
-  const checkout = checkouts({ data, runner, log });
+  const stopping = new AbortController();
+  const checkout = checkouts({ data, runner, log, stopping: stopping.signal });
   const functions = { runtime: resolveRecipeRuntime, zone: () => machine.get().zone };
   const deliveries = new DeliveryWorker({
     ops,
@@ -1161,7 +1163,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   });
 
-  const stopping = new AbortController();
   const updates = new UpdateHub(recovery, log, sessions, options.updateConfirmed);
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
   void connectLoop(
