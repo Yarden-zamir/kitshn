@@ -490,7 +490,7 @@ export function settingsRow(all: readonly InputLine[], also: readonly string[] =
   const thing: ThingFacts = {
     kind: "settings",
     name: named.length === 1 ? "1 setting" : `${named.length} settings`,
-    short: listed([...entries, ...also]) || "How the app works",
+    short: listed([...entries, ...also]).replace(/^./, (first) => first.toUpperCase()) || "How the app works",
     group: "now",
   };
   return [...open.map(plain), ...lines.map((each) => ({ ...plain(each), thing, row: each.text }))];
