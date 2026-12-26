@@ -261,6 +261,7 @@ export default defineApps({
     return /Joined as machine (\S+)/.exec(stdout)![1]!;
   }
   async function stop() {
+    if (daemon.exitCode !== null || daemon.signalCode !== null) return;
     const gone = once(daemon, "exit");
     daemon.kill();
     await gone;
