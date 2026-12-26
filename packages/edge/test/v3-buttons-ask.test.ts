@@ -275,3 +275,19 @@ scenario("somebody without a share asks nobody", async (f) => {
   expect(answer).toMatchObject({ status: "error", code: "refused" });
   expect(f.requests()).toEqual([]);
 });
+scenario("an approval for an hour starts nothing for another login of the same name", async (f) => {
+  await setUp(f, "one approver");
+  const { askId } = await prepared(f).submit();
+  vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
+  await approve(f, "one approver", askId, "1h");
+  const another = { verifier: "person", externalId: "another@example.com", body: {} } as const;
+  putMember(f.sql, { kind: "leaf", id: "kim", ...another });
+  f.changed();
+  f.restart();
+  await f.settle();
+  expect(await runs(f)).toBe(0);
+  expect(await pageOf(f, "one approver", askId!)).toMatchObject({
+    ran: "refused",
+    why: "The login that pressed the button has ended.",
+  });
+});
