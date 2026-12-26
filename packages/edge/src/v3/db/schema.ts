@@ -38,7 +38,11 @@ import {
   REQUEST_STANDING,
 } from "./identity-migration.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
-import { REQUEST_HISTORY_ADDITION, REQUEST_HISTORY_REPAIR } from "./request-schema.ts";
+import {
+  PAST_REQUESTS_ADDITION,
+  REQUEST_HISTORY_ADDITION,
+  REQUEST_HISTORY_REPAIR,
+} from "./request-schema.ts";
 import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 
@@ -808,6 +812,7 @@ function checkIdentitySchema(sql: SqlStorage) {
       "graph_trust",
       "request_history_close",
       "request_history_delete",
+      "past_request_delete",
     ])
       // Drain the cursor before workerd commits its transaction.
       sql.exec("EXPLAIN DROP TRIGGER " + trigger).toArray();
@@ -1104,6 +1109,7 @@ export const ADDITIONS: readonly Addition[] = [
   ),
   LOGIN_NAME,
   REQUEST_HISTORY_ADDITION,
+  PAST_REQUESTS_ADDITION,
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.

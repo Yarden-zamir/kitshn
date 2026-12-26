@@ -54,6 +54,8 @@ export type Answer = {
   readonly action: RequestAction;
   readonly evidenceRef: string | null;
   readonly validUntil: number;
+  /** Who had this Member then (`Sessions.holder`). An older answer has none, and so has one of no person. */
+  readonly holder?: string;
 };
 export type Row = Requirement & { readonly nonce: string; readonly answer: Answer | null };
 export type Attempt = {
@@ -93,8 +95,8 @@ export interface RequestAuthority {
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */
   asked(review: Review, actor: Actor): boolean;
   visible(review: Review, actor: Actor): boolean;
-  /** Who has the Member of the caller now, for a person. */
-  holder?(caller: string): string | null;
+  /** Who has this Member now, for a person. */
+  holder?(member: string): string | null;
   /** Everybody for whom `visible` can be true: who asks, and the Members that decide, such as a group. */
   readers?(review: Review): readonly string[];
   /** Independent immediate-run, self, restricted caller and denial rules. */
@@ -103,6 +105,8 @@ export interface RequestAuthority {
   invalidate(review: Review, attempt: Attempt): undefined;
   /** Consume evidence and commit local work or durable idempotent intent keyed by review.id. */
   commit(review: Review): "committed" | "confirmed";
+  /** Keeps what the page of a closed request shows, before a sweep deletes the request. */
+  past?(review: Review, closed: RequestView["state"], closedAt: number): void;
   /** The closed requests that no sweep deletes, because something still runs on their approvals. */
   kept?(): readonly string[];
   /** Stage minimal socket invalidations and eligible prompt fan-out in the local outbox only. */

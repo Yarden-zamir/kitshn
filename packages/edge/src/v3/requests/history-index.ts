@@ -9,22 +9,26 @@ export const audienceOf = (members: readonly string[]) =>
 
 export function listRequest(
   sql: SqlStorage,
-  { id, expiresAt, audience }: { readonly id: string; readonly expiresAt: number; readonly audience: string },
+  {
+    id,
+    expiresAt,
+    audience,
+    failed = false,
+  }: {
+    readonly id: string;
+    readonly expiresAt: number;
+    readonly audience: string;
+    readonly failed?: boolean;
+  },
   members: readonly string[],
 ) {
   // Requests share few audiences, so this mostly writes nothing.
   for (const member of new Set(members)) joinAudience(sql, member, audience);
-  sql.exec("INSERT INTO request_history VALUES(?,?,?,0)", audience, expiresAt, id);
+  sql.exec("INSERT INTO request_history VALUES(?,?,?,?)", audience, expiresAt, id, Number(failed));
 }
 /** Whoever answered can read the end of it, also after they left the group that was asked. */
 export const joinAudience = (sql: SqlStorage, member: string, audience: string) =>
   sql.exec("INSERT OR IGNORE INTO request_audiences VALUES(?,?)", member, audience);
-export const forgetAudiences = (sql: SqlStorage) =>
-  sql.exec(
-    `DELETE FROM request_audiences WHERE NOT EXISTS
-      (SELECT 1 FROM request_history h WHERE h.audience=request_audiences.audience)`,
-  );
-
 /** The audiences that this person can belong to now. `""`: requests of an older kitshn, which did not say. */
 export function audiencesFor(sql: SqlStorage, graph: Graph, member: MemberId): readonly string[] {
   const mine = callerLeaves(graph, member);
@@ -43,7 +47,8 @@ export function audiencesFor(sql: SqlStorage, graph: Graph, member: MemberId): r
 export const isFor = (sql: SqlStorage, id: string, audiences: readonly string[]) =>
   sql
     .exec<{ audience: string }>(
-      "SELECT coalesce(json_extract(frozen,'$.audience'),'') AS audience FROM request_parents WHERE id=?",
+      `SELECT coalesce(json_extract(frozen,'$.audience'),'') AS audience FROM request_parents WHERE id=?1
+        UNION ALL SELECT audience FROM past_requests WHERE id=?1`,
       id,
     )
     .toArray()

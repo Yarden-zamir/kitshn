@@ -931,7 +931,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private async requestPages() {
     const combined = this.combined("any");
-    if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_parents LIMIT 1").toArray().length)
+    if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_history LIMIT 1").toArray().length)
       return null;
     await inTime(combined.runtime.requests?.prepare?.());
     return combined.runtime;
