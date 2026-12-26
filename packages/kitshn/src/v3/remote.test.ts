@@ -6,6 +6,7 @@ import {
   STREAM_WINDOW_EXTRA,
   STREAM_WINDOW_MAX_BYTES,
   type SessionGrant,
+  type SessionFrame,
 } from "@kitshn/core/client";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -42,6 +43,7 @@ import {
   type FakeKitshn,
   type FakeMachine,
   type FakeJob,
+  type FakeSession,
   type Recorded,
   type Reply,
 } from "./testkit.ts";
@@ -826,6 +828,28 @@ describe("kitshn ssh", () => {
       process.env["PATH"] = path;
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "answers as a shell does when a signal ended the local ssh",
+    async () => {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "ssh"), "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
+      try {
+        const machine = fakeMachine(() => ({}));
+        const answer = (call: Recorded) => {
+          const grant = (machine.grant(call).json as { data: object }).data;
+          return run({ ...grant, cert: "ssh-ed25519-cert-v01@openssh.com AAAA", user: "kitshn" });
+        };
+        const env = { XDG_CONFIG_HOME: join(dir, "config") };
+        // 128 and 15, the number of TERM.
+        expect(await cli(["ssh", "box"], answer, machine, { env })).toBe(143);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });
 
 describe("kitshn forward and connect", () => {
@@ -3649,32 +3673,93 @@ describe("a Session right after a join", () => {
 
 describe.skipIf(process.platform === "win32")("the local tar of kitshn run --sync", () => {
   afterEach(() => vi.unstubAllEnvs());
-  /** A `tar` that closes its output, as GNU tar does, and then runs `then`. */
-  const sync = async (then: string, exit: number) => {
+  /** `tar` stands for the real one in `script`, which runs in its place. */
+  const sync = async (script: string, job = echoJob(0)) => {
     const bin = join(dir, "bin");
     mkdirSync(bin);
     mkdirSync(join(dir, "work"));
-    const script = `#!/bin/sh\nPATH='${process.env["PATH"]}' tar "$@" || exit $?\nexec >&-\n${then}\n`;
-    writeFileSync(join(bin, "tar"), script, { mode: 0o755 });
-    vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
-    const machine = fakeMachine(echoJob(exit));
+    writeFileSync(join(dir, "work", "a.txt"), "hi");
+    const path = process.env["PATH"];
+    writeFileSync(join(bin, "tar"), `#!/bin/sh\nPATH='${path}'\n${script}\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${path}`);
+    const machine = fakeMachine(job);
     const argv = ["run", "box", "--sync", "--dir", join(dir, "work"), "--", "ls"];
-    return cli(argv, (call) => machine.grant(call), machine);
+    const started = Date.now();
+    const code = await cli(argv, (call) => machine.grant(call), machine);
+    return { code, ms: Date.now() - started, failed: lines.find((line) => line.includes("tar failed")) };
   };
+  /** A command that is done as soon as it has the end marker of the archive, before the padding after it. */
+  const early = () => ({
+    frame: (session: FakeSession, frame: SessionFrame) => {
+      if (frame.channel === "stdin") session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+    },
+  });
+  /** GNU `tar` closes its output and needs a moment more to end. */
+  const CLOSES = 'tar "$@" || exit $?; exec >&-;';
 
   it("may end after the command, which keeps its exit code", async () => {
-    expect(await sync("sleep 0.2", 0)).toBe(0);
-    expect(lines.join("\n")).not.toContain("tar failed");
+    expect(await sync(`${CLOSES} sleep 0.2`)).toMatchObject({ code: 0, failed: undefined });
   });
 
-  it("still fails the call when it fails by itself, however late", async () => {
-    expect(await sync("sleep 0.2; exit 2", 0)).toBe(EXIT.remote);
-    expect(lines.at(-1)).toContain("the local tar failed (exit 2)");
+  it("may still write its padding when the command is done", async () => {
+    // 4 MB, far more than a pipe holds.
+    expect(await sync('exec tar -b 8192 "$@"', early)).toMatchObject({ code: 0, failed: undefined });
   });
 
-  it("is stopped when the command failed", async () => {
-    const started = Date.now();
-    expect(await sync("exec sleep 4", 7)).toBe(7);
-    expect(Date.now() - started).toBeLessThan(3000);
+  it.each([
+    ["however late", `${CLOSES} sleep 0.2; exit 2`, echoJob(0)],
+    ["with the command done before its padding", 'tar -b 8192 "$@"; exit 2', early],
+  ])("still fails the call when it fails by itself, %s", async (_, script, job) => {
+    expect(await sync(script, job)).toMatchObject({
+      code: EXIT.remote,
+      failed: "kitshn: the local tar failed (exit 2).",
+    });
+  });
+
+  it("is no failure when a signal ended it after the command", async () => {
+    expect(await sync(`${CLOSES} sleep 0.1; kill -TERM $$`)).toMatchObject({ code: 0, failed: undefined });
+  });
+
+  it.each([
+    // The file and its header take the first two blocks, and the end marker comes after them.
+    ["between two files", 'tar "$@" | head -c 1024; kill -KILL $$'],
+    ["after one of the two blocks of the end marker", 'tar "$@" | head -c 1536; kill -KILL $$'],
+  ])(
+    "fails the call when a signal ended it %s, because a machine unpacks a part without a word",
+    async (_, script) => {
+      expect(await sync(script)).toMatchObject({
+        code: EXIT.remote,
+        failed: "kitshn: the local tar failed (exit 137).",
+      });
+    },
+  );
+
+  it("holds the call no longer when this computer has none", async () => {
+    vi.stubEnv("PATH", dir);
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(["run", "box", "--sync", "--", "ls"], (call) => machine.grant(call), machine);
+    expect([code, lines.at(-1)]).toEqual([
+      EXIT.remote,
+      expect.stringContaining("kitshn run --sync needs tar on this machine."),
+    ]);
+    const at = set.mock.calls.findIndex(([, ms]) => ms === 5000);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(clear).toHaveBeenCalledWith(set.mock.results[at]!.value);
+    vi.restoreAllMocks();
+  });
+
+  it("gets some seconds to end, and no more", { timeout: 15_000 }, async () => {
+    const { code, ms, failed } = await sync(`${CLOSES} exec sleep 12`);
+    expect([code, failed]).toEqual([0, undefined]);
+    expect(ms).toBeGreaterThan(4500);
+    expect(ms).toBeLessThan(9000);
+  });
+
+  it("is stopped at once when the command failed", async () => {
+    const { code, ms } = await sync(`${CLOSES} exec sleep 4`, echoJob(7));
+    expect(code).toBe(7);
+    expect(ms).toBeLessThan(3000);
   });
 });
