@@ -14,6 +14,33 @@ async function clientFor(answer: Reply) {
 }
 
 describe("opClient", () => {
+  it("goes on with an answer that comes slowly, and ends a call when nothing comes", async () => {
+    const body = JSON.stringify({ ok: true, data: { out: "all of it" } });
+    let pieces = 4;
+    server = await fakeKitshn(() => run({}));
+    const client = opClient(server.url, credentials(server.url, TOKEN), async (_, init) => {
+      const size = Math.ceil(body.length / 4);
+      let sent = 0;
+      const answer = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (sent === pieces)
+            return new Promise((_, reject) =>
+              init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error)),
+            );
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          controller.enqueue(new TextEncoder().encode(body.slice(sent * size, ++sent * size)));
+          if (sent === 4) controller.close();
+        },
+      });
+      return new Response(answer, { headers: { "content-type": "application/json" } });
+    });
+    const read = () => client.call("jobs.output", {}, { limitMs: 300 });
+    // All of it takes longer than the limit.
+    expect(await read()).toEqual({ ok: true, data: { out: "all of it" } });
+    pieces = 2;
+    await expect(read()).rejects.toThrow();
+  }, 3000);
+
   it("stops waiting for credentials on abort and never sends a late Ask read", async () => {
     server = await fakeKitshn(() => run({}));
     const lookup = Promise.withResolvers<Record<string, string>>();

@@ -2,10 +2,11 @@
 // machines that speak on `/connect`.
 import { runInDurableObject } from "cloudflare:test";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { OUTPUT_PIECE_BYTES, OUTPUT_PIECE_MS } from "../src/v3/kernel/connect.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
 import { dev, kernel, made, op, person, wire } from "./worker.ts";
@@ -231,4 +232,83 @@ it("wakes the next machine at once after exit 75, and ends the run when none is 
   });
   daemon.socket.close(1000);
   next.socket.close(1000);
+});
+
+describe("the output of a Job on a machine that answers late, in pieces or never", () => {
+  type Read = { readonly id: string; readonly from: { out: number; err: number }; readonly maxBytes: number };
+  type Page = { out: string; err: string; next: { out: number; err: number }; done: boolean };
+  afterEach(() => vi.useRealTimers());
+
+  /** A Job that runs on a machine. The time stands still, and `pass` moves it. */
+  async function reader(name: string, repoId: string) {
+    const box = await machine(`${name}-box`);
+    const daemon = await box.daemon(V3_PROTOCOL);
+    const { tag } = await app(`${name}-app`, repoId, [box.id]);
+    await tag(`${name}-1`);
+    const lease = (await claim(box))!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let count = 0;
+    return {
+      read: () =>
+        op(
+          "jobs.output",
+          { cardId: `${name}-app`, jobId: `${lease.deliveryId}_1`, from: { out: 5, err: 2 } },
+          null,
+        ),
+      asked: async () => {
+        const all = () => daemon.messages.filter(({ type }) => type === "job-output");
+        for (let i = 0; i < 300 && all().length <= count; i++) await scheduler.wait(10);
+        return all()[count++] as unknown as Read;
+      },
+      answer: ({ id }: Read, data: Page) =>
+        daemon.socket.send(JSON.stringify({ type: "result", id, ok: true, data })),
+      // The timers belong to the kernel.
+      pass: (ms: number) => runInDurableObject(kernel(), () => void vi.advanceTimersByTime(ms)),
+    };
+  }
+  const page = (out: string, at: number, done = false): Page => ({
+    out,
+    err: "",
+    next: { out: at, err: 2 },
+    done,
+  });
+  const silent = (name: string) =>
+    `The machine ${name}-box did not answer within 30 seconds. You can try the same again.`;
+
+  it("gives up after 30 seconds, and a late answer changes nothing for the next read", async () => {
+    const { answer, asked, pass, read } = await reader("late", "511");
+    const first = read();
+    const lost = await asked();
+    expect(lost).toMatchObject({ from: { out: 5, err: 2 }, maxBytes: OUTPUT_PIECE_BYTES });
+    await pass(OUTPUT_PIECE_MS);
+    expect((await first).error).toMatchObject({ code: "internal", message: silent("late") });
+    const second = read();
+    const again = await asked();
+    answer(lost, page("old", 8));
+    await pass(OUTPUT_PIECE_MS - 1);
+    answer(again, page("new", 8));
+    expect((await second).data).toEqual(page("new", 8));
+  });
+
+  it("goes on while pieces come, and gives what is there when the next one does not", async () => {
+    const { answer, asked, pass, read } = await reader("piece", "512");
+    const full = "x".repeat(OUTPUT_PIECE_BYTES);
+    const slow = read();
+    // Together they take longer than one may.
+    for (const n of [0, 1]) {
+      const piece = await asked();
+      expect(piece.from).toEqual({ out: 5 + n * OUTPUT_PIECE_BYTES, err: 2 });
+      await pass(OUTPUT_PIECE_MS - 1);
+      answer(piece, page(full, 5 + (n + 1) * OUTPUT_PIECE_BYTES));
+    }
+    const end = 5 + 2 * OUTPUT_PIECE_BYTES;
+    answer(await asked(), page("end", end + 3, true));
+    expect((await slow).data).toEqual(page(`${full}${full}end`, end + 3, true));
+
+    const cut = read();
+    answer(await asked(), page(full, 5 + OUTPUT_PIECE_BYTES));
+    await asked();
+    await pass(OUTPUT_PIECE_MS);
+    expect((await cut).data).toEqual(page(full, 5 + OUTPUT_PIECE_BYTES));
+  });
 });
