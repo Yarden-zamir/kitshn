@@ -66,6 +66,7 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "sharing.update",
   "identity.trust",
   "request.disown",
+  "request.cancel",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -131,6 +132,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "sharing.update": "Updated sharing",
   "identity.trust": "Updated verification settings",
   "request.disown": "Closed a request that they did not start",
+  "request.cancel": "Took back a request",
   "ask.answer": "Approved a request",
   "ask.revoke": "Withdrew approval grants",
   "change.undo": "Undid a change",

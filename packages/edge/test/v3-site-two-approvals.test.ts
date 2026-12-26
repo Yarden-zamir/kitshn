@@ -3659,6 +3659,10 @@ describe("a detached command that waits for its machine", () => {
       });
       expect(closed.status).toBe(200);
     },
+    "took it back": async (f, askId) =>
+      expect(await f.own("kim", "ask.cancel", { askId })).toMatchObject({ ok: true }),
+    "lost it to an owner, who took it back": async (f, askId) =>
+      expect(await f.own("owner", "ask.cancel", { askId })).toMatchObject({ ok: true }),
   };
   for (const [why, end] of Object.entries(ends))
     scenario(`never starts once the login that asked ${why}`, async (f) => {
@@ -3669,6 +3673,25 @@ describe("a detached command that waits for its machine", () => {
       expect([started(), open()]).toEqual([0, 0]);
       expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
     });
+
+  scenario("neither starts nor asks anew when somebody takes it back while kitshn starts it", async (f) => {
+    const { askId, page, back, open, started } = await waiting(f);
+    let taken: unknown;
+    // kitshn sends the command itself, and somebody is faster than its check.
+    const looks = vi
+      .spyOn(ProductionKitshnV3.prototype as unknown as { lookUpNames(): Promise<void> }, "lookUpNames")
+      .mockImplementation(async () => {
+        looks.mockRestore();
+        taken = await f.own("owner", "ask.cancel", { askId });
+      });
+    await back();
+    const closed = (await page())!;
+    await back(HOUR / 4);
+    expect(taken).toMatchObject({ ok: true });
+    expect([started(), open(), f.requests()]).toEqual([0, 0, ["cancelled"]]);
+    expect(closed).toMatchObject({ state: "cancelled", takenBackBy: expect.any(String) });
+    expect(closed).not.toHaveProperty("ran");
+  });
 
   scenario("starts nothing when its login ends while the keys are read", async (f) => {
     const { back, started } = await waiting(f);
@@ -13264,6 +13287,23 @@ describe("an event on approvals, step by step", () => {
         expect(await send("6", B)).toMatchObject({ ok: true });
         expect(f.requests()).toEqual(["stale", "consumed", null]);
       });
+      scenario("a request that somebody took back stops only its own app in a restarted run", async (f) => {
+        ready(f);
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        const send = (name: string) => {
+          const specs = [{ ...fn(name, A), recipe: { source: "acme/shop", name } }];
+          const input = { source: "acme/shop", expected: [], keep: [], specs };
+          return f.run("5", undefined, { name: "subscriptions.replace", input });
+        };
+        const { askId } = await send("web");
+        await both(f, askId);
+        await f.settle();
+        expect(f.github.started).toEqual(["5"]);
+        expect(await f.op("owner", "ask.cancel", { askId })).toMatchObject({ ok: true });
+        expect((await send("web")).error?.message).toContain("This request was cancelled.");
+        expect(await send("api")).toMatchObject(asks);
+      });
       scenario("an ordinary create, and one of somebody without a share, wait for nothing", async (f) => {
         ready(f);
         const prepares = slowly();
@@ -18397,5 +18437,257 @@ describe("what the page of a request shows without a tap", () => {
     // A limit that only a detail says.
     const more = { ...mail, hooks: { mail: { ...mail.hooks.mail, maxBodyBytes: 2048 } } };
     expect((await site(f, more)).askId).not.toBe(third.askId);
+  });
+});
+
+describe("a request that somebody takes back is closed for ever", () => {
+  /** Everybody approved a command, and its machine is offline. */
+  const waiting = async (f: Fixture) => {
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    f.sites.offline = false;
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
+    f.sites.offline = true;
+    await both(f, askId);
+    await expect
+      .poll(() => f.view("owner", askId!))
+      .toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    return {
+      askId: askId!,
+      /** The machine is back, and kitshn tries again. */
+      starts: async () => {
+        f.sites.offline = false;
+        f.advance(60_000);
+        await f.settle();
+        return sent.mock.calls.length;
+      },
+    };
+  };
+  /** Something suspends the request, and then it is as before. */
+  const breaks: Record<string, (f: Fixture, inBetween: () => Promise<void>) => Promise<void>> = {
+    "a Pause": async (f, inBetween) => {
+      f.pause(true);
+      await inBetween();
+      f.pause(false);
+    },
+    "a move of its card": async (f, inBetween) => {
+      f.sql.exec("UPDATE cards SET room_id='shed' WHERE id='box'");
+      await inBetween();
+      f.sql.exec("UPDATE cards SET room_id='garden' WHERE id='box'");
+    },
+    "a share that is away": async (f, inBetween) => {
+      f.unshare();
+      await inBetween();
+      f.share(TWO, { who: "kim" });
+    },
+  };
+  for (const [what, during] of Object.entries(breaks)) {
+    for (const who of ["kim", "owner"])
+      scenario(`during ${what}, by ${who}`, async (f) => {
+        const { askId, starts } = await waiting(f);
+        await during(f, async () => {
+          expect(await f.op(who, "ask.cancel", { askId })).toMatchObject({ ok: true });
+          expect(f.requests()).toEqual(["cancelled"]);
+        });
+        expect([await starts(), f.requests()]).toEqual([0, ["cancelled"]]);
+      });
+    scenario(`and without that it starts after ${what}`, async (f) => {
+      const { starts } = await waiting(f);
+      await during(f, async () => {});
+      await starts();
+      await expect.poll(starts).toBe(1);
+    });
+  }
+
+  scenario("while its card is deleted, also after Undo", async (f) => {
+    const { askId } = await f.deploy();
+    await both(f, askId);
+    const { data } = await f.op("owner", "card.delete", { cardId: "site" });
+    expect(await f.op("bot", "ask.cancel", { askId })).toMatchObject({ ok: true });
+    expect(await f.op("owner", "change.undo", { changeId: data.changeId })).toMatchObject({ ok: true });
+    const next = await f.deploy();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(askId);
+    expect(f.requests()).toEqual(expect.arrayContaining(["cancelled", null]));
+    expect(await f.op("bot", "ask.cancel", { askId })).toMatchObject({
+      error: { message: expect.stringContaining("This request was cancelled.") },
+    });
+  });
+
+  scenario("and says that it expired when its time was over", async (f) => {
+    const { askId } = await f.deploy();
+    f.advance(25 * HOUR);
+    expect(await f.op("bot", "ask.cancel", { askId })).toMatchObject({
+      error: { code: "invalid", message: expect.stringContaining("This request expired.") },
+    });
+  });
+
+  describe("of a workflow run", () => {
+    const cancelled = {
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining("This request was cancelled.") },
+    };
+    /** kitshn started the second attempt, and then an owner took the approvals back. */
+    const restarted = async (f: Fixture) => {
+      const { askId } = await f.run("1");
+      await both(f, askId);
+      await f.settle();
+      expect(f.github.started).toEqual(["1"]);
+      expect(await f.op("owner", "ask.cancel", { askId })).toMatchObject({ ok: true });
+      return askId;
+    };
+
+    byRun("asks nobody again in the attempt that kitshn started", async (f) => {
+      await restarted(f);
+      for (let i = 0; i < 2; i++) expect(await f.run("1")).toMatchObject(cancelled);
+      expect(await f.run("1", { "index.html": "two" })).toMatchObject(cancelled);
+      expect(f.requests()).toEqual(["cancelled"]);
+      await f.settle();
+      expect(f.github.started).toEqual(["1"]);
+    });
+
+    byRun("asks as usual in an attempt that a person starts, and in another run", async (f) => {
+      const askId = await restarted(f);
+      f.github.attempts.set("1", 3);
+      const next = await f.run("1");
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(askId);
+      expect(await f.run("2")).toMatchObject(asks);
+    });
+
+    byRun("leaves what the same attempt does with another app", async (f) => {
+      await restarted(f);
+      const data = { version: 1, config: {}, grantedBy: null };
+      putCard(
+        f.sql,
+        card("docs", { roomId: "garden", capabilities: { workload: { driver: "site" }, data } }),
+      );
+      const input = {
+        cardId: "docs",
+        requestId: "github-1-docs",
+        manifest: await manifestOf(FILES, { hostnames: [] }),
+      };
+      expect(await f.run("1", FILES, { name: "release.deploy", input })).toMatchObject(asks);
+    });
+
+    byRun("starts nothing when somebody was faster than the end of the run", async (f) => {
+      f.github.running.add("1");
+      const { askId } = await f.run("1");
+      await both(f, askId);
+      await f.settle();
+      expect(await f.op("owner", "ask.cancel", { askId })).toMatchObject({ ok: true });
+      f.github.running.clear();
+      f.advance(60_000);
+      await f.settle();
+      expect([f.github.started, f.requests()]).toEqual([[], ["cancelled"]]);
+    });
+  });
+});
+
+describe("who may take a request back", () => {
+  const cancel = (f: Fixture, askId: string, more: object = {}) =>
+    f.as({ memberId: "kim", ...more }, "ask.cancel", { askId });
+
+  scenario("a run of a pull request hears no more of a hidden request than of none", async (f) => {
+    const { askId } = await f.deploy();
+    expect((await cancel(f, askId!, { preview: true })).error).toEqual({
+      code: "not-found",
+      message: `No Ask ${askId}.`,
+    });
+    f.grant("garden", "kim");
+    expect((await cancel(f, askId!, { preview: true })).ok).toBe(false);
+    expect(f.requests()).toEqual([null]);
+  });
+
+  scenario("an owner whose share takes a passkey hears to use it", async (f) => {
+    const { askId } = await f.deploy();
+    expect((await cancel(f, askId!, { passkey: true })).error?.code).toBe("not-found");
+    f.grant("garden", "kim", { needsPasskey: true });
+    expect((await cancel(f, askId!)).error).toEqual({
+      code: "passkey",
+      message: "Confirm with your passkey.",
+    });
+    expect((await cancel(f, "none")).error?.code).toBe("not-found");
+    // A pull request run has no person who could.
+    expect((await cancel(f, askId!, { preview: true })).error?.code).toBe("not-found");
+    expect(await cancel(f, askId!, { passkey: true })).toMatchObject({ ok: true });
+  });
+
+  scenario("whoever asked, also after their sign-ins became one account", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.deploy(FILES, undefined, "kim");
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kimwork",
+      verifier: "person",
+      externalId: "w@example.com",
+      body: {},
+    });
+    putMember(f.sql, { id: "kimberly", kind: "identity", body: { name: "Kim" } });
+    for (const id of ["kim", "kimwork"]) addMemberEdge(f.sql, "kimberly", id);
+    expect((await f.as({ memberId: "kimwork" }, "ask.cancel", { askId })).ok).toBe(false);
+    expect(await cancel(f, askId!)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["cancelled"]);
+  });
+
+  scenario("not another person whom an owner gave the same Member later", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.deploy(FILES, undefined, "kim");
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "sam@example.com",
+      body: {},
+    });
+    expect((await cancel(f, askId!)).error).toEqual({ code: "not-found", message: `No Ask ${askId}.` });
+    expect(f.requests()).toEqual([null]);
+  });
+
+  byRun("a workflow run takes its own request back", async (f) => {
+    const { askId } = await f.run("1");
+    const own = await f.run("1", FILES, { name: "ask.cancel", input: { askId } });
+    expect(own).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["cancelled"]);
+  });
+
+  scenario("whoever asked needs no passkey, and hears how it ended", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.deploy(FILES, undefined, "kim");
+    f.grant("garden", "kim", { needsPasskey: true });
+    expect(await cancel(f, askId!)).toMatchObject({ ok: true });
+    expect((await cancel(f, askId!)).error?.message).toContain("This request was cancelled.");
+  });
+
+  scenario("control of one operation, a view, or control that needs others makes no owner", async (f) => {
+    const { askId } = await f.deploy();
+    for (const share of [{ level: "control", ops: ["release.deploy"] }, { level: "view" }]) {
+      f.shareWith("kim", share);
+      expect((await cancel(f, askId!)).ok).toBe(false);
+    }
+    f.sql.exec("DELETE FROM wires WHERE id='to-kim'");
+    f.shareAll([{ id: "more", targetId: "garden", who: "kim", requirements: TWO }]);
+    expect((await cancel(f, askId!)).ok).toBe(false);
+    expect(f.requests()).toEqual([null]);
+    f.shareWith("kim", { level: "control" });
+    expect(await cancel(f, askId!)).toMatchObject({ ok: true });
+  });
+
+  scenario("two at once, and an approval at the same time: one of them ends it", async (f) => {
+    const { askId } = await f.deploy();
+    await f.approve("jo", askId);
+    const row = (await f.view("owner", askId!))!.rows.find((each) => each.actions.includes("approve"))!;
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const [first, second] = await Promise.all([
+      f.op("bot", "ask.cancel", { askId }),
+      f.op("owner", "ask.cancel", { askId }),
+      f.identity("owner", "respond", { response }),
+    ]);
+    expect([first.ok, second.ok].filter(Boolean)).toHaveLength(1);
+    expect(f.requests()).toEqual(["cancelled"]);
+    const entries = f.sql.exec("SELECT 1 FROM changes WHERE summary LIKE 'request.cancel%'").toArray();
+    expect(entries).toHaveLength(1);
   });
 });

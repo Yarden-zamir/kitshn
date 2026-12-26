@@ -81,6 +81,8 @@ export interface RequestAuthority {
   valid(review: Review, row: Row, answer: Answer): boolean;
   /** Match the remaining rows with the supplied reservations fixed. */
   feasible(review: Review): boolean;
+  /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */
+  asked(review: Review, actor: Actor): boolean;
   visible(review: Review, actor: Actor): boolean;
   /** Independent immediate-run, self, restricted caller and denial rules. */
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction): boolean;

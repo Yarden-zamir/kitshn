@@ -502,20 +502,17 @@ describe("kitshn asks show and cancel", () => {
     expect(err.join("\n")).toContain("No Ask nope.");
   });
 
-  it("takes back a request, and says when one of several people ends instead", async () => {
-    expect(await cli(["asks", "cancel", `${server.url}/ask/ask-1`, "--json"])).toBe(EXIT.ok);
+  it("takes back a request, and says why it cannot", async () => {
+    expect(await cli(["asks", "cancel", `${server.url}/ask/ask-1?request=1`, "--json"])).toBe(EXIT.ok);
     expect(server.calls.map(({ path, input }) => [path, input])).toEqual([
       ["/op/ask.cancel", { askId: "ask-1" }],
     ]);
     expect(JSON.parse(out[0]!)).toEqual({ askId: "ask-1", state: "cancelled" });
     await server.close();
-    server = await fakeKitshn((call) =>
-      call.path === "/op/ask.cancel" ? refuse("No Ask ask-1.", "not-found") : answer(call),
-    );
+    server = await fakeKitshn(() => refuse("This request already ran.", "invalid"));
     expect(await cli(["asks", "cancel", "ask-1"])).toBe(EXIT.failed);
-    expect(err.join("\n")).toMatch(
-      /cannot take back a request of several people yet\. It ends by itself at 20/,
-    );
+    expect(err.join("\n")).toContain("This request already ran.");
+    expect(server.calls).toHaveLength(1);
   });
 });
 
