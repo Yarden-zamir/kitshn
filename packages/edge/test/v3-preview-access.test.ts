@@ -1,7 +1,7 @@
 // What a workflow run may do with the preview of its pull request (`preview-access.ts`): the answer to
 // `deploy.preview_ensure` belongs to one run.
 import { runInDurableObject } from "cloudflare:test";
-import { KITSHN_ROOM_ID, type CardId, type MemberId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type CardId } from "@kitshn/core";
 import { OPERATION_LEVELS } from "../../core/src/levels.generated.ts";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
