@@ -87,15 +87,6 @@ export const awaitsRetry = (sql: SqlStorage, id: string, now: number) =>
     .toArray().length > 0;
 
 /** One synchronous SQLite transaction per transition. No network effects or secret results cross this boundary. */
-/** Ends what is open, one request or all of them, where nobody can read or tell more about it. */
-export const endUnread = (sql: SqlStorage, now: number, id: string | null = null) =>
-  void sql.exec(
-    `UPDATE request_parents SET closed='stale', closed_at=?1, attempt=NULL,
-      frozen=json_set(frozen,'$.endedByPause',json('true')) WHERE closed IS NULL AND (?2 IS NULL OR id=?2)`,
-    now,
-    id,
-  );
-
 export class Requests {
   private readonly sql: SqlStorage;
   constructor(
@@ -712,23 +703,6 @@ export class Requests {
   /** Its call would do something else now than what people read about. */
   stale(id: string, now: number) {
     this.storage.transactionSync(() => this.close(this.load(id, now).review, "stale"));
-  }
-
-  /**
-   * Ends all that is open, as part of a Resume. One that cannot be read ends too: it must not keep kitshn paused.
-   */
-  endOpen(now: number) {
-    const open = this.sql
-      .exec<{ id: string }>("SELECT id FROM request_parents WHERE closed IS NULL")
-      .toArray();
-    for (const { id } of open)
-      try {
-        this.stale(id, now);
-      } catch (error) {
-        if (dailyLimit(error)) throw error;
-        console.error(`v3 request ${id} ended without its messages`, error);
-        endUnread(this.sql, now, id);
-      }
   }
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */

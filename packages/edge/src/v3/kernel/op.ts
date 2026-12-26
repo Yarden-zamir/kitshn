@@ -1807,8 +1807,7 @@ async function run(
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     // Only while the mode still says it.
-    if (call.op === "pause.set" && !call.input.paused && isPaused(sql))
-      endOpen(sql, plugins.combined?.("any") ?? null, now);
+    if (call.op === "pause.set" && !call.input.paused && isPaused(sql)) endOpen(sql, now);
     const data = execute(
       sql,
       graph,

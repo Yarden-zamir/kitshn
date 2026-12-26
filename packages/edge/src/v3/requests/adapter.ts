@@ -804,7 +804,6 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
     stale: (id: string) => requests.stale(id, s.now()),
-    endOpen: () => requests.endOpen(s.now()),
     holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
     parts: <T extends { readonly needs: Needs; readonly part?: Part }>(
       id: string,

@@ -892,8 +892,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       return true;
     },
     confirm: (id: string) => requests().confirm(id),
-    /** For a Resume: nothing from before the Pause counts any more. */
-    endOpen: () => requests().endOpen(),
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
 }
