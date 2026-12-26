@@ -3,7 +3,7 @@ import { fingerprint } from "../src/v3/identity/enrollment.ts";
 // The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
 import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { Refused } from "../src/v3/identity/session.ts";
+import { Refused, Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -165,7 +165,7 @@ async function fixture(state: DurableObjectState) {
       });
     const inbox = async (opened?: string) =>
       (await (await post("inbox", { opened })).json<{ requests: RequestView[] }>()).requests;
-    async function action(requestId: string, action: "approve" | "verify") {
+    async function action(requestId: string, action: "approve" | "deny" | "verify") {
       const view = (await inbox(requestId)).find((v) => v.id === requestId)!;
       const row = view.rows.find((r) => r.actions.includes(action))!;
       return { requestId, rowId: row.id, nonce: row.nonce!, action };
@@ -1666,6 +1666,100 @@ for (const requirements of [[approval], [approval, verification]])
       expect(change).toEqual({ member: "sam", summary: "request.disown" });
     },
   );
+
+describe("a request stays closed, whatever changed around it", () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  const closed = (f: F, id: string) =>
+    f.sql.exec<{ closed: string | null }>("SELECT closed FROM request_parents WHERE id=?", id).one().closed;
+  /** Something suspends the request, and then it is as before. */
+  const changes: Record<string, (f: F) => () => void> = {
+    "a Pause": (f) => {
+      putMeta(f.sql, "pause_mode", "pause");
+      return () => putMeta(f.sql, "pause_mode", "off");
+    },
+    "a move": (f) => {
+      const garden = getRoom(f.sql, "garden")!;
+      putRoom(f.sql, { id: "shed", name: "Shed", parentRoomId: null });
+      putRoom(f.sql, { ...garden, parentRoomId: "shed" });
+      return () => putRoom(f.sql, garden);
+    },
+    "a share that is away": (f) => {
+      const save = (wires: object[]) => {
+        const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
+        const { revision } = identitySnapshot(f.sql);
+        changeIdentity(f.storage, { revision, wires: wires as never }, policy);
+      };
+      const shares = identitySnapshot(f.sql).wires.filter(({ who }) => who === "sam");
+      save(shares.map(({ id }) => ({ id, delete: true })));
+      return () => save(shares);
+    },
+  };
+  for (const [what, change] of Object.entries(changes))
+    for (const seen of [false, true])
+      scenario(`after ${what}, for a person who did not start it (page open before: ${!seen})`, async (f) => {
+        await f.grant([approval]);
+        const other = await f.login("sam", false, 9);
+        const sam = await f.login("sam", true);
+        named(f);
+        const { askId } = await (await other.op("room.rename", input)).json<{ askId: string }>();
+        const back = change(f);
+        // A look at a request that does not count now closes it.
+        if (seen)
+          expect(await sam.inbox(askId)).toMatchObject([{ state: "stale", login: { current: false } }]);
+        const message = "Chrome on a Mac is signed out, and the request is closed.";
+        expect(await disown(sam, askId)).toEqual([200, { message }]);
+        back();
+        expect(closed(f, askId)).toBe(seen ? "stale" : "cancelled");
+        expect((await other.post("inbox")).status).toBe(403);
+        expect(await f.admin.inbox()).toEqual([]);
+        expect(f.room()).toBe("Garden");
+      });
+
+  /** The owner wants to deny it, and their share asks for a passkey first. */
+  const denies = async (f: F) => {
+    const browser = await f.login("owner", true);
+    const sam = await f.login("sam");
+    await f.grant([approval]);
+    putWire(f.sql, { ...owner, needsPasskey: true });
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    const response = await browser.action(askId, "deny");
+    const asked = await browser.post("requirements", { response });
+    const { requirements } = await asked.json<{ requirements: { id: string }[] }>();
+    return { askId, browser, step: { response, requirement: requirements[0]!.id, purpose: "access" } };
+  };
+  const over = async (answer: Response) =>
+    expect([answer.status, await answer.json()]).toMatchObject([409, { error: { code: "refused" } }]);
+
+  scenario("after a Pause, for one who denies it and has to verify first", async (f) => {
+    const { askId, browser, step } = await denies(f);
+    const back = changes["a Pause"]!(f);
+    await over(await browser.post("challenge", step));
+    back();
+    expect(closed(f, askId)).toBe("stale");
+  });
+
+  scenario("after a Pause that began while they verified", async (f) => {
+    const { askId, browser, step } = await denies(f);
+    const { nonce } = await (await browser.post("challenge", step)).json<{ nonce: string }>();
+    let back: (() => void) | undefined;
+    let calls = 0;
+    const { passkey } = Sessions.prototype;
+    const checks = vi.spyOn(Sessions.prototype, "passkey").mockImplementation(async function (
+      this: Sessions,
+      ...call
+    ) {
+      const proof = await passkey.apply(this, call);
+      calls += 1;
+      if (calls === 2) back = changes["a Pause"]!(f);
+      return proof;
+    });
+    await over(await browser.post("/op/passkey/identity/respond", { ...step, nonce }));
+    checks.mockRestore();
+    expect(calls).toBe(2);
+    back!();
+    expect(closed(f, askId)).toBe("stale");
+  });
+});
 
 scenario("a request of a login that ended still closes, and nothing else ends", async (f) => {
   const { sql, login, grant } = f;

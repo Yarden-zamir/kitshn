@@ -291,9 +291,10 @@ function Review(props: RequestPromptProps) {
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
-  // An open request that another login of this person started, whoever has to answer it.
+  // A request that another login of this person started, whoever has to answer it. It did nothing so far. One that ended
+  // because something changed counts too, because that login still goes on.
   const foreign =
-    ["pending", "ready"].includes(request.state) &&
+    ["pending", "ready", "stale"].includes(request.state) &&
     now < request.expiresAt &&
     onDisown !== undefined &&
     request.login?.current === false;

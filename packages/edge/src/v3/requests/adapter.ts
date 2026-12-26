@@ -476,8 +476,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     });
   }
   function issueProof(response: RequestResponse, method: Method, requirement?: string) {
+    // In a transaction of its own, so a request that this look closes stays closed.
+    const a = binding(response, requirement);
     return s.store.transactionSync(() => {
-      const a = binding(response, requirement);
       if (method === "access") {
         allow(a.methods.includes("access"), { reason: "method-not-allowed" });
         return issue(s, a, "access");
@@ -504,7 +505,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         : evidence.method === "browser"
           ? { ...evidence, adapter: kernel.browser!, verifierSession: login.sessionRef }
           : { ...evidence, verifierSession: login.sessionRef };
-    await prove(s, a, nonce, checked, (id) => {
+    const proved = prove(s, a, nonce, checked, (id) => {
       if (response.action !== "verify")
         return inspect(response, (review, row, plan, actor) => {
           const { proofs } = approval(response.action, review, row, plan, actor);
@@ -520,6 +521,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       );
       if (answered !== true) throw new Refused(answered);
       return true;
+    });
+    await proved.catch((error: unknown) => {
+      // As in `issueProof`: a look of its own, which also says why.
+      if (error instanceof Refused) binding(response, requirement);
+      throw error;
     });
   }
   function signed(response: RequestResponse, providerId: string) {
