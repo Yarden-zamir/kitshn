@@ -273,7 +273,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { broughtEvents, landEvents } from "./brought-events.ts";
+import { broughtEvents, landEvents, type BroughtEvent } from "./brought-events.ts";
 import {
   approveBrought,
   deployPlugin,
@@ -1934,27 +1934,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error(`v3 Actions of ${start.card_id} not written after its deploy`, error);
     }
     // Each of the two lands without the other.
-    const stored = this.landEvents(start);
+    const { events = [] } = landingOf(start);
+    const stored =
+      start.approval !== null && this.landEvents(start.card_id, start.caller, start.approval, events);
     if (wrote || stored) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
   }
-  private landEvents(start: StartRow): boolean {
-    const { events = [] } = landingOf(start);
+  private landEvents(
+    cardId: CardId,
+    caller: MemberId,
+    request: string,
+    events: readonly BroughtEvent[],
+  ): boolean {
     const { storage } = this.ctx;
     const { sql } = storage;
     const now = Date.now();
-    if (events.length === 0 || start.approval === null) return false;
+    if (events.length === 0) return false;
     try {
       const stored = storage.transactionSync(() => {
-        const count = landEvents(this.events(), sql, start.caller, start.approval!, events, now);
+        const count = landEvents(this.events(), sql, caller, request, events, now);
         if (count > 0)
-          commit(sql, new Writer(sql), start.caller, `subscriptions.replace ${count} changes`, now, null);
+          commit(sql, new Writer(sql), caller, `subscriptions.replace ${count} changes`, now, null);
         return count;
       });
       if (stored === 0) return false;
     } catch (error) {
       // `kitshn deploy` compares them once more, and says what is missing.
-      console.error(`v3 subscriptions of ${start.card_id} not stored after its deploy`, error);
+      console.error(`v3 subscriptions of ${cardId} not stored after its deploy`, error);
       this.events().invalidate();
       return false;
     }
@@ -3425,6 +3431,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = (this.release = releasePlugin({
       ...deployConfig,
+      landEvents: (...landed) => void this.landEvents(...landed),
       validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
         this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,

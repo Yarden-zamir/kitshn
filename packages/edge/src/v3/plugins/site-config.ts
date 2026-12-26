@@ -130,8 +130,12 @@ function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requi
 export interface OnApprovals {
   /** The request that they approved. What the caller does not hold alone then rests on it. */
   readonly request?: string | undefined;
+  /** What its people approved, when it was about more than this write (`requestNeeds`). Nothing else rests on it. */
+  readonly approved?: ReadonlySet<string> | undefined;
   /** Before anybody is asked: the hooks and webhooks that would rest on approvals go here, and nothing is refused. */
   readonly rests?: Map<string, readonly Requirement[]>;
+  /** With `rests`: whether several people can give this. Everything else goes on as without approvals. */
+  readonly gives?: (lacks: readonly Requirement[]) => boolean;
   /** Only this one starts again (`hookName`). Everything else stays as it is, also whose access it uses. */
   readonly again?: string | undefined;
   /** What a refusal says besides, such as what to do instead. Only a refusal asks for it. */
@@ -153,7 +157,15 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     active: ActiveConfig,
     memberId: MemberId,
     snapshot?: Graph,
-    { request, rests, again, instead = () => "", now: at = Date.now() }: OnApprovals = {},
+    {
+      request,
+      approved,
+      rests,
+      gives = () => true,
+      again,
+      instead = () => "",
+      now: at = Date.now(),
+    }: OnApprovals = {},
   ): ActiveConfig {
     const graph = () => (snapshot ??= config.graph());
     const before = siteEntries(activeConfigOf(graph().cards.get(cardId)));
@@ -174,9 +186,14 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
         ...(since === undefined || entry.kind !== "hook" ? {} : { since }),
       };
       if (lacks.length === 0) return alone;
-      rests?.set(key, lacks);
-      if (request === undefined && !rests) refuse(lacks[0]!);
-      return request === undefined ? alone : { grantedBy: memberId, approval: request };
+      if (rests && gives(lacks)) {
+        rests.set(key, lacks);
+        return alone;
+      }
+      if (request !== undefined && lacks.every((need) => approved?.has(canonicalJson(need)) ?? true))
+        return { grantedBy: memberId, approval: request };
+      refuse(lacks[0]!);
+      return alone;
     };
     const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};

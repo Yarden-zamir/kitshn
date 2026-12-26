@@ -1502,6 +1502,7 @@ async function deployApp(
         cardId: targetCardId,
         requestId,
         manifest,
+        ...events,
       })) as SiteRelease;
       if (!plan?.revision) return fail("release.deploy returned no revision.");
       if (plan.placeId === PLACE_EDGE_ID && ingressOf(app) === "lan")

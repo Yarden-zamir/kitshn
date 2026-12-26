@@ -349,8 +349,33 @@ function buttonLines(
       : []),
   ];
 }
+/** The lines of a page with those of `rests` first. The other lines about these say it again, so they become details. */
+export function withEntries(
+  sql: SqlStorage,
+  graph: Graph,
+  card: Card,
+  active: ActiveConfig,
+  rests: Pick<ReadonlySet<string>, "has">,
+  who: string,
+  names: AskNames,
+  lines: readonly AskLine[],
+): readonly AskLine[] {
+  const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
+  if (entries.length === 0) return lines;
+  const about = ({ text }: AskLine) =>
+    entries.some(({ kind, name }) => text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `));
+  // On approvals it works although whoever set it up may not do it.
+  const untrue = ({ text }: AskLine) =>
+    entries.some(
+      ({ kind, name }) => kind === "button" && text.startsWith(`Button ${name} · Works only while`),
+    );
+  return [
+    ...entryLines(sql, graph, card, active, entries, who, names),
+    ...lines.flatMap((each) => (untrue(each) ? [] : [about(each) ? line.detail(each.text) : each])),
+  ];
+}
 /** What the page says before anything else: where data goes, and who can start it. */
-export function entryLines(
+function entryLines(
   sql: SqlStorage,
   graph: Graph,
   card: Card,
