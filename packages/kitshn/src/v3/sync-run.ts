@@ -358,9 +358,11 @@ export async function syncRun(
 
   let signalled = false;
   let closeCopy: (() => void) | null = null;
+  const opening = new AbortController();
   const stopSignal =
     io.onSignal?.(() => {
       signalled = true;
+      opening.abort();
       closeCopy?.();
     }) ?? (() => {});
   let needsCleanup = false;
@@ -381,11 +383,19 @@ export async function syncRun(
     needsCleanup = keepScratch;
     if (signalled) return 130;
     const grant = grantOf("exec.run", data);
-    const session = await openSession(remote, grant, key, route);
-    if (signalled) {
-      session.close();
+    const started = Date.now();
+    const session = await openSession(remote, grant, key, route, {
+      timeoutMs: flags.timeoutMs,
+      signal: opening.signal,
+    }).catch((error: unknown) => {
+      if (signalled) return null;
+      throw error;
+    });
+    if (session === null || signalled) {
+      session?.close();
       return 130;
     }
+    const waited = Date.now() - started;
     io.err(`kitshn: sending ${files.length} files of ${sync.dir} to ${nameWithId(machine.name, cardId)}.`);
     const tar = packLocal(sync.dir, files);
     const packed = exitOf(tar, "kitshn run --sync needs tar on this machine.");
@@ -394,7 +404,7 @@ export async function syncRun(
     try {
       const files = tar.stdout! as AsyncIterable<Uint8Array>;
       const job = { cardId, jobId: grant.jobId };
-      code = await runJobSession(io, session, files, flags.timeoutMs, undefined, job);
+      code = await runJobSession(io, session, files, flags.timeoutMs, undefined, job, waited);
     } finally {
       if (tar.exitCode === null) tar.kill();
     }

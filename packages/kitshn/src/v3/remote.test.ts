@@ -28,6 +28,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
+import type { Fetch } from "./client.ts";
 import { Session, bridgeDial, dialOf, StreamWindows, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import { NAMED_OPS } from "./named-ops.testkit.ts";
@@ -2761,7 +2762,10 @@ describe("Sessions of a GitHub Actions run", () => {
         async () => new Response("<html>not found</html>", { status: 404 }),
         "place-1",
       ),
-    ).toContain("has no Session relay for GitHub Actions (HTTP 404)");
+    ).toMatchObject({
+      text: expect.stringContaining("has no Session relay for GitHub Actions (HTTP 404)"),
+      later: false,
+    });
     expect(
       await relayProblem(
         "wss://kit.example.com/deploy/session?pass=p",
@@ -2771,7 +2775,7 @@ describe("Sessions of a GitHub Actions run", () => {
         },
         "place-1",
       ),
-    ).toBe("kit.example.com does not answer (Error: connection reset).");
+    ).toEqual({ text: "kit.example.com does not answer (Error: connection reset).", later: true });
     // A drop after `nonce` already upgraded, so the CLI does not probe a spent Pass.
     const dropAfterNonce = (): FakeMachine => {
       const machine = fakeMachine(echoJob(0));
@@ -2928,6 +2932,19 @@ describe("kitshn connection", () => {
     });
     expect(JSON.parse(lines[0]!)).toMatchObject({ localRoute: "ready" });
     expect(lines.join(" ")).not.toContain("192.168.7.21");
+  });
+  it("does not ask for an address that kitshn still makes", async () => {
+    state = { ...sample, places: [{ ...sample.places[0]!, opening: true }] } as never;
+    const asked: string[] = [];
+    const code = await cli(["connection", "box"], () => refuse("never"), null, {
+      fetch: async (url, init) => {
+        asked.push(url.hostname);
+        return fetch(url, init);
+      },
+    });
+    expect(code).toBe(EXIT.failed);
+    expect(new Set(asked)).toEqual(new Set(["127.0.0.1"]));
+    expect(lines.join(" ")).toContain("kitshn still makes its address at Cloudflare.");
   });
   it.each([
     ["off", "Local network switched off for this machine"],
@@ -3416,4 +3433,208 @@ it("jobs attach waits for combined approval, keeps stdout byte-exact, and accept
   expect(lines.join("\n")).toContain("jobs.attach waits for approval: ");
   expect(lines.join("\n")).not.toContain("closes this");
   expect(Buffer.concat(stdout)).toEqual(Buffer.from([0, 255, 1]));
+});
+
+describe("a Session right after a join", () => {
+  const ADDRESS = "wss://kitshn-s-place-1.example.com/";
+  /** The computer finds no session host, and reaches kitshn itself as ever. */
+  const noHost: Fetch = async (url, init) => {
+    if (url.hostname.startsWith("kitshn-s-")) throw new Error("getaddrinfo ENOTFOUND");
+    return fetch(url, init);
+  };
+  /** `box` as `state.read` names it, and what changes it after `pauses` pauses. */
+  const box = (more: object = {}) => ({
+    ...STATE,
+    places: STATE.places.map((place) =>
+      place.placeId === "place-1" ? { ...place, connected: true, ...more } : place,
+    ),
+  });
+  beforeEach(() => void (state = box()));
+  /** Runs `argv` while the first `misses` dials reach no machine. A pause lasts no time, and `paused` hears of each. */
+  const start = async (
+    argv: readonly string[],
+    {
+      misses = 0,
+      opening = false,
+      fetch: fetcher = noHost,
+      paused = () => {},
+      answer,
+    }: {
+      misses?: number;
+      opening?: boolean;
+      fetch?: Fetch;
+      paused?: (count: number) => void;
+      answer?: Reply;
+    },
+    job = echoJob(0),
+  ) => {
+    const machine = fakeMachine(job);
+    const dials: string[] = [];
+    let pauses = 0;
+    const code = await cli(
+      argv,
+      (call) => {
+        if (answer) return answer;
+        const reply = machine.grant(call) as { json: { data: object } };
+        return opening ? { ...reply, json: { ...reply.json, data: { ...reply.json.data, opening } } } : reply;
+      },
+      machine,
+      {
+        fetch: fetcher,
+        input: () => chunks(),
+        sleep: async () => paused(++pauses),
+        openSocket: (url, headers, events) => {
+          dials.push(url);
+          if (dials.length > misses) return machine.open(url, headers, events);
+          setImmediate(() => events.closed(1006, ""));
+          return { send: () => {}, close: () => {} };
+        },
+      },
+    );
+    const waits = lines.filter((line) => line.includes("Waiting up to"));
+    return {
+      code,
+      dials,
+      pauses,
+      waits,
+      runs: server!.calls.filter(({ path }) => path === "/op/exec.run").length,
+    };
+  };
+
+  it.each([[["run", "box", "--", "ls"]], [["run", "box", "--sync", "--", "ls"]]])(
+    "waits for the address and says so once: kitshn %j",
+    async (argv) => {
+      const run = await start(argv, { misses: 3 });
+      expect(run).toMatchObject({ code: 0, pauses: 3, runs: 1 });
+      expect(run.dials).toHaveLength(4);
+      // One Pass for all of them.
+      expect(new Set(run.dials).size).toBe(1);
+      expect(run.waits).toEqual([
+        "kitshn: box (place-1) is connected, but its address at Cloudflare is not ready yet. Waiting up to 30 s for it.",
+      ]);
+    },
+  );
+
+  it("dials nothing before kitshn wrote the address, because a computer keeps that a name does not exist", async () => {
+    state = box({ opening: true });
+    const asked: string[] = [];
+    let ready = false;
+    const run = await start(["run", "box", "--", "ls"], {
+      opening: true,
+      fetch: async (url, init) => {
+        if (url.hostname.startsWith("kitshn-s-")) asked.push(url.href);
+        return fetch(url, init);
+      },
+      paused: (count) => {
+        ready = count >= 5;
+        if (ready) state = box();
+      },
+    });
+    expect(ready).toBe(true);
+    // One more pause after kitshn has it.
+    expect(run).toMatchObject({ code: 0, pauses: 6, runs: 1 });
+    expect(run.waits).toHaveLength(1);
+    expect(run.dials).toEqual([expect.stringContaining(ADDRESS)]);
+    expect(asked).toEqual([]);
+  });
+
+  it("waits a moment and tries when the caller may not see the machine", async () => {
+    // They may run an Action of the app, and not see where it runs.
+    state = { ...STATE, places: [] };
+    const run = await start(["do", "web", "build"], { opening: true }, () => ({
+      ready: (session) => session.send({ channel: "exit", stream: 0, code: 0, signal: null }),
+    }));
+    expect(run).toMatchObject({ code: 0, pauses: 3 });
+    expect(run.dials).toHaveLength(1);
+  });
+
+  it("gives up after 30 seconds with the reason and the exit code of today", async () => {
+    const run = await start(["run", "box", "--", "ls"], { misses: Infinity });
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 15 });
+    expect(run.waits).toHaveLength(1);
+    expect(lines.at(-1)).toContain("The machine has no session host yet, or this network cannot reach it.");
+    await server?.close();
+    lines = [];
+    state = box({ opening: true });
+    const never = await start(["run", "box", "--", "ls"], { opening: true });
+    expect(never).toMatchObject({ code: EXIT.remote, pauses: 15, dials: [] });
+    expect(lines.at(-1)).toContain("Nothing started on box (place-1). Try again in a minute.");
+  });
+
+  it("ends the wait with --timeout, which counts from the start", async () => {
+    const run = await start(["run", "box", "--timeout", "5", "--", "ls"], { misses: Infinity });
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 2 });
+    expect(run.waits[0]).toContain("Waiting up to 5 s");
+    expect(lines.at(-1)).toContain("Command timed out after 5 s. Nothing started on box (place-1).");
+  });
+
+  it.each([
+    ["Access refuses it", async () => new Response(null, { status: 403 }), "Access required"],
+    [
+      "the login ended",
+      async () => new Response(null, { status: 302, headers: { location: "/x" } }),
+      "redirected",
+    ],
+  ])("tells it at once when %s", async (_, answer, says) => {
+    const run = await start(["run", "box", "--", "ls"], {
+      misses: Infinity,
+      fetch: async (url, init) => (url.hostname.startsWith("kitshn-s-") ? answer() : fetch(url, init)),
+    });
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 0, waits: [] });
+    expect(run.dials).toHaveLength(1);
+    expect(lines.at(-1)).toContain(says);
+  });
+
+  it("tells a refusal of kitshn, an open request and a machine that is offline at once", async () => {
+    for (const [answer, code] of [
+      [refuse("Refused: needs control on card:place-1."), EXIT.remote],
+      [refuse("Needs a passkey.", "passkey"), EXIT.remote],
+      [refuse("The machine place-1 is offline.", "offline"), EXIT.remote],
+      [ask("a1"), EXIT.asked],
+    ] as const) {
+      const run = await start(["run", "box", "--", "ls"], { answer });
+      expect(run).toMatchObject({ code, pauses: 0, dials: [], waits: [] });
+      await server?.close();
+    }
+    // It went offline since it gave the Pass.
+    for (const opening of [false, true]) {
+      state = box();
+      const run = await start(["run", "box", "--", "ls"], {
+        misses: Infinity,
+        opening,
+        paused: () => (state = box({ connected: false })),
+      });
+      expect(run).toMatchObject({ code: EXIT.remote, pauses: 1 });
+      await server?.close();
+    }
+  });
+
+  it("repeats nothing after the machine answered", async () => {
+    // It breaks after the nonce, so nobody knows whether the machine took the proof.
+    const events: number[] = [];
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(["run", "box", "--", "ls"], (call) => machine.grant(call), machine, {
+      fetch: noHost,
+      sleep: async (ms) => void events.push(ms),
+      openSocket: (_url, _headers, socket) => {
+        setImmediate(() => {
+          socket.text(JSON.stringify({ type: "nonce", nonce: "n1" }));
+          socket.closed(1006, "");
+        });
+        return { send: () => {}, close: () => {} };
+      },
+    });
+    expect([code, events]).toEqual([EXIT.remote, []]);
+    await server?.close();
+    // And after the start: one Session, one Job.
+    let started = 0;
+    const run = await start(["run", "box", "--", "ls"], {}, () => ({
+      ready: (session) => {
+        started += 1;
+        session.close(1006);
+      },
+    }));
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 0, runs: 1, waits: [] });
+    expect([run.dials.length, started]).toEqual([1, 1]);
+  });
 });

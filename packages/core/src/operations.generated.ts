@@ -151,6 +151,7 @@ export type AdapterOperations = {
       readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
+      readonly opening?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;
@@ -329,6 +330,7 @@ export type AdapterOperations = {
       readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
+      readonly opening?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;
@@ -757,6 +759,7 @@ export type AdapterOperations = {
           readonly endsAt?: number;
           readonly stdin?: boolean;
           readonly checksInput?: boolean;
+          readonly opening?: boolean;
           readonly local?: {
             readonly addresses: globalThis.ReadonlyArray<string>;
             readonly port: number;
@@ -1001,6 +1004,7 @@ export type AdapterOperations = {
           readonly machine: {
             readonly checkAllowed?: boolean;
             readonly localRoute?: "ready" | "off" | "old" | "none";
+            readonly opening?: boolean;
             readonly connection?: {
               readonly agent: "connected" | "legacy" | "disconnected";
               readonly generation: string | null;
@@ -1088,6 +1092,7 @@ export type AdapterOperations = {
             readonly machines: globalThis.ReadonlyArray<{
               readonly checkAllowed?: boolean;
               readonly localRoute?: "ready" | "off" | "old" | "none";
+              readonly opening?: boolean;
               readonly connection?: {
                 readonly agent: "connected" | "legacy" | "disconnected";
                 readonly generation: string | null;
@@ -1370,6 +1375,7 @@ export type AdapterOperations = {
       readonly machines: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
         readonly localRoute?: "ready" | "off" | "old" | "none";
+        readonly opening?: boolean;
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;
@@ -2127,6 +2133,7 @@ export type AdapterOperations = {
       readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
+      readonly opening?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;
@@ -3805,6 +3812,7 @@ export type AdapterOperations = {
       readonly places: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
         readonly localRoute?: "ready" | "off" | "old" | "none";
+        readonly opening?: boolean;
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;
