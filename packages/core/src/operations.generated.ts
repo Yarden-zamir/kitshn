@@ -773,7 +773,7 @@ export type AdapterOperations = {
             readonly publicView: boolean;
             readonly empty?: "publish" | "view";
             readonly release?: string;
-            readonly connecting?: true;
+            readonly connecting?: "waiting" | "failed";
             readonly capabilities: {
               readonly [x: string]: {
                 readonly version: number;
@@ -3627,7 +3627,7 @@ export type AdapterOperations = {
         readonly publicView: boolean;
         readonly empty?: "publish" | "view";
         readonly release?: string;
-        readonly connecting?: true;
+        readonly connecting?: "waiting" | "failed";
         readonly capabilities: {
           readonly [x: string]: {
             readonly version: number;

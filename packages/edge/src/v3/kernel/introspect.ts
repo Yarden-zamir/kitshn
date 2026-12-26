@@ -249,7 +249,7 @@ interface Scope {
   readonly map?: PolicyMap;
   readonly heads?: ReturnType<typeof siteHeads>;
   /** The Cards whose workload waits for its reconciler. */
-  readonly unapplied?: ReadonlySet<string>;
+  readonly unapplied?: ReadonlyMap<string, "waiting" | "failed">;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -302,6 +302,7 @@ function cardView(
   const audience = effectiveAudience(scope.map?.display ?? scope.graph, target, scope.now);
   const all = controls(scope, target);
   const head = scope.heads?.get(card.id);
+  const connecting = scope.unapplied?.get(card.id);
   return {
     id: card.id,
     name: cardTitle(card),
@@ -312,7 +313,7 @@ function cardView(
     placeId: card.placeId,
     // The name of a version starts with its time. `detached` (`changes.ts`) is none.
     ...(head && /^\d/.test(head) && card.placeId === PLACE_EDGE_ID ? { release: head } : {}),
-    ...(scope.unapplied?.has(card.id) && cardHostnames(card).length > 0 ? { connecting: true as const } : {}),
+    ...(connecting && cardHostnames(card).length > 0 ? { connecting } : {}),
     ...(head === ""
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
@@ -403,11 +404,12 @@ export function readStateSummary(
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
   const heads = siteHeads(source.sql);
-  // Only what waits has a row in this index, so a map at rest reads none.
-  const unapplied = new Set(
+  // Only what waits is in this index, so the cards that are connected cost nothing.
+  const unapplied = new Map(
     store
       .pendingCapabilitySync(source.sql)
-      .flatMap((row) => (row.capability === "workload" ? row.cardId : [])),
+      .filter(({ capability }) => capability === "workload")
+      .map(({ cardId, error }) => [cardId, error === null ? ("waiting" as const) : ("failed" as const)]),
   );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },

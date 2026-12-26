@@ -10,7 +10,7 @@ interface Page {
   readonly look: string;
   version: number;
   config: Record<string, unknown>;
-  connecting?: true;
+  connecting?: "waiting" | "failed";
 }
 let server: FakeKitshn;
 let out: string[];
@@ -56,7 +56,7 @@ beforeEach(async () => {
     const input = call.input as { version?: number; cardId: string; config: Record<string, unknown> };
     switch (name) {
       case "state.read":
-        for (const each of pages) if (each.connecting && looks-- <= 0) delete each.connecting;
+        for (const each of pages) if (each.connecting === "waiting" && looks-- <= 0) delete each.connecting;
         return run({
           viewer: { memberId: "agent", name: "Agent" },
           zone: "example.com",
@@ -103,7 +103,8 @@ beforeEach(async () => {
         if (request) request.state = "used";
         target.config = input.config;
         target.version += 1;
-        if (looks > 0) target.connecting = true;
+        if (looks > 0) target.connecting = "waiting";
+        else delete target.connecting;
         if (!lose) return run({ changeId: "7" });
         lose = false;
         return { status: 502, json: "lost" };
@@ -217,7 +218,7 @@ describe("kitshn address", () => {
     [
       "an address that connects",
       ["report", "new.example.com"],
-      () => ((page().connecting = true), (looks = 9)),
+      () => ((page().connecting = "waiting"), (looks = 9)),
       "Try again in a minute",
     ],
   ])("refuses %s before anybody is asked", async (_, args, prepare, text) => {
@@ -301,6 +302,17 @@ describe("kitshn address", () => {
     expect(await cli("report", "third.example.com")).toBe(EXIT.failed);
     expect(said()).toContain("Somebody keeps changing the page report.");
     expect(page().config["address"]).toBe("new.example.com");
+  });
+
+  it("replaces an address that kitshn fails to connect, and says when the new one fails too", async () => {
+    page().connecting = "failed";
+    releases = [{ state: "routing" }];
+    expect(await cli("report", "new.example.com")).toBe(EXIT.ok);
+    expect(page().config["address"]).toBe("new.example.com");
+    page().connecting = "failed";
+    expect(await cli("report", "new.example.com", "--json")).toBe(EXIT.ok);
+    expect(JSON.parse(out.at(-1)!)).toMatchObject({ state: "starting", change: "none" });
+    expect(said()).toContain("could not connect the address yet");
   });
 
   it("ends once the address is connected, and says when it still connects", async () => {

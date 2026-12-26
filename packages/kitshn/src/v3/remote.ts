@@ -203,8 +203,8 @@ export interface CardRef {
   readonly empty?: "publish" | "view";
   /** The live version of a Site on the edge. */
   readonly release?: string;
-  /** kitshn still connects its addresses. */
-  readonly connecting?: true;
+  /** kitshn still connects its addresses. `failed`: the last try did not work. */
+  readonly connecting?: "waiting" | "failed";
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
   /** Which settings those are, for a change that replaces only them. */
@@ -325,7 +325,9 @@ export async function readState(
       ...(card["empty"] === "publish" || card["empty"] === "view" ? { empty: card["empty"] } : {}),
       ...(typeof card["release"] === "string" ? { release: card["release"] } : {}),
       ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
-      ...(card["connecting"] === true ? { connecting: true as const } : {}),
+      ...(card["connecting"] === "waiting" || card["connecting"] === "failed"
+        ? { connecting: card["connecting"] }
+        : {}),
       configs: capabilitiesOf(card, (each) => each["config"]),
       versions: capabilitiesOf(card, ({ version }) => (typeof version === "number" ? version : undefined)),
     })),

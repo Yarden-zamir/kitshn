@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   deleteCard,
   getCard,
+  pendingCapabilitySync,
   putCard,
   putMember,
   putMeta,
@@ -539,8 +540,22 @@ describe("another address for a page", () => {
       inDb(object, (sql) => sql.exec("UPDATE capability_sync SET applied_version=desired_version"));
     await settle();
     expect(await connecting()).toBeUndefined();
+    // Cards that are connected cost nothing: an empty read counts as one row, however many there are.
+    await inDb(object, (sql) => {
+      for (let i = 0; i < 20; i++) putCard(sql, { ...getCard(sql, cardId)!, id: `copy-${i}` });
+      sql.exec(
+        "INSERT INTO capability_sync (card_id, capability, desired_version, applied_version, generation) SELECT id, 'workload', 1, 1, 'g' FROM cards WHERE id LIKE 'copy-%'",
+      );
+      const tracked = trackSql(sql);
+      expect(pendingCapabilitySync(tracked.sql)).toEqual([]);
+      expect(tracked.cost().rowsRead).toBe(1);
+      sql.exec("DELETE FROM capability_sync WHERE card_id LIKE 'copy-%'");
+      for (let i = 0; i < 20; i++) deleteCard(sql, `copy-${i}`);
+    });
     await op(object, ana, "card.set_capability", await to("new.example.com", ana));
-    expect(await connecting()).toBe(true);
+    expect(await connecting()).toBe("waiting");
+    await inDb(object, (sql) => sql.exec("UPDATE capability_sync SET error='Cloudflare said no.'"));
+    expect(await connecting()).toBe("failed");
     await settle();
     expect(await connecting()).toBeUndefined();
   });

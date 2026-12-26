@@ -50,11 +50,12 @@ async function problem(remote: Remote, page: CardRef, host: string, cards: reado
       Object.values(card.configs).some((config) => configHostnames(config).includes(host)),
   );
   if (holder) return `${host} is the address of ${nameWithId(holder.title, holder.id)} already.`;
-  const releases = (await callData(remote.client, "release.inspect", {
-    cardId: page.id,
-  })) as ReleaseProgress[];
+  // An address that fails to connect can go. Only what is on its way has to arrive first.
+  if (page.connecting === "failed") return null;
+  const input = { cardId: page.id };
+  const releases = (await callData(remote.client, "release.inspect", input)) as ReleaseProgress[];
   if (page.connecting || releases.some(({ state }) => state === "routing"))
-    return `kitshn still connects the last change of ${name}. Try again in a minute.`;
+    return `kitshn still connects the last change of ${name}. Try again in a minute. If it stays like this, publish the page once more first.`;
   return null;
 }
 
@@ -115,7 +116,11 @@ export async function address(
           ? `The page ${name} has this address already.`
           : `The page ${name} has a new address.${previous === null ? "" : ` https://${previous} no longer answers.`}`,
       );
-      if (connecting) say("kitshn still connects the address. It can take a minute.");
+      if (connecting === "waiting") say("kitshn still connects the address. It can take a minute.");
+      if (connecting === "failed")
+        say(
+          "kitshn could not connect the address yet, and tries again by itself. Health on the map says why.",
+        );
       return EXIT.ok;
     }
     const why = await problem(remote, page, host, state.cards);
