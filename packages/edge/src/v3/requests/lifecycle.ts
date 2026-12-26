@@ -224,11 +224,17 @@ export class Requests {
       );
       const readers = this.authority.readers?.(review) ?? null;
       const audience = readers && audienceOf(readers);
+      const holder = this.authority.holder?.(origin.caller);
       this.sql.exec(
         "INSERT INTO request_parents(id,caller,frozen,attempt,expires_at) VALUES(?,?,?,?,?)",
         ask.id,
         origin.caller,
-        JSON.stringify({ ...frozen, rowCount: rows.length, ...(audience && { audience }) }),
+        JSON.stringify({
+          ...frozen,
+          rowCount: rows.length,
+          ...(audience && { audience }),
+          ...(holder && { holder }),
+        }),
         attempt && JSON.stringify(attempt),
         ask.expiresAt,
       );

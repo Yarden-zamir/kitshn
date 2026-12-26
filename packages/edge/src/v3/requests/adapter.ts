@@ -271,6 +271,8 @@ class Authority implements RequestAuthority {
   asked(review: Review, actor: Actor) {
     const { caller, argsHash, identity } = review.origin;
     if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller) return false;
+    // The next person with the same Member ID and address is somebody else.
+    if (review.holder !== undefined && review.holder !== this.holder(caller)) return false;
     // `identity` holds the leaf and the email address or key behind it, and not the account that an owner groups it in.
     // A change of shares keeps no asker once something about it changed. Only a person asks for one.
     const asker = this.kernel.identity(locate(review)) ?? {
@@ -284,9 +286,11 @@ class Authority implements RequestAuthority {
       source.origin(asker, this.s.auth.installation, { op: review.op, argsHash }).identity === identity
     );
   }
+  holder = (caller: string) => this.s.holder(caller);
   visible(review: Review, actor: Actor) {
-    // Also after an owner grouped their sign-ins into another account, or the caller has nothing any more.
-    if (this.asked(review, actor)) return true;
+    // Also after an owner grouped their sign-ins into another account, or the caller has nothing any more. Of an older
+    // request nobody can say whether the caller is still the same person, so it has to hold as it was sent.
+    if (this.asked(review, actor) && (review.holder !== undefined || this.origin(review))) return true;
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
     // Whoever answered may read the end of it, also after its effects changed what it was about.
