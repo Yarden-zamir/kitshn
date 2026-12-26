@@ -2648,7 +2648,8 @@ describe("a person whose share needs a passkey, at a command line", () => {
     putCard(sql, card("app", { roomId: "garden" }));
     putWire(sql, { ...owner, id: "sam", targetId: "garden", who: "sam", needsPasskey: true });
     const terminal = await login("sam");
-    const phone = await login("sam", true);
+    // Its own sign-in, so that signing the terminal out leaves the phone.
+    const phone = await login("sam", true, 5, Date.now() - 1000);
     const call = async (name: string, body: object, parent?: string, from = terminal) =>
       (await from.op(name, body, parent, crypto.randomUUID())).json<Answer>();
     /** The passkey prompt on the phone. */

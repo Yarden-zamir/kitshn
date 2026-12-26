@@ -65,6 +65,8 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "site.unblock_visitor",
   "sharing.update",
   "identity.trust",
+  "login.sign_out",
+  "login.untrust_device",
   "request.disown",
   "request.cancel",
 ]);
@@ -130,6 +132,8 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.end": "Ended a subscription",
   "sharing.update": "Updated sharing",
   "identity.trust": "Updated verification settings",
+  "login.sign_out": "Signed out another login of their own",
+  "login.untrust_device": "Stopped trusting a device of their own",
   "request.disown": "Said that a request under their name was not theirs",
   "request.cancel": "Took back a request",
   "ask.answer": "Approved a request",

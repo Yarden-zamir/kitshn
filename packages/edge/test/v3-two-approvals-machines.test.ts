@@ -6474,9 +6474,14 @@ describe("a join code that people approved", () => {
     expect((await trade(f, token)).status).toBe(200);
   });
 
-  for (const approvals of [true, false])
+  for (const [button, approvals] of [
+    ["This wasn't me", true],
+    ["This wasn't me", false],
+    ["Revoke", true],
+    ["Revoke", false],
+  ] as const)
     scenario(
-      `"This wasn't me" ends a code ${approvals ? "that people approved" : "on an own share"}`,
+      `"${button}" ends a code ${approvals ? "that people approved" : "on an own share"}`,
       async (f) => {
         machineOf(f);
         cloudflare(f);
@@ -6494,9 +6499,14 @@ describe("a join code that people approved", () => {
         const other = approvals ? asked : await f.own("kim", "machine.join", KINDS["a new machine"]);
         f.newLogin("kim");
         f.advance(2000);
-        const { message } = await f.identity<{ message: string }>("kim", "disown", {
-          requestId: other.askId,
-        });
+        const { sessions } = await f.identity<{ sessions: { id: string }[] }>("kim", "inbox", {});
+        const { message } =
+          button === "Revoke"
+            ? await f.identity<{ message: string }>("kim", "revoke", {
+                kind: "sessions",
+                target: sessions[0]!.id,
+              })
+            : await f.identity<{ message: string }>("kim", "disown", { requestId: other.askId });
         expect(message).toContain("The code that it got for a machine does not work any more.");
         expect((await trade(f, token)).status).toBe(404);
       },

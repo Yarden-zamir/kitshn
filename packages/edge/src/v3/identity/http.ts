@@ -6,13 +6,13 @@ import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import {
   distinctName,
   refusalNames,
   refusalText,
   type MemberId,
   type Refusal,
-  utcTime,
   wentAhead,
 } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -20,7 +20,6 @@ import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
 import { requestCommand } from "../kernel/operation-requests.ts";
-import { openPorts } from "../kernel/openers.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -157,9 +156,9 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     )
     .toArray()
     .map(({ id, method }) => ({ id, label: method, expiresAt: null }));
-  const sessions = otherSessions(s, actor).map(({ reference, expires }) => ({
+  const sessions = otherSessions(s, actor).map(({ reference, name, expires }) => ({
     id: reference,
-    label: "Access",
+    label: name,
     expiresAt: expires,
   }));
   return json({
@@ -173,25 +172,12 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     bound: actor.device,
   });
 }
-function otherSessions(s: Sessions, actor: Session) {
-  const login = s.live(actor.id);
-  return s.sql
-    .exec<{ id: string; expires: number }>(
-      `SELECT id,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
-      actor.member,
-      login.authority,
-      actor.id,
-      s.now(),
-    )
-    .toArray()
-    .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
-}
 /** What the person reads after "This wasn't me". */
 function disowned(
   sql: SqlStorage,
   id: string,
   { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
-  { jobs, closes, looks, codes, outside }: EndedAccess,
+  access: EndedAccess,
 ) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
   const undone =
@@ -206,7 +192,7 @@ function disowned(
             : "";
   const { ran } = requestCommand(sql, id);
   const job = operationReference(sql, id)?.job ?? "";
-  const closed = closes.length + looks.length + outside.filter((each) => "tail" in each).length > 0;
+  const { jobs, closes, looks, codes } = access;
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);
   const did =
@@ -230,36 +216,8 @@ function disowned(
         ? `${login}, and the request is closed.`
         : `The request is closed. ${login}.`,
     ...(did ? [did] : []),
-    ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
-    ...(codes.length > 0 ? ["The code that it got for a machine does not work any more."] : []),
-    ...openPorts(sql, outside).map((port) =>
-      port.until === null
-        ? `${port.name} stays open at its address until somebody stops it.`
-        : `${port.name} stays open for ${port.ip} until ${utcTime(port.until)}, because its machine cannot close that before.`,
-    ),
-    ...(others === 0
-      ? []
-      : [
-          `${others === 1 ? "Its other open request is" : `Its ${others} other open requests are`} closed too.`,
-        ]),
-    ...(here ? ["You are signed out here too."] : []),
+    ...afterwards(sql, access, others, "other ", here),
   ].join(" ");
-}
-function revoke(runtime: Transport, actor: Session, body: Body) {
-  const { sessions: s, bindings } = runtime;
-  const target = string(body.target);
-  s.store.transactionSync(() => {
-    if (body.kind === "devices") {
-      allow(bindings.authorizeKey?.(actor, "revoke", target) === true, { reason: "device-removed" });
-      s.revokeKey(actor.id, target);
-    } else {
-      wellFormed(body.kind === "sessions");
-      const found = otherSessions(s, actor).find((x) => x.reference === target);
-      allow(found, { reason: "session-gone" });
-      s.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", found.id);
-    }
-  });
-  return json(accepted);
 }
 async function answer(
   runtime: Transport,
@@ -439,6 +397,7 @@ export async function identityHttp(
       return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
     if (!passkey && path === "inbox") return inbox(runtime, actor, body);
+    if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);
       wellFormed(client.native === (purpose !== "register-browser"));
@@ -499,7 +458,7 @@ export async function identityHttp(
           string(body.signature),
         ),
       );
-    } else if (!passkey && path === "revoke") reply = revoke(runtime, actor, body);
+    } else if (!passkey && path === "revoke") reply = json(signOut(runtime, actor, body, changed));
     else return json({ error: "unsupported" }, 404);
     if (path !== "challenge" && path !== "requirements") changed();
     return reply;

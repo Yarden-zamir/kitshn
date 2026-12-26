@@ -214,6 +214,8 @@ describe("CHANGE_WORDS", () => {
       "pause.set": "pause.set off",
       "sharing.update": "sharing.update",
       "identity.trust": "identity.trust",
+      "login.sign_out": "login.sign_out",
+      "login.untrust_device": "login.untrust_device",
       "request.disown": "request.disown",
       "request.cancel": "request.cancel sam card:minecraft",
       "ask.answer": "ask.answer a1 1h",

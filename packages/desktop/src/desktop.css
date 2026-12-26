@@ -291,3 +291,6 @@ main .illustrated {
 .single .account:has(.tools) .saved-identity {
   display: block;
 }
+.manage .line + .line {
+  margin-top: 12px;
+}

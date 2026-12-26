@@ -8,12 +8,20 @@ import { manifestOf } from "./site.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { openLooks } from "../src/v3/kernel/looks.ts";
+import { noteOutside } from "../src/v3/kernel/openers.ts";
 import { revokedJobs } from "../src/v3/kernel/passes.ts";
 import { asks, both, FILES, origin, scenario, TWO, type Answer, type Fixture } from "./two-approvals.ts";
 
 afterEach(() => void vi.restoreAllMocks());
 
 const box = (f: Fixture) => putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+const loginOf = (f: Fixture, id: string) =>
+  f.sql
+    .exec<{ login: string }>(
+      "SELECT json_extract(frozen,'$.startedBy.login') AS login FROM request_parents WHERE id=?",
+      id,
+    )
+    .one().login;
 /** kim signs in on another device, later than the first login. */
 const elsewhere = (f: Fixture) => {
   f.newLogin("kim");
@@ -406,6 +414,41 @@ describe("what a login that somebody signs out had open", () => {
     expect(await disown(f, askId)).toContain("The deploy that it started still goes on.");
     expect(closes(f)).toEqual([]);
   });
+});
+
+scenario("Revoke in Manage access closes the same, and says before what stays open", async (f) => {
+  inShed(f);
+  const other = await device(f);
+  const { askId } = await other.own("card.look", { cardId: "app", ops: ["jobs.list"] });
+  await both(f, askId);
+  expect(await other.own("card.look", { cardId: "app", ops: ["jobs.list"] })).toMatchObject({ ok: true });
+  const input = { cardId: "box", argv: ["sh"], key: f.thumbprint };
+  const open = await other.own("exec.run", input);
+  expect(await f.opens(open.data)).toMatchObject({ ok: true });
+  f.report(open.data.jobId, { kind: "start" });
+  const waits = await other.own("exec.run", input);
+  const now = Date.now();
+  noteOutside(
+    f.sql,
+    { memberId: "kim" as never, login: { login: loginOf(f, askId!), name: "", since: 0 } },
+    { door: { cardId: "app" as never, ip: "203.0.113.7" } },
+    now + 60_000,
+    now,
+  );
+  elsewhere(f);
+  const mine = await terminal(f);
+  expect(await f.opens(mine)).toMatchObject({ ok: true });
+  f.report(mine.jobId, { kind: "start" });
+  const { sessions } = await f.identity<{ sessions: { id: string }[] }>("kim", "inbox", {});
+  const body = { kind: "sessions", target: sessions[0]!.id };
+  const question = await f.identity<{ seen: string }>("kim", "revoking", body);
+  expect(question).toMatchObject({ shared: false, ports: [{ card: "app", ip: "203.0.113.7" }] });
+  const done = { accepted: true, message: expect.stringContaining("kitshn closed what it had open") };
+  expect(await f.identity("kim", "revoke", { ...body, seen: question.seen })).toEqual(done);
+  expect(closes(f)).toEqual([open.data.jobId]);
+  expect(await f.opens(waits.data)).toMatchObject({ ok: false });
+  expect(openLooks(f.sql, Date.now())).toEqual([]);
+  expect([401, 403]).toContain((await other.ways["a browser"]("exec.run", input)).status);
 });
 
 describe("a call that does not name its login as the Inbox does", () => {

@@ -9,6 +9,8 @@ const BAD_ORIGIN: &str = "Enter the exact HTTPS origin, such as https://home.exa
 const LOGIN: &str = "Access login did not finish. Retry or open Kitshn in your browser.";
 const OFFLINE: &str = "Cannot reach Kitshn. Check your connection and refresh before acting.";
 const CHANGED: &str = "This review has changed. Refresh before acting.";
+/// This kitshn does not know the route.
+pub const UNSUPPORTED: &str = "Desktop is unavailable here. Open Kitshn in your browser.";
 const HANDLE: &str = "Kitshn-Login";
 pub fn origin(input: &str) -> Result<String> {
     let url = Url::parse(input).map_err(|_| BAD_ORIGIN)?;
@@ -128,7 +130,7 @@ pub async fn post<T: serde::de::DeserializeOwned>(
     match status {
         200 | 403 | 409 => (),
         401 | 300..=399 => return Err(RECONNECT.into()),
-        404 => return Err("Desktop is unavailable here. Open Kitshn in your browser.".into()),
+        404 => return Err(UNSUPPORTED.into()),
         410 => return Err(CHANGED.into()),
         _ => return Err(OFFLINE.into()),
     }
@@ -223,12 +225,30 @@ pub struct Snapshot {
     pub account: Account,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// What the person reads before they sign a login out. Missing from an older installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<Value>,
     #[serde(flatten)]
     pub inbox: Inbox,
 }
 #[derive(Deserialize)]
 pub struct Ack {
     pub accepted: bool,
+}
+impl Inbox {
+    /// The person can only revoke what this login just listed.
+    pub fn lists(&self, kind: &str, target: &str) -> Result<()> {
+        let options = match kind {
+            "devices" => &self.devices,
+            "sessions" => &self.sessions,
+            _ => return Err(INVALID.into()),
+        };
+        if options.iter().any(|g| g.id == target) {
+            Ok(())
+        } else {
+            Err(INVALID.into())
+        }
+    }
 }
 impl Login {
     pub async fn call<T: serde::de::DeserializeOwned>(&self, op: &str, body: Value) -> Result<T> {
