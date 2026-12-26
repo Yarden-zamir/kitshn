@@ -841,8 +841,8 @@ export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
 export const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
 /** An approval from before a Pause would end it later. */
-const ONLY_OWNER_RESUMES =
-  "Refused: nobody is asked to resume kitshn. Somebody who controls all of it alone ends a Pause in the map.";
+const NOBODY_ASKS_TO_RESUME =
+  "Refused: nobody can ask to resume kitshn. Only somebody who may do it without an approval can.";
 
 /**
  * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
@@ -1426,7 +1426,10 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
-    isLocalCall(call) || call.op === "machine.join" ? plugins.combined?.()?.prepare() : null,
+    (isLocalCall(call) && !pausesAlone(loadGraph(storage.sql), call, caller, now)) ||
+    call.op === "machine.join"
+      ? plugins.combined?.()?.prepare()
+      : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -1743,12 +1746,12 @@ async function run(
       : {}),
     ...(call.op === "pause.set" && !restart
       ? {
-          // An approval for longer would let the caller resume too.
-          oneUse: true,
           headline: pauseHeadline(call.input),
           // Whoever only has to verify still gets asked for the passkey.
           beforeAsk: (asks: boolean) => {
-            if (asks && !call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
+            if (asks && !call.input.paused) throw new OpFailure("refused", NOBODY_ASKS_TO_RESUME);
+            // An approval from before a Pause or a Lockdown never changes one into the other.
+            if (asks && paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
           },
           ...(call.input.paused ? { oneTimeReview: () => pauseLines(call.input) } : {}),
         }
@@ -1856,8 +1859,6 @@ async function run(
     (isLocalCall(call) &&
       !draft &&
       !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
-      // Opening again what somebody closed is not asked of several people.
-      !(call.op === "pause.set" && !call.input.paused) &&
       !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0));
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   const attempt =
@@ -2407,6 +2408,32 @@ export function severalOf(
       : (oneAsks(call, rule)?.gate(caller, call, command) ?? null);
 }
 
+/** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
+const passkeyRuns = (
+  graph: Graph,
+  caller: MemberId,
+  rule: Rule,
+  call: {
+    requirements: readonly Requirement[];
+    askable?: readonly Requirement[];
+    share?: Parameters<typeof askableVerdict>[5];
+  },
+  now: number,
+) =>
+  rule.verdict === "refuse" &&
+  rule.reason === "missing" &&
+  rule.passkeyHelps &&
+  askableVerdict(graph, { caller, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
+    .verdict === "run";
+
+/** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
+const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
+  if (call.op !== "pause.set") return false;
+  const requirements = kernelRequirements(graph, call);
+  const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, [], now);
+  return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
+};
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -2533,13 +2560,7 @@ export function gate(
     gains.length === 0
       ? bare
       : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
-  // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
-  const verifies =
-    rule.verdict === "refuse" &&
-    rule.reason === "missing" &&
-    rule.passkeyHelps &&
-    askableVerdict(graph, { ...asker, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
-      .verdict === "run";
+  const verifies = passkeyRuns(graph, asker.caller, rule, call, now);
   const gated =
     rule.verdict === "run" || verifies
       ? null

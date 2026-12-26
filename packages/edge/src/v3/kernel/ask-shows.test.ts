@@ -666,12 +666,15 @@ it.each([
   const { shows } = all["pause.set"]!;
   expect(Object.keys(shows!).sort()).toEqual(["lockdown", "paused", "restartPages"]);
   expect(pauseHeadline(input)).toBe(title);
-  const first = pauseLines(input).filter(({ kind }) => kind !== "detail");
+  const [final, ...changes] = pauseLines(input);
+  // The first screen has room for three changes. The others wait in its details.
+  expect(changes.every(({ kind }) => kind === "change")).toBe(true);
+  const first = [final!, ...changes.slice(0, 3)];
   expect(first.map(({ text }) => text)).toEqual([
     expect.stringMatching(/^What rests on approvals ends: /),
     "Changes and new requests wait.",
     sites,
-    expect.stringContaining("can resume. Nobody can ask for it."),
+    expect.stringContaining("Nobody can ask to resume."),
   ]);
   expect(first[0]!.kind).toBe("final");
 });
