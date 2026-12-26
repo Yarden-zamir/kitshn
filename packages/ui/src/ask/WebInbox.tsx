@@ -271,6 +271,7 @@ function Connected({
         await identityLogin("session", signal);
         await client.refresh(signal);
       },
+      temporary: (body) => client.send("temporary", body, signal),
       disown: async (requestId) => {
         const { message: done } = await client.send("disown", { requestId }, signal);
         check(typeof done === "string");

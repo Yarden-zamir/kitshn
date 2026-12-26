@@ -13,7 +13,7 @@ import {
   type RequestView,
 } from "@kitshn/core/client";
 import { AccessEnds, Title } from "./AskParts.tsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -56,6 +56,8 @@ export interface RequestPromptProps {
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
   readonly onLookAgain?: (() => void) | undefined;
   readonly next?: { readonly count: number; readonly go: () => void } | null;
+  /** Another way to answer, below the buttons. */
+  readonly below?: ReactNode;
   /** What the person just did. It leads the sentence that says what happens now. */
   readonly notice?: string;
 }
@@ -441,6 +443,7 @@ function Review(props: RequestPromptProps) {
               ? { key: "busy", content: "Checking your response…" }
               : null
       }
+      below={props.below}
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
           label:

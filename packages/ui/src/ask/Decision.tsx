@@ -85,6 +85,7 @@ export interface DecisionProps {
   readonly detailsLabel?: string;
   /** How long the approval counts: text, or the strip that picks it. null: nothing to approve here, or the button says it. */
   readonly counts: ReactNode;
+  readonly countsLabel?: string;
   /** What Approve asks for on top, such as a passkey. */
   readonly proof?: ReactNode;
   /** Of the people whose approval the request needs. */
@@ -95,6 +96,8 @@ export interface DecisionProps {
   readonly cannotApprove?: string | undefined;
   readonly notice?: ReactNode;
   readonly actions: readonly DecisionAction[];
+  /** Another way to answer, below the buttons. */
+  readonly below?: ReactNode;
   /** Takes the place of the buttons: sent, decided, expired or changed. `key` names the state. */
   readonly outcome?: {
     readonly key: string;
@@ -547,7 +550,7 @@ export function Decision(props: DecisionProps) {
               <div className="decision-counts">
                 {props.counts !== null && (
                   <>
-                    <span>Approval counts</span>
+                    <span>{props.countsLabel ?? "Approval counts"}</span>
                     {props.counts}
                   </>
                 )}
@@ -575,6 +578,7 @@ export function Decision(props: DecisionProps) {
                 </Button>
               ))}
             </div>
+            {props.below}
           </>
         )}
       </div>
