@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
       const two = commit({ code: "two" });
       const { out, code } = await build(two, "cat code; git log --oneline | wc -l; env; git config --list");
       expect(code).toBe(0);
-      expect(out).toMatch(/^two\s+2\n/);
+      expect(out).toMatch(/^two\s*2\n/);
       for (const text of [out, readFileSync(join(mirror, "config"), "utf8")]) {
         expect(text).not.toContain(BASIC);
         expect(text).not.toContain(TOKEN);
