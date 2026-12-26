@@ -21,6 +21,7 @@ export interface PastPage extends Pick<
   | "why"
   | "code"
   | "disowned"
+  | "endedByPause"
 > {
   readonly caller: string;
   readonly state: RequestState;

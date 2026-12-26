@@ -49,6 +49,7 @@ export type Authenticated = {
 export interface Kernel {
   /** Enforce the storage and rollout gate before reading private state. */
   enabled(): boolean;
+  paused?(): boolean;
   browser?: BrowserVerifier;
   source(): Source;
   /** Reconstruct current verifier and workflow constraints independently of the responding device. */
@@ -180,6 +181,7 @@ class Authority implements RequestAuthority {
     const answered = new Set(rows.flatMap(({ answer }) => (answer ? [answer.leaf as MemberId] : [])));
     return operation && source.plan(locator, operation, now, paths, started ? answered : undefined);
   }
+  paused = () => this.kernel.paused?.() === true;
   digest(review: Review) {
     const plan = this.replan(review);
     steady(plan?.decision);
@@ -374,7 +376,7 @@ class Authority implements RequestAuthority {
     if (this.swept?.now !== now) this.swept = { now, source: this.source() };
     const { source } = this.swept;
     this.sources.set(review.origin, source);
-    const { op, target, text, effects, decision, startedBy, disowned, origin } = review;
+    const { op, target, text, effects, decision, startedBy, disowned, endedByPause, origin } = review;
     const { caller } = origin;
     const plan = this.origin(review) && this.current(review) ? this.plan(review) : null;
     const could = plan ? review.rows.flatMap((row): readonly string[] => recipients(plan, review, row)) : [];
@@ -404,6 +406,7 @@ class Authority implements RequestAuthority {
         ...(decision ? { decision: lines ? decision : withoutLines(decision) } : {}),
         ...(startedBy ? { startedBy } : {}),
         ...(disowned ? { disowned } : {}),
+        ...(endedByPause ? { endedByPause } : {}),
         rows: review.rows.map(({ id, kind, label, answer }) => ({
           id,
           kind,

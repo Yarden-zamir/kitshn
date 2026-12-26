@@ -56,6 +56,10 @@ export interface ChangedAnswer {
   readonly line: AskLine;
 }
 
+/** Somebody approved it, also where a Pause ended that before anybody used it. */
+const ANSWERED_YES =
+  "(state = 'approved' OR (json_extract(spec,'$.endedByPause') AND json_type(spec,'$.answer') = 'object'))";
+
 /**
  * An approval that a deploy without it would not repeat. The newest answer decides for each suggestion, so an approver
  * can take a change back, and an approval for another recipe says nothing about this one. A used or replaced approval
@@ -70,7 +74,8 @@ export function changedAnswer(
   const text = firstDeployText(op, first.cardId);
   const approvals = sql
     .exec<{ id: string }>(
-      `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ?
+      // A Pause ends an approval, and not what its approver wanted.
+      `SELECT id FROM asks WHERE ${ANSWERED_YES} AND caller = ? AND shape = ?
          AND substr(json_extract(spec, '$.text'), 1, ?) = ?
        ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
       caller,
@@ -404,7 +409,7 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
   if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
   const [last] = sql
     .exec<store.AskRow>(
-      `SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? AND state IN ('approved','denied')
+      `SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? AND (${ANSWERED_YES} OR state = 'denied')
          AND json_extract(spec,'$.answer') IS NOT NULL AND json_extract(spec,'$.newApp.asked') = ?
        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       app.key,

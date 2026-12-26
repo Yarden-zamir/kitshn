@@ -4,11 +4,11 @@ import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";
 
 const OP = "wire.share";
-type Read = "pending" | "changed" | "newer" | "approved" | "denied" | "used";
+type Read = "pending" | "changed" | "newer" | "paused" | "approved" | "denied" | "used";
 const reply = (askId: string, read: Read) => ({
   askId,
   op: OP,
-  state: read === "changed" || read === "newer" ? "expired" : read === "used" ? "approved" : read,
+  state: ["changed", "newer", "paused"].includes(read) ? "expired" : read === "used" ? "approved" : read,
   job: null,
   used: read === "used",
   expiresAt: Date.now() + 60_000,
@@ -22,7 +22,10 @@ const reply = (askId: string, read: Read) => ({
           ? { kind: "retryExact" }
           : read === "used"
             ? { kind: "verify", reason: "consumed" }
-            : { kind: "wait" },
+            : read === "paused"
+              ? { kind: "stop", reason: "changed" }
+              : { kind: "wait" },
+  ...(read === "paused" ? { next: "This request ended with a Pause." } : {}),
 });
 
 /** Each request answers its reads in order. The call runs once its request is approved. */
@@ -80,6 +83,12 @@ describe("a call that waits for its approval", () => {
   it.each(["denied", "used"] as const)("never goes out again after %s", async (read) => {
     const { result, sent } = await waitFor([["pending", read]]);
     expect(result).toMatchObject({ stopped: read === "denied" ? "denied" : "verify" });
+    expect(sent).toBe(1);
+  });
+
+  it("stops and says so when a Pause ended the request, and asks nobody anew by itself", async () => {
+    const { result, sent } = await waitFor([["pending", "paused"], ["approved"]]);
+    expect(result).toEqual({ stopped: "expired", askId: "ask-1", next: "This request ended with a Pause." });
     expect(sent).toBe(1);
   });
 
