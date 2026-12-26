@@ -397,7 +397,7 @@ function graphBase(rows: ReturnType<typeof graphBaseRows>) {
 
 export const GRAPH_SNAPSHOT_KEY = "graph_snapshot";
 
-export function readGraphSnapshot(sql: SqlStorage, revision: string) {
+function readGraphSnapshot(sql: SqlStorage, revision: string) {
   const wake = wakeGraphSchema(sql, revision);
   if (wake) return { ...wake, stored: getMeta(sql, GRAPH_SNAPSHOT_KEY) };
   return sql
@@ -412,7 +412,7 @@ export function readGraphSnapshot(sql: SqlStorage, revision: string) {
 }
 
 /** What a snapshot stores. `defaultAge`: the inherited verification window; null while the schema has no requirements. */
-export function rawGraphRows(sql: SqlStorage) {
+function rawGraphRows(sql: SqlStorage) {
   const extended = identityEnabled(sql);
   const wires = sql
     .exec<PolicyRow>(
@@ -422,12 +422,56 @@ export function rawGraphRows(sql: SqlStorage) {
   // graph_trust rotates the revision when the inherited verification window changes.
   return { ...graphBaseRows(sql), wires, defaultAge: extended ? verificationAge(sql) : null };
 }
+type RawGraphRows = ReturnType<typeof rawGraphRows>;
+
+// budget/graph-snapshot: a wake reads the revision and one value instead of every graph row.
+// Persist SQL inputs so the running Worker's mappers always enforce their own policy checks.
+const SNAPSHOT_FORMAT = "raw-2";
+// Stay below the 8 MB Durable Object SQLite value limit even for multibyte text.
+const SNAPSHOT_MAX_CHARS = 1_000_000;
+const readAt = new WeakMap<SqlStorage, { readonly revision: string; readonly raw: RawGraphRows }>();
+
+/**
+ * The rows of the map at its present revision, for the ordinary rules and for combined approvals, so that both decide on
+ * the same moment and one change is read once. Triggers give each change of a graph table, of the trust and of the schema a
+ * new random revision, and a transaction that is taken back gives the old one again. Nobody may change these rows.
+ */
+export function graphRowsAt(sql: SqlStorage, revision: string | null): RawGraphRows {
+  if (revision === null) return rawGraphRows(sql);
+  const prior = readAt.get(storageKey(sql));
+  if (prior?.revision === revision) return prior.raw;
+  const raw = storedGraphRows(sql, revision);
+  readAt.set(storageKey(sql), { revision, raw });
+  return raw;
+}
+
+function storedGraphRows(sql: SqlStorage, revision: string): RawGraphRows {
+  const { version, additions, stored } = readGraphSnapshot(sql, revision);
+  const prefix = JSON.stringify([SNAPSHOT_FORMAT, version, additions, revision]) + "\n";
+  if (stored?.startsWith(prefix)) {
+    try {
+      return JSON.parse(stored.slice(prefix.length)) as RawGraphRows;
+    } catch {
+      // Rebuild unreadable JSON. Refusals of the mappers propagate, because they run later.
+    }
+  }
+  const raw = rawGraphRows(sql);
+  const snapshot = prefix + JSON.stringify(raw);
+  if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
+    try {
+      putMeta(sql, GRAPH_SNAPSHOT_KEY, snapshot);
+    } catch {
+      // Storage can be full while reads still work. The next wake can rebuild the snapshot.
+    }
+  }
+  return raw;
+}
 
 /**
  * The rows of the ordinary graph. A Wire with combined requirements comes back with the conditions that the ordinary
  * kernel enforces in full, or not at all, so it never grants more here than under the policy reader.
  */
-export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
+export function graphRows(rows: RawGraphRows) {
   const { defaultAge } = rows;
   if (defaultAge === null) {
     const wires: Wire[] = rows.wires.map(wire);
@@ -931,16 +975,10 @@ function policyWire(row: PolicyRow): StoredPolicyWire {
 }
 
 export function policyGraphRows(sql: SqlStorage) {
-  const wires = sql
-    .exec<PolicyRow>(
-      (identityEnabled(sql) ? EXTENDED_WIRES : "SELECT * FROM wires") +
-        " ORDER BY target_kind DESC,target_id,id",
-    )
-    .toArray()
-    .map(policyWire);
   const revision = getMeta(sql, "graph_revision");
   if (!revision) throw new Error("Missing graph revision");
-  return { ...graphBase(graphBaseRows(sql)), wires, revision };
+  const raw = graphRowsAt(sql, revision);
+  return { ...graphBase(raw), wires: raw.wires.map(policyWire), revision };
 }
 
 export const putWire = (sql: SqlStorage, value: Wire): void => {

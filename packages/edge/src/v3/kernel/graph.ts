@@ -312,7 +312,7 @@ function graphs(sql: SqlStorage) {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous;
-  const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
+  const rows = sampleSql(sql, "graph.load", (sql) => store.graphRows(store.graphRowsAt(sql, revision)));
   const whole = recordedGraph(rows);
   const returned = awaitsResume(sql);
   const shown =
@@ -336,39 +336,6 @@ function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
     ),
   });
   return graph;
-}
-
-// budget/graph-snapshot: a wake reads the revision and one value instead of every graph row.
-// Persist SQL inputs so the running Worker's mappers always enforce their own policy checks.
-const SNAPSHOT_FORMAT = "raw-2";
-// Stay below the 8 MB Durable Object SQLite value limit even for multibyte text.
-const SNAPSHOT_MAX_CHARS = 1_000_000;
-type RawGraphRows = ReturnType<typeof store.rawGraphRows>;
-
-function graphRowsAt(sql: SqlStorage, revision: string | null) {
-  if (revision === null) return store.graphRows(store.rawGraphRows(sql));
-  const { version, additions, stored } = store.readGraphSnapshot(sql, revision);
-  const prefix = JSON.stringify([SNAPSHOT_FORMAT, version, additions, revision]) + "\n";
-  if (stored?.startsWith(prefix)) {
-    let raw: RawGraphRows | undefined;
-    try {
-      raw = JSON.parse(stored.slice(prefix.length)) as RawGraphRows;
-    } catch {
-      // Rebuild unreadable JSON. Mapper refusals below must propagate.
-    }
-    if (raw) return store.graphRows(raw);
-  }
-  const raw = store.rawGraphRows(sql);
-  const rows = store.graphRows(raw);
-  const snapshot = prefix + JSON.stringify(raw);
-  if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
-    try {
-      store.putMeta(sql, store.GRAPH_SNAPSHOT_KEY, snapshot);
-    } catch {
-      // Storage can be full while reads still work. The next wake can rebuild the snapshot.
-    }
-  }
-  return rows;
 }
 
 /** The graph that the ordinary kernel would load after an identity change. */
