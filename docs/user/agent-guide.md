@@ -9,7 +9,7 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 - Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
 - Search with `kitshn ls <query>`. `kitshn show <card>` says the status, machine, live version, addresses and who has access. `kitshn show <card> <action>` has the inputs. Use exact IDs for writes. A visible Action still needs authorization.
 - On ordinary MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on each of `state.read` and `state.readiness` before using it for discovery. Send `_passive: true` and only listed fields. If unsupported, use known IDs or request a selection.
-- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For CLI login, passive checks or calling an op, use `kitshn skill show local-cli`. For Google sign-in setup use `kitshn skill show google-login`.
+- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`: `local-cli` for CLI login, passive checks or calling an op, `google-login` for Google sign-in, `connected-apps` for apps with OAuth.
 
 ## Run on a machine
 
