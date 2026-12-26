@@ -1,7 +1,13 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
 // for its hostnames and the ops `deploy`, `assets_upload`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
+import { byThemselves, RUNS_STAY } from "../kernel/standing-page.ts";
+import type { Brought } from "../kernel/brought-events.ts";
 import {
+  leftOut,
+  RecipeEventsSchema,
+  type MemberId,
+  type RecipeEvents,
   WORKER_SCRIPT_PATTERN,
   capabilityConfig,
   externalCapability,
@@ -49,6 +55,7 @@ import {
   type PluginCard,
   type CardReader,
   type Plugin,
+  type PluginCaller,
 } from "./contract.ts";
 import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
@@ -186,6 +193,10 @@ export interface CfAppConfig {
   ) => void;
   /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
   readonly onDeploy?: (cardId: CardId, deployed: DeployedWorker) => void;
+  /** The subscriptions that a deploy of this caller brings, where several people decide about them. */
+  readonly brought?: (caller: MemberId, events: RecipeEvents) => Brought | null;
+  /** Stores what this start brings, before its record ends. */
+  readonly landStart?: (job: string) => void;
 }
 
 const LogLine = Schema.Struct({ at: Schema.Number, source: Schema.String, text: Schema.String });
@@ -241,6 +252,7 @@ const DeployInput = Schema.Struct({
   ),
   secrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
+  subscriptions: Schema.optionalKey(RecipeEventsSchema),
 });
 
 const assetShows: Shows<typeof AssetsInput.Type> = {
@@ -267,6 +279,9 @@ const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
   module: decides.content("Code"),
   hostnames: keptAddresses,
+  subscriptions: leftOut(
+    "Several people read about them on their own page. Else subscriptions.replace asks for them afterwards.",
+  ),
   crons: parts((crons: readonly string[] | undefined, input: unknown, names) =>
     names.preview(targetOf(input))
       ? [deciding(said`It is a preview, so it never starts by itself.`)]
@@ -379,6 +394,10 @@ const previewOfCard = (card: PluginCard | null) =>
   card === null ? null : (previewOf(card) as CardId | null);
 
 export function cfAppPlugin(config: CfAppConfig): Plugin {
+  const eventsOf = (
+    { subscriptions }: Pick<typeof DeployInput.Type, "subscriptions">,
+    { memberId, preview }: PluginCaller,
+  ) => (subscriptions && !preview && config.brought?.(memberId, subscriptions)) || null;
   const account = `/accounts/${config.accountId}`;
   const cf = (): ReleaseAccount => ({ ...config.api, accountId: config.accountId });
 
@@ -489,6 +508,22 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         ...onCard("control"),
         job: "deploy",
+        several: {
+          find: () => Promise.resolve({}),
+          pageFor(input, caller) {
+            const events = eventsOf(input, caller);
+            return (
+              events && {
+                needs: events.needs,
+                adds: (...by) => [...events.adds(...by), ...byThemselves(events.count)],
+                check: () => events.check(),
+                found: RUNS_STAY,
+                // Going live changes the app, and may not end what it brought. Until then its record compares the app.
+                fields: [],
+              }
+            );
+          },
+        },
         async starts(input, caller) {
           const { vars, secrets, ...rest } = input;
           const { script, hostnames } = scriptOf(input.cardId);
@@ -529,6 +564,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         after: BY_CALL,
         async run(context, input) {
           const start = context.start!;
+          start.bring((approval) => eventsOf(input, context.caller)?.on(approval) ?? []);
           const { script, hostnames } = scriptOf(input.cardId);
           const path = `${account}/workers/scripts/${script}`;
           let version: string | null = null;
@@ -602,6 +638,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             named: input.hostnames !== undefined,
             version,
           });
+          config.landStart?.(start.job);
           start.end();
           return version ? { script, observedVersion: version } : { script };
         },

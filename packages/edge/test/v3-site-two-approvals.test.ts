@@ -199,6 +199,8 @@ async function fixture(state: DurableObjectState) {
         askKey: () => this.askKey(),
         cards: sqlCards(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
+        brought: (caller, events) => this.brought(caller, events),
+        landStart: (job) => this.landWorker(job),
       });
       const repoPlugin = githubPlugin({
         verify: { audiences: [origin], ownerIds: ["7"] },
@@ -17459,5 +17461,31 @@ describe("a deploy of a Site brings what runs by itself", () => {
     expect(await f.site().inboundSecretMatches(cardId, "ci", "ci-token")).toBe(true);
     // The same deploy again asks nobody.
     expect(await start(f)).toMatchObject({ ok: true });
+  });
+
+  scenario("a Pause keeps a call for a hook that is gone, and does not end it for good", async (f) => {
+    await ready(f);
+    f.pause(true);
+    expect(await f.site().resolveHook(cardId, "gone", false)).toMatchObject({
+      ok: false,
+      permanent: false,
+      status: 503,
+    });
+  });
+
+  scenario("a Worker brings its functions with one request", async (f) => {
+    await ready(f);
+    const send = () => f.deployWorker(FILES, { subscriptions });
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toContain('"welcome" runs each time');
+    await both(f, asked.askId);
+    const first = await send();
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({});
+    await f.uploadWorker(first.data.upload);
+    const live = await send();
+    expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({ welcome: null });
   });
 });

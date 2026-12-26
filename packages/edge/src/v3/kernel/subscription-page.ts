@@ -17,6 +17,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Said,
   type SubscriptionSpec,
   type CardId,
 } from "@kitshn/core";
@@ -26,7 +27,7 @@ import { DEFAULT_MAX_ATTEMPTS, eventNeeds, keyNeeds, machinesOf, runNeed } from 
 import type { Page } from "./service-page.ts";
 import { storeDiffers } from "./action-needs.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
-import { keyStays, reachesAll } from "./terminal-page.ts";
+import { keyStays, reachesAll, reachesThere } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>
   // `validate` says what is gone.
@@ -328,6 +329,7 @@ export function subscriptionPage(
   within: "deploy" | null = null,
 ): Page & { readonly headline: string } {
   const one = all.length === 1 && within === null ? all[0]!.spec : null;
+  const single = all.length === 1 ? all[0]!.spec : null;
   const as = said`${who}`.text;
   /** Who a sentence is about that holds for each of them. A deploy says more than this, so it names them. */
   const everyOne =
@@ -355,6 +357,23 @@ export function subscriptionPage(
   ];
   const either = (ids: readonly string[], names: AskNames) =>
     ids.map((id) => names.card(id)).reduce((some, each) => said`${some} or ${each}`);
+  /** One of them needs no list, so two sentences say when, where and what. */
+  const singleLines = (spec: SubscriptionSpec, on: Said | null, names: AskNames): AskLine[] => {
+    const { handler } = spec;
+    const where = on === null ? "" : `, directly on ${on.text} and not in a container`;
+    const again = within === null ? " Nobody is asked again, however often that is." : "";
+    const from =
+      handler.kind === "recipe"
+        ? `is a function of the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}`
+        : null;
+    const can = on === null ? null : reachesThere(null);
+    return [
+      line.decides(`${everyOne} runs each time ${whenOf(spec, names)}, as ${as}${where}.${again}`),
+      ...(from || can
+        ? [line.decides(`It ${[from, can].filter((each) => each !== null).join(", and ")}.`)]
+        : []),
+    ];
+  };
   return {
     found: RUNS_STAY,
     fields: [],
@@ -375,28 +394,27 @@ export function subscriptionPage(
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
         ...newsOf(graph, all, gone, within === "deploy" ? everyOne : null).map(line.decides),
-        ...(one === null
+        ...(single === null
           ? [
               line.decides(
-                `${everyOne} ${all.length === 1 ? "starts by itself" : "start by themselves"}, as ${as}, however often it happens. Nobody is asked again.`,
+                `${everyOne} start by themselves, as ${as}${within === null ? ", however often it happens. Nobody is asked again" : ""}.`,
               ),
               ...all.map((each) => line.decides(`${nameIn(each)} when ${whenOf(each.spec, names)}`)),
             ]
-          : [
-              line.decides(
-                `It runs each time ${whenOf(one, names)}, as ${as}. Nobody is asked again, however often that is.`,
-              ),
-            ]),
+          : singleLines(single, placesOf(single).length > 0 ? machines(single) : null, names)),
         ...decides(
           ({ spec: { handler } }) =>
-            handler.kind === "recipe" ? canonicalJson([handler.repo, handler.revision ?? null]) : null,
+            single === null && handler.kind === "recipe"
+              ? canonicalJson([handler.repo, handler.revision ?? null])
+              : null,
           (it, many, { spec: { handler } }) =>
             handler.kind === "recipe"
               ? `${it} ${it.endsWith(" functions here") ? "belong to" : many ? "are functions of" : "is a function of"} the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
               : "",
         ),
         ...decides(
-          ({ spec }) => (placesOf(spec).length === 0 ? null : canonicalJson(placesOf(spec))),
+          ({ spec }) =>
+            single !== null || placesOf(spec).length === 0 ? null : canonicalJson(placesOf(spec)),
           (it, many, { spec }) => reachesAll(machines(spec), null, it, many),
         ),
         ...decides(

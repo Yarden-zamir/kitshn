@@ -283,8 +283,8 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         ];
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
-    ...decides,
     ...summary,
+    ...decides,
     ...what.filter(({ kind }) => kind === "detail"),
     ...all.names,
     ...(unused.length === 0

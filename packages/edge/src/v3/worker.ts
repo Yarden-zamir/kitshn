@@ -514,6 +514,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             validateHostnames: (cardId, hostnames, claimant) =>
               this.validateDeployHostnames(cardId, hostnames, claimant),
             onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
+            brought: (caller, events) => this.brought(caller, events),
+            landStart: (job) => this.landWorker(job),
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET

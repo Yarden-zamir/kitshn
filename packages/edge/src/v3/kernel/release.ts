@@ -4,7 +4,7 @@
 import { allOf } from "./passes.ts";
 import { olderConfigs, standingEntries, withEntries } from "./site-standing.ts";
 import { requestNeeds, standsFor } from "./standing.ts";
-import { eachEnds, RUNS_STAY } from "./standing-page.ts";
+import { byThemselves, RUNS_STAY } from "./standing-page.ts";
 import type { BroughtEvent } from "./brought-events.ts";
 import {
   fresh,
@@ -1357,10 +1357,10 @@ export function releasePlugin(
             nameOf(graph, caller.memberId),
             names,
             releaseLines(view, names),
+            "deploy",
           ),
           ...(brought?.adds(names, titled, sees) ?? []),
-          // `withEntries` says it for several of its own.
-          ...eachEnds(rests.size > 1 ? 0 : rests.size + (brought?.count ?? 0)),
+          ...byThemselves(rests.size + (brought?.count ?? 0)),
         ],
         ...pageSays,
       });

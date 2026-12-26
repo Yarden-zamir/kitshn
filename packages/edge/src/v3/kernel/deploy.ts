@@ -175,7 +175,7 @@ import {
 import { endedByHand, runsAlone, standsFor } from "./standing.ts";
 import { isSeveral, operationReference } from "./operation-references.ts";
 import type { Actions } from "./schedules.ts";
-import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts";
+import { aloneIn, byThemselves, RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
@@ -2097,7 +2097,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               adds: (names, titled, sees) => [
                 ...(actions ? actions(names) : []),
                 ...(events?.adds(names, titled, sees) ?? []),
-                ...eachEnds((events?.count ?? 0) + (found ? aloneIn(found.changed) : 0)),
+                ...byThemselves((events?.count ?? 0) + (found ? aloneIn(found.changed) : 0)),
               ],
               found: RUNS_STAY,
               ...(events

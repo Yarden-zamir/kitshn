@@ -208,6 +208,7 @@ import {
   landingOf,
   startOf,
   startedOn,
+  workerBrings,
   type StartRow,
 } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
@@ -1916,7 +1917,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** The subscriptions of a deploy that several people decide about. */
-  private brought(caller: MemberId, events: RecipeEvents) {
+  protected brought(caller: MemberId, events: RecipeEvents) {
     const { sql } = this.ctx.storage;
     const engine = this.events();
     return broughtEvents(sql, loadGraph(sql), engine, caller, events, this.deployRequests("any"), Date.now());
@@ -1939,6 +1940,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       start.approval !== null && this.landEvents(start.card_id, start.caller, start.approval, events);
     if (wrote || stored) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
+  }
+  protected landWorker(job: string): void {
+    const start = startOf(this.ctx.storage.sql, job);
+    if (start?.approval) this.landEvents(start.card_id, start.caller, start.approval, workerBrings(start));
   }
   private landEvents(
     cardId: CardId,

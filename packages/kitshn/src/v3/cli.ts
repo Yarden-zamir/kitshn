@@ -1457,6 +1457,7 @@ async function deployApp(
         ...(Object.keys(vars).length === 0 ? {} : { vars }),
         ...(Object.keys(secrets).length === 0 ? {} : { secrets }),
         ...(hostnames === undefined ? {} : { hostnames }),
+        ...events,
       };
 
       const data = await deployWorker(target, payload, {

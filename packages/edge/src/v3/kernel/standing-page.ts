@@ -60,6 +60,14 @@ export const eachEnds = (count: number): AskLine[] =>
   count < 2
     ? []
     : [line.detail("Each of them ends for itself, and the others go on. Only a Pause ends them all.")];
+/** The end of a page of a deploy: what holds for all that it brings, so no line about one of them says it. */
+export const byThemselves = (count: number): AskLine[] =>
+  count === 0
+    ? []
+    : [
+        line.decides("Nobody is asked again for what runs by itself here, however often that is."),
+        ...eachEnds(count),
+      ];
 export const aloneIn = (changed: Actions) => Object.values(changed).filter(runsAlone).length;
 /** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
 export const RUNS_STAY = { lost: "What a run does stays done." } as const;
@@ -80,9 +88,7 @@ export const standingLines =
     return [
       ...endedBefore(sql, card, alone).map(line.decides),
       ...alone.map(([name, action]) =>
-        line.decides(
-          `"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
-        ),
+        line.decides(`"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}.`),
       ),
       ...alone.flatMap(([name, action]) =>
         differs(sql, card, action, names).map((each) => line.differs(`"${name}": ${each.text}`)),
@@ -122,7 +128,7 @@ export function standingPage(
       inputs: (names, titled, sees) => [
         ...lines(names, titled, sees),
         ...standingLines(sql, card, placeId, changed, who)(names),
-        ...eachEnds(alone.length),
+        ...byThemselves(alone.length),
       ],
     };
   const [name, action] = one;

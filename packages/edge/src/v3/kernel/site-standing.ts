@@ -350,8 +350,8 @@ function buttonLines(
   ];
 }
 /**
- * The lines of a page with what it says about `rests`. A deploy says first what it changes, and a change of the settings
- * says these first (`first`). The other lines about them say it again, so they become details.
+ * The lines of a page with what it says about `rests`. A deploy says first what it changes, and
+ * at the end what holds for all of them (`byThemselves`). A change of the settings says these first. The other lines about them say it again, so they become details.
  */
 export function withEntries(
   sql: SqlStorage,
@@ -362,7 +362,7 @@ export function withEntries(
   who: string,
   names: AskNames,
   lines: readonly AskLine[],
-  first = false,
+  within: "deploy" | null = null,
 ): readonly AskLine[] {
   const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
   if (entries.length === 0) return lines;
@@ -372,7 +372,7 @@ export function withEntries(
     );
   const others = lines.filter((each) => !about(each, ": ") && !about(each, " · "));
   const own = [
-    ...entryLines(sql, graph, card, active, entries, who, names),
+    ...entryLines(sql, graph, card, active, entries, who, names, within === null),
     ...lines
       // On approvals it works although whoever set it up may not do it.
       .filter(
@@ -381,7 +381,7 @@ export function withEntries(
       )
       .concat(lines.filter((each) => about(each, ": ")).map(({ text }) => line.detail(text))),
   ];
-  return first ? [...own, ...others] : [...others, ...own];
+  return within === null ? [...own, ...others] : [...others, ...own];
 }
 /** What the page says before anything else: where data goes, and who can start it. */
 function entryLines(
@@ -392,6 +392,7 @@ function entryLines(
   resting: readonly SiteEntry[],
   who: string,
   names: AskNames,
+  alone: boolean,
 ): readonly AskLine[] {
   const each = resting.flatMap((entry) =>
     entry.kind === "hook"
@@ -411,7 +412,10 @@ function entryLines(
     ...(calls
       ? [
           line.decides(
-            said`This works on your approvals, as ${who}. Nobody is asked again when a call comes.`.text,
+            said`This works on your approvals, as ${who}.`.text +
+              (alone
+                ? ` Nobody is asked again ${presses > 0 ? "at a call or a press" : "when a call comes"}.`
+                : ""),
           ),
         ]
       : []),
@@ -419,7 +423,7 @@ function entryLines(
       ? []
       : [
           line.decides(
-            `Only somebody who is signed in, may use the app and has that right already can press ${it}. Nobody is asked again at a press, and whoever presses gets the answer.`,
+            `Only somebody who is signed in, may use the app and has that right already can press ${it}, and whoever presses gets the answer.${alone && !calls ? " Nobody is asked again at a press." : ""}`,
           ),
           line.differs(
             `The page can press ${it} by itself for such a person. Whoever deploys the app can change that.`,
@@ -432,6 +436,6 @@ function entryLines(
     line.final(
       `Nothing takes back what ${calls ? `a call sent or wrote${presses > 0 ? ", or what a press did" : ""}` : "a press did"}.`,
     ),
-    line.detail((resting.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
+    line.detail((alone && resting.length > 1 ? ENDS.more : ENDS.one) + (calls ? ENDS.waits : "")),
   ];
 }

@@ -26,7 +26,7 @@ import { allActions } from "../plugins/action-shows.ts";
 import { actionsOf } from "./exec.ts";
 import type { Brought } from "./brought-events.ts";
 import type { Actions, actionsOfDeploy } from "./schedules.ts";
-import { aloneIn, eachEnds, standingLines } from "./standing-page.ts";
+import { aloneIn, byThemselves, standingLines } from "./standing-page.ts";
 
 type Call = {
   [Name in "service.publish" | "service.apply"]: {
@@ -311,7 +311,7 @@ export function withActions(
           ...[
             ...standingLines(sql, card, placeId, changed, who)(names),
             ...(events?.adds(names, titled, sees) ?? []),
-            ...eachEnds((events?.count ?? 0) + aloneIn(changed)),
+            ...byThemselves((events?.count ?? 0) + aloneIn(changed)),
           ].filter(({ kind }) => kind !== "final"),
         ],
       };

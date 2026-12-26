@@ -245,6 +245,8 @@ export interface Start {
   /** The upload that waits for files or has them all (`done`). null once its token is too old. */
   upload(): { readonly token: string; readonly done: boolean } | null;
   keepUpload(token: string, done: boolean): void;
+  /** Notes once what its people approved with it. kitshn stores that when the Worker is live. */
+  bring(events: (approval: string) => readonly import("../kernel/brought-events.ts").BroughtEvent[]): void;
   /** Goes live now. false: a newer deploy took its place. */
   activate(): boolean;
   /** The version from before is still live, so the next call sends everything again. */
