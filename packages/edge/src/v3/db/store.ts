@@ -22,6 +22,7 @@ import {
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
+import { storageKey } from "./cost.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -456,6 +457,7 @@ export const linksTo = (
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
+  forgetWaiting(sql);
   // A machine takes its last report with it.
   sql.exec(
     `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
@@ -513,6 +515,7 @@ export const markCapabilityDesired = (
     version,
     crypto.randomUUID(),
   );
+  forgetWaiting(sql);
 };
 
 /** The capabilities whose desired version is not applied yet. */
@@ -525,6 +528,20 @@ export const pendingCapabilitySync = (sql: SqlStorage): ReadonlyArray<Capability
     )
     .toArray()
     .map(sync);
+
+const waiting = new WeakMap<SqlStorage, readonly CapabilitySync[]>();
+/** Every writer of `capability_sync` calls it. */
+export const forgetWaiting = (sql: SqlStorage) => void waiting.delete(storageKey(sql));
+/**
+ * The settings that the storage of a Site still misses. Each map and each plan of the alarm asks, so it reads only after a
+ * write. Never ask in a transaction, which can go back.
+ */
+export function waitingSettings(sql: SqlStorage): readonly CapabilitySync[] {
+  const key = storageKey(sql);
+  const rows = waiting.get(key) ?? pendingCapabilitySync(sql).filter((row) => row.capability === "data");
+  waiting.set(key, rows);
+  return rows;
+}
 
 export const capabilitySyncOf = (sql: SqlStorage, cardId: string): ReadonlyArray<CapabilitySync> =>
   sql

@@ -40,6 +40,7 @@ const TAGS: Readonly<Record<string, string>> = {
   closed: "Closed for now",
   address: "Address",
   files: "New files",
+  settings: "Settings",
 };
 
 export function CardWaits(props: CardWaitsProps) {

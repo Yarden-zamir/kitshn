@@ -1084,7 +1084,7 @@ describe("one call that fails between kitshn and the app", () => {
     "dataSize",
     "holdChanges",
     "checkShapes",
-    "syncCrons",
+    "syncSettings",
     "closeSockets",
     "exportMove",
     "getUpload",

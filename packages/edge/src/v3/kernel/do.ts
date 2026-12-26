@@ -181,7 +181,7 @@ import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import type { SiteBlocks } from "../plugins/site-visitors.ts";
 import { block, blockedVisitors, forgetBlocks, isBlocked, unblock } from "./visitors.ts";
-import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
+import { SiteGoBacks, lastChange, timeout, type GoBackRecord } from "./site-go-back.ts";
 import {
   claimSitePurge,
   deletedSites,
@@ -357,12 +357,11 @@ import {
   type ActiveConfig,
   rowShapes,
   siteIndexes,
-  type SiteIndex,
+  type SiteSettings,
   machineDataProblem,
   type RowShape,
   type ShapeChange,
   type CronFire,
-  type CronSchedule,
   type HookMessage,
   type SiteCall,
   type HookResolution,
@@ -399,7 +398,14 @@ import {
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { builtInServes, capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
-import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
+import {
+  captureCapabilitySync,
+  dataSync,
+  failCapabilitySync,
+  noteHandOver,
+  saysNotTaken,
+  settleCapabilitySync,
+} from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
@@ -613,6 +619,14 @@ import {
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
+/** How long kitshn waits for the storage of one Site to take its settings, and how many Sites one wake asks at most. */
+const HAND_OVER_MS = 10_000;
+const HAND_OVERS = 10;
+/** Whether the object of a Site needs its settings. Most Sites have no object, and a hand-over would make one. */
+const needsHandOver = (card: store.Card, active = activeConfigOf(card) ?? {}) =>
+  Object.keys(active.crons ?? {}).length > 0 ||
+  // A machine keeps its own rows with their indexes.
+  (machinePlace(card) === null && siteIndexes(active).length > 0);
 /** The deliveries of `op` handlers that one drain runs at most; the alarm runs the rest. */
 const OP_RUNS_PER_DRAIN = 25;
 /** Whether an op that succeeded may have made a delivery due now: a publish that wrote one, a replay, a Resume. */
@@ -3604,10 +3618,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId) => {
-        await this.installSiteIndexes(cardId);
         const active = this.siteConfig(cardId);
         if (!active?.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
-        await this.syncSiteCrons(cardId, this.siteCrons(cardId));
+        if (!(await this.handOver(cardId))) throw new Error("The storage of the app gave no answer.");
       },
     }));
     const device = devicePlugin({
@@ -4157,15 +4170,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.deployBridge()?.machineCall(placeId, card.id, "site.data", machine, input);
   }
 
-  /**
-   * The timed runs of a Site as its card has them now. Read them right before they go out: `site.configure` can change them
-   * while something else waits, and the older ones must not come last.
-   */
-  private siteCrons(siteId: string): readonly CronSchedule[] {
-    const crons = Object.entries(this.siteConfig(siteId)?.crons ?? {});
-    return crons.map(([name, cron]) => ({ name, schedule: cron.schedule }));
-  }
-
   /** The `active` config of a site card now, or null. */
   private siteConfig(siteId: string): ActiveConfig | null {
     const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
@@ -4462,21 +4466,85 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return shapes.deadline;
   }
 
-  protected async syncEdgeIndexes(_cardId: CardId, _indexes: readonly SiteIndex[]) {
-    return false;
+  /** Subclasses with a `SITE_DO` binding hand the settings of a Site to its `SiteDO`. false: its indexes failed. */
+  protected async syncSiteSettings(_cardId: CardId, _settings: SiteSettings): Promise<boolean> {
+    return true;
   }
 
-  private async installSiteIndexes(cardId: CardId) {
-    const card = store.getCard(this.ctx.storage.sql, cardId);
-    if (card?.placeId !== PLACE_EDGE_ID) return;
-    const indexes = siteIndexes(activeConfigOf(card) ?? {});
-    if (!(await this.syncEdgeIndexes(cardId, indexes).catch(() => false)))
-      console.warn("Site compound indexes unavailable", cardId);
+  /** The hand-overs that are on their way. Those of one Site come one after the other. */
+  private readonly handing = new Map<CardId, { readonly work: Promise<boolean>; next?: Promise<boolean> }>();
+  private settingsAt = 0;
+  /**
+   * Hands the settings of a Site to its storage, as its card has them at that moment. The row of the change in
+   * `capability_sync` waits until the storage took them. false: the storage gave no answer.
+   */
+  private handOver(cardId: CardId): Promise<boolean> {
+    const running = this.handing.get(cardId);
+    if (running) {
+      // It reads the card only when it starts, so one serves everybody who comes until then.
+      const again = () => this.handOver(cardId);
+      return (running.next ??= running.work.then(again, again));
+    }
+    const work = this.sendSettings(cardId).finally(() => this.handing.delete(cardId));
+    this.handing.set(cardId, { work });
+    return work;
   }
 
-  /** Subclasses with a `SITE_DO` binding hand the crons of a site to its `SiteDO`. */
-  protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
-    return Promise.resolve();
+  private async sendSettings(cardId: CardId): Promise<boolean> {
+    const { sql } = this.ctx.storage;
+    const card = store.getCard(sql, cardId);
+    if (card === null) return true;
+    const active = activeConfigOf(card) ?? {};
+    const change = dataSync(sql, cardId)?.generation;
+    const indexes = siteIndexes(active);
+    const crons = Object.entries(active.crons ?? {}).map(([name, { schedule }]) => ({ name, schedule }));
+    this.settingsAt = Math.max(this.settingsAt + 1, Date.now());
+    const sent = this.syncSiteSettings(cardId, {
+      at: this.settingsAt,
+      indexes: machinePlace(card) === null ? indexes : null,
+      crons,
+    });
+    const took = await timeout(sent, HAND_OVER_MS).catch((error: unknown) => {
+      console.error(`v3 settings of site ${cardId} not handed over; kitshn tries again`, error);
+      return null;
+    });
+    const both = [crons.length > 0 && "timed runs", indexes.length > 0 && "searches"]
+      .filter(Boolean)
+      .join(" and ");
+    const missing = took ? null : took === false ? "searches" : both || "timed runs and searches";
+    try {
+      // Only the words on the card change, so no page and no machine has to connect again.
+      if (noteHandOver(sql, cardId, change, missing))
+        this.broadcast([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    } catch (error) {
+      console.error(`v3 hand-over of site ${cardId} not noted`, error);
+    }
+    if (missing !== null)
+      await this.scheduleAlarm(null).catch((error: unknown) => console.error("v3 alarm not planned", error));
+    // It can arrive after all. When the Site restarted meanwhile, that replaces whatever came after it.
+    const late = async () => {
+      if ((await sent) && dataSync(sql, cardId)?.generation !== change) await this.handOver(cardId);
+    };
+    if (took === null) void late().catch(() => {});
+    return took !== null;
+  }
+
+  /** Hands over what is due. Beside the alarm, so a Site that gives no answer holds up nothing. */
+  private handOverSettings(now: number): void {
+    const { sql } = this.ctx.storage;
+    const due = captureCapabilitySync(sql, "site").filter((row) => {
+      if ((row.retryAt ?? 0) > now || this.handing.has(row.cardId as CardId)) return false;
+      const card = store.getCard(sql, row.cardId)!;
+      if (workloadDriver(card) === "site" && (row.appliedVersion !== null || needsHandOver(card)))
+        return true;
+      // Its storage needs none and never had any.
+      settleCapabilitySync(sql, [row]);
+      return false;
+    });
+    // The longest waiting first, so that ten which always fail hold up no other.
+    due.sort((a, b) => (a.retryAt ?? 0) - (b.retryAt ?? 0));
+    for (const { cardId } of due.slice(0, Math.max(0, HAND_OVERS - this.handing.size)))
+      this.ctx.waitUntil(this.handOver(cardId as CardId));
   }
 
   /**
@@ -4507,8 +4575,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       deadline = await this.checkSiteShapes(cardId, before.placeId as CardId, memberId, active);
     }
     const now = Date.now();
-    let hadCrons = false;
-    let hadIndexes = false;
+    let needed = false;
     let applied: ReturnType<typeof commit> | null = null;
     const changeId = this.ctx.storage.transactionSync(() =>
       authorize(() => {
@@ -4519,9 +4586,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("refused", "The Site changed during validation. Review it again.");
         if (this.goBacks.closed(cardId)) throw new PluginError("offline", CHANGES_TIME);
         if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-        const before = activeConfigOf(card);
-        hadIndexes = siteIndexes(before ?? {}).length > 0;
-        hadCrons = Object.keys(before?.crons ?? {}).length > 0;
+        needed =
+          needsHandOver(card, active) || needsHandOver(card) || dataSync(sql, cardId)?.appliedVersion === 0;
         const writer = new Writer(sql);
         // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
         setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
@@ -4531,14 +4597,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
     if (!applied) return changeId;
     this.publish([{ event: { type: "graph.changed", changeId: applied }, to: "all" }]);
-    // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
-    // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
-    if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
-    if (hadCrons || Object.keys(active.crons ?? {}).length > 0)
-      await this.syncSiteCrons(cardId, this.siteCrons(cardId)).catch((error: unknown) => {
-        console.error(`v3 site ${cardId} crons not synced`, error);
-      });
+    if (!needed) noteHandOver(sql, cardId, dataSync(sql, cardId)?.generation, null);
+    const handed = needed ? this.handOver(cardId) : undefined;
+    // Planned before the first wait: when this object stops now, the alarm hands over what the change left waiting.
     await this.reconcileSoon();
+    await handed;
     return changeId;
   }
 
@@ -4687,7 +4750,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const rows = unconfirmed(this.ctx.storage.sql);
       if (rows.length === 0) return;
       if (saysWhyNow(rows, now))
-        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+        this.broadcast([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       this.registry();
       let asked = false;
       let next = 0;
@@ -5620,6 +5683,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sessions = this.sessionWaits(graph);
     const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
+    const settings = store.waitingSettings(sql).flatMap((row) => {
+      const what = shown.has(row.cardId) ? saysNotTaken(row) : null;
+      return what === null ? [] : [[row.cardId, what]];
+    });
     return {
       runs: this.events().waitingRuns(
         sql,
@@ -5636,6 +5703,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
+      ...(settings.length > 0 && { settings: Object.fromEntries(settings) }),
       ...((address || sessions.length > 0 || releases?.size) && {
         // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
         address: Object.fromEntries(
@@ -7638,6 +7706,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
+    // One that is new, or whose time passed in vain, waits a retry time. An op that brings one plans its own alarm.
+    let settings: number | null = null;
+    try {
+      for (const { retryAt } of store.waitingSettings(sql))
+        settings = Math.min(settings ?? Infinity, retryAt ?? 0);
+    } catch (settingsError) {
+      console.error("v3 settings of Sites not read", settingsError);
+    }
     const switchDue = identitySwitchDue(sql);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
@@ -7667,6 +7743,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(check),
       next(purge),
       next(this.handoverDue),
+      next(settings),
       // Without the usage tick, the caller knows of a look only after a full run. The check of a new kitshn reads little.
       next(usage ? this.nextReleaseLook(sql) : (this.releaseLook ?? null)),
       next(goBack),
@@ -7978,6 +8055,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       this.endHandovers(now);
       this.lookAtReleases(now);
+      try {
+        this.handOverSettings(now);
+      } catch (settingsError) {
+        console.error("v3 settings of Sites not handed over", settingsError);
+      }
       try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);

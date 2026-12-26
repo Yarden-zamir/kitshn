@@ -27,7 +27,7 @@ export type WaitAction =
   | { readonly kind: "link"; readonly href: string };
 
 export interface Wait {
-  readonly id: "update" | "closed" | "address" | "tunnel" | "large" | "files" | `runs:${string}`;
+  readonly id: "update" | "closed" | "address" | "tunnel" | "large" | "files" | "settings" | `runs:${string}`;
   readonly text: string;
   readonly action: WaitAction | null;
 }
@@ -148,6 +148,13 @@ export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number)
     });
   if (facts.waits?.files?.includes(card.id))
     waits.push({ id: "files", text: missedFilesText([cardFace(card).title]), action: null });
+  const settings = facts.waits?.settings?.[card.id];
+  if (settings !== undefined)
+    waits.push({
+      id: "settings",
+      text: `Its newest settings for ${settings} did not reach its storage yet. kitshn tries again by itself.`,
+      action: null,
+    });
   return [...waits, ...runsWait(graph, facts, card, now)];
 }
 
