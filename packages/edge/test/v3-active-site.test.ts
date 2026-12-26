@@ -161,6 +161,30 @@ const write = (
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
+/**
+ * Makes `call`, which its Site limits to `max` calls of a visitor, up to the last one that passes and the first one that does
+ * not. Answers those three. The Site counts in its memory, so the calls between them only count there.
+ */
+async function upToLimit(cardId: string, max: number, call: () => Promise<Response>) {
+  const counts = vi.spyOn(SiteDO.prototype, "rateLimit");
+  try {
+    const status = async () => {
+      const answer = await call();
+      await answer.body?.cancel();
+      return answer.status;
+    };
+    const first = await status();
+    expect(counts, "one look at the limit for each call").toHaveBeenCalledOnce();
+    const [buckets, windowSec] = counts.mock.calls[0]!;
+    await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), async (site) => {
+      for (let i = 2; i < max; i++) expect(await site.rateLimit(buckets, windowSec)).toBe(true);
+    });
+    return [first, await status(), await status()];
+  } finally {
+    counts.mockRestore();
+  }
+}
+
 const json = async (response: Response) => ({
   status: response.status,
   body: (await response.json()) as Record<string, unknown>,
@@ -1321,11 +1345,16 @@ describe("an Active Site hook", () => {
     await wire(open.cardId, "everyone", "use");
     const anonymous = (hook: string, ip: string) =>
       call(open.host, hook, null, {}, { "cf-connecting-ip": ip });
-    for (let i = 0; i < 30; i++) expect((await anonymous("submit", "203.0.113.1")).status).toBe(200);
+    expect(await upToLimit(open.cardId, 30, () => anonymous("submit", "203.0.113.1"))).toEqual([
+      200, 200, 429,
+    ]);
     const limited = await anonymous("submit", "203.0.113.1");
     expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
     expect((await anonymous("submit", "203.0.113.2")).status).toBe(200);
-    for (let i = 0; i < 35; i++) expect((await anonymous("free", "203.0.113.1")).status).toBe(200);
+    const counts = vi.spyOn(SiteDO.prototype, "rateLimit");
+    expect((await anonymous("free", "203.0.113.1")).status).toBe(200);
+    expect(counts).not.toHaveBeenCalled();
+    counts.mockRestore();
     // One /64 is one visitor; another /64 is another.
     expect((await anonymous("one", "2001:db8:1:2::1")).status).toBe(200);
     expect((await anonymous("one", "2001:db8:1:2:ffff::9")).status).toBe(429);
@@ -1348,9 +1377,8 @@ describe("an Active Site hook", () => {
     // Anyone can make an email, so a hook with no limit of its own gets the default one.
     const any = await board("hook-any", { hooks: { submit: toApp("app-rate") } as never });
     await wire(any.cardId, KERNEL_SETS.signedIn.id, "use");
-    for (let i = 0; i < 30; i++)
-      expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(200);
-    expect((await call(any.host, "submit", "eve@elsewhere.example")).status).toBe(429);
+    const eve = () => call(any.host, "submit", "eve@elsewhere.example");
+    expect(await upToLimit(any.cardId, 30, eve)).toEqual([200, 200, 429]);
 
     const closed = await board("hook-closed", { hooks: { submit: toApp("app-rate") } as never });
     for (let i = 0; i < 3; i++)
@@ -1771,14 +1799,13 @@ describe("an Active Site collection", () => {
     expect((await visit(host, "/_kitshn/data/tasks/" + proof.id, emails.ana)).status).toBe(404);
   });
   it("bounds preparation and status independently of each other and create", async () => {
-    const { host, emails } = await board("recovery-limits", { collections: { tasks: {} } });
+    const { host, cardId, emails } = await board("recovery-limits", { collections: { tasks: {} } });
     const send = (route: string, id?: string) =>
       write(host, "/_kitshn/recovery/" + route, emails.ana, "POST", { collection: "tasks", id });
     const { id } = (await (await send("init")).json()) as { id: string };
-    for (let i = 1; i < 30; i++) expect((await send("init")).status).toBe(200);
-    expect((await send("init")).status).toBe(429);
-    for (let i = 0; i < 30; i++) expect((await send("status", id)).status).toBe(200);
-    expect((await send("status", id)).status).toBe(429);
+    // One of the 30 is above.
+    expect(await upToLimit(cardId, 29, () => send("init"))).toEqual([200, 200, 429]);
+    expect(await upToLimit(cardId, 30, () => send("status", id))).toEqual([200, 200, 429]);
     expect(
       (
         await write(
@@ -4140,7 +4167,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     expect(closed).not.toBe(404);
     expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
 
-    const endsAt = Date.now() + 2500;
+    const endsAt = Date.now() + 3_600_000;
     await share(cardId, { level: "view", endsAt });
     expect(await me(host, eve!)).toMatchObject({ signedIn: true, kind: "visitor", level: "view" });
     // No file is published, so whoever may read the page learns that nothing is there.
@@ -4158,9 +4185,18 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         await setPause("off");
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, endsAt - Date.now()) + 50));
-    expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
-    expect(await page(eve!)).toBe(closed);
+    // The calls above take as long as they need, and the end comes by the clock alone.
+    const real = Date.now;
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockImplementation(() => real() + 3_500_000);
+      expect(await me(host, eve!)).toMatchObject({ signedIn: true });
+      clock.mockImplementation(() => real() + 3_600_000);
+      expect(await me(host, eve!)).toMatchObject({ signedIn: false, level: null });
+      expect(await page(eve!)).toBe(closed);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("limits each write of a caller with no Member, and all of them together for a day", async () => {
@@ -4171,9 +4207,8 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       state: (who: Who) => write(host, "/_kitshn/state", who, "PUT", 1),
       data: (who: Who) => add(host, who),
     })) {
-      for (let i = 0; i < DEFAULT_PUBLIC_RATE_LIMIT.max; i++)
-        expect((await call(eve!)).status, `${route} ${i}`).toBeLessThan(300);
-      expect((await call(eve!)).status, route).toBe(429);
+      const [first, last, next] = await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, () => call(eve!));
+      expect([first! < 300, last! < 300, next], route).toEqual([true, true, 429]);
       expect((await call(mallory!)).status, route).toBeLessThan(300);
       // Reads and Members have no such limit.
       expect((await call(emails.bob)).status, route).toBeLessThan(300);
@@ -4185,7 +4220,8 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       const { writes } = state.storage.sql
         .exec<{ writes: number }>("SELECT writes FROM site_receipts_signed_in")
         .one();
-      expect(writes).toBe(3 * (DEFAULT_PUBLIC_RATE_LIMIT.max + 1));
+      // On each route two of Eve and one of Mallory.
+      expect(writes).toBe(3 * 3);
       state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", MAX_SIGNED_IN_WRITES_PER_DAY);
     });
     const full = await add(host, mallory!);
@@ -4247,9 +4283,9 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       cleanup: (who) => write(host, `/_kitshn/recovery/cleanup/${"a".repeat(20)}`, who, "DELETE"),
     };
     for (const [name, call] of Object.entries(routes)) {
-      for (let i = 0; i < DEFAULT_PUBLIC_RATE_LIMIT.max; i++)
-        expect((await call(eve!)).status, `${name} ${i}`).not.toBe(429);
-      expect((await call(eve!)).status, name).toBe(429);
+      const [first, last, next] = await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, () => call(eve!));
+      expect([first, last], name).not.toContain(429);
+      expect(next, name).toBe(429);
     }
   });
 
@@ -4257,8 +4293,6 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     await hookToken("app-refused");
     await appCard("app-refused");
     targets(() => new Response("{}"));
-    const N = 60;
-    const { max } = DEFAULT_PUBLIC_RATE_LIMIT;
     const day = (cardId: string) =>
       runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
         const rows = state.storage.sql
@@ -4266,31 +4300,31 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
           .toArray();
         return rows[0]?.writes ?? 0;
       });
-    const own = { collections: { asks: { rules, createRateLimit: { max: 5, windowSec: 60 } } } };
+    const own = { collections: { asks: { rules, createRateLimit: { max: 2, windowSec: 60 } } } };
     const hooks = { hooks: { submit: toApp("app-refused") } };
     const cases: [
       string,
       unknown,
       "view" | "use",
       (host: string, i: number) => Promise<Response>,
-      object,
+      number[],
       number,
     ][] = [
-      ["own-limit", own, "use", (host) => add(host, eve!), { 201: 5, 429: N - 5 }, 5],
+      ["own-limit", own, "use", (host) => add(host, eve!), [201, 201, 429, 429], 2],
       [
         "hook",
         hooks,
         "use",
         (host) => write(host, "/_kitshn/hook/submit", eve!, "POST", {}),
-        { 200: max, 429: N - max },
-        max,
+        [200, 200, 429, 429],
+        2,
       ],
       [
         "no-hook",
         hooks,
         "use",
         (host) => write(host, "/_kitshn/hook/nope", eve!, "POST", {}),
-        { 404: max, 429: N - max },
+        [404, 404, 429, 429],
         0,
       ],
       [
@@ -4298,7 +4332,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         { state: true },
         "use",
         (host) => write(host, "/_kitshn/notify", eve!, "POST", { title: "x", body: "y" }),
-        { 404: max, 429: N - max },
+        [404, 404, 429, 429],
         0,
       ],
       [
@@ -4306,7 +4340,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         { state: true },
         "use",
         (host, i) => write(host, `/_kitshn/${i % 2 ? "recovery/" : ""}nope${i}`, eve!, "POST", {}),
-        { 404: max, 429: N - max },
+        [404, 404, 429, 429],
         0,
       ],
       [
@@ -4314,19 +4348,21 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         { state: true },
         "view",
         (host) => write(host, "/_kitshn/state", eve!, "PUT", 1),
-        { 403: max, 429: N - max },
+        [403, 403, 429, 429],
         0,
       ],
     ];
     for (const [name, config, level, call, statuses, counted] of cases) {
       const { host, cardId } = await board(`refused-${name}`, config as ActiveConfig);
       await share(cardId, { level });
-      const seen: Record<string, number> = {};
-      for (let i = 0; i < N; i++) {
-        const answer = await call(host, i);
-        await answer.body?.cancel();
-        seen[answer.status] = (seen[answer.status] ?? 0) + 1;
-      }
+      let i = 0;
+      const next = () => call(host, i++);
+      // The limit of the collection counts with the row, so there each call is a real one.
+      const seen =
+        name === "own-limit"
+          ? [(await next()).status, (await next()).status, (await next()).status]
+          : await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, next);
+      seen.push((await next()).status);
       expect({ name, seen, day: await day(cardId) }).toEqual({ name, seen: statuses, day: counted });
     }
 
@@ -4343,19 +4379,22 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     expect(await day(cardId)).toBe(1);
   });
 
-  it("lets a friend write after another visitor made more refused calls than the day allows", async () => {
+  it("lets a friend make the last write of the day after refused calls of another visitor", async () => {
     const { host, cardId } = await board("signed-in-flood", active);
     await share(cardId);
-    for (let i = 0; i < MAX_SIGNED_IN_WRITES_PER_DAY; i += 50)
-      await Promise.all(
-        Array.from({ length: 50 }, async (_, k) => {
-          const answer = await write(host, `/_kitshn/nope${i + k}`, eve!, "POST", {});
-          expect(answer.ok).toBe(false);
-          await answer.body?.cancel();
-        }),
+    expect((await add(host, eve!)).status).toBe(201);
+    await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE site_receipts_signed_in SET writes = ?",
+        MAX_SIGNED_IN_WRITES_PER_DAY - 1,
       );
+    });
+    const nope = () => write(host, "/_kitshn/nope", eve!, "POST", {});
+    expect(await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, nope)).toEqual([404, 404, 429]);
+    // One refused call that counted would have taken it.
     expect((await add(host, "friend@elsewhere.example")).status).toBe(201);
-  }, 30_000);
+    expect((await add(host, "other@elsewhere.example")).status).toBe(429);
+  });
 
   it("answers a saved write with success when its count fails", async () => {
     const { host, cardId } = await board("signed-in-uncounted", active);
