@@ -40,14 +40,12 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
         VITEST_MAX_WORKERS=4 pnpm --filter kitshn run test --exclude 'src/v3/ssh-agent-real.test.ts'`,
     },
   ],
-  // The tests of the installer start thousands of processes. A managed Mac needs 20 ms for each one, so GitHub runs them
-  // (the job `linux` of edge.yml).
+  // The job `linux` of edge.yml runs the tests of the installer (packages/edge/scripts/left-out.mjs).
   [
     "edge",
     {
       takes: 2,
-      run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
-        --exclude 'src/v3/install*.test.ts' --exclude 'src/v3/update.test.ts' --exclude 'src/v3/whole-way*.test.ts'`,
+      run: "KITSHN_INSTALLER_TESTS=0 pnpm --filter @kitshn/edge run test --project node --maxWorkers=2",
     },
   ],
   // Two versions of workerd in the lockfile mean that the tests and `wrangler dev` run different runtimes.
@@ -63,37 +61,93 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
   ],
 ]);
 
+/** The failed tests in the output of `bun test` and of Vitest, each with the first line of its error. */
+export function failedTests(log: string) {
+  const failed: { test: string; error: string }[] = [];
+  let file = "";
+  let error = "";
+  /** Vitest names all tests with the same error first, and then the error. */
+  let open: { test: string; error: string }[] = [];
+  // oxlint-disable-next-line no-control-regex
+  for (const line of log
+    .replaceAll(/\u001B\[[0-9;]*m/g, "")
+    .split("\n")
+    .map((each) => each.trim())) {
+    const vitest = /^FAIL\s+(?:\|\S+\|\s+)?(\S+\.test\.tsx?.*)$/.exec(line);
+    const bun = /^\(fail\) (.+?)(?: \[[\d.]+ms\])?$/.exec(line);
+    if (vitest || /^\W*Unhandled errors?\b/i.test(line)) {
+      open.push({ test: vitest?.[1] ?? "An error outside of the tests", error: "" });
+      failed.push(open.at(-1)!);
+    } else if (open.length > 0 && /\w/.test(line)) {
+      for (const each of open) each.error = line;
+      open = [];
+    } else if (bun) {
+      failed.push({ test: `${file} > ${bun[1]}`, error });
+      error = "";
+    } else if (line.startsWith("^ this test timed out")) failed.at(-1)!.error = line.slice(2);
+    else if (/^\S+\.test\.tsx?:$/.test(line)) [file, error] = [line.slice(0, -1), ""];
+    else if (error === "" && line.startsWith("error: ")) error = line;
+  }
+  return failed;
+}
+/** Whether tests failed, and only because they took too long. */
+export const onlySlow = (log: string) => {
+  const failed = failedTests(log);
+  return (
+    failed.length > 0 &&
+    failed.every(({ error }) => /timed out/i.test(error)) &&
+    !log.includes("Test process ended with")
+  );
+};
+const MOST_NAMES = 40;
+const clip = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text);
+function nameFailed(failed: ReturnType<typeof failedTests>) {
+  if (failed.length === 0) return;
+  const more = failed.length > MOST_NAMES ? `, the first ${MOST_NAMES}` : "";
+  console.log(`\nFailed tests (${failed.length}${more}):`);
+  for (const { test, error } of failed.slice(0, MOST_NAMES)) console.log(`${clip(test)}\n    ${clip(error)}`);
+}
+
+/** Exit 75 gives the commit to the next machine (checks.sh). */
+const NOT_HERE = 75;
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
 
 /** Runs the parts side by side on at most half of the processors, because people and agents work on the same Mac. */
-async function runAll(names: readonly string[]) {
+export async function runAll(
+  names: readonly string[],
+  all = parts,
+  machine = () => ({ load: Math.round(loadavg()[0]!), processors: availableParallelism() }),
+) {
   const began = performance.now();
   const waiting = [...names];
   const alone = names.length === 1;
-  const failed: { name: string; end: string }[] = [];
+  const failed: { name: string; end: string; log: string }[] = [];
   let free = Math.max(2, Math.floor(availableParallelism() / 2));
 
   const run = (name: string, { takes, run: command }: Part) =>
     new Promise<void>((resolve) => {
       const since = performance.now();
       // Side by side their lines would mix, so each part shows what it printed when it ends, and only if it failed.
-      const stream = alone ? "inherit" : "pipe";
       // Nobody reads a note behind the name of a package.
       const env = { ...process.env, PNPM_CONFIG_REPORTER_HIDE_PREFIX: "true" };
-      const child = spawn("sh", ["-c", command], { env, stdio: ["ignore", stream, stream] });
+      const child = spawn("sh", ["-c", command], { env, stdio: ["ignore", "pipe", "pipe"] });
       const printed: Buffer[] = [];
-      for (const each of [child.stdout, child.stderr]) each?.on("data", (data: Buffer) => printed.push(data));
+      for (const each of [child.stdout, child.stderr])
+        each.on("data", (data: Buffer) => {
+          printed.push(data);
+          if (alone) process.stdout.write(data);
+        });
       child.on("close", (code) => {
         free += takes;
         if (code !== 0) {
           const log = Buffer.concat(printed).toString("utf8");
-          console.log(log);
+          if (!alone) console.log(log);
           const end = log
             .trimEnd()
             .split("\n")
             .filter((line) => !line.startsWith("::"))
             .slice(-30);
-          failed.push({ name, end: end.join("\n") });
+          failed.push({ name, end: end.join("\n"), log });
         }
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${name}  ${seconds(since)}`);
         resolve(more());
@@ -102,7 +156,7 @@ async function runAll(names: readonly string[]) {
   const more = async () => {
     const now = [];
     for (const name of [...waiting]) {
-      const part = parts[name]!;
+      const part = all[name]!;
       if (part.takes > free) continue;
       free -= part.takes;
       waiting.splice(waiting.indexOf(name), 1);
@@ -113,14 +167,25 @@ async function runAll(names: readonly string[]) {
   await more();
   if (waiting.length > 0) throw new Error(`These parts did not run: ${waiting.join(", ")}`);
 
-  if (alone) return failed.length;
+  const tests = failed.flatMap(({ log }) => failedTests(log));
+  if (alone) {
+    nameFailed(tests);
+    return failed.length === 0 ? 0 : 1;
+  }
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
-  const says = failed.length === 0 ? "" : `These parts failed: ${failed.map(({ name }) => name).join(", ")}.`;
+  // Tests that ran out of time at a high load say more about the Mac than about the commit.
+  const { load, processors } = machine();
+  const busy = failed.length > 0 && load > processors && failed.every(({ log }) => onlySlow(log));
+  const says = busy
+    ? `This Mac got too busy (load ${load}, ${processors} processors).`
+    : failed.length === 0
+      ? ""
+      : `These parts failed: ${failed.map(({ name }) => name).join(", ")}.`;
   // kitshn shows it beside the check.
   if (says !== "" && process.env.KITSHN_WHY) writeFileSync(process.env.KITSHN_WHY, says);
-  // Tests that ran out of time at a high load say more about the Mac than about the commit.
-  console.log(`\n${seconds(began)}, load ${Math.round(loadavg()[0]!)}. ${says || "All parts passed."}`);
-  return failed.length;
+  console.log(`\n${seconds(began)}, load ${load}. ${says || "All parts passed."}`);
+  nameFailed(tests);
+  return busy ? NOT_HERE : failed.length === 0 ? 0 : 1;
 }
 
 if (import.meta.main) {
@@ -128,5 +193,5 @@ if (import.meta.main) {
   const wrong = names.filter((name) => !Object.hasOwn(parts, name));
   if (wrong.length > 0)
     throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
-  process.exitCode = (await runAll(names.length > 0 ? names : Object.keys(parts))) === 0 ? 0 : 1;
+  process.exitCode = await runAll(names.length > 0 ? names : Object.keys(parts));
 }

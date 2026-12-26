@@ -4,9 +4,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { leftOut } from "./left-out.mjs";
 
 const bin = fileURLToPath(new URL("vitest.mjs", import.meta.resolve("vitest/package.json")));
 const args = process.argv.slice(2);
+const without = leftOut(args);
 function run(...options) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [bin, "run", ...options], { stdio: "inherit" });
@@ -21,7 +23,7 @@ function run(...options) {
   });
 }
 const shard = process.env.KITSHN_WORKER_SHARD;
-if (args.length) await run(...args);
+if (args.length) await run(...args, ...without);
 else {
   const discovered = JSON.parse(
     execFileSync(process.execPath, [bin, "list", "--filesOnly", "--project", "!node", "--json"], {
@@ -44,5 +46,9 @@ else {
       await run("--project", projectName, file);
     }
   }
-  await Promise.all([shard ? undefined : run("--project", "node", "--maxWorkers=2"), worker(), worker()]);
+  await Promise.all([
+    shard ? undefined : run("--project", "node", "--maxWorkers=2", ...without),
+    worker(),
+    worker(),
+  ]);
 }
