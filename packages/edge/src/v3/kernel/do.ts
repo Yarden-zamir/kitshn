@@ -199,7 +199,15 @@ import {
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
-import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import {
+  activeSiteRevision,
+  nextLook,
+  pendingSiteRoutes,
+  reserveSite,
+  saysWhyNow,
+  unconfirmed,
+  unconfirmedWaits,
+} from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
   beginBringing,
@@ -4514,6 +4522,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** When the alarm looks again at the live versions without a confirmed address. undefined: not read since then. */
+  private releaseLook: number | null | undefined;
+  private nextReleaseLook(sql: SqlStorage): number | null {
+    // A restart is no look, and must not count as one that failed either.
+    if (this.releaseLook === undefined)
+      this.releaseLook = nextLook(unconfirmed(sql), Math.max(this.alarmBegan, this.startedAt));
+    return this.releaseLook;
+  }
+  /** Whether the reconciler of this alarm saw one, so an idle kitshn reads them once. */
+  private unconfirmedLive = true;
+  /** It never throws. The reconciler confirms, so this adds only what comes before that, and tells the open maps. */
+  private lookAtReleases(now: number): void {
+    // A version that goes live after that plans an alarm of its own.
+    this.releaseLook = this.unconfirmedLive ? undefined : null;
+    if (!this.unconfirmedLive) return;
+    try {
+      const rows = unconfirmed(this.ctx.storage.sql);
+      if (rows.length === 0) return;
+      if (saysWhyNow(rows, now))
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.registry();
+      // Not awaited, so an app that does not answer holds up no other work of the alarm.
+      this.ctx.waitUntil(
+        this.release!.setUpData(rows).then((ready) => (ready ? this.reconcileSoon() : undefined)),
+      );
+    } catch (error) {
+      console.error("v3 live versions not looked at", error);
+    }
+  }
+
   /** RPC of `SiteDO`: who owns its data. The one place that ends a move, so no switch can come after this answer. */
   siteOwner(siteId: string): "cloudflare" | "machine" | "wait" {
     const { sql } = this.ctx.storage;
@@ -5378,7 +5416,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               )(graph, memberId),
             ]),
         ),
-        waits: this.waitsFor(sql, graph, memberId, now, state.cards),
+        waits: this.waitsFor(
+          sql,
+          graph,
+          memberId,
+          now,
+          state.cards,
+          Object.values(state.siteReleases).some((each) => ["routing", "cleanup"].includes(each.state)),
+        ),
       });
     });
   }
@@ -5400,6 +5445,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     viewer: MemberId,
     now: number,
     cards: readonly Card[],
+    unconfirmedLive: boolean,
   ): CardWaits {
     const shown = new Set<string>(cards.map((card) => card.id));
     const mayUndo = (cardId: CardId) => {
@@ -5407,6 +5453,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now) : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
       runs: this.events().waitingRuns(
@@ -5424,7 +5471,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
-      ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
+      ...((address || releases?.size) && {
+        // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
+        address: Object.fromEntries(
+          [...(releases ?? []), ...(address ?? [])].filter(([id]) => shown.has(id)),
+        ),
+      }),
     };
   }
 
@@ -7212,6 +7264,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return;
       }
     }
+    // A new version of kitshn can finish what the one before left, so it looks at once.
+    if (settings !== this.alarmSettings && unconfirmed(sql).length > 0) return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -7338,6 +7392,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(check),
       next(purge),
       next(this.handoverDue),
+      // Without the usage tick, the caller knows of a look only after a full run. The check of a new kitshn reads little.
+      next(usage ? this.nextReleaseLook(sql) : (this.releaseLook ?? null)),
       next(goBack),
       next(restart),
       next(Number.isFinite(look) ? look : null),
@@ -7402,7 +7458,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
     const projection = currentProjection(sql);
     const graph = projection?.facts ?? loadGraph(sql);
-    const pending = pendingSiteRoutes(sql);
+    const live = unconfirmed(sql);
+    this.unconfirmedLive = live.length > 0;
+    const pending = pendingSiteRoutes(sql, live);
     const hooks = (index: Graph) => this.ensureHookTokens(index, now);
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
@@ -7641,6 +7699,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 unused join codes not cleaned", joinError);
       }
       this.endHandovers(now);
+      this.lookAtReleases(now);
       try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);

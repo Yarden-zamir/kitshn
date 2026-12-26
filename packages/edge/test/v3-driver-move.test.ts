@@ -258,7 +258,7 @@ async function upload(
 }
 async function publish(object: string, who: Identity, input: ReturnType<typeof toSite>) {
   const result = await op(object, who, "release.deploy", input);
-  expect(result.body).toMatchObject({ ok: true, data: { state: "staging" } });
+  expect(result.body, JSON.stringify(result.body)).toMatchObject({ ok: true, data: { state: "staging" } });
   const ref = { cardId: input.cardId, revision: result.body.data!["revision"] };
   expect((await upload(object, who, ref.cardId, ref.revision)).status).toBe(200);
   const activated = await op(object, who, "release.activate", { ...ref, manifest: input.manifest });
@@ -2108,6 +2108,306 @@ function staticInput(hostname: string | null = null) {
     siteDrop: { requestId, source: "folder", hostname, files },
   };
 }
+describe("a live version whose deployer never comes back", () => {
+  const active = { kv: true };
+  /** ana puts a Site with visitor data at Cloudflare. Its first version is confirmed, if `first` says so. */
+  async function site({ first = false } = {}) {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("notes", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", appKey: "notes", hostnames: ["notes.example.com"] } },
+        }),
+      ),
+    );
+    const input = (requestId: string, hostnames = ["notes.example.com"]) => {
+      const { manifest } = toSite("", hostnames);
+      return { cardId: "notes", requestId, manifest: { ...manifest, key: "notes", move: false, active } };
+    };
+    if (first) {
+      await publish(object, ana, input("first"));
+      await until(async () => (await live(object)).state === "confirmed");
+    }
+    return { object, input };
+  }
+  const live = (object: string, cardId = "notes") =>
+    inDb(object, (sql) =>
+      sql
+        .exec<{ revision: string; state: string; data_ready: number }>(
+          "SELECT revision,state,data_ready FROM site_releases WHERE card_id=? AND current=1",
+          cardId,
+        )
+        .one(),
+    );
+  const alarmAt = (object: string, set?: number) =>
+    runInDurableObject(stub(object), async (_, state) => {
+      if (set) await state.storage.setAlarm(set);
+      return state.storage.getAlarm();
+    });
+  type Kitshn = Record<string, (...args: unknown[]) => Promise<void>>;
+  /** Setting up the data fails until `works`, as when the object stops right after the switch. */
+  const breakData = async (object: string) => {
+    const kitshn = (await instance(object)) as unknown as Kitshn;
+    const applied: unknown[] = [];
+    /** The alarm that is set right after the switch. */
+    const alarms: (number | null)[] = [];
+    let broken = true;
+    kitshn["syncSiteCrons"] = async (...args) => {
+      if (broken) {
+        alarms.push(await alarmAt(object));
+        throw new Error("The object stopped.");
+      }
+      applied.push(args);
+    };
+    return { applied, alarms, works: () => (broken = false) };
+  };
+  /** The deploy up to the switch. Its last call fails, and nobody calls again. */
+  async function cutOff(
+    object: string,
+    input: ReturnType<Awaited<ReturnType<typeof site>>["input"]>,
+    beforeSwitch = async () => {},
+  ) {
+    const { data } = (await op(object, ana, "release.deploy", input)).body;
+    const ref = { cardId: input.cardId, revision: data!["revision"] as string };
+    // Reading each answer to its end lets the object be evicted.
+    expect(await (await upload(object, ana, ref.cardId, ref.revision)).json()).toMatchObject({ ok: true });
+    await beforeSwitch();
+    const answer = await call(object, ana, "/op/release.activate", {
+      method: "POST",
+      body: JSON.stringify({ ...ref, manifest: input.manifest }),
+    });
+    expect([answer.status, (await answer.text()).length > 0]).toEqual([500, true]);
+    return ref;
+  }
+  const alarm = async (object: string) => {
+    const kitshn = await instance(object);
+    await runInDurableObject(stub(object), (each) => each.alarm());
+    await kitshn.backgroundDone();
+  };
+
+  it("is confirmed by the alarm, also with visitor data", async () => {
+    const { object, input } = await site();
+    const { revision } = await publish(object, ana, input("only"));
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
+  });
+
+  it("gets its data from the alarm when the client stopped right after the switch", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    const { revision } = await cutOff(object, input("only"));
+    expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 0 });
+    data.works();
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
+    expect(data.applied).toEqual([["notes", []]]);
+  });
+
+  it("has an alarm before the switch, so a stop of the object loses nothing", async () => {
+    const { object, input } = await site();
+    const { alarms } = await breakData(object);
+    const { revision } = await cutOff(object, input("only"), async () => {
+      await (await instance(object)).backgroundDone();
+      await alarmAt(object, Date.now() + 3_600_000);
+    });
+    expect(alarms).toEqual([expect.any(Number)]);
+    expect(alarms[0]).toBeLessThanOrEqual(Date.now() + 30_000);
+    await evictDurableObject(stub(object));
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object)).toMatchObject({ revision });
+  });
+
+  it("is finished also beside one whose plan nobody can read", async () => {
+    const { object, input } = await site();
+    await publish(object, ana, toSite("web", ["web.example.com"]));
+    await inDb(object, (sql) => sql.exec("UPDATE site_releases SET plan='{' WHERE card_id='web'"));
+    await publish(object, ana, input("only"));
+    await until(async () => (await live(object)).state === "confirmed");
+    expect((await call(object, ana, "/api/state")).status).toBe(200);
+  });
+
+  it("is finished at once by a new kitshn, whenever the next alarm was planned", async () => {
+    const { object, input } = await site();
+    await breakData(object);
+    await cutOff(object, input("only"));
+    await (await instance(object)).backgroundDone();
+    const late = Date.now() + 3_600_000;
+    await runInDurableObject(stub(object), async (_, state) => {
+      await state.storage.setAlarm(late);
+      state.storage.sql.exec("UPDATE meta SET value=? WHERE key='alarm_settings'", `old:${late}`);
+    });
+    await evictDurableObject(stub(object));
+    await until(async () => (await live(object)).state === "confirmed");
+  });
+
+  /** What the card says, once the version is live for five minutes. */
+  const says = async (object: string, cardId = "notes") => {
+    await inDb(object, (sql) =>
+      sql.exec(
+        "UPDATE site_releases SET plan=json_set(plan,'$.liveAt',?) WHERE card_id=? AND current=1",
+        Date.now() - 5 * 60_000,
+        cardId,
+      ),
+    );
+    const state = (await (await call(object, ana, "/api/state")).json()) as {
+      waits: { address?: Record<string, { text: string }> };
+    };
+    return state.waits.address?.[cardId]?.text;
+  };
+
+  it("stays unconfirmed when somebody else may open it since the switch, and its card says so", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    const { revision } = await cutOff(object, input("only"));
+    expect(await says(object)).toContain("could not set up its data yet");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" })),
+    );
+    data.works();
+    await alarm(object);
+    await alarm(object);
+    expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 0 });
+    expect(data.applied).toEqual([]);
+    expect(await says(object)).toContain("Deploy it again.");
+    // That way out works.
+    await publish(object, ana, input("again"));
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await says(object)).toBeUndefined();
+  });
+
+  /** A version whose data is set up, while Cloudflare refuses its address. `heal` ends that. */
+  async function refusedAtCloudflare() {
+    const { object, input } = await site();
+    const { cf } = await instance(object);
+    cf.fail((each) => each.op === "put", 500);
+    const { revision } = await publish(object, ana, input("only"));
+    await alarm(object);
+    expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 1 });
+    const heal = async () => {
+      cf.heal();
+      await inDb(object, (sql) => sql.exec("UPDATE cf_objects SET retry_at=NULL"));
+      await alarm(object);
+      await alarm(object);
+    };
+    return { object, heal };
+  }
+  it("says that Cloudflare refuses, and is confirmed once it does not", async () => {
+    const { object, heal } = await refusedAtCloudflare();
+    expect(await says(object)).toContain("Cloudflare does not take all of its address yet");
+    await heal();
+    expect(await live(object)).toMatchObject({ state: "confirmed" });
+  });
+  it.each([
+    [
+      "somebody else may open it",
+      (sql: SqlStorage) =>
+        putWire(
+          sql,
+          wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" }),
+        ),
+    ],
+    [
+      "it is in another Room",
+      (sql: SqlStorage) => putCard(sql, { ...getCard(sql, "notes")!, roomId: "elsewhere" }),
+    ],
+  ])("stays unconfirmed when %s once Cloudflare has its address", async (_, change) => {
+    const { object, heal } = await refusedAtCloudflare();
+    await inDb(object, change);
+    await heal();
+    expect(await live(object)).toMatchObject({ state: "routing", data_ready: 1 });
+    expect(await says(object)).toContain("Deploy it again.");
+  });
+
+  it("stays unconfirmed during a Pause, also without an address", async () => {
+    const { object, input } = await site();
+    await breakData(object);
+    await cutOff(object, input("only", []));
+    expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
+    await inDb(object, (sql) => sql.exec("UPDATE site_releases SET data_ready=1"));
+    await alarm(object);
+    expect(await live(object)).toMatchObject({ state: "routing" });
+    expect((await op(object, ana, "pause.set", { paused: false })).body.ok).toBe(true);
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+  });
+
+  it("waits for the end of a Pause", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    await cutOff(object, input("only"));
+    expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
+    data.works();
+    await alarm(object);
+    await alarm(object);
+    expect(await live(object)).toMatchObject({ state: "routing", data_ready: 0 });
+    expect((await op(object, ana, "pause.set", { paused: false })).body.ok).toBe(true);
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+  });
+
+  it("never touches a version that another one replaced meanwhile", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    const first = await cutOff(object, input("first"));
+    const kitshn = (await instance(object)) as unknown as Kitshn;
+    const slow = Promise.withResolvers<void>();
+    kitshn["syncSiteCrons"] = async (...args) => {
+      data.applied.push(args);
+      if (data.applied.length === 1) await slow.promise;
+    };
+    data.works();
+    await runInDurableObject(stub(object), (each) => each.alarm());
+    // The next deploy waits until the older data is set up, so its own comes last.
+    const { data: planned } = (await op(object, ana, "release.deploy", input("second"))).body;
+    const ref = { cardId: "notes", revision: planned!["revision"] };
+    expect((await upload(object, ana, "notes", ref.revision)).status).toBe(200);
+    const switched = op(object, ana, "release.activate", { ...ref, manifest: input("second").manifest });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await live(object)).toMatchObject({ revision: first.revision });
+    slow.resolve();
+    expect((await switched).body).toMatchObject({ ok: true });
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object)).toMatchObject({ revision: ref.revision });
+    expect(data.applied).toHaveLength(2);
+  });
+
+  it("keeps the app from before until its deployer comes back, and says so", async () => {
+    const { object } = await site();
+    await publish(object, ana, toSite("web", ["web.example.com"]));
+    await routed(object, "web");
+    await alarm(object);
+    expect(await live(object, "web")).toMatchObject({ state: "routing" });
+    expect(await deletes(object)).toEqual([]);
+    expect(await says(object, "web")).toContain("The app from before is still there");
+  });
+
+  it("keeps its address on the map when the version before had the same one for the same people", async () => {
+    const { object, input } = await site({ first: true });
+    const known = async () => {
+      const state = (await (await call(object, ana, "/api/state")).json()) as {
+        siteReleases: Record<string, { state: string; known?: boolean }>;
+      };
+      return state.siteReleases["notes"];
+    };
+    await breakData(object);
+    for (const requestId of ["second", "third"]) {
+      await cutOff(object, input(requestId));
+      expect(await known()).toMatchObject({ state: "routing", known: true });
+    }
+    await cutOff(object, input("moved", ["other.example.com"]));
+    expect(await known()).toMatchObject({ state: "routing" });
+    expect(await known()).not.toHaveProperty("known");
+    // Nobody saw that address yet, so the next version does not have it either.
+    await cutOff(object, input("same", ["other.example.com"]));
+    expect(await known()).not.toHaveProperty("known");
+  });
+});
+
 describe("map release recovery", () => {
   it("recovers the same Card, files and activation after each lost reply", async () => {
     const object = await seed();

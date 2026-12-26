@@ -2,7 +2,9 @@ import {
   PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
+  workloadDriver,
   workloadIngress,
+  type AddressWait,
   type Card,
   type CardId,
   type Graph,
@@ -30,21 +32,34 @@ export function routeEvidence(graph: Graph, id: CardId, now: number, projection?
 interface RoutePlan {
   readonly hostnames: string[];
   readonly placeId: CardId;
+  readonly roomId?: string;
+  readonly liveAt?: number;
   readonly managesData: boolean;
   readonly retire: unknown;
   readonly finishes?: boolean;
   readonly tunnelId: string | null;
 }
 const routePlan = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as RoutePlan;
+/**
+ * `deploys/finished-by-kitshn`: a live version at Cloudflare that replaces no other app. The alarm finishes it. Any other
+ * one waits for its deployer: an old app goes only on their approval, and only they ask a machine what it serves.
+ */
+const finishesItself = ({ retire, finishes, placeId }: RoutePlan) =>
+  !retire && !finishes && placeId === PLACE_EDGE_ID;
 /** New files alone. Whoever else gets access before the address is confirmed sees the same files a moment later. */
-const takesNewAccess = ({ hostnames, retire, finishes, managesData, placeId }: RoutePlan) =>
-  hostnames.length > 0 && !retire && !finishes && !managesData && placeId === PLACE_EDGE_ID;
+const takesNewAccess = (plan: RoutePlan) =>
+  finishesItself(plan) && plan.hostnames.length > 0 && !plan.managesData;
 
 /**
  * Whether a live version still has the route that it went live on. Until its address is confirmed, somebody may share it:
  * `observeSiteRoutes` confirms it once the new access is in place.
  */
-export function keepsRoute(sql: SqlStorage, graph: Graph, row: ReleaseRow, now: number) {
+export function keepsRoute(
+  sql: SqlStorage,
+  graph: Graph,
+  row: Pick<ReleaseRow, "card_id" | "plan" | "state" | "activated">,
+  now: number,
+) {
   const evidence = routeEvidence(graph, row.card_id, now);
   if (evidence === row.activated) return true;
   if (row.state !== "routing" || !takesNewAccess(routePlan(row))) return false;
@@ -135,14 +150,97 @@ export const openMoves = (sql: SqlStorage, cardId: string) =>
     .toArray();
 export const hasPendingRetirement = (sql: SqlStorage, cardId: string) => openMoves(sql, cardId).length > 0;
 
-/** Snapshot before the provider call. A late observation cannot confirm another release on the same hostname. */
-export function pendingSiteRoutes(sql: SqlStorage) {
-  return sql
-    .exec<Pick<ReleaseRow, "revision" | "card_id" | "plan" | "socket">>(
-      "SELECT revision,card_id,plan,socket FROM site_releases WHERE current=1 AND data_ready=1 AND state IN ('routing','cleanup')",
+type Unconfirmed = Pick<
+  ReleaseRow,
+  "revision" | "card_id" | "plan" | "state" | "activated" | "data_ready" | "socket"
+>;
+/** The live versions whose address nobody confirmed yet. A plan that nobody can read must not stop the others. */
+export const unconfirmed = (sql: SqlStorage) =>
+  sql
+    .exec<Unconfirmed>(
+      `SELECT revision,card_id,plan,state,activated,data_ready,socket FROM site_releases
+        WHERE current=1 AND state IN ('routing','cleanup') AND json_valid(plan)`,
     )
     .toArray();
+
+/** The first look of the alarm at such a version. Each next one waits twice as long as the one before. */
+export const FIRST_LOOK_MS = 30_000;
+/** One of these looks. From then on the card says why the address is not confirmed. */
+export const SAYS_WHY_MS = 8 * FIRST_LOOK_MS;
+const liveSince = (row: Pick<ReleaseRow, "plan" | "revision">) =>
+  routePlan(row).liveAt ?? (stagedAt(row.revision) || 0);
+/** When the alarm looks next after `since`, or null when no version waits for it. */
+export function nextLook(rows: readonly Unconfirmed[], since: number): number | null {
+  const times = rows.flatMap((row) => {
+    const at = liveSince(row);
+    // Only its deployer can finish this one, so one look tells the open maps why it waits.
+    if (!finishesItself(routePlan(row))) return at + SAYS_WHY_MS > since ? [at + SAYS_WHY_MS] : [];
+    const past = Math.max(0, Math.floor(Math.log2((since - at) / FIRST_LOOK_MS)) + 1 || 0);
+    return [at + FIRST_LOOK_MS * 2 ** past];
+  });
+  return times.length === 0 ? null : Math.min(...times);
 }
+/** Whether a card starts to say now why its address is not confirmed, so that every open map reads it. */
+export const saysWhyNow = (rows: readonly Unconfirmed[], now: number) =>
+  rows.some((row) => {
+    const late = now - liveSince(row) - SAYS_WHY_MS;
+    return late >= 0 && late < 60_000;
+  });
+
+/** The card of a live version while all is as its deploy left it: what the alarm needs to go on with it. */
+export function asDeployed(sql: SqlStorage, row: Unconfirmed, now: number): Card | null {
+  const { placeId, roomId } = routePlan(row);
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(row.card_id);
+  return card?.placeId === placeId &&
+    card.roomId === roomId &&
+    workloadDriver(card) === "site" &&
+    activeSiteRevision(sql, card.id) === row.revision &&
+    routeEvidence(graph, card.id, now) === row.activated
+    ? card
+    : null;
+}
+
+/** Why the addresses of these live versions are not confirmed for some minutes, by card. No words of Cloudflare. */
+export function unconfirmedWaits(sql: SqlStorage, graph: Graph, now: number): Map<CardId, AddressWait> {
+  const waits = new Map<CardId, AddressWait>();
+  for (const row of unconfirmed(sql)) {
+    if (now < liveSince(row) + SAYS_WHY_MS || !graph.cards.has(row.card_id)) continue;
+    const plan = routePlan(row);
+    const refused = () =>
+      sql
+        .exec(
+          `SELECT 1 FROM cf_objects WHERE error IS NOT NULL
+            AND (key IN (SELECT value FROM json_each(?1)) OR substr(key,1,length(?2)+1)=?2||':') LIMIT 1`,
+          JSON.stringify(plan.hostnames),
+          row.card_id,
+        )
+        .toArray().length > 0;
+    const changed =
+      !keepsRoute(sql, graph, row, now) ||
+      (!takesNewAccess(plan) && graph.cards.get(row.card_id)!.roomId !== plan.roomId);
+    const why = changed
+      ? "Its new version is live. Somebody changed the app, its Room or who can open it before kitshn confirmed the address, so this version stays unconfirmed. Deploy it again."
+      : plan.retire || plan.finishes
+        ? "Its new version is live. The app from before is still there, and only a deploy may remove it. Run the same deploy again."
+        : plan.placeId !== PLACE_EDGE_ID
+          ? "Its new version is live. kitshn confirms the address when the same deploy runs again."
+          : row.data_ready === 0
+            ? "Its new version is live, but kitshn could not set up its data yet. It tries again by itself."
+            : refused()
+              ? "Its new version is live, but Cloudflare does not take all of its address yet. kitshn tries again by itself. An owner finds the reason in Health."
+              : "Its new version is live, but kitshn does not see its address at Cloudflare yet. It looks again by itself.";
+    waits.set(row.card_id, { text: why });
+  }
+  return waits;
+}
+
+/**
+ * The ones whose address can be confirmed. Read them before the provider call. A late observation cannot confirm another
+ * release on the same hostname.
+ */
+export const pendingSiteRoutes = (sql: SqlStorage, live = unconfirmed(sql)) =>
+  live.filter(({ data_ready }) => data_ready === 1);
 
 /** All addresses must reach the same Site socket through the daemon's access gate. */
 export function siteIngress(
@@ -213,21 +311,27 @@ export function observeSiteRoutes(
       routeEvidence(fresh, row.card_id, Date.now(), current) === observed
         ? observed
         : null;
+    const strict = !takesNewAccess(own);
+    const live = fresh.cards.get(row.card_id);
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
     if (
       evidence &&
-      takesNewAccess(own) &&
-      fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
+      finishesItself(own) &&
+      live?.placeId === PLACE_EDGE_ID &&
+      // As its deployer would find it. An app without an address asks Cloudflare nothing, but a Pause counts for it too.
+      (!strict || (live.roomId === own.roomId && settled(hostnames))) &&
       activeSiteRevision(sql, row.card_id) === row.revision
     ) {
       if (
         sql.exec(
           // A later Wire change is safe only after the current access plan was verified.
           // Keep the activation fence on workload, data, placement and ingress.
-          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND CASE WHEN ? THEN activated=? ELSE json_remove(activated,'$.access')=json_remove(?,'$.access') END AND (routed_at IS NULL OR routed_at<=?)",
           now,
           evidence,
           row.revision,
+          strict ? 1 : 0,
+          evidence,
           evidence,
           now,
         ).rowsWritten

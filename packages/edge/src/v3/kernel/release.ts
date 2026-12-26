@@ -21,6 +21,7 @@ import {
   RunOnTargetSchema,
   canonicalJson,
   capabilityConfig,
+  cardHostnames,
   cardTarget,
   evaluateAnswer,
   evaluateRule,
@@ -127,6 +128,8 @@ import { timeout } from "./site-go-back.ts";
 import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
 import {
+  FIRST_LOOK_MS,
+  asDeployed,
   siteIngress,
   startEnds,
   keepsRoute,
@@ -137,6 +140,7 @@ import {
   VIEW_MS,
   revisionPrefix,
   type ReleaseRow,
+  type unconfirmed,
 } from "./release-store.ts";
 
 const File = SiteArtifactFileSchema;
@@ -179,6 +183,8 @@ interface Plan {
   /** When it went live, and the version that was live before. */
   liveAt?: number;
   previous?: string | null;
+  /** Set when it went live: the version before had the same address in the same place, and it was confirmed. */
+  known?: boolean;
   /** Where the page answers, as its approval names it. */
   addresses?: string[];
   /** The Ask of the page that covers this release, so it makes no Ask of its own. */
@@ -544,9 +550,13 @@ export function endHandover(sql: SqlStorage, cardId: string | null, at: number):
   );
 }
 
-export function releasePlugin(
-  config: ReleaseConfig,
-): Plugin & { inspect: InspectRelease; goesOn: ReleaseGoesOn; takes: ReleaseTakes } {
+export function releasePlugin(config: ReleaseConfig): Plugin & {
+  inspect: InspectRelease;
+  goesOn: ReleaseGoesOn;
+  takes: ReleaseTakes;
+  /** Sets up the data of the live versions whose client stopped before that. true: the reconciler has news. */
+  setUpData: (rows: ReturnType<typeof unconfirmed>) => Promise<boolean>;
+} {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
@@ -1559,6 +1569,8 @@ export function releasePlugin(
       socket = reply["socket"];
     } else await prepareShapes();
     if (plan.combinedId) await config.combined?.()?.prepare();
+    // This object can stop right after the switch, before anything else plans the alarm that goes on with it.
+    if (!hostlessStatic(plan)) await config.wake(Date.now() + FIRST_LOOK_MS);
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
       if (leaves && (planOf(rowOf(input)).until !== deadline || digest === null || taken !== digest))
@@ -1631,6 +1643,13 @@ export function releasePlugin(
         hostnames.length > 0 &&
         (placeId === PLACE_EDGE_ID || plan.tunnelId !== null) &&
         movesOf(caller, card.id).length > 0;
+      // A deploy changes nobody's access. So an address that worked goes on for the same people.
+      const known =
+        live !== undefined &&
+        (live.state === "confirmed" || planOf(live).known === true) &&
+        planOf(live).placeId === placeId &&
+        canonicalJson([planOf(live).hostnames, cardHostnames(fresh)]) ===
+          canonicalJson([hostnames, hostnames]);
       // A version from before pages had numbers counts as the first.
       const version = plan.page ? (live ? (planOf(live).version ?? 1) + 1 : 1) : undefined;
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
@@ -1647,6 +1666,7 @@ export function releasePlugin(
           previous,
           ...(version ? { version } : {}),
           ...(finishes ? { finishes } : {}),
+          ...(known ? { known } : {}),
         }),
         activated,
         socket,
@@ -1894,8 +1914,33 @@ export function releasePlugin(
   }
 
   const inFlight = new Set<CardId>();
+  /** The data that the alarm sets up now. A deploy of the same app waits for it, so the older one never comes last. */
+  const settingUp = new Map<CardId, Promise<unknown>>();
   return {
     kind: "release",
+    async setUpData(rows) {
+      if (pauseModeOf(sql) !== "off") return false;
+      let ready = false;
+      for (const row of rows) {
+        const id = row.card_id;
+        if (row.data_ready || row.state !== "routing" || inFlight.has(id) || settingUp.has(id)) continue;
+        const card = asDeployed(sql, row, Date.now());
+        if (planOf(row as ReleaseRow).placeId !== PLACE_EDGE_ID || !card) continue;
+        const work = config
+          .applyData(id, capabilityConfig(card, "data") as ActiveConfig)
+          .then(() => {
+            sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=? AND current=1", row.revision);
+            ready = true;
+          })
+          .catch((error: unknown) =>
+            console.error(`v3 data of ${id} not set up; the alarm tries again`, error),
+          )
+          .finally(() => settingUp.delete(id));
+        settingUp.set(id, work);
+        await work;
+      }
+      return ready;
+    },
     goesOn(job, passkey) {
       const row = sql
         .exec<ReleaseRow>(
@@ -2137,6 +2182,7 @@ export function releasePlugin(
         input: Schema.Struct({ ...ref, manifest: Schema.optionalKey(Manifest) }),
         output: Schema.Unknown,
         async run({ caller }, input) {
+          await settingUp.get(input.cardId);
           if (inFlight.has(input.cardId))
             throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
           const task = resume(caller, input, input.manifest);
