@@ -18,7 +18,7 @@ import {
 import { card, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import type { CfObject, Json } from "../db/store.ts";
-import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import { CfApiError, appHostnames, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
 import type { AccessPolicyListing } from "./plan.ts";
 import {
   planDesired,
@@ -224,6 +224,16 @@ export class FakeCloudflare implements CfApiClient {
   }
   async put(request: CfRequest, id: string | null) {
     this.record({ op: "put", kind: request.kind, key: request.key, id, body: request.body as Json });
+    // As Cloudflare does, whoever made the first one.
+    if (
+      request.kind === "access_app" &&
+      this.accessApps.some((app) =>
+        appHostnames(app as never).some(
+          (host) => app.id !== id && appHostnames(request.body as Json).includes(host),
+        ),
+      )
+    )
+      throw new CfApiError(409, "POST /access/apps: 11010: access.api.error.application_already_exists");
     if (request.kind === "tunnel_ingress")
       this.liveTunnels.set(request.body.tunnelId, {
         source: "cloudflare",

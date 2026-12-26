@@ -614,6 +614,52 @@ describe("another address for a page", () => {
     expect(await states()).toMatchObject({ page: undefined, broken: undefined });
   });
 
+  it("confirms its release while another Access application has the address of another card", async () => {
+    const { object, cardId } = await page();
+    const releases = async () =>
+      (await op(object, agent, "release.inspect", { cardId })).data.map(
+        ({ state }: { state: string }) => state,
+      );
+    const connecting = async (id: string) =>
+      (await op(object, ana, "state.read", {})).data.cards.find((each: { id: string }) => each.id === id)
+        .connecting;
+    expect(await releases()).toEqual(["routing"]);
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      instance.offlineZones = false;
+      instance["cloudflareOnce"] = undefined;
+      const old = getCard(sql, cardId)!;
+      const config = { driver: "site", hostnames: ["portal.example.com"], address: "portal.example.com" };
+      putCard(sql, {
+        ...old,
+        id: "blocked",
+        name: "Blocked",
+        capabilities: { workload: { ...old.capabilities.workload!, config } },
+      });
+      sql.exec(
+        "INSERT INTO capability_sync (card_id, capability, desired_version, applied_version, generation) VALUES ('blocked','workload',2,NULL,'g')",
+      );
+      instance.cf.accessApps = [
+        { id: "theirs", aud: "aud-theirs", name: "Old portal", domain: "portal.example.com" },
+      ];
+      await instance["reconcile"](Date.now() + 1000, []);
+      instance.offlineZones = true;
+      instance.cf.accessApps = [];
+    });
+    // Nothing of it waits any more.
+    expect(await releases()).toEqual([]);
+    expect(await connecting(cardId)).toBeUndefined();
+    expect(await connecting("blocked")).toBe("failed");
+    const { problems } = (await op(object, ana, "diagnostics.read", {})).data.cloudflare;
+    expect(problems).toMatchObject([
+      {
+        kind: "access_app",
+        cardId: "blocked",
+        effect: "down",
+        guard: { name: "Old portal", address: "portal.example.com", alone: true },
+      },
+    ]);
+  });
+
   it("does not say that an address stops which the import from kitshn 2 still holds, until that is removed", async () => {
     const { object, cardId, to } = await page();
     await inDb(object, (sql) => {

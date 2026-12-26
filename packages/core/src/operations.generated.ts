@@ -962,6 +962,11 @@ export type AdapterOperations = {
             readonly since?: number | null;
             readonly quietUntil?: number | null;
             readonly holder?: string | null;
+            readonly guard?: {
+              readonly name: string;
+              readonly address: string;
+              readonly alone: boolean;
+            } | null;
             readonly takeover?: "offer" | "approved" | null;
           }>;
           readonly machine: {
@@ -1149,6 +1154,11 @@ export type AdapterOperations = {
               readonly since?: number | null;
               readonly quietUntil?: number | null;
               readonly holder?: string | null;
+              readonly guard?: {
+                readonly name: string;
+                readonly address: string;
+                readonly alone: boolean;
+              } | null;
               readonly takeover?: "offer" | "approved" | null;
             }>;
             readonly moreProblems?: number;
