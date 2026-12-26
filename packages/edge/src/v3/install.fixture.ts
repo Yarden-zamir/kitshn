@@ -41,6 +41,7 @@ export const commonRoutes = {
   "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
   "GET /accounts/acc/access/identity_providers": ok([{ id: "pin", type: "onetimepin" }]),
   "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
+  "GET /accounts/acc/workers/scripts/kitshn/schedules": ok({ schedules: [] }),
 };
 
 export const freshMfa = { allowed_authenticators: ["security_key", "biometrics"], session_duration: "10m" };

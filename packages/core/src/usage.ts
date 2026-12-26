@@ -138,6 +138,7 @@ const activities: Readonly<Record<string, string>> = {
   activeSite: "use active sites",
   alarm: "run maintenance",
   "alarm.usage": "check usage",
+  "alarm.midnight": "wake after the daily reset",
   "alarm.start": "start the control plane",
   "alarm.other": "work between requests",
   "op.unknown": "call an operation that does not exist",

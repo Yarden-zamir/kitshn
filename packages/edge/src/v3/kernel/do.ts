@@ -1280,6 +1280,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * RPC of the Worker, once a day after the free-plan limits reset. At the daily limit an alarm cannot plan the next one,
+   * because that is a written row too, and then nothing else wakes a quiet kitshn. With an alarm it does nothing.
+   */
+  wakeAfterLimit(): Promise<void> {
+    return this.usage.run("alarm.midnight", null, async () => {
+      // A copy that did not come back stays shut.
+      if (this.returns.shut || (await this.ctx.storage.getAlarm()) !== null) return;
+      await this.scheduleAlarm(this.alarmOwed === "unknown" ? Date.now() : null);
+    });
+  }
+
+  /**
    * map/open-tab-version: tells each tab once per release that the Worker changed. A tab socket that hibernated stays
    * connected through a deploy, so nothing else reaches the tab. The attachment keeps the last release a tab knows,
    * so a wake reads no rows for this.

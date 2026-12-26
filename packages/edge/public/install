@@ -274,6 +274,23 @@ try() {
     [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" = "true" ]
 }
 
+# daily_wake PATH: at the daily limit kitshn cannot plan its next alarm, so Cloudflare wakes it after the limit resets at
+# 00:00 UTC. kitshn works without this trigger, and the free plan has only five for the account. So nothing here may stop
+# the run: call it before `||`. It writes nothing when it cannot read the triggers that are there.
+daily_wake() {
+  try GET "$1" || return 1
+  crons=$(jq -c --arg c "5 0 * * *" '.result.schedules | map({cron: (.cron | strings // error("no cron"))}) |
+    if any(.[]; .cron == $c) then [] else . + [{cron: $c}] end' "$WORK/out" 2>/dev/null) || return 1
+  case "$crons" in
+  "[]") kept "Cloudflare wakes kitshn each day after the free-plan limit resets" ;;
+  "["*)
+    (api PUT "$1" "$crons") >/dev/null 2>&1 || return 1
+    changed "Cloudflare wakes kitshn each day after the free-plan limit resets"
+    ;;
+  *) return 1 ;;
+  esac
+}
+
 # Read all pages before deciding whether a resource is missing.
 list_all() {
   : >"$WORK/list"
@@ -1723,6 +1740,8 @@ if [ -n "$backup_key" ]; then
 fi
 # Only a map with hostname-based Access on this exact workers.dev address may enable it.
 api POST "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/subdomain" "{\"enabled\":$workers_dev,\"previews_enabled\":false}" >/dev/null
+daily_wake "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/schedules" ||
+  say "  note:    could not set the daily wake-up, so kitshn may sleep on after a day at the free-plan limit"
 
 say "8. Addresses (K-1208, K-1003, K-1102)"
 NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'

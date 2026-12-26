@@ -215,6 +215,9 @@ export interface V3Env {
 
 /** The script name that the bootstrap uploads (wrangler.v3.jsonc `name`); it serves R2 files and the offline page. */
 const EDGE_SCRIPT = "kitshn";
+/** `scheduled` waits this long and tries this often. The waiting costs nothing, since the Worker does no work. */
+const WAKE_AGAIN_MS = 60_000;
+const WAKE_TRIES = 5;
 
 const isLocalhost = (request: Request) => {
   const { hostname } = new URL(request.url);
@@ -2057,6 +2060,16 @@ export default {
       console.error("v3 login not checked", error.cause);
       return uncheckedResponse(request);
     }
+  },
+  /** The daily trigger that the bootstrap makes. Cloudflare can still refuse for a moment after the reset. */
+  async scheduled(_controller: ScheduledController, env: V3Env): Promise<void> {
+    for (let tries = 1; ; tries++)
+      try {
+        return await env.KITSHN.getByName("kitshn").wakeAfterLimit();
+      } catch (error) {
+        if (tries === WAKE_TRIES || !dailyLimit(error)) throw error;
+        await scheduler.wait(WAKE_AGAIN_MS);
+      }
   },
 } satisfies ExportedHandler<V3Env>;
 

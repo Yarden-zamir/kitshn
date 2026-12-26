@@ -7,11 +7,11 @@ import { getMeta, putCard, putWire, type Wire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
+import worker, { type ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { kernel, op, setPause } from "./worker.ts";
+import { kernel, op, setPause, v3Env } from "./worker.ts";
 
 /** What the maintenance of the object reads: the reconciler reads each Cloudflare object, so it runs when it has to. */
 
@@ -418,5 +418,38 @@ it.each([
     await inKernel((_, { sql }) => sql.exec("DELETE FROM wires WHERE id='seats'"));
     await sleeps();
     await wake(0);
+  },
+);
+
+it.each([false, true])(
+  "goes on by itself after a day at the limit, without a request or a machine (after a sleep: %s)",
+  async (sleep) => {
+    const daily = () => worker.scheduled({} as ScheduledController, v3Env);
+    const alarm = () => inKernel((_, storage) => storage.getAlarm());
+    await sleeps();
+    await wake(0);
+    // On a normal day the trigger finds the alarm, and writes nothing.
+    const planned = await alarm();
+    expect(planned).not.toBeNull();
+    const changes = () =>
+      inKernel((_, { sql }) => sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n);
+    const before = await changes();
+    await daily();
+    expect([await alarm(), await changes()]).toEqual([planned, before]);
+
+    // The alarm runs at the limit, and cannot plan the next one.
+    await refuseWrites(true);
+    await wake(MINUTE);
+    expect(await alarm()).toBeNull();
+    await expect(daily()).rejects.toThrow("daily limit");
+    await refuseWrites(false);
+    expect(await alarm()).toBeNull();
+    const ran = runs.reconciler;
+    // The trigger is the first thing that wakes it, as at night.
+    if (sleep) await runInDurableObject(kernel(), (_, state) => state.abort("sleep")).catch(() => {});
+    await daily();
+    await vi.waitFor(async () => expect(await alarm()).toBeGreaterThan(Date.now()));
+    if (!sleep) expect(runs.reconciler).toBe(ran + 1);
+    await vi.waitFor(prepare);
   },
 );

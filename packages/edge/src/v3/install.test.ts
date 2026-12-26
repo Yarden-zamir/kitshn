@@ -537,6 +537,9 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(bodies("POST", "/accounts/acc/workers/scripts/kitshn/subdomain")).toEqual([
       { enabled: true, previews_enabled: false },
     ]);
+    expect(bodies("PUT", "/accounts/acc/workers/scripts/kitshn/schedules")).toEqual([
+      [{ cron: "5 0 * * *" }],
+    ]);
     expect(
       bodies("POST", "/accounts/acc/access/apps").every(
         (app) => (app as { domain: string }).domain.split("/")[0] === accountHost,
@@ -563,6 +566,69 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(run.stderr).toContain("already uses " + HOST);
     expect(calls.some((c) => c.path.endsWith("/workers/subdomain"))).toBe(false);
   });
+
+  const schedules = "GET /accounts/acc/workers/scripts/kitshn/schedules";
+  const written = (bodies: ReturnType<typeof bootstrap>["bodies"]) =>
+    bodies("PUT", "/accounts/acc/workers/scripts/kitshn/schedules");
+  it("keeps other timed triggers of the Worker, and its own one", () => {
+    const install = (...crons: string[]) =>
+      bootstrap(
+        { ...freeRoutes, [schedules]: ok({ schedules: crons.map((cron) => ({ cron, created_on: "x" })) }) },
+        {},
+        freeInput,
+      );
+    expect(written(install("0 6 * * *").bodies)).toEqual([[{ cron: "0 6 * * *" }, { cron: "5 0 * * *" }]]);
+    expect(written(install("5 0 * * *").bodies)).toEqual([]);
+  });
+
+  const strange = [
+    { success: false, errors: [{ code: 10072, message: "too many" }] },
+    ok([]),
+    ok({ schedules: null }),
+    ok({ schedules: "none" }),
+    ok({ schedules: [{ created_on: "x" }] }),
+    ok({ schedules: ["5 0 * * *"] }),
+    ok({ id: "made" }),
+    ok(null),
+  ];
+  it("installs also when the daily wake-up cannot be set, and says so", () => {
+    const [refused, list] = strange;
+    for (const routes of [
+      { [schedules]: refused },
+      { [schedules]: list },
+      { "PUT /accounts/acc/workers/scripts/kitshn/schedules": refused },
+    ]) {
+      const { run } = bootstrap({ ...freeRoutes, ...routes }, {}, freeInput);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("kitshn may sleep on after a day at the free-plan limit");
+    }
+  });
+
+  it.each(["sh", "bash"])(
+    "writes no trigger after an answer that it cannot read, and goes on (%s)",
+    (shell) => {
+      const script = readFileSync(join(import.meta.dirname, "../../public/install"), "utf8");
+      const part = /^daily_wake\(\) \{\n[\s\S]*?^\}\n/m.exec(script)![0];
+      const wake = (answer: unknown) =>
+        spawnSync(
+          shell,
+          [
+            "-c",
+            `set -eu; WORK=$1; try() { printf '%s' "$ANSWER" >"$WORK/out"; [ "$(jq -r .success "$WORK/out")" = true ]; }
+api() { printf 'PUT %s\\n' "$3" >"$WORK/put"; }; kept() { echo kept; }; changed() { echo changed; }
+rm -f "$WORK/put"; ${part}
+daily_wake /x || echo note; echo end; cat "$WORK/put" 2>/dev/null || true`,
+            shell,
+            mkdtempSync(join(tmpdir(), "wake-")),
+          ],
+          { encoding: "utf8", env: { PATH: process.env["PATH"], ANSWER: JSON.stringify(answer) } },
+        ).stdout;
+      for (const answer of [...strange, "<html>"])
+        expect(wake(answer), JSON.stringify(answer)).toBe("note\nend\n");
+      expect(wake(ok({ schedules: [] }))).toBe('changed\nend\nPUT [{"cron":"5 0 * * *"}]\n');
+      expect(wake(ok({ schedules: [{ cron: "5 0 * * *" }] }))).toBe("kept\nend\n");
+    },
+  );
 
   it("names the Workers permission if the subdomain recheck is refused", () => {
     const { run } = bootstrap(
