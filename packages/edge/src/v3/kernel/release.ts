@@ -515,8 +515,9 @@ const UNTIL = `state IN ('staging','activating') AND current=0
 export const releasesOn = (sql: SqlStorage): string[] =>
   sql
     .exec<{ id: string }>(
-      `SELECT json_extract(plan,'$.combinedId') AS id FROM site_releases
-        WHERE state IN ('staging','activating') AND json_extract(plan,'$.combinedId') IS NOT NULL`,
+      `SELECT json_extract(plan,'$.combinedId') AS id FROM ${STARTED}
+        WHERE state IN ('staging','activating')
+          AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.combinedId') END IS NOT NULL`,
     )
     .toArray()
     .map(({ id }) => id);

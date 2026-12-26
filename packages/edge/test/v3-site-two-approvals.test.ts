@@ -16731,9 +16731,21 @@ describe("each entry of a request ends for itself", () => {
       forget(f, request);
       cost["firstLook"] = f.readsToEnd();
       // Measured on `main`: 42 rows for one and 158 for thirty, 20 for a check, and no write at any look.
-      expect(cost["look"]).toBeLessThanOrEqual(count === 1 ? 42 : 280);
+      // One more row since: whether a release that is not live yet brings something.
+      expect(cost["look"]).toBeLessThanOrEqual(count === 1 ? 43 : 280);
       expect(cost["check"]).toBeLessThanOrEqual(20);
     });
+  scenario("releases that a Site keeps cost nothing at a look", async (f) => {
+    await ready(f);
+    await deployed(f, [run("check")]);
+    const before = f.readsToEnd();
+    f.sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200)
+        INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan)
+        SELECT 'old-'||i,'app','bot','old-'||i,'{}','confirmed','{}' FROM n`,
+    );
+    expect(f.readsToEnd()).toBe(before);
+  });
   scenario("cost with the feature off, for an ordinary subscription", async (f) => {
     await ready(f);
     f.flags.enabled = false;
