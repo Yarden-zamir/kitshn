@@ -1,6 +1,7 @@
 import { readinessOperations } from "../src/v3/kernel/readiness.ts";
 // Load the same factories as the Worker. Generation only reads schemas, never a binding or an operation result.
 import { URL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { RecipeAction, FIELD_TARGETS, APP_FIELD_NAMES, PLUGIN_FIELDS } from "../../kitshn/src/v3/recipe.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -28,6 +29,7 @@ import {
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { contracts } from "./operations.ts";
+import { HOST_COMMAND_OPS } from "../src/v3/kernel/connect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 
 const { registry, edge, adapters, all } = contracts({} as never);
@@ -135,6 +137,18 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringif
   )};
 `,
 );
+// The contract can show that a mark is wrong. What only the call says, such as an address, it cannot show.
+for (const [name, op] of entries) {
+  if (!("cardAlone" in op)) continue;
+  const contract = Object.hasOwn(edge, name) ? edge[name] : undefined;
+  const own = "level" in op ? [{ targetKind: "card", targetId: "card", level: op.level }] : [];
+  if (
+    HOST_COMMAND_OPS.has(name) ||
+    contract?.requirementOps ||
+    (contract && !isDeepStrictEqual(contract.requires({ cardId: "card" }), own))
+  )
+    throw new Error(`${name} needs more than its card, so it cannot be cardAlone.`);
+}
 await emit(
   "packages/core/src/card-operations.generated.ts",
   `// ${origin}
