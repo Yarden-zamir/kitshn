@@ -27,7 +27,7 @@ If you control the top Room, open **Health** and find the Cloudflare plan at the
 - Health and `kitshn usage` say in one line what a month like today costs above the $5 of the plan. This is an estimate for the whole account, and your bill can differ.
 - Events and builds may write 500,000 rows a day, not 50,000.
 
-It changes nothing at Cloudflare. If Cloudflare still refuses requests as on the free plan, Health says so and offers to change it back.
+The setting changes nothing at Cloudflare. If Cloudflare still refuses requests as on the free plan, Health says so and offers to change it back.
 
 In the JSON report, `operationUsage.since` gives the first UTC day of tracking. `operationUsage.lastUsed` lists each built-in operation and the last UTC day each source called it, including refusals. The sources are `map`, `cli`, `mcp`, `ci` and `kitshn` (including events, schedules and Site buttons). The first call from each source each UTC day is saved immediately. An empty object means no recorded call. A restore may still matter after months of silence.
 
