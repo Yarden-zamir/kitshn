@@ -130,6 +130,7 @@ import { moveProblem } from "./workload-placement.ts";
 import {
   FIRST_LOOK_MS,
   asDeployed,
+  setUpFailed,
   siteIngress,
   startEnds,
   keepsRoute,
@@ -234,7 +235,8 @@ interface ReleaseConfig extends DeployPluginConfig {
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
   /** How many files arrive now for each revision, so the clean-up leaves it alone. */
   readonly uploads: Map<string, number>;
-  readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
+  /** Hands the data settings of a Site to its storage, as the card has them at that moment. */
+  readonly applyData: (id: CardId) => Promise<void>;
   /** Plans the alarm. */
   readonly wake: (at: number) => Promise<void>;
   /** The object of a Site at Cloudflare, or null without one. */
@@ -265,7 +267,7 @@ const within = <T>(work: Promise<T>, until: number): Promise<T> =>
       );
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
-const planOf = (row: ReleaseRow) => JSON.parse(row.plan) as Plan;
+const planOf = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as Plan;
 const identity = (row: ReleaseRow) => ({
   revision: row.revision,
   manifestDigest: row.manifest,
@@ -514,6 +516,9 @@ type ReleaseTakes = (
   input: { readonly cardId: string; readonly revision: string },
 ) => Promise<boolean>;
 
+/** How long the alarm waits for the storage of one Site. */
+const SET_UP_MS = 10_000;
+
 const STARTED = "site_releases INDEXED BY site_visible";
 const UNTIL = `state IN ('staging','activating') AND current=0
   AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.until') END`;
@@ -554,8 +559,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
   inspect: InspectRelease;
   goesOn: ReleaseGoesOn;
   takes: ReleaseTakes;
-  /** Sets up the data of the live versions whose client stopped before that. true: the reconciler has news. */
-  setUpData: (rows: ReturnType<typeof unconfirmed>) => Promise<boolean>;
+  /** Sets up the data of the live versions whose client stopped before that, and calls `ended` after each. */
+  setUpData: (
+    rows: ReturnType<typeof unconfirmed>,
+    ended: (ready: boolean) => Promise<void>,
+  ) => Promise<void>;
 } {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -1760,7 +1768,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const routed = (state: ReleaseRow) => freshReleaseRoute(state.routed_at, Date.now());
     if (!routed(row)) {
       if (!row.data_ready) {
-        if (plan.managesData) await config.applyData(card.id, card.capabilities.data!.config as ActiveConfig);
+        if (plan.managesData) await config.applyData(card.id);
         if (!owned(caller, input).current) changed();
         sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=?", row.revision);
       }
@@ -1918,28 +1926,31 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
   const settingUp = new Map<CardId, Promise<unknown>>();
   return {
     kind: "release",
-    async setUpData(rows) {
-      if (pauseModeOf(sql) !== "off") return false;
-      let ready = false;
-      for (const row of rows) {
-        const id = row.card_id;
-        if (row.data_ready || row.state !== "routing" || inFlight.has(id) || settingUp.has(id)) continue;
-        const card = asDeployed(sql, row, Date.now());
-        if (planOf(row as ReleaseRow).placeId !== PLACE_EDGE_ID || !card) continue;
-        const work = config
-          .applyData(id, capabilityConfig(card, "data") as ActiveConfig)
-          .then(() => {
-            sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=? AND current=1", row.revision);
-            ready = true;
-          })
-          .catch((error: unknown) =>
-            console.error(`v3 data of ${id} not set up; the alarm tries again`, error),
-          )
-          .finally(() => settingUp.delete(id));
-        settingUp.set(id, work);
-        await work;
-      }
-      return ready;
+    async setUpData(rows, ended) {
+      if (pauseModeOf(sql) !== "off") return;
+      await Promise.all(
+        rows.map(async (row) => {
+          const id = row.card_id;
+          if (row.data_ready || row.state !== "routing" || inFlight.has(id) || settingUp.has(id)) return;
+          if (planOf(row).placeId !== PLACE_EDGE_ID || !asDeployed(sql, row, Date.now())) return;
+          // An app that gives no answer holds up no other one, and no deploy of its own.
+          const work = timeout(config.applyData(id), SET_UP_MS).then(
+            () => {
+              sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=? AND current=1", row.revision);
+              return true;
+            },
+            (error: unknown) => {
+              console.error(`v3 data of ${id} not set up; the alarm tries again`, error);
+              setUpFailed(sql, row.revision, Date.now());
+              return false;
+            },
+          );
+          settingUp.set(id, work);
+          const ready = await work;
+          settingUp.delete(id);
+          await ended(ready);
+        }),
+      );
     },
     goesOn(job, passkey) {
       const row = sql

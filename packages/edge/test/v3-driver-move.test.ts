@@ -6,7 +6,13 @@
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { activeSiteRevision, openMoves } from "../src/v3/kernel/release-store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import {
+  activeSiteRevision,
+  openMoves,
+  routeEvidence,
+  unconfirmedWaits,
+} from "../src/v3/kernel/release-store.ts";
 import { nextPrune } from "../src/v3/kernel/site-prune.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
 import { copiedRows } from "./copy.ts";
@@ -2260,32 +2266,45 @@ describe("a live version whose deployer never comes back", () => {
     return state.waits.address?.[cardId]?.text;
   };
 
-  const SHARES = [
-    [
-      "somebody shared it",
-      (sql: SqlStorage) =>
-        putWire(
-          sql,
-          wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" }),
-        ),
-    ],
-    [
-      "somebody moved it to another Room",
-      (sql: SqlStorage) => putCard(sql, { ...getCard(sql, "notes")!, roomId: "elsewhere" }),
-    ],
-  ] as const;
-  it.each(SHARES)("gets its data and its address although %s since the switch", async (_, change) => {
+  const share = (sql: SqlStorage) =>
+    putWire(sql, wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" }));
+  const otherRoom = (sql: SqlStorage) => putCard(sql, { ...getCard(sql, "notes")!, roomId: "elsewhere" });
+
+  it.each([["notes.example.com"], []])(
+    "gets its data and is finished although somebody shared it (%j)",
+    async (...hostnames) => {
+      const { object, input } = await site();
+      const data = await breakData(object);
+      const { revision } = await cutOff(object, input("only", hostnames));
+      expect(await says(object)).toBe(
+        "Its new version is live. kitshn could not set up its data yet. It tries again by itself.",
+      );
+      await inDb(object, share);
+      data.works();
+      await alarm(object);
+      await until(async () => (await live(object)).state === "confirmed");
+      expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
+      expect(data.applied).toHaveLength(1);
+      expect(await says(object)).toBeUndefined();
+    },
+  );
+
+  it("stays unconfirmed in another Room, before and after its data is set up", async () => {
     const { object, input } = await site();
     const data = await breakData(object);
-    const { revision } = await cutOff(object, input("only"));
-    expect(await says(object)).toContain("could not set up its data yet");
-    await inDb(object, change);
+    await cutOff(object, input("only"));
+    await inDb(object, otherRoom);
     data.works();
     await alarm(object);
-    await until(async () => (await live(object)).state === "confirmed");
-    expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
-    expect(data.applied).toHaveLength(1);
-    expect(await says(object)).toBeUndefined();
+    await alarm(object);
+    expect(await live(object)).toMatchObject({ state: "routing", data_ready: 0 });
+    await inDb(object, (sql) => sql.exec("UPDATE site_releases SET data_ready=1"));
+    await alarm(object);
+    await alarm(object);
+    expect(await live(object)).toMatchObject({ state: "routing" });
+    expect(await says(object)).toBe(
+      "Its new version is live. Its settings or its Room changed before kitshn confirmed its address. Deploy it again.",
+    );
   });
 
   it("stays unconfirmed when somebody changed its settings since the switch, and its card says so", async () => {
@@ -2306,7 +2325,7 @@ describe("a live version whose deployer never comes back", () => {
     await alarm(object);
     expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 0 });
     expect(data.applied).toEqual([]);
-    expect(await says(object)).toMatch(/Somebody changed the app before .* Deploy it again\./);
+    expect(await says(object)).toMatch(/Its settings or its Room changed before .* Deploy it again\./);
     // Its deployer hears the same.
     expect((await op(object, ana, "release.inspect", { cardId: "notes" })).body.data).toMatchObject([
       { state: "changed" },
@@ -2339,9 +2358,9 @@ describe("a live version whose deployer never comes back", () => {
     await heal();
     expect(await live(object)).toMatchObject({ state: "confirmed" });
   });
-  it.each(SHARES)("is confirmed once Cloudflare has its address, although %s", async (_, change) => {
+  it("is confirmed once Cloudflare has its address, although somebody shared it", async () => {
     const { object, heal } = await refusedAtCloudflare();
-    await inDb(object, change);
+    await inDb(object, share);
     await alarm(object);
     expect(await live(object)).toMatchObject({ state: "routing", data_ready: 1 });
     await heal();
@@ -2355,7 +2374,7 @@ describe("a live version whose deployer never comes back", () => {
     const { revision } = await cutOff(object, input("second"));
     const { cf } = await instance(object);
     cf.fail((each) => each.op === "put", 500);
-    await inDb(object, SHARES[0][1]);
+    await inDb(object, share);
     data.works();
     for (let times = 0; times < 3; times++) await alarm(object);
     expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 1 });
@@ -2458,6 +2477,193 @@ describe("a live version whose deployer never comes back", () => {
     // Nobody saw that address yet, so the next version does not have it either.
     await cutOff(object, input("same", ["other.example.com"]));
     expect(await known()).not.toHaveProperty("known");
+  });
+
+  const configured = {
+    kv: true,
+    hooks: { mail: { target: { kind: "card", cardId: "api", path: "/in" } } },
+    crons: { nightly: { schedule: "0 3 * * *", hook: "mail" } },
+  };
+  it("never sends older timed runs after those of site.configure", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    await cutOff(object, input("only"));
+    const kitshn = (await instance(object)) as unknown as Record<
+      string,
+      (...args: unknown[]) => Promise<unknown>
+    >;
+    const slow = Promise.withResolvers<void>();
+    let began = 0;
+    kitshn["syncEdgeIndexes"] = async () => {
+      if (++began === 1) await slow.promise;
+      return true;
+    };
+    data.works();
+    await runInDurableObject(stub(object), (each) => each.alarm());
+    await until(() => began > 0);
+    // This Worker has no op `site.configure`, so the test calls the method that it runs.
+    await runInDurableObject(stub(object), (each) =>
+      (each as unknown as Record<string, (...args: unknown[]) => Promise<string>>)["configureSite"]!(
+        "notes",
+        configured,
+        "ana",
+        (commit: () => string) => commit(),
+      ),
+    );
+    slow.resolve();
+    await (await instance(object)).backgroundDone();
+    const names = data.applied.map((args) =>
+      (args as [string, { name: string }[]])[1].map(({ name }) => name),
+    );
+    expect(names.at(-1), JSON.stringify(names)).toEqual(["nightly"]);
+  });
+
+  it("says during a Pause that it goes on after Resume", async () => {
+    const { object, input } = await site();
+    await breakData(object);
+    await cutOff(object, input("only"));
+    expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
+    expect(await says(object)).toBe("Its new version is live. kitshn confirms its address after Resume.");
+  });
+
+  it("names the app from before, and not a share, once its address is confirmed", async () => {
+    const { object } = await site();
+    await publish(object, ana, toSite("web", ["web.example.com"]));
+    await routed(object, "web");
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE site_releases SET state='cleanup' WHERE card_id='web'");
+      putWire(sql, wire("reader", { targetKind: "card", targetId: "web", who: "everyone", level: "view" }));
+    });
+    expect(await says(object, "web")).toBe(
+      "Its new version is live. The app from before is still there, and only a deploy may remove it. Deploy it again.",
+    );
+  });
+
+  it("does not keep an address on the map that the card has no more", async () => {
+    const { object, input } = await site({ first: true });
+    await breakData(object);
+    await cutOff(object, input("second"));
+    const config = await inDb(object, (sql) => getCard(sql, "notes")!.capabilities.workload!.config);
+    const moved = await op(object, ana, "card.set_capability", {
+      cardId: "notes",
+      capability: "workload",
+      config: { ...config, hostnames: ["other.example.com"], address: "other.example.com" },
+    });
+    expect(moved.body, JSON.stringify(moved.body)).toMatchObject({ ok: true });
+    const state = (await (await call(object, ana, "/api/state")).json()) as {
+      siteReleases: Record<string, { state: string; known?: boolean }>;
+    };
+    expect(state.siteReleases["notes"]).toMatchObject({ state: "routing" });
+    expect(state.siteReleases["notes"]).not.toHaveProperty("known");
+  });
+
+  it("tries an old version again a minute after its data failed, and then less and less often", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    await cutOff(object, input("only"));
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.liveAt',?)", Date.now() - 20 * 86_400_000),
+    );
+    // Whatever was planned before is served, and the data still fails.
+    for (let n = 0; n < 4; n++) await alarm(object);
+    expect(data.alarms.length).toBeGreaterThan(1);
+    const look = await runInDurableObject(
+      stub(object),
+      (each) => (each as unknown as { releaseLook: number }).releaseLook,
+    );
+    const [wait, any] = [look, (await alarmAt(object)) ?? Infinity].map((at) =>
+      Math.round((at - Date.now()) / 60_000),
+    );
+    expect(wait, `next look in ${wait} minutes, next alarm of any kind in ${any}`).toBeLessThan(2);
+  });
+
+  it("is finished once the app from before went with its machine", async () => {
+    const { object } = await site();
+    await publish(object, ana, toSite("api", ["api.example.com"]));
+    await routed(object, "api");
+    await alarm(object);
+    expect(await live(object, "api")).toMatchObject({ state: "routing" });
+    expect((await op(object, ana, "card.delete", { cardId: "box" })).body, "the machine goes").toMatchObject({
+      ok: true,
+    });
+    await alarm(object);
+    await until(async () => (await live(object, "api")).state === "confirmed");
+  });
+
+  it("is finished although another Site gives no answer", async () => {
+    const { object, input } = await site();
+    await inDb(object, (sql) => {
+      const workload = { driver: "site", appKey: "stuck", hostnames: ["stuck.example.com"] };
+      putCard(
+        sql,
+        card("stuck", { roomId: "deployments", placeId: PLACE_EDGE_ID, capabilities: { workload } }),
+      );
+    });
+    const data = await breakData(object);
+    const other = input("stuck", ["stuck.example.com"]);
+    await cutOff(object, { ...other, cardId: "stuck", manifest: { ...other.manifest, key: "stuck" } });
+    await cutOff(object, input("only"));
+    const kitshn = (await instance(object)) as unknown as Kitshn;
+    const works = kitshn["syncSiteCrons"]!;
+    kitshn["syncSiteCrons"] = (...args) => (args[0] === "stuck" ? new Promise(() => {}) : works(...args));
+    data.works();
+    await runInDurableObject(stub(object), (each) => each.alarm());
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object, "stuck")).toMatchObject({ state: "routing", data_ready: 0 });
+  });
+
+  it("reads little for the words of 60 waiting Sites", async () => {
+    const { object } = await site();
+    const read = await inDb(object, (sql) => {
+      const hosts = Array.from({ length: 60 }, (_, n) => [`s${n}`, `s${n}.example.com`] as const);
+      for (const [id, host] of hosts) {
+        putCard(
+          sql,
+          card(id, {
+            roomId: "deployments",
+            placeId: PLACE_EDGE_ID,
+            capabilities: { workload: { driver: "site", appKey: id, hostnames: [host] } },
+          }),
+        );
+        for (const kind of ["dns", "worker_route"])
+          sql.exec("INSERT INTO cf_objects(kind,key,desired,applied) VALUES(?,?,'{}','{}')", kind, host);
+        for (const kind of ["access_app", "access_policy"])
+          sql.exec(
+            "INSERT INTO cf_objects(kind,key,desired,applied) VALUES(?,?,'{}','{}')",
+            kind,
+            `${id}:${host}`,
+          );
+      }
+      const graph = loadGraph(sql);
+      const plan = (host: string) =>
+        JSON.stringify({
+          hostnames: [host],
+          placeId: PLACE_EDGE_ID,
+          roomId: "deployments",
+          retire: null,
+          managesData: true,
+          liveAt: 1,
+        });
+      for (const [id, host] of hosts)
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES(?,?,'ana','r','m','routing',1,?,?,1)",
+          `r-${id}`,
+          id,
+          plan(host),
+          routeEvidence(graph, id as never, Date.now()),
+        );
+      const cursors: { rowsRead: number }[] = [];
+      const meter = {
+        exec: (query: string, ...values: SqlStorageValue[]) => {
+          const cursor = sql.exec(query, ...values);
+          cursors.push(cursor);
+          return cursor;
+        },
+      } as unknown as SqlStorage;
+      expect(unconfirmedWaits(meter, graph, Date.now(), false).size).toBe(60);
+      return cursors.reduce((sum, { rowsRead }) => sum + rowsRead, 0);
+    });
+    expect(read, `${read} rows for one reading of the map`).toBeLessThan(2_000);
   });
 });
 

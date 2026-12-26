@@ -3462,13 +3462,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       object: (id) => this.siteObject(id),
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
-      applyData: async (cardId, active) => {
+      applyData: async (cardId) => {
         await this.installSiteIndexes(cardId);
-        if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
-        await this.syncSiteCrons(
-          cardId,
-          Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
-        );
+        const active = this.siteConfig(cardId);
+        if (!active?.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
+        await this.syncSiteCrons(cardId, this.siteCrons(cardId));
       },
     }));
     const device = devicePlugin({
@@ -4017,6 +4015,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.deployBridge()?.machineCall(placeId, card.id, "site.data", machine, input);
   }
 
+  /**
+   * The timed runs of a Site as its card has them now. Read them right before they go out: `site.configure` can change them
+   * while something else waits, and the older ones must not come last.
+   */
+  private siteCrons(siteId: string): readonly CronSchedule[] {
+    const crons = Object.entries(this.siteConfig(siteId)?.crons ?? {});
+    return crons.map(([name, cron]) => ({ name, schedule: cron.schedule }));
+  }
+
   /** The `active` config of a site card now, or null. */
   private siteConfig(siteId: string): ActiveConfig | null {
     const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
@@ -4384,13 +4391,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: applied }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
-    const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
-      name,
-      schedule: cron.schedule,
-    }));
     if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
-    if (hadCrons || crons.length > 0)
-      await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
+    if (hadCrons || Object.keys(active.crons ?? {}).length > 0)
+      await this.syncSiteCrons(cardId, this.siteCrons(cardId)).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
       });
     await this.reconcileSoon();
@@ -4546,7 +4549,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.registry();
       // Not awaited, so an app that does not answer holds up no other work of the alarm.
       this.ctx.waitUntil(
-        this.release!.setUpData(rows).then((ready) => (ready ? this.reconcileSoon() : undefined)),
+        this.release!.setUpData(rows, async (ready) => {
+          if (ready) return this.reconcileSoon();
+          // The failure said when to look again.
+          this.releaseLook = undefined;
+          await this.scheduleAlarm(null);
+        }),
       );
     } catch (error) {
       console.error("v3 live versions not looked at", error);
@@ -5454,7 +5462,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
-    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now) : null;
+    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
       runs: this.events().waitingRuns(
