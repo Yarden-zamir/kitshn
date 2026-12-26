@@ -116,6 +116,68 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
+const runs: RequestView = {
+  ...request,
+  op: "deploy.start",
+  decision: {
+    headline: null,
+    undo: { lost: "What a run does stays done." },
+    access: "none",
+    shared: { on: "box", code: "bbbbbbb" },
+    things: [
+      { kind: "files", name: "2 files", short: "Starts compose.yaml", group: "now" },
+      { kind: "function", name: "check", short: "Push to main", group: "runs", news: "new" },
+      { kind: "function", name: "lint", short: "Push to main", group: "runs" },
+      { kind: "action", name: "backup", short: "Every day", group: "runs", command: "backup --all" },
+      { kind: "later", name: "odd", short: "Does more", group: "runs" } as never,
+    ],
+    lines: [
+      { text: "Files · Port: 80", kind: "decides", of: 0, row: "Port: 80" },
+      { text: "Function check · As bot.", kind: "decides", of: 1, row: "As bot." },
+      { text: "Function lint · As sam.", kind: "decides", of: 2, row: "As sam." },
+      { text: "Action backup · Every day.", kind: "decides", of: 3, row: "" },
+      { text: "May use the camera", kind: "decides" },
+      { text: "Somebody else can change it", kind: "differs" },
+      { text: "Could copy the key", kind: "final", of: 1, row: "hidden by mistake" },
+      { text: "Everyone can open it", kind: "public", of: 2 },
+    ],
+  },
+};
+it("shows one row for each thing, and opens the rest of it", async () => {
+  render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
+  const rows = screen.getByRole("region", { name: "Then runs by itself on box" });
+  expect(rows.textContent).toContain("nobody is asked again");
+  // Two of them say the same, and a kind that this screen does not know shows too.
+  const names = [...rows.querySelectorAll(".ask-row-name bdi")].map(({ textContent }) => textContent);
+  expect(names).toEqual(["check", "lint", "backup", "odd"]);
+  expect(screen.getByText("New code from commit bbbbbbb")).toBeTruthy();
+  const [check, lint] = [...rows.querySelectorAll("details")];
+  expect(check!.open).toBe(false);
+  fireEvent.click(check!.querySelector("summary")!);
+  expect(check!.open).toBe(true);
+  expect(check!.textContent).toContain("As bot.");
+  expect(lint!.open).toBe(false);
+  // The short line says all of it, so there is nothing to open. The command shows without a tap.
+  expect(rows.querySelectorAll("details")).toHaveLength(2);
+  expect(screen.getByText("backup --all").closest("details")).toBeNull();
+  await enabled("Approve");
+});
+it("never folds what can hurt, also when it names a row", () => {
+  render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
+  const care = screen.getByRole("region", { name: "Before you approve" });
+  expect(care.closest("details")).toBeNull();
+  expect([...care.querySelectorAll("li")].map(({ textContent }) => textContent)).toEqual([
+    "Everyone can open it",
+    "Somebody else can change it",
+    "Could copy the key",
+  ]);
+  expect(document.body.textContent).not.toContain("hidden by mistake");
+  // An input that no row holds is open too.
+  expect(screen.getByRole("region", { name: "What it asks for" }).textContent).toContain(
+    "May use the camera",
+  );
+});
+
 it("says of a service what it can reach, before its command and the red boxes", () => {
   const show = (op: string) => {
     const { container, unmount } = render(

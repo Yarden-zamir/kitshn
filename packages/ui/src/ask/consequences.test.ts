@@ -112,10 +112,10 @@ describe("what cannot be undone", () => {
     expect(blocks(both)[0]!.lines).toEqual(["Delete the store"]);
     const move = demoDeployAsks(NOW)[2]!;
     const { retire, deletes } = move.deploy!.transition!;
-    expect(blocks(move)[0]!.lines).toEqual([
-      `Retire ${retire}`,
-      ...deletes.map((item) => `Permanently delete ${item}`),
-    ]);
+    expect(blocks(move).find(({ title }) => title === "Cannot be undone")).toMatchObject({
+      tone: "coral",
+      lines: [`Retire ${retire}`, ...deletes.map((item) => `Permanently delete ${item}`)],
+    });
   });
 
   it("promises Undo only when History restores all of it", () => {

@@ -145,8 +145,15 @@ export function rowsOf(decision: AskDecision, op: string): Must[] {
 /** What stands once under the title, because it is true for each row. */
 export const leadOf = ({ shared }: AskDecision) =>
   shared?.code === undefined ? null : `New code from commit ${shared.code}`;
-/** What stands open above the buttons of a page with rows: all that no row holds and that is no plain input. */
-export const careOf = (decision: AskDecision): Must => {
+/**
+ * What stands open above the buttons of a page with rows. Where something runs by itself, one block says all that can
+ * hurt. A call that only does something now keeps the blocks of a page without rows, so a deletion stays red.
+ */
+export const careOf = (decision: AskDecision): Must[] =>
+  (decision.things ?? []).some(({ group }) => group === "runs")
+    ? [beforeApproving(decision)]
+    : [differsOf(loose(decision)), ...warningsOf(decision)];
+const beforeApproving = (decision: AskDecision): Must => {
   const { undo } = decision;
   const open = decision.lines.filter(
     ({ kind, of }) =>
@@ -350,7 +357,7 @@ export function mustsOf(ask: AskView): Must[] {
       inputsOf(ask.decision),
       ...rowsOf(ask.decision, ask.op),
       isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
-      careOf(ask.decision),
+      ...careOf(ask.decision),
     ];
   return [
     ...warningsOf(ask.decision),

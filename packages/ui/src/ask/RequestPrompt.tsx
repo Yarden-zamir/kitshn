@@ -374,7 +374,7 @@ function Review(props: RequestPromptProps) {
               inputsOf(decision),
               ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
               ...rowsOf(decision, request.op),
-              careOf(decision),
+              ...careOf(decision),
             ]
           : [
               // What a service can reach decides more than its command. What runs comes before how its runs can differ.
