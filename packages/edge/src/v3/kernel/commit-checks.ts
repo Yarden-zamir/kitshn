@@ -138,7 +138,7 @@ export function whyFailed(
   attempt: number,
 ): "failure" | "no-machine" | "goes-on" {
   if (jobs === null) return "failure";
-  if (jobs.some((job) => !job.ended || job.attempt !== attempt)) return "goes-on";
+  if (jobs.some((job) => !job.ended || job.attempt > attempt)) return "goes-on";
   const without = jobs.filter(
     ({ taken, conclusion }) => !taken && ["failure", "cancelled"].includes(conclusion ?? ""),
   );
@@ -511,7 +511,7 @@ class Turn {
             return null;
           });
         const why = whyFailed(jobs, state.attempt);
-        if (why === "goes-on") return FIRST_WAIT_MS;
+        if (why === "goes-on") return waitAfter(clock() - workflow.since);
         conclusion = why;
       }
       this.#note({ conclusion: conclusion ?? "failure" });

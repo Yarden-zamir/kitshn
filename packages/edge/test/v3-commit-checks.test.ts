@@ -1596,6 +1596,16 @@ describe("GitHub Actions without a free machine", () => {
     expect(github.said.at(-1)).toBe("success: Passed on GitHub Actions");
   });
 
+  it("takes the jobs that passed in an older attempt as they are", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const [run] = github.runs;
+    Object.assign(run!, { attempt: 2, jobs: [passed, { ...unborn, run_attempt: 2 }] });
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(2);
+  });
+
   it("starts nothing during a Pause, and goes on after it", async () => {
     const object = await seed(FALLBACK, false);
     await tag(object);
