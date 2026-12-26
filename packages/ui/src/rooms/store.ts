@@ -19,6 +19,7 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
@@ -631,6 +632,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       return;
     }
     if (event.type === "place.connection") {
+      if (event.connection.agent === "connected") machineConnected(event.placeId);
       setSnapshot((current) => {
         if (
           !current ||

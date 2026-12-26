@@ -1,12 +1,13 @@
 // A machine connects again before kitshn sees the end of its old connection. Nothing that waits there gets an answer any
 // more: a read goes out again, and all else says that nobody confirmed it.
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { PRIVATE_ROOM_ID, type CardId } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getJob, putCard, putJob } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
 import { dev, kernel, op } from "./worker.ts";
@@ -85,7 +86,7 @@ describe("a machine that connects again while calls wait", () => {
   });
 
   it("does not get a stop again: kitshn says at once that nobody confirmed it", async () => {
-    const { box, connect, jobId } = await world("again-stop");
+    const { box, connect, job, jobId } = await world("again-stop");
     const old = await connect();
     const stop = op("jobs.stop", { cardId: box.id, jobId }, null);
     expect(await old.asked()).toMatchObject({ type: "job-stop", jobId });
@@ -96,6 +97,45 @@ describe("a machine that connects again while calls wait", () => {
     });
     await scheduler.wait(50);
     expect(next.calls()).toEqual([]);
+    // Whoever wants it once more sends it again, and the machine hears it. So does a third one.
+    for (const count of [1, 2]) {
+      const again = op("jobs.stop", { cardId: box.id, jobId }, null);
+      next.answer(await next.asked(count), {});
+      expect(await again).toMatchObject({ ok: true });
+      expect(next.calls()).toHaveLength(count);
+    }
+    expect(await job(jobId)).toMatchObject({ state: "running", progress: { stopped: true } });
+  });
+
+  it("takes an answer only from the connection that got the call", async () => {
+    const { box, connect, jobId } = await world("again-late");
+    const old = await connect();
+    const stop = op("jobs.stop", { cardId: box.id, jobId }, null);
+    const sent = await old.asked();
+    const next = await connect();
+    expect((await stop).error).toMatchObject({ unconfirmed: true });
+    next.answer(sent, {});
+    const read = op("jobs.output", { cardId: box.id, jobId, from: { out: 0, err: 0 } }, null);
+    const page = { out: "hi", err: "", next: { out: 2, err: 0 }, done: true };
+    next.answer(await next.asked(), page);
+    expect(await read).toMatchObject({ ok: true, data: page });
+  });
+
+  it("says that the same command continues a release", async () => {
+    const { app, box, connect } = await world("again-release");
+    const old = await connect();
+    const step = runInDurableObject(kernel(), (instance) => {
+      const bridge = (instance as unknown as { bridge(): ConnectBridge }).bridge();
+      const caller = { leafId: "ann", verifier: "person", externalId: "ann@example.com" } as never;
+      return bridge
+        .call(box.id as CardId, { op: "site.take", cardId: app as CardId, caller, input: {} })
+        .catch((error: Error) => error.message);
+    });
+    await old.asked();
+    await connect();
+    expect(await step).toBe(
+      `The machine ${box.id} connected again before it answered. Nobody knows whether site.take happened. Run the same command again: it continues the release.`,
+    );
   });
 
   it("gets no operation again that changes an app, and its Job says so", async () => {

@@ -15,7 +15,8 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import { OpTransportError, type CallOpOptions } from "../lib/op.ts";
+import { machineBack } from "../lib/machine-back.ts";
+import { OpTransportError, PlanLimitError, type CallOpOptions } from "../lib/op.ts";
 import { getJson } from "../lib/kernel.ts";
 import { BACKGROUND, callExecOp, type ExecOpResult, type ReadCall } from "../lib/plugin-op.ts";
 import {
@@ -130,8 +131,8 @@ export const outputOp = (job: Pick<JobView, "state" | "kind" | "placeId" | "exec
   isActiveJob(job) && !onGitHub(job) && job.execution.origin !== "event" ? "jobs.attach" : "jobs.output";
 /** The wait between two reads of a run that goes on. */
 const FOLLOW_MS = 3000;
-/** After a failure it waits longer each time, up to this. */
-const FOLLOW_MOST_MS = 12_000;
+/** While nothing new comes, it waits longer each time, up to a minute. The free plan has a limit of requests a day. */
+const longer = (times: number) => Math.min(FOLLOW_MS * 2 ** (times - 1), 60_000);
 
 /**
  * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
@@ -176,8 +177,7 @@ export function spoolStream(
   given: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "summary" | "kind" | "placeId">,
   opts: Options = {},
   now: () => number = Date.now,
-  pause: (ms?: number) => Promise<void> = (ms = FOLLOW_MS) =>
-    new Promise((resolve) => setTimeout(resolve, ms)),
+  pause: (ms?: number) => Promise<void> = (ms = FOLLOW_MS) => machineBack(given.placeId, ms),
 ): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
     let stopped = false;
@@ -199,7 +199,7 @@ export function spoolStream(
           return follows && error !== null && PASSING.has(error.code) ? error.message : result;
         } catch (error) {
           const status = error instanceof OpTransportError ? error.status : 0;
-          if (!follows || status === 401 || status === 403) throw error;
+          if (!follows || error instanceof PlanLimitError || status === 401 || status === 403) throw error;
           return message(error);
         }
       };
@@ -213,10 +213,17 @@ export function spoolStream(
         // The machine can be away for good, and only kitshn knows then how the Job ended.
         if (failures % 5 === 1) {
           const read = await attempt(() => source.get(cardId, job.jobId));
-          if (typeof read !== "string" && read.ok) job = read.data;
+          if (stopped) return;
+          if (typeof read !== "string") {
+            if (!read.ok) {
+              stopped = true;
+              return onEnd(refusalEnd(read, "The output"));
+            }
+            job = read.data;
+          }
           if (!isActiveJob(job)) return;
         }
-        await pause(Math.min(FOLLOW_MS * failures, FOLLOW_MOST_MS));
+        await pause(longer(failures));
       };
       try {
         for (;;) {
@@ -253,7 +260,7 @@ export function spoolStream(
           if (stopped) return;
           if (typeof read !== "string" && read.ok) job = read.data;
         }
-        while (follows && isActiveJob(job)) {
+        for (let times = 1; follows && isActiveJob(job); times++) {
           const read = await attempt(() => source.get(cardId, job.jobId));
           if (stopped) return;
           if (typeof read === "string") {
@@ -263,7 +270,7 @@ export function spoolStream(
           }
           if (!read.ok) return onEnd(refusalEnd(read, "The end of the Job"));
           job = read.data;
-          if (isActiveJob(job)) await pause();
+          if (isActiveJob(job)) await pause(longer(times));
           if (stopped) return;
         }
         out.flush();
@@ -276,7 +283,9 @@ export function spoolStream(
           return onEnd({ kind: "done", text: "This is all the output that the machine kept." });
         onEnd({ kind: "exit", code: job.exitCode, signal: job.signal, error: null });
       } catch (error) {
-        if (!stopped) onEnd({ kind: "failed", text: `The output broke: ${message(error)}` });
+        if (stopped) return;
+        const text = message(error);
+        onEnd({ kind: "failed", text: error instanceof PlanLimitError ? text : `The output broke: ${text}` });
       }
     })();
     return () => {

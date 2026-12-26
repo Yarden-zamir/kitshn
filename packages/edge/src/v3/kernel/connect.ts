@@ -796,6 +796,14 @@ const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
 const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
+const LOOK_AT_JOB = "Look at that Job before you try again.";
+/** Whoever repeats the command of a release gets its next step, and one that happened already changes nothing. */
+const RELEASE_STEPS: ReadonlySet<string> = new Set([
+  "site.check_shapes",
+  "site.take",
+  "site.activate_release",
+]);
+
 interface PendingCall {
   /** The connection that it went out on. No other one brings its answer. */
   socket: WebSocket;
@@ -1451,7 +1459,7 @@ export class ConnectBridge {
         return void keep(socket, { ...attachment, local: message.at });
       case "result": {
         const pending = this.calls.get(message.id);
-        if (pending === undefined || pending.placeId !== attachment.placeId) return;
+        if (pending?.socket !== socket) return;
         this.calls.delete(message.id);
         clearTimeout(pending.timer);
         if (message.ok) pending.resolve(message.data);
@@ -3154,7 +3162,7 @@ export class ConnectBridge {
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(placeId, (id) => ({ type: "job-start", id, jobId, spec, wait }), {
       what: `the start of Job ${jobId}`,
-      look: "that Job",
+      advice: LOOK_AT_JOB,
       timeoutMs: timeout,
     });
   }
@@ -3163,7 +3171,7 @@ export class ConnectBridge {
   stopJob(placeId: CardId, jobId: JobId): Promise<unknown> {
     return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), {
       what: `the stop of Job ${jobId}`,
-      look: "that Job",
+      advice: LOOK_AT_JOB,
     });
   }
 
@@ -3423,7 +3431,9 @@ export class ConnectBridge {
         ? {}
         : {
             what: message.op,
-            look: message.cardId ?? placeId,
+            advice: RELEASE_STEPS.has(message.op)
+              ? "Run the same command again: it continues the release."
+              : `Look at ${message.cardId ?? placeId} before you try again.`,
             ...(message.op === SERVICE_APPLY_OP && message.cardId
               ? { onUnanswered: () => holdServicePlace(this.ctx.storage.sql, message.cardId!, placeId) }
               : {}),
@@ -3434,19 +3444,19 @@ export class ConnectBridge {
   /**
    * Sends a message that the daemon answers with `result` of the same id, and waits for that answer. A call without `what`
    * is a read. It goes out again when the machine connects again meanwhile, in the time that is left. Any other one never
-   * goes out twice: its error says that nobody confirmed `what`, and where to `look`.
+   * goes out twice: its error says that nobody confirmed `what`, and the `advice` for a person.
    */
   private request(
     placeId: CardId,
     build: (id: string) => WorkerMessage,
     {
       what,
-      look,
+      advice,
       timeoutMs = MACHINE_CALL_TIMEOUT_MS,
       onUnanswered,
     }: { readonly timeoutMs?: number } & (
-      | { readonly what: string; readonly look: string; readonly onUnanswered?: () => void }
-      | { readonly what?: undefined; readonly look?: undefined; readonly onUnanswered?: undefined }
+      | { readonly what: string; readonly advice: string; readonly onUnanswered?: () => void }
+      | { readonly what?: undefined; readonly advice?: undefined; readonly onUnanswered?: undefined }
     ),
   ): Promise<unknown> {
     const connected = this.socketOf(placeId);
@@ -3458,7 +3468,7 @@ export class ConnectBridge {
       const unanswered = (reason: string) => {
         if (what === undefined) return reject(new PluginError("internal", `${reason} ${READ_AGAIN}`));
         onUnanswered?.();
-        const text = `${reason} Nobody knows whether ${what} happened. Look at ${look} before you try again.`;
+        const text = `${reason} Nobody knows whether ${what} happened. ${advice}`;
         reject(message.type === "op" ? new UnconfirmedCall(text) : new UnconfirmedJobRequest(text));
       };
       const long =
@@ -3467,17 +3477,20 @@ export class ConnectBridge {
         () => this.endCall(id, pending, `The machine ${placeId} did not answer within ${long}.`),
         timeoutMs,
       );
+      /** No answer comes, so nothing waits for one. */
+      const away = (why: string) => {
+        clearTimeout(timer);
+        this.calls.delete(id);
+        reject(new PluginError("offline", `The machine ${placeId} is not connected${why || "."}`));
+      };
       const sendOn = (socket: WebSocket) => {
         // It can be over, or wait for a still newer connection.
         if (this.calls.get(id) !== pending || pending.socket !== socket) return;
         try {
-          if (this.socketOf(placeId)?.socket !== socket) throw new Error("It gets no calls yet.");
+          if (this.socketOf(placeId)?.socket !== socket) return away("");
           send(socket, message);
         } catch (sendError) {
-          // The socket closed meanwhile: no answer comes, so nothing waits for one.
-          clearTimeout(timer);
-          this.calls.delete(id);
-          reject(new PluginError("offline", `The machine ${placeId} is not connected: ${String(sendError)}`));
+          away(`: ${String(sendError)}`);
         }
       };
       const pending: PendingCall = {
