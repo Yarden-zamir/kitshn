@@ -102,7 +102,7 @@ build: subscribe({
 - **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
 - **One result for each commit.** Exit 0 passed. Any exit except 0 and 75 is a failed run, and kitshn does not try it again.
 - **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
-  - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it without the machine if nothing else built it.
+  - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it too, without the machine.
 - **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
 - **The history is there without the older files:** `git log`, `git describe` and tags work. If a command needs an older version of a file, as `git diff v1` does, Git gets it from GitHub at that moment. For a private repo that works only if the machine itself has a login.
 - **Submodules and Git LFS files** are not in the checkout, and the command gets no token for GitHub.
@@ -171,6 +171,16 @@ build: subscribe({
 It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the build itself failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
 
 The five minutes do not count while the run waits for its room in a `queue`. `startTimeout` sets another time.
+
+**GitHub can have no free machine either,** for example for a rare macOS runner. It gives up after 15 to 20 minutes and calls the workflow failed, although no job failed. kitshn does not count that as a failed build. It starts again from the beginning: each machine of `runOn` gets one more chance, and then the workflow. After three rounds the check fails with "No machine was free".
+
+- The same check goes on and counts the rounds: "GitHub had no machine free. Trying again (2 of 3)". A newer commit with `cancel-previous` and **Stop** end it as always. If its branch is gone before the next round, it ends as cancelled.
+- With `concurrency: "queue"` and a `fallback`, a build that started keeps its place until it ends, also between two rounds and while it waits for its next machine. A newer commit waits for it, so the older one is never the last. Without a `fallback`, a newer commit can go first while the older one waits for its next machine, because that machine may never take it.
+- It counts only if GitHub cancelled at least one job without a machine, and every other job passed or was skipped. Else the build failed, also when a person rejects the environment of a job. So nobody gets asked again.
+- **Jobs that passed run again** in the next round. So a `fallback` should publish only in its last job, which needs all the others.
+- A last job with `if: always()` that fails because another job did not run makes it a failed build, and then no round follows.
+- A `job.ended` with `state: "failed"` does not come for it, so nothing starts that repairs failed builds.
+- If you start the old workflow again on GitHub while kitshn already tries the next round, both can build the commit. The check shows the round of kitshn.
 
 This `.github/workflows/build.yml` is the fallback, and it also checks the pull requests of strangers, which kitshn never runs:
 

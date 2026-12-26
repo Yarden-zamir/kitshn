@@ -8,6 +8,7 @@
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
+  asRow,
   RecipeEventsSchema,
   type RecipeEvents,
   hasFullControl,
@@ -132,7 +133,9 @@ import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import * as store from "../db/store.ts";
 import {
   bundleOf,
+  addressThing,
   bundlePlace,
+  bundleThing,
   deployExtras,
   hostAccessIn,
   settledAppLines,
@@ -175,6 +178,7 @@ import {
 import { endedByHand, runsAlone, standsFor } from "./standing.ts";
 import { isSeveral, operationReference } from "./operation-references.ts";
 import type { Actions } from "./schedules.ts";
+import { onApprovals } from "./things.ts";
 import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
@@ -2097,6 +2101,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               adds: (names, titled, sees) => [
                 ...(actions ? actions(names) : []),
                 ...(events?.adds(names, titled, sees) ?? []),
+                ...(events ? [onApprovals(who)] : []),
                 ...eachEnds((events?.count ?? 0) + (found ? aloneIn(found.changed) : 0)),
               ],
               found: RUNS_STAY,
@@ -2116,8 +2121,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         shows: {
           cardId: TARGET,
           key: PLUMBING,
-          hostnames: addresses,
-          bundle: bundlePlace,
+          hostnames: asRow(addresses, addressThing),
+          bundle: asRow(bundlePlace, bundleThing),
           ...deployExtras,
           subscriptions: leftOut(
             "Several people read about them on their own page. Else subscriptions.replace asks for them afterwards.",

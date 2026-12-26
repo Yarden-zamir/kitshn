@@ -8,6 +8,11 @@ import {
   canonicalJson,
   line,
   DecisionSchema,
+  mayFold,
+  thingKey,
+  SharedSchema,
+  ThingSchema,
+  type DecisionLine,
   LineKindSchema,
   workloadDriver,
   type Access,
@@ -81,6 +86,7 @@ import {
   isFullGrant,
   type Inherited,
 } from "@kitshn/core";
+import { oneForAll, quoted, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
@@ -235,6 +241,10 @@ const AskSpec = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each text of `effects` tells the approver, in order. Written only by `classified`, as the next three. */
   kinds: Schema.optionalKey(Schema.Array(LineKindSchema)),
+  /** What the page shows as rows, and for each text of `effects` its row and what it says there. */
+  things: Schema.optionalKey(Schema.Array(ThingSchema)),
+  shared: Schema.optionalKey(SharedSchema),
+  rows: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.Tuple([Schema.Number, Schema.String])))),
   headline: Schema.optionalKey(Schema.String),
   /** Missing: nobody said, so the screen must not look harmless. */
   undo: Schema.optionalKey(DecisionSchema.fields.undo),
@@ -412,10 +422,26 @@ export function classified(
     readonly headline?: string | undefined;
   },
 ) {
-  const texts = new Map(lines.map((each) => [each.text, each.kind]));
+  const { things, shared, at } = rowsOf(lines);
+  const texts = new Map(
+    oneForAll(
+      lines,
+      things.flatMap(({ kind, name }) => (["files", "settings"].includes(kind) ? [] : [quoted(name)])),
+    ).map((each) => [each.text, each]),
+  );
+  const all = [...texts.values()];
   return {
     effects: [...texts.keys()],
-    kinds: [...texts.values()],
+    kinds: all.map(({ kind }) => kind),
+    ...(things.length === 0
+      ? {}
+      : {
+          things,
+          ...(shared ? { shared } : {}),
+          rows: all.map(({ thing, row, text, kind }): readonly [number, string] | null =>
+            thing && mayFold(kind) ? [at.get(thingKey(thing))!, row ?? text] : null,
+          ),
+        }),
     ...(after.headline === undefined ? {} : { headline: after.headline }),
     ...(after.undo === null ? {} : { undo: after.undo }),
     ...(after.access === null ? {} : { access: after.access }),
@@ -424,10 +450,22 @@ export function classified(
 export type Classified = ReturnType<typeof classified>;
 
 /** What the decision screen shows. A line that nobody classified, such as one of an older Ask, counts as final. */
-export const decisionOf = (spec: Pick<AskSpec, "effects" | "kinds" | "headline" | "undo" | "access">) =>
+export const decisionOf = (
+  spec: Pick<AskSpec, "effects" | "kinds" | "things" | "shared" | "rows" | "headline" | "undo" | "access">,
+) =>
   ({
     headline: spec.headline ?? null,
-    lines: (spec.effects ?? []).map((text, index) => ({ text, kind: spec.kinds?.[index] ?? "final" })),
+    lines: (spec.effects ?? []).map((text, index): DecisionLine => {
+      const [of, row] = spec.rows?.[index] ?? [];
+      return {
+        text,
+        kind: spec.kinds?.[index] ?? "final",
+        ...(of === undefined ? {} : { of }),
+        ...(row === undefined || row === text ? {} : { row }),
+      };
+    }),
+    ...(spec.things ? { things: spec.things } : {}),
+    ...(spec.shared ? { shared: spec.shared } : {}),
     undo: spec.undo ?? null,
     access: spec.access ?? null,
   }) satisfies AskDecision;
@@ -1770,6 +1808,7 @@ function withKnownRepo(graph: Graph, spec: AskSpec) {
     ...spec,
     effects: spec.effects.toSpliced(1, 0, known.text),
     kinds: spec.kinds.toSpliced(1, 0, known.kind),
+    ...(spec.rows ? { rows: spec.rows.toSpliced(1, 0, null) } : {}),
   };
 }
 
@@ -1806,8 +1845,15 @@ export function decisionDetails(
       ((viewer !== ask.caller || requestedGrant(spec) !== undefined) && readsAsk(graph, ask, viewer, now)) ||
       (privileged && holdsTopRoom(graph, viewer, READ_MAP, now)));
   const full = decisionOf(withKnownRepo(graph, spec));
-  const lines = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
-  const decision = { ...full, lines };
+  const seen = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
+  // A row says what the call sends.
+  const { things, shared, ...plain } = full;
+  const lines = decides ? seen : seen.map(({ text, kind }) => ({ text, kind }));
+  const decision = {
+    ...plain,
+    ...(things && decides ? { things, ...(shared ? { shared } : {}) } : {}),
+    lines,
+  };
   return {
     effects: lines.map(({ text }) => text),
     /** Who may not see the effects still learns that nothing brings them back. */
