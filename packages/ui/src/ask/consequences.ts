@@ -4,6 +4,7 @@
 import {
   lastsAnHour,
   LINE_KINDS,
+  mayFold,
   isRecord,
   commandLines,
   nextPlainTime,
@@ -11,6 +12,8 @@ import {
   labelOf,
   storageText,
   type Access,
+  type AskThing,
+  type ThingKind,
   type AskDecision,
   type RequestView,
 } from "@kitshn/core/client";
@@ -31,8 +34,22 @@ export interface Must {
   readonly lines: readonly string[];
   /** Exact text, such as a command. */
   readonly mono?: boolean;
+  /** What stands behind each line, one tap away. The line itself says that there is more. */
+  readonly rows?: readonly Row[];
+  /** After the title, such as what holds for all rows. */
+  readonly note?: string;
   /** Shows a line that must stay whole, such as an address. It has to fit on a phone. */
   readonly render?: (line: string) => ReactNode;
+}
+
+/** One thing of a request. Its line of the block is the short one, which shows without a tap. */
+export interface Row {
+  readonly icon: IconName;
+  readonly name: string;
+  readonly kind: string | null;
+  readonly news: string | null;
+  readonly command: string | null;
+  readonly more: readonly string[];
 }
 
 /** The part of a piece of a line that must be on screen at once to count as read. `scripts/overflow.ts` uses it too. */
@@ -73,6 +90,96 @@ export const isOpen = (lines: readonly string[]): Must => ({
 const linesOf = (decision: AskDecision, kind: AskDecision["lines"][number]["kind"]) =>
   decision.lines.filter((line) => line.kind === kind).map((line) => line.text);
 
+const THING_ICONS: Readonly<Record<ThingKind, IconName>> = {
+  files: "file",
+  settings: "sliders",
+  hook: "out",
+  webhook: "in",
+  button: "button",
+  function: "bolt",
+  command: "command",
+  action: "play",
+};
+/** Whether a row holds this line. Else it stands open: also one of a kind or a thing that this screen does not know. */
+const inRow = ({ things = [] }: AskDecision, { of, kind }: AskDecision["lines"][number]) =>
+  of !== undefined && of in things && mayFold(kind);
+/** Whether the Worker says which thing each line is about. An older one does not, and the page stays a list of lines. */
+export const hasRows = (decision: AskDecision) => (decision.things ?? []).length > 0;
+/**
+ * The rows of a request: what the call does, and what runs by itself from then on. A kind that this screen does not know
+ * shows without an icon of its own. `said`: the page already shows the whole command above them.
+ */
+export function rowsOf(decision: AskDecision, op: string, said = false): Must[] {
+  const { things = [], lines, shared = {} } = decision;
+  const block = (group: AskThing["group"], title: string, note?: string): Must => {
+    const own = things.flatMap((thing, at) =>
+      (thing.group === "runs") === (group === "runs") ? [{ thing, at }] : [],
+    );
+    return {
+      title,
+      icon: "stack",
+      tone: "plain",
+      ...(note === undefined ? {} : { note }),
+      lines: own.map(({ thing }) => thing.short),
+      rows: own.map(({ thing, at }) => ({
+        icon: THING_ICONS[thing.kind] ?? "stack",
+        name: thing.name,
+        kind:
+          ["files", "settings"].includes(thing.kind) || capital(thing.kind) === thing.name
+            ? null
+            : thing.kind,
+        news: thing.news ?? null,
+        command: said ? null : (thing.command ?? null),
+        more: lines.flatMap((each) =>
+          each.of === at && inRow(decision, each) && each.row !== "" ? [each.row ?? each.text] : [],
+        ),
+      })),
+    };
+  };
+  const now = /^(deploy|release|service|cf-app)\./.test(op) ? "New version" : "What changes";
+  const first = things.some(({ group }) => group !== "runs");
+  return [
+    block("now", now),
+    block(
+      "runs",
+      `${first ? "Then runs by itself" : "Runs by itself"}${shared.on === undefined ? "" : ` on ${shared.on}`}`,
+      "nobody is asked again",
+    ),
+  ];
+}
+/** What stands once under the title, because it is true for each row. */
+export const leadOf = ({ shared }: AskDecision) =>
+  shared?.code === undefined ? null : `New code from commit ${shared.code}`;
+/**
+ * What stands open above the buttons of a page with rows. Where something runs by itself, one block says all that can
+ * hurt. A call that only does something now keeps the blocks of a page without rows, so a deletion stays red.
+ */
+export const careOf = (decision: AskDecision): Must[] =>
+  (decision.things ?? []).some(({ group }) => group === "runs")
+    ? [beforeApproving(decision)]
+    : [differsOf(loose(decision)), ...warningsOf(decision)];
+const beforeApproving = (decision: AskDecision): Must => {
+  const { undo } = decision;
+  const open = decision.lines.filter(
+    (each) => !inRow(decision, each) && (!mayFold(each.kind) || each.kind === "differs"),
+  );
+  const lost =
+    open.some(({ kind }) => kind === "final") || undo === null || typeof undo !== "object" ? [] : [undo.lost];
+  return {
+    title: "Before you approve",
+    icon: "warn",
+    tone: open.some(({ kind }) => kind === "public") ? "coral" : "warning",
+    lines: [...open.filter(({ kind }) => kind === "public"), ...open.filter(({ kind }) => kind !== "public")]
+      .map(({ text }) => text)
+      .concat(lost, undo === null && open.every(({ kind }) => kind !== "final") ? [UNKNOWN] : []),
+  };
+};
+/** Lines that no row holds. */
+const loose = (decision: AskDecision): AskDecision => ({
+  ...decision,
+  lines: decision.lines.filter((each) => !inRow(decision, each)),
+});
+
 const isUnread = ({ kind }: AskDecision["lines"][number]) => !LINE_KINDS.includes(kind);
 
 /** Something runs later, and nobody who approves it now sees what it does then. */
@@ -101,6 +208,11 @@ export function warningsOf(decision: AskDecision): Must[] {
 export function merged(musts: readonly Must[]): Must[] {
   const byTitle = new Map<string, Must>();
   for (const must of musts) {
+    // Two rows can say the same about two things.
+    if (must.rows) {
+      if (must.rows.length > 0) byTitle.set(must.title, must);
+      continue;
+    }
     const before = byTitle.get(must.title);
     const lines = [...new Set([...(before?.lines ?? []), ...must.lines])];
     if (lines.length > 0) byTitle.set(must.title, { ...must, lines });
@@ -113,7 +225,7 @@ export const inputsOf = (decision: AskDecision): Must => ({
   title: "What it asks for",
   icon: "sliders",
   tone: "plain",
-  lines: linesOf(decision, "decides"),
+  lines: linesOf(loose(decision), "decides"),
 });
 
 /** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
@@ -244,7 +356,15 @@ export function sentenceOf(ask: AskView): { readonly text: string; readonly whol
 /** The blocks that the approver must have on screen before Approve works. */
 export function mustsOf(ask: AskView): Must[] {
   const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
+  if (hasRows(ask.decision))
+    return [
+      inputsOf(ask.decision),
+      ...rowsOf(ask.decision, ask.op),
+      isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
+      ...careOf(ask.decision),
+    ];
   return [
+    differsOf(ask.decision),
     ...warningsOf(ask.decision),
     isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
     { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },

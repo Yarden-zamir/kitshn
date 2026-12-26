@@ -27,7 +27,16 @@ export const linesInForce = (
       const had = each.keeps ? carried(before, each) : [];
       return had.length > 0 ? had : [each];
     })
-    .map(({ kind: _kind, compared: _compared, ...each }: VersionLine & Partial<InputLine>) => each);
+    .map(
+      ({
+        kind: _kind,
+        compared: _compared,
+        thing: _thing,
+        row: _row,
+        same: _same,
+        ...each
+      }: VersionLine & Partial<InputLine>) => each,
+    );
 
 /** `now` has the ids too, and `shown` the names for whoever reads the page, in the same order. */
 export function versionChanges(
@@ -45,19 +54,26 @@ export function versionChanges(
   const warnings: AskLine[] = [];
   const changes: AskLine[] = [];
   const details: AskLine[] = [];
+  /** What stays the same goes into the row of its line. A change stands open. */
+  const inRow = ({ thing, row }: InputLine) => ({
+    ...(thing ? { thing } : {}),
+    ...(row === undefined ? {} : { row }),
+  });
   now.forEach((each, at) => {
     const view = shown[at] ?? each;
+    const own = view.thing ? { thing: view.thing } : {};
     const was = twin(each);
-    if (view.kind === "public" || view.kind === "final") warnings.push({ text: view.text, kind: view.kind });
-    else if (each.compared)
-      (each.compared === "change" && view.kind !== "detail" ? changes : details).push({
-        text: view.text,
-        kind: each.compared === "change" ? view.kind : "detail",
-      });
+    // It becomes one with what the rest of the page says about the same thing.
+    const same = view.same ? { same: view.same } : {};
+    if (view.kind === "public" || view.kind === "final")
+      warnings.push({ text: view.text, kind: view.kind, ...same });
+    else if (each.compared === "change" && view.kind !== "detail")
+      changes.push({ ...inRow(view), text: view.text, kind: view.kind, ...same });
+    else if (each.compared) details.push({ ...inRow(view), text: view.text, kind: "detail" });
     else if (each.keeps) {
       const had = carried(before, each);
       details.push(...(had.length > 0 ? had : [view]).map(({ text }) => line.detail(text)));
-    } else if (old.has(each.text)) details.push(line.detail(view.text));
+    } else if (old.has(each.text)) details.push({ ...line.detail(view.text), ...own });
     else if (!was) {
       // The version before left this input out, so nobody knows whether it is new.
       const known = !before.some(({ of, keeps }) => keeps && of === each.of);
@@ -72,7 +88,7 @@ export function versionChanges(
         ...(less.length > 0 ? [`gone ${less.join(", ")}`] : []),
       ];
       changes.push(line.decides(`${each.label}${parts.join("; ") || "another order"}`));
-      details.push(line.detail(view.text));
+      details.push({ ...line.detail(view.text), ...own });
     } else changes.push(line.decides(`${view.text} (before: ${was.text.slice(was.label!.length)})`));
   });
   const twins = new Set(now.map(twin));

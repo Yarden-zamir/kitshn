@@ -1,6 +1,6 @@
 // The same projection goes to mobile, Desktop, CLI and web. A notification only asks them to refresh.
 import { Schema } from "effect";
-import { LINE_KINDS } from "./ask.ts";
+import { LINE_KINDS, THING_KINDS } from "./ask.ts";
 
 export const RequestAction = Schema.Literals(["approve", "deny", "verify", "attest"]);
 export type RequestAction = typeof RequestAction.Type;
@@ -24,10 +24,34 @@ export const RequestState = Schema.Literals([
 export type RequestState = typeof RequestState.Type;
 
 export const LineKindSchema = Schema.Literals(LINE_KINDS);
+/** A newer kitshn can send another word. The screen shows it as something that it does not know. */
+const loosely = <T extends string>(_known: readonly T[]) =>
+  Schema.String as unknown as Schema.Literals<readonly T[]>;
+export const ThingSchema = Schema.Struct({
+  kind: loosely(THING_KINDS),
+  name: Schema.String,
+  short: Schema.String,
+  group: loosely(["now", "runs"] as const),
+  news: Schema.optionalKey(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+});
+export const SharedSchema = Schema.Struct({
+  on: Schema.optionalKey(Schema.String),
+  code: Schema.optionalKey(Schema.String),
+});
 /** `AskDecision` of ask.ts on the wire. */
 export const DecisionSchema = Schema.Struct({
   headline: Schema.NullOr(Schema.String),
-  lines: Schema.Array(Schema.Struct({ text: Schema.String, kind: LineKindSchema })),
+  lines: Schema.Array(
+    Schema.Struct({
+      text: Schema.String,
+      kind: LineKindSchema,
+      of: Schema.optionalKey(Schema.Number),
+      row: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  things: Schema.optionalKey(Schema.Array(ThingSchema)),
+  shared: Schema.optionalKey(SharedSchema),
   undo: Schema.NullOr(
     Schema.Union([Schema.Literals(["history", "call", "nothing"]), Schema.Struct({ lost: Schema.String })]),
   ),

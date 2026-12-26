@@ -9,6 +9,7 @@ import {
   hiddenText,
   joined,
   keyRefsOf,
+  line,
   lower,
   parts,
   runsIn,
@@ -17,7 +18,9 @@ import {
   sorted,
   spanText,
   targetOf,
+  type AskLine,
   type AskNames,
+  type ThingFacts,
   type InputLine,
   type Said,
 } from "@kitshn/core";
@@ -27,6 +30,7 @@ import {
   type ActionParam,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
+import { fullAccess, getsKeys, quoted, webhookPower } from "../kernel/things.ts";
 import { differenceOf, part, stays, type Kind } from "./entry-shows.ts";
 
 type Actions = Readonly<Record<string, RecipeAction>>;
@@ -82,9 +86,45 @@ const paramText = (param: ReturnType<typeof withLimit>): Said =>
       ? said`one of ${param.values}`
       : said`text like ${param.pattern}, at most ${param.maxLength} characters`;
 
+/** The row of an Action. It runs by itself, or somebody starts it. `on`: its machine, where it runs outside of the app. */
+export function actionThing(name: string, action: RecipeAction, news?: string, on?: string): ThingFacts {
+  const alone = startsAlone(action);
+  const brief = said`${alone}`.text.replace(/^./, (first) => first.toUpperCase());
+  const start = `${whoStarts(action).text} can start it`;
+  const where = isHttp(action)
+    ? "from kitshn"
+    : action.service !== undefined
+      ? "in the app"
+      : on
+        ? `on ${on}`
+        : "on the machine";
+  return {
+    kind: "action",
+    name,
+    short: alone.length === 0 ? `${start}, ${where}` : `${brief}, ${where}. ${start} too`,
+    group: alone.length === 0 ? "now" : "runs",
+    command: whatRuns(action).text,
+    ...(alone.length === 0 ? {} : { brief: `${brief}. ${start} too` }),
+    ...(on !== undefined && where === `on ${on}` ? { on } : {}),
+    ...(news === undefined ? {} : { news }),
+  };
+}
+
 /** `supervised`: the app is a program of the machine itself. */
-const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
+const kindOf = (supervised: boolean, on?: string): Kind<RecipeAction> => ({
   called: (name) => said`Action ${name}`,
+  thing: (name, action, _names, news) => actionThing(name, action, news, on),
+  row(_name, action, names) {
+    const stores = storesOf(action, names);
+    const keys = keysOf(action);
+    return [
+      said`${whereRuns(action, supervised)}.`,
+      ...(stores === null ? [] : [said`It gets every key of ${stores}.`]),
+      ...(keys.length === 0 ? [] : [said`It sends the keys ${keys}.`]),
+    ]
+      .map(({ text }) => text)
+      .join(" ");
+  },
   line: (name, action, names) => mainLine(name, action, names, supervised),
   parts: {
     level: [
@@ -93,6 +133,7 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
         value: ({ level }) => level,
         words: (action) => lower(whoStarts(action)),
         says: (words) => said`${words} can now start it`,
+        access: true,
       },
     ],
     schedule: [
@@ -112,12 +153,15 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
     // The part of the schedule says it.
     trigger: [],
     grantedBy: [
-      part(
-        "detail",
-        (action) => (startsAlone(action).length === 0 ? null : (action.grantedBy ?? null)),
-        (id, names) => (id === null ? said`nobody` : names.member(id)),
-        said`Starts by itself with the access of`,
-      ),
+      {
+        ...part<RecipeAction, string | null>(
+          "detail",
+          (action) => (startsAlone(action).length === 0 ? null : (action.grantedBy ?? null)),
+          (id, names) => (id === null ? said`nobody` : names.member(id)),
+          said`Starts by itself with the access of`,
+        ),
+        access: true,
+      },
     ],
     secrets: [
       {
@@ -252,13 +296,36 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
   },
 });
 
-const actionChanges = (before: Actions, after: Actions, input: unknown, names: AskNames) =>
-  differenceOf(
-    kindOf(names.config(targetOf(input), "workload")?.["driver"] === "service"),
+/** What an Action can do that no row may hold: the keys that it gets, and all that its machine lets it do. */
+function powersOf(name: string, action: RecipeAction, input: unknown, names: AskNames): AskLine[] {
+  const machine = names.machineOf(targetOf(input));
+  const keys = keysOf(action);
+  const it = quoted(name);
+  return [
+    ...(isHttp(action) || action.service !== undefined || machine === null
+      ? []
+      : [fullAccess(machine.text, it, machine, names.member(names.caller()).text)]),
+    ...(action.secrets ?? []).map((id) => getsKeys(id, it, names.card(id))),
+    ...(keys.length === 0
+      ? []
+      : [line.differs(`${it} ${said`sends the keys ${keys}, with what they hold then.`.text}`)]),
+    ...(action.trigger === "webhook" ? [webhookPower(it)] : []),
+  ];
+}
+function actionChanges(before: Actions, after: Actions, input: unknown, names: AskNames) {
+  const cardId = targetOf(input);
+  const found = differenceOf(
+    kindOf(names.config(cardId, "workload")?.["driver"] === "service", names.machineOf(cardId)?.text),
     before,
     after,
     names,
   );
+  const changed = Object.entries(after).filter(([name]) => !found.same.includes(name));
+  return {
+    ...found,
+    lines: [...found.lines, ...changed.flatMap(([name, action]) => powersOf(name, action, input, names))],
+  };
+}
 /** An Action that is new gets whoever sends the call (`stampActions`). */
 const stampedBy = (actions: Actions, grantedBy: string): Actions =>
   Object.fromEntries(Object.entries(actions).map(([name, action]) => [name, { ...action, grantedBy }]));
