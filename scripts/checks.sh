@@ -84,19 +84,23 @@ fi
 # The `git` of /usr/bin is a starter that keeps a cache in that folder. Without it each call takes 2.6 seconds.
 developer="$(xcode-select -p)/usr/bin"
 git="$(git rev-parse --path-format=absolute --git-common-dir)"
+# kitshn gives a build a small Git folder that borrows its objects from the mirror. The checks may only read them.
+objects="$git/objects"
+if [ -f "$objects/info/alternates" ]; then objects="$(cd "$(cat "$objects/info/alternates")" && pwd -P)"; fi
 user_tmp="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 profile='(version 1)
 (allow default)
-(deny file-write* signal lsopen appleevent-send)
+(deny file-write* user-preference-write signal lsopen appleevent-send)
 (deny file-read-data process-exec* (subpath (param "HOME")))
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "GIT")))
-(allow file-read-data (subpath (string-append (param "HOME") "/Library/Fonts")))
+(allow file-read-data (subpath (param "OBJECTS")) (subpath (string-append (param "HOME") "/Library/Fonts")))
 (allow file-read-data process-exec* (subpath (param "CHECKOUT")))
 (allow file-write* (regex #"^/private/tmp/pnpm-") (subpath "/dev") (subpath "/private/var/folders")
   (subpath (param "WORK")) (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))
 (deny file-read-data file-write* (subpath (param "USER_TMP")))
 (allow signal (target same-sandbox))
-(deny process-info* (target others))
+(deny process-info*)
+(allow process-info* (target same-sandbox))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny network-outbound (remote unix-socket) (remote tcp "localhost:4783"))
 (allow network-outbound (subpath (param "WORK")) (subpath (param "CHECKOUT")) (literal "/private/var/run/mDNSResponder"))
@@ -111,7 +115,7 @@ fenced() {
   shift 2
   nice -n 10 sandbox-exec -p "$profile" \
     -D HOME="$home" -D CACHE="$cache" -D PNPM="$pnpm" -D BROWSERS="$browsers" -D USER_TMP="$user_tmp" \
-    -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" \
+    -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" -D OBJECTS="$objects" \
     env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
     GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
     PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
