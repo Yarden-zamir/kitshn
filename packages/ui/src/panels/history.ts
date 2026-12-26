@@ -39,6 +39,17 @@ export function askHref(
   const demo = new URLSearchParams(search).get("demo") === "1";
   return `/ask/${encodeURIComponent(askId)}${demo ? "?demo=1" : ""}`;
 }
+/** The page of a request in History. Several people decide on a page of their own. */
+export function requestHref({ askId, several }: Pick<HistoryAskItem, "askId" | "several">, search?: string) {
+  const page = askHref(askId, search);
+  return several ? page + (page.includes("?") ? "&" : "?") + "request=1" : page;
+}
+/** What a row says of a request beyond its state: where it came from, and why it ended. */
+export const requestNotes = ({ from, takenBackBy, disowned }: HistoryAskItem): readonly string[] => [
+  ...(from === undefined ? [] : [`from ${from}`]),
+  ...(takenBackBy === undefined ? [] : [`taken back by ${takenBackBy}`]),
+  ...(disowned ? ["not sent by them"] : []),
+];
 
 export interface DayGroup {
   readonly label: string;

@@ -30,7 +30,15 @@ import {
   type JobsSource,
 } from "../rooms/jobs.ts";
 import { MatrixDiff } from "../rooms/MatrixDiff.tsx";
-import { askHref, changeDiff, duration, fieldChanges, fullTime, jobDuration, statusTag } from "./history.ts";
+import {
+  changeDiff,
+  duration,
+  fieldChanges,
+  fullTime,
+  jobDuration,
+  requestHref,
+  statusTag,
+} from "./history.ts";
 import { messageOf } from "./load.tsx";
 import { restorePointOf, type PanelsSource } from "./source.ts";
 
@@ -504,12 +512,24 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Caller">
           <MemberRef graph={graph} id={item.actorId} name={item.actorName} nav={nav} />
         </Fact>
-        <Fact label="Approver">
-          <MemberRef graph={graph} id={item.approverId} name={item.approverName} nav={nav} />
-        </Fact>
-        <Fact label="Asked for">{item.requestedDuration}</Fact>
+        {item.from !== undefined && <Fact label="From">{item.from}, another login of yours</Fact>}
+        {item.several ? (
+          <>
+            <Fact label="Approvers">{item.approverName || "none"}</Fact>
+            {item.answeredByName !== null && <Fact label="Approved by">{item.answeredByName}</Fact>}
+            {item.takenBackBy !== undefined && <Fact label="Taken back by">{item.takenBackBy}</Fact>}
+            {item.disowned && <Fact label="Sent by">Not by the person whose name it has</Fact>}
+          </>
+        ) : (
+          <>
+            <Fact label="Approver">
+              <MemberRef graph={graph} id={item.approverId} name={item.approverName} nav={nav} />
+            </Fact>
+            <Fact label="Asked for">{item.requestedDuration}</Fact>
+          </>
+        )}
         {item.chosenDuration !== null && <Fact label="Granted">{item.chosenDuration}</Fact>}
-        {item.answeredBy !== null && (
+        {item.answeredBy !== null && !item.several && (
           <Fact label="Answered by">
             <MemberRef
               graph={graph}
@@ -522,10 +542,10 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>
       </dl>
-      {item.readable && (item.state === "pending" || item.grants?.active.length) ? (
+      {item.readable && (item.several || item.state === "pending" || item.grants?.active.length) ? (
         <div className="history-actions">
-          <a className="btn sm primary" href={askHref(item.askId)} target="_blank" rel="noreferrer">
-            Open Approval ↗
+          <a className="btn sm primary" href={requestHref(item)} target="_blank" rel="noreferrer">
+            {item.several ? "Open request ↗" : "Open Approval ↗"}
           </a>
         </div>
       ) : null}

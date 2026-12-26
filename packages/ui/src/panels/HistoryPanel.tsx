@@ -47,7 +47,8 @@ import { HistoryDetail } from "./HistoryDetail.tsx";
 import {
   JOB_VERB,
   ago,
-  askHref,
+  requestHref,
+  requestNotes,
   duration,
   fullTime,
   groupByDay,
@@ -715,6 +716,13 @@ function HistoryRow(props: HistoryRowProps) {
           )}
           <span className="history-meta">
             <span className="history-actor">{memberName(graph, item.actorId, item.actorName)}</span>
+            {item.kind === "ask" &&
+              requestNotes(item).map((note) => (
+                <Fragment key={note}>
+                  <span aria-hidden="true">·</span>
+                  <span>{note}</span>
+                </Fragment>
+              ))}
             {machine !== null && machine !== item.cardId && (
               <>
                 <span aria-hidden="true">·</span>
@@ -772,7 +780,7 @@ function QuickAction({ item, label, graph, viewer, now, gateOptions, onToggle }:
     ) : null;
   if (item.kind === "ask")
     return item.state === "pending" && item.readable ? (
-      <a className="btn sm" href={askHref(item.askId)} target="_blank" rel="noreferrer">
+      <a className="btn sm" href={requestHref(item)} target="_blank" rel="noreferrer">
         Review ↗
       </a>
     ) : null;

@@ -891,7 +891,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
   /** What History reads of the requests of several people. null: combined approvals are off, or there are none. */
-  private shownRequests(request: Request, { preview }: Pick<ForwardedCaller, "preview">, member: MemberId) {
+  private shownRequests(request: Request, { preview }: { readonly preview: boolean }, member: MemberId) {
     const combined = preview ? null : this.combined("any");
     if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_parents LIMIT 1").toArray().length)
       return null;

@@ -207,6 +207,8 @@ export function runtimeRequests(
         true,
       );
       return (id) => {
+        // kitshn forgets a request some days after its end, and History can still name it.
+        if (!s.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
         const view = session === null ? promptView(id) : read(id);
         if (!view) return null;
         names ??= requestNames(s.sql, memberId, s.now());

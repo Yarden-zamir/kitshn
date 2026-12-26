@@ -268,6 +268,11 @@ const orNull =
   (value) =>
     value === null || check(value);
 
+const orMissing =
+  (check: Check): Check =>
+  (value) =>
+    value === undefined || check(value);
+
 /** A list under `key` of `path`'s body whose entries hold each field of `shape`. Other fields pass as they are. */
 function listOf<T>(body: unknown, key: string, path: string, shape: Readonly<Record<string, Check>>): T[] {
   const list = isRecord(body) ? body[key] : undefined;
@@ -298,6 +303,10 @@ const HISTORY_ITEM: Readonly<Record<HistoryItem["kind"], Readonly<Record<string,
     text: str,
     intent: orNull(str),
     expiresAt: num,
+    several: orMissing(bool),
+    from: orMissing(str),
+    takenBackBy: orMissing(str),
+    disowned: orMissing(bool),
   },
 };
 
