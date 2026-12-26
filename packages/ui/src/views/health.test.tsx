@@ -429,19 +429,19 @@ describe("what counts as Fix now", () => {
     expect(away.filter((issue) => issue.when === "now").map((issue) => issue.name)).toEqual(["pi"]);
   });
 
-  it("puts a spent daily limit and a lockdown under now, and a plain pause under later", () => {
+  it("puts a lockdown under now, and a passed daily limit and a plain pause under later", () => {
     const usage = demoUsage(NOW);
     const spent = usage.quotas.map((quota) =>
       quota.key === "doRequests" ? { ...quota, used: 100_000, percent: 100, tier: 100 as const } : quota,
     );
     const found = healthIssues(input({ usage: { ...usage, quotas: spent }, pauseMode: "lockdown" }));
     expect(found.filter((issue) => issue.when === "now").map((issue) => [issue.name, issue.text])).toEqual([
-      [
-        "Durable Object requests",
-        "Today's free limit is used up, so requests fail. It starts again in 15 hours.",
-      ],
       ["kitshn", "In lockdown: public sites are closed and nothing can change."],
     ]);
+    expect(only("usage_quota", found).find(({ name }) => name === "Durable Object requests")).toMatchObject({
+      when: "later",
+      text: "Over the free plan's limit. On the free plan, Cloudflare refuses requests until 00:00 UTC. kitshn still answers now.",
+    });
     expect(only("pause_active", healthIssues(input({ pauseMode: "pause" })))[0]?.when).toBe("later");
   });
 

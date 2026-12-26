@@ -51,6 +51,7 @@ import {
   type StorageKind,
   type UsageQuotaView,
   type UsageSummary,
+  OVER_FREE_LIMIT,
 } from "@kitshn/core/usage";
 import { getJson } from "../lib/kernel.ts";
 import { plural } from "../lib/format.ts";
@@ -946,7 +947,7 @@ export function usageAmount(quota: Pick<UsageQuotaView, "unit">, value: number):
 /** `:account` lets Cloudflare fill in the account of the person who opens it. */
 const PLAN: Fix = {
   kind: "link",
-  label: "Upgrade plan",
+  label: "Open your plan",
   href: "https://dash.cloudflare.com/?to=/:account/workers/plans",
 };
 const STORAGE_KIND: Readonly<Record<StorageKind, string>> = {
@@ -1051,12 +1052,11 @@ function usageIssues(input: HealthInput): Issue[] {
       issue({
         id: `usage:${quota.key}`,
         kind: "usage_quota",
-        when: spent ? "now" : "later",
+        // Whoever reads this got an answer, so nothing is broken yet.
+        when: "later",
         icon: "bolt",
         name: quota.label,
-        text: spent
-          ? `Today's free limit is used up, so requests fail. ${resets}`
-          : `${quota.percent}% of today's free limit is used. ${resets}`,
+        text: spent ? OVER_FREE_LIMIT : `${quota.percent}% of today's free limit is used. ${resets}`,
         facts: [["Used", `${usageAmount(quota, quota.used)} of ${usageAmount(quota, quota.limit)}`]],
         cardId: null,
         fix:

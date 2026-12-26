@@ -1,7 +1,14 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
-import { causeLabel, estimateNote, spaceLabel, unexplainedRows, type UsageSummary } from "@kitshn/core/usage";
+import {
+  OVER_FREE_LIMIT,
+  causeLabel,
+  estimateNote,
+  spaceLabel,
+  unexplainedRows,
+  type UsageSummary,
+} from "@kitshn/core/usage";
 import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
@@ -2365,6 +2372,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
               `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
             );
           }
+          if (report.quotas.some((quota) => quota.daily && quota.tier === 100)) io.out(OVER_FREE_LIMIT);
           io.out("Top causes counted by kitshn");
           if (!report.causes.length) io.out("Nothing counted yet today.");
           for (const row of report.causes) {

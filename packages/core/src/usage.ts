@@ -56,6 +56,13 @@ export const tierToNotify = (notified: UsageTier, used: number, limit: number): 
 /** The day of a time, as Cloudflare resets its daily quotas: `2026-12-21`. */
 export const utcDay = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
+/**
+ * For a daily limit that is passed. Cloudflare tells nobody which plan an account has, and a paid account has no daily
+ * limit. Whoever says this shows by it that kitshn still runs.
+ */
+export const FREE_PLAN_REFUSES = "On the free plan, Cloudflare refuses requests until 00:00 UTC.";
+export const OVER_FREE_LIMIT = `Over the free plan's limit. ${FREE_PLAN_REFUSES} kitshn still answers now.`;
+
 /** What a card or an operation spent today in the kitshn Durable Object, plus its HTTP requests on its hostnames. */
 export interface UsageRow {
   /** A card id or an operation name such as `state.read`. */
