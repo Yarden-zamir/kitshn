@@ -25,6 +25,7 @@ import {
   workloadIngress,
   type AnyShows,
   type AskLine,
+  type InputLine,
   type AskNames,
   type AskTemplate,
   type CardId,
@@ -69,7 +70,7 @@ export type Inputs = (
 export type Asked = Map<string, unknown>;
 export const inputsOf =
   (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown) =>
-  (names: AskNames, titled: boolean): readonly AskLine[] =>
+  (names: AskNames, titled: boolean): readonly InputLine[] =>
     inputLines(contract, input, names, titled);
 
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */

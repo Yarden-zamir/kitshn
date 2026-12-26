@@ -9,6 +9,7 @@ import {
   details,
   hostAccessText,
   inside,
+  isRecord,
   line,
   newAppPage,
   parts,
@@ -17,6 +18,7 @@ import {
   wireText,
   type AskLine,
   type AskNames,
+  type AskThing,
   type InputLine,
   type NewApp,
   type NewAppWire,
@@ -208,3 +210,25 @@ export const bundlePlace = parts((_bundle: BundleCall["bundle"], call: BundleCal
     ? inside(null, {}, bundle, names)
     : inside(null, bundleShows, { ...bundle, ...known }, names);
 });
+
+/** The rows of a Compose deploy: its addresses, and what the machine starts. */
+export const addressThing = (hosts: readonly string[]): AskThing | null =>
+  hosts.length === 0
+    ? null
+    : {
+        kind: "settings",
+        name: hosts.length === 1 ? "Address" : `${hosts.length} addresses`,
+        short: said`${hosts}`.text,
+        group: "now",
+      };
+export function bundleThing(bundle: Readonly<Record<string, unknown>>): AskThing {
+  const { file, envNames, files } = bundle;
+  const variables = Array.isArray(envNames) ? envNames.length : 0;
+  const count = isRecord(files) && typeof files["count"] === "number" ? files["count"] : null;
+  return {
+    kind: "files",
+    name: count === null ? "New version" : count === 1 ? "1 file" : `${count} files`,
+    short: `Starts ${said`${typeof file === "string" ? file : "the app"}`.text}${variables === 0 ? "" : `, with ${variables === 1 ? "1 variable" : `${variables} variables`}`}`,
+    group: "now",
+  };
+}

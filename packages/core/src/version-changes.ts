@@ -27,7 +27,15 @@ export const linesInForce = (
       const had = each.keeps ? carried(before, each) : [];
       return had.length > 0 ? had : [each];
     })
-    .map(({ kind: _kind, compared: _compared, ...each }: VersionLine & Partial<InputLine>) => each);
+    .map(
+      ({
+        kind: _kind,
+        compared: _compared,
+        thing: _thing,
+        row: _row,
+        ...each
+      }: VersionLine & Partial<InputLine>) => each,
+    );
 
 /** `now` has the ids too, and `shown` the names for whoever reads the page, in the same order. */
 export function versionChanges(
@@ -45,23 +53,30 @@ export function versionChanges(
   const warnings: AskLine[] = [];
   const changes: AskLine[] = [];
   const details: AskLine[] = [];
+  /** A changed line stands in the row of the line that it compares. */
+  const inRow = ({ thing, row }: InputLine) => ({
+    ...(thing ? { thing } : {}),
+    ...(row === undefined ? {} : { row }),
+  });
   now.forEach((each, at) => {
     const view = shown[at] ?? each;
+    const own = view.thing ? { thing: view.thing } : {};
     const was = twin(each);
     if (view.kind === "public" || view.kind === "final") warnings.push({ text: view.text, kind: view.kind });
     else if (each.compared)
       (each.compared === "change" && view.kind !== "detail" ? changes : details).push({
+        ...inRow(view),
         text: view.text,
         kind: each.compared === "change" ? view.kind : "detail",
       });
     else if (each.keeps) {
       const had = carried(before, each);
       details.push(...(had.length > 0 ? had : [view]).map(({ text }) => line.detail(text)));
-    } else if (old.has(each.text)) details.push(line.detail(view.text));
+    } else if (old.has(each.text)) details.push({ ...line.detail(view.text), ...own });
     else if (!was) {
       // The version before left this input out, so nobody knows whether it is new.
       const known = !before.some(({ of, keeps }) => keeps && of === each.of);
-      changes.push(line.decides(known ? `New · ${view.text}` : view.text));
+      changes.push({ ...line.decides(known ? `New · ${view.text}` : view.text), ...own });
     } else if (was.items && each.items) {
       const more = each.items.flatMap((item, i) =>
         was.items!.includes(item) ? [] : [view.items?.[i] ?? item],
@@ -71,9 +86,13 @@ export function versionChanges(
         ...(more.length > 0 ? [`new ${more.join(", ")}`] : []),
         ...(less.length > 0 ? [`gone ${less.join(", ")}`] : []),
       ];
-      changes.push(line.decides(`${each.label}${parts.join("; ") || "another order"}`));
-      details.push(line.detail(view.text));
-    } else changes.push(line.decides(`${view.text} (before: ${was.text.slice(was.label!.length)})`));
+      changes.push({ ...line.decides(`${each.label}${parts.join("; ") || "another order"}`), ...own });
+      details.push({ ...line.detail(view.text), ...own });
+    } else
+      changes.push({
+        ...line.decides(`${view.text} (before: ${was.text.slice(was.label!.length)})`),
+        ...own,
+      });
   });
   const twins = new Set(now.map(twin));
   const kept = new Set(now.flatMap(({ of, keeps }) => (keeps ? [of] : [])));

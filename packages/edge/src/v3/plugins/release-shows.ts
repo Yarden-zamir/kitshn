@@ -8,9 +8,11 @@ import {
   said,
   type AskLine,
   type AskNames,
+  type AskThing,
   type Said,
   type SiteArtifactFile,
 } from "@kitshn/core";
+import { settingsRow } from "../kernel/site-standing.ts";
 import { MACHINE_VISITORS, visitorsReachKitshn, type ActiveConfig } from "@kitshn/core/active-site";
 import { siteFallback, type SiteSpa } from "@kitshn/core/paths";
 import { some, stays } from "./entry-shows.ts";
@@ -270,6 +272,19 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         : all.lines.length > 0
           ? [...all.lines, deciding(rest)]
           : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
+  const files: AskThing = {
+    kind: "files",
+    name: manifest.files.length === 1 ? "1 file" : `${manifest.files.length} files`,
+    short:
+      before === null
+        ? "Publishes the app"
+        : all.counts !== null
+          ? all.counts.text
+          : all.lines.length > 0
+            ? "Replaces all files of the app"
+            : "The same files as before",
+    group: "now",
+  };
   const place = machine === null ? said`kitshn itself` : said`the machine ${names.card(machine)}`;
   // Only a machine applies these settings of a recipe. Nobody gets such a header, so its value can be a secret.
   const unused =
@@ -283,10 +298,11 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         ];
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
-    ...decides,
-    ...summary,
-    ...what.filter(({ kind }) => kind === "detail"),
-    ...all.names,
+    ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
+    ...settingsRow(what, [
+      ...(hosts.lines.length > 0 ? ["Its address"] : []),
+      ...(serves.lines.length > 0 ? ["how it answers"] : []),
+    ]),
     ...(unused.length === 0
       ? []
       : [detail(said`Has no effect, because the app runs on no machine: ${unused}`)]),

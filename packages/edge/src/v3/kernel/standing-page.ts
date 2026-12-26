@@ -14,7 +14,8 @@ import {
 import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { keysDiffer } from "./action-needs.ts";
 import { coversNothing } from "./command-page.ts";
-import { removes } from "../plugins/action-shows.ts";
+import { actionThing, removes } from "../plugins/action-shows.ts";
+import { about, fullAccess, onApprovals, quoted, staysDone } from "./things.ts";
 import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
 import { approvalStands, runsAlone, whenOf } from "./standing.ts";
@@ -76,19 +77,35 @@ const endedBefore = (sql: SqlStorage, card: Card, alone: readonly (readonly [str
 export const standingLines =
   (sql: SqlStorage, card: Card, placeId: CardId | null, changed: Actions, who: string) =>
   (names: AskNames): AskLine[] => {
-    const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
+    const all = Object.entries(changed);
+    const alone = all.filter(([, action]) => runsAlone(action));
+    const as = said`${who}`.text;
     return [
       ...endedBefore(sql, card, alone).map(line.decides),
-      ...alone.map(([name, action]) =>
-        line.decides(
-          `"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
-        ),
+      ...alone.flatMap(([name, action]) => {
+        const code = onMachine(action)
+          ? "Runs the programs and scripts as they are on the machine at that moment."
+          : "Runs the programs of the version that the app has at that moment.";
+        return [
+          ...about(actionThing(name, action), [
+            line.decides(`Runs by itself, ${whenOf(action)}, as ${as}.`),
+            ...(action.kind === "http" ? [] : [line.differs(code)]),
+          ]),
+          ...(action.trigger === "webhook"
+            ? [
+                line.differs(
+                  `Whoever has the address and token of ${quoted(name)} can start it, as often as they like. A call that comes while it still runs starts nothing.`,
+                ),
+              ]
+            : []),
+          ...keysDiffer(sql, action, names, quoted(name)),
+        ];
+      }),
+      ...all.flatMap(([name, action]) =>
+        onMachine(action) ? [fullAccess(placeId!, quoted(name), names.card(placeId!), as)] : [],
       ),
-      ...alone.flatMap(([name, action]) =>
-        differs(sql, card, action, names).map((each) => line.differs(`"${name}": ${each.text}`)),
-      ),
-      ...(Object.keys(changed).length === 0 ? [] : [stays(changed, names, placeId, who)]),
-      ...(alone.length === 0 ? [] : [ENDS]),
+      ...(all.length === 0 ? [] : [staysDone("a run did")]),
+      ...(alone.length === 0 ? [] : [onApprovals(who), ENDS]),
     ];
   };
 

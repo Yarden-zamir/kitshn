@@ -12,6 +12,8 @@ import {
   secretReadOp,
   wantWords,
   type AskLine,
+  type AskThing,
+  type InputLine,
   type AskNames,
   type Card,
   type CardId,
@@ -35,6 +37,16 @@ import {
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionRunNeeds, keysDiffer } from "./action-needs.ts";
 import type { Holds } from "./passes.ts";
+import {
+  about,
+  controlPower,
+  keyPower,
+  listed,
+  onApprovals,
+  opensLater,
+  quoted,
+  staysDone,
+} from "./things.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
 
 type Config = HookConfig | InboundConfig | OpButtonConfig;
@@ -244,159 +256,195 @@ const ENDS = {
   more: "Each of them ends for itself: with its own End, with a change of it, or when a share that it rests on changes or ends, also one of somebody who approved it. Only a Pause ends them all.",
   waits: " A call that waits then is not sent any more.",
 };
-const keyOf = ({ key, storeId }: SecretRef, names: AskNames) =>
-  said`the key ${key} of ${names.card(storeId)}`;
+const entryThing = ({ kind, name }: SiteEntry, short: string): AskThing => ({
+  kind,
+  name,
+  short,
+  group: "runs",
+});
 
 function hookLines(
-  { name, config }: SiteEntry & { readonly config: HookConfig },
+  entry: SiteEntry & { readonly config: HookConfig },
   active: ActiveConfig,
   site: CardId,
   names: AskNames,
 ): AskLine[] {
+  const { name, config } = entry;
   const { target, level = "use", turnstile } = config;
   const who =
     level === "control"
-      ? said`Whoever controls the app`
+      ? "Whoever controls the app"
       : names.uses(site)
-        ? said`Everybody on the internet`
-        : said`Whoever may use the app`;
-  const where =
-    target.kind === "card"
-      ? said`${names.card(target.cardId)}, at the path ${addressText(target.path)}`
-      : said`the address that ${keyOf(target.urlStore, names)} holds`;
-  const moves =
-    target.kind === "card"
-      ? said`Whoever controls ${names.card(target.cardId)} can give it another address, and nobody is asked again.`
-      : said`Whoever can change ${keyOf(target.urlStore, names)} can send the data of "${name}" somewhere else, and nobody is asked again.`;
-  const sender =
-    envelopeOf(config.envelope) === "raw"
-      ? said``
-      : said` With it goes who sent it: their name and their groups.`;
-  const crons = cronsOf(active, name);
+        ? "Everybody on the internet"
+        : "Whoever may use the app";
   const answers = target.kind === "card" ? names.card(target.cardId) : said`that address`;
+  const crons = cronsOf(active, name);
+  const sender = envelopeOf(config.envelope) !== "raw";
+  const goes = `where the data of ${quoted(name)} goes`;
   return [
-    line.decides(said`${who} can send this: the hook "${name}" sends data to ${where}.`.text),
-    ...(config.delivery === "queue"
-      ? []
-      : [line.decides(said`Whoever sends "${name}" reads the answer of ${answers}.`.text)]),
-    ...(crons.length === 0
-      ? []
-      : [
-          line.decides(
-            said`kitshn also starts "${name}" by itself, at ${crons.map(({ schedule }) => schedule)} (UTC).`
-              .text,
-          ),
-        ]),
-    line.differs(
-      said`"${name}" sends what the page puts in. That can be anything that the visitor types or the page reads.${sender}${
-        turnstile
-          ? said` It checks visitors with ${keyOf(turnstile.secretStore, names)}, as it is then.`
-          : said``
-      }`.text,
+    ...about(
+      entryThing(
+        entry,
+        `${who} can send data to ${target.kind === "card" ? answers.text : "an address outside"}${crons.length > 0 ? ". kitshn also sends some at set times" : ""}`,
+      ),
+      [
+        line.decides(
+          target.kind === "card"
+            ? said`Sends to ${answers}, at the path ${addressText(target.path)}.`.text
+            : said`The address is in the key ${target.urlStore.key} of ${names.card(target.urlStore.storeId)}. It is secret, so nobody sees it here.`
+                .text,
+        ),
+        line.differs(
+          `Sends what the page puts in. That can be anything that the visitor types or the page reads.${sender ? " With it goes who sent it: their name and their groups." : ""}`,
+        ),
+        ...(config.delivery === "queue"
+          ? []
+          : [line.decides(`Whoever sends it reads the answer of ${answers.text}.`)]),
+        ...(crons.length === 0
+          ? []
+          : [
+              line.decides(
+                said`kitshn also starts it by itself, at ${crons.map(({ schedule }) => schedule)} (UTC).`
+                  .text,
+              ),
+            ]),
+        ...(turnstile
+          ? [
+              line.differs(
+                said`Checks visitors with the key ${turnstile.secretStore.key} of ${names.card(turnstile.secretStore.storeId)}, as it is then.`
+                  .text,
+              ),
+            ]
+          : []),
+      ],
     ),
-    line.differs(moves.text),
+    target.kind === "card"
+      ? controlPower(target.cardId, answers, `give ${answers.text} another address`)
+      : keyPower(target.urlStore.storeId, target.urlStore.key, names.card(target.urlStore.storeId), goes),
+    staysDone("a call sent"),
   ];
 }
 function webhookLines(
-  { name, config }: SiteEntry & { readonly config: InboundConfig },
+  entry: SiteEntry & { readonly config: InboundConfig },
   site: CardId,
   names: AskNames,
 ): AskLine[] {
+  const { name, config } = entry;
   const { auth, target } = config;
   if (auth === "wire") return [];
-  const who = names.open(site)
-    ? said`Everybody on the internet who`
-    : said`Everybody who can open the app and`;
-  const writes =
-    target.kind === "collection"
-      ? said`adds an entry to the collection ${target.collection}`
-      : said`changes the value ${target.key}`;
+  const { key, storeId } = auth.secretStore;
+  const into = said`${target.kind === "collection" ? target.collection : target.key}`.text;
   return [
-    line.decides(
-      said`${who} knows ${keyOf(auth.secretStore, names)} can call the webhook "${name}". Each call ${writes}.`
-        .text,
+    ...about(
+      entryThing(
+        entry,
+        said`Whoever has the key ${key} ${target.kind === "collection" ? said`adds to` : said`changes`} `
+          .text + into,
+      ),
+      [
+        line.decides(
+          `${names.open(site) ? "Everybody on the internet" : "Everybody who can open the app"} can call it, with that key. It is in ${names.card(storeId).text}.`,
+        ),
+        line.decides(
+          target.kind === "collection"
+            ? `Each call adds one entry to the collection ${into}.`
+            : `Each call changes the value ${into}.`,
+        ),
+      ],
     ),
-    line.differs(
-      said`Whoever can change ${keyOf(auth.secretStore, names)} decides who can call "${name}", and nobody is asked again.`
-        .text,
-    ),
+    keyPower(storeId, key, names.card(storeId), `who can call ${quoted(name)}`),
+    staysDone("a call wrote"),
   ];
 }
 function buttonLines(
   sql: SqlStorage,
   graph: Graph,
-  { name, config }: SiteEntry & { readonly config: OpButtonConfig },
+  entry: SiteEntry & { readonly config: OpButtonConfig },
   names: AskNames,
 ): AskLine[] {
-  const { op, cardId, level = "use" } = config;
+  const { op, cardId, level = "use" } = entry.config;
   const card = names.card(cardId);
-  const action = actionIn(config);
+  const action = actionIn(entry.config);
   const runs = action && actionOn(graph.cards.get(cardId as CardId), action);
   const does = action
     ? said`run the Action ${action} of ${card}`.text
     : `${wantWords(op, { kind: "card" })} ${card.text}`;
-  const only = level === "control" ? " Only for whoever controls the app." : "";
+  const who =
+    level === "control" ? "Whoever controls the app and is signed in" : "Signed-in visitors with that right";
   return [
-    line.decides(`${said`Button "${name}"`.text}: ${does}.${only}`),
-    ...(action
-      ? [
-          line.differs(
-            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again. If that change gives it other keys, the button stops.`
-              .text,
-          ),
-          ...(runs ? keysDiffer(sql, runs, names, said`The Action ${action}`.text) : []),
-        ]
-      : []),
+    ...about(entryThing(entry, `${who} can ${does}`), [
+      line.decides(
+        "Only for somebody who may do that without the button too. Whoever presses gets the answer.",
+      ),
+      line.differs(
+        "The page can press it by itself for such a person. Whoever deploys the app can change that.",
+      ),
+      ...(action ? [line.decides("If a change of the Action gives it other keys, the button stops.")] : []),
+    ]),
+    ...(action ? [controlPower(cardId, card, said`change what the Action ${action} does`.text)] : []),
+    ...(runs ? keysDiffer(sql, runs, names, said`The Action ${action!}`.text) : []),
+    staysDone("a press did"),
   ];
 }
-/** What the page says before anything else: where data goes, and who can start it. */
-export function entryLines(
+/**
+ * The page of a write that sets up `rests` on approvals: a row for each, what stands open about them, and `lines`, the
+ * other lines of the call. Those about one of them go into its row, and the rest is one row of settings.
+ */
+export function entriesPage(
   sql: SqlStorage,
   graph: Graph,
   card: Card,
   active: ActiveConfig,
-  resting: readonly SiteEntry[],
+  rests: Pick<ReadonlySet<string>, "has">,
   who: string,
   names: AskNames,
+  lines: readonly InputLine[],
 ): readonly AskLine[] {
-  const each = resting.flatMap((entry) =>
-    entry.kind === "hook"
-      ? hookLines(entry as SiteEntry & { config: HookConfig }, active, card.id, names)
-      : entry.kind === "button"
-        ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
-        : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
-  );
-  const presses = resting.filter(({ kind }) => kind === "button").length;
-  const it = presses === 1 ? "it" : "them";
-  const calls = resting.some(({ kind }) => kind !== "button");
-  const decides = each.filter(({ kind }) => kind === "decides");
-  const rest = each.filter(({ kind }) => kind !== "decides");
+  const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
+  const rows = entries.map((entry) => {
+    const own =
+      entry.kind === "hook"
+        ? hookLines(entry as SiteEntry & { config: HookConfig }, active, card.id, names)
+        : entry.kind === "button"
+          ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
+          : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names);
+    const called = `${entry.kind[0]!.toUpperCase()}${entry.kind.slice(1)} ${said`${entry.name}`.text}`;
+    const about = lines.filter((each) => each.entry === called);
+    const thing = own.find((each) => each.thing)?.thing;
+    return { own, about, thing };
+  });
+  const calls = entries.some(({ kind }) => kind !== "button");
+  const taken = new Set(rows.flatMap(({ about }) => about));
   return [
-    ...decides,
-    ...(calls
-      ? [
-          line.decides(
-            said`This works on your approvals, as ${who}. Nobody is asked again when a call comes.`.text,
-          ),
-        ]
-      : []),
-    ...(presses === 0
-      ? []
-      : [
-          line.decides(
-            `Only somebody who is signed in, may use the app and has that right already can press ${it}. Nobody is asked again at a press, and whoever presses gets the answer.`,
-          ),
-          line.differs(
-            `The page can press ${it} by itself for such a person. Whoever deploys the app can change that.`,
-          ),
-        ]),
-    ...rest,
-    ...(names.uses(card.id)
-      ? []
-      : [line.differs("Who may open and use the app can change later, also to everybody on the internet.")]),
-    line.final(
-      `Nothing takes back what ${calls ? `a call sent or wrote${presses > 0 ? ", or what a press did" : ""}` : "a press did"}.`,
-    ),
-    line.detail((resting.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
+    ...settingsRow(lines.filter((each) => !taken.has(each))),
+    ...rows.flatMap(({ own, about, thing }) => [
+      ...own,
+      ...about
+        // On approvals it works although whoever set it up may not do it.
+        .filter(({ row }) => !row?.startsWith("Works only while"))
+        .map((each): AskLine => ({
+          text: each.text,
+          // The row says it in words of its own already.
+          kind: each.text.startsWith(`${each.entry}: `) ? "detail" : each.kind,
+          ...(thing ? { thing } : {}),
+          row: each.row ?? each.text,
+        })),
+    ]),
+    ...(names.uses(card.id) ? [] : [opensLater]),
+    onApprovals(who),
+    line.detail((entries.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
   ];
+}
+/** The settings of a Site that no approval has to stand for, as one row. */
+export function settingsRow(lines: readonly InputLine[], also: readonly string[] = []): AskLine[] {
+  const named = lines.filter(({ kind }) => kind !== "detail");
+  if (named.length === 0) return lines.map(({ text, kind }) => ({ text, kind }));
+  const entries = [...new Set(named.flatMap(({ entry }) => entry ?? []))];
+  const thing: AskThing = {
+    kind: "settings",
+    name: named.length === 1 ? "1 setting" : `${named.length} settings`,
+    short: listed([...entries, ...also]) || "How the app works",
+    group: "now",
+  };
+  return lines.map(({ text, kind }) => ({ text, kind, thing, row: text }));
 }

@@ -10,6 +10,8 @@ import {
   said,
   type AskLine,
   type AskNames,
+  type AskThing,
+  type InputLine,
   type Said,
 } from "@kitshn/core";
 
@@ -36,6 +38,8 @@ export interface Kind<E extends object> {
   /** All that decides about a new entry. */
   readonly line: (name: string, entry: E, names: AskNames) => Said;
   readonly parts: Parts<E>;
+  /** Its row on the page. Without one, the page of the whole call says where it belongs (`InputLine.entry`). */
+  readonly thing?: (name: string, entry: E, names: AskNames, news: string | undefined) => AskThing;
 }
 
 export const part = <E, V>(
@@ -53,7 +57,7 @@ const sentence = (says: Part<never>["says"], words: Said) =>
   typeof says === "function" ? says(words) : said`${says}: ${words}`;
 
 export interface Difference {
-  readonly lines: readonly AskLine[];
+  readonly lines: readonly InputLine[];
   readonly gone: readonly string[];
   readonly same: readonly string[];
 }
@@ -73,7 +77,7 @@ function changed<E extends object>(kind: Kind<E>, name: string, before: E, after
         ? said`${shown}, with other values than before`
         : said`${shown} (before: ${old})`;
     });
-  return parts.length === 0 ? null : said`${kind.called(name)}: ${joined(parts, "; ")}`;
+  return parts.length === 0 ? null : joined(parts, "; ");
 }
 
 /** `before` and `after` as kitshn stores them. */
@@ -83,22 +87,35 @@ export function differenceOf<E extends object>(
   after: Readonly<Record<string, E>> = {},
   names: AskNames,
 ): Difference {
-  const decide: AskLine[] = [];
-  const rest: AskLine[] = [];
+  const decide: InputLine[] = [];
+  const rest: InputLine[] = [];
+  const known = Object.keys(before).length > 0;
   const same: string[] = [];
   for (const name of Object.keys(after).sort()) {
     const entry = after[name]!;
     const line = kind.line(name, entry, names);
-    if (Object.hasOwn(before, name)) {
+    const called = kind.called(name);
+    const old = Object.hasOwn(before, name);
+    const thing = kind.thing?.(name, entry, names, old ? "changed" : known ? "new" : undefined);
+    /** `row`: what it says where the name stands already. */
+    const own = (each: InputLine, row = each.text): InputLine => ({
+      ...each,
+      entry: called.text,
+      row: row[0]!.toUpperCase() + row.slice(1),
+      ...(thing ? { thing } : {}),
+    });
+    const within = (text: string) =>
+      text.startsWith(called.text) ? text.slice(called.text.length).replace(/^:? /, "") : text;
+    if (old) {
       const text = changed(kind, name, before[name]!, entry, names);
       if (text === null) same.push(name);
       else {
-        decide.push(deciding(text));
-        rest.push(detail(said`After this: ${line}`));
+        decide.push(own(deciding(said`${called}: ${text}`), text.text));
+        rest.push(own(detail(said`After this: ${line}`)));
       }
       continue;
     }
-    decide.push(deciding(line));
+    decide.push(own(deciding(line), within(line.text)));
     for (const { at, value, words, says } of partsOf(kind)) {
       const shown = at === "line" ? null : words(entry, names);
       if (
@@ -106,8 +123,9 @@ export function differenceOf<E extends object>(
         (at === "detail" && canonicalJson(value(entry)) === canonicalJson(value({} as E)))
       )
         continue;
+      const text = sentence(says, shown);
       (at === "decides" ? decide : rest).push(
-        (at === "decides" ? deciding : detail)(said`${kind.called(name)} · ${sentence(says, shown)}`),
+        own((at === "decides" ? deciding : detail)(said`${called} · ${text}`), text.text),
       );
     }
   }

@@ -18,6 +18,7 @@ import {
   spanText,
   targetOf,
   type AskNames,
+  type AskThing,
   type InputLine,
   type Said,
 } from "@kitshn/core";
@@ -82,9 +83,30 @@ const paramText = (param: ReturnType<typeof withLimit>): Said =>
       ? said`one of ${param.values}`
       : said`text like ${param.pattern}, at most ${param.maxLength} characters`;
 
+/** The row of an Action. It runs by itself, or somebody starts it. */
+export function actionThing(name: string, action: RecipeAction, news?: string): AskThing {
+  const alone = startsAlone(action);
+  const does = isHttp(action)
+    ? said`calls an address`
+    : action.service === undefined
+      ? said`runs a command on the machine`
+      : said`runs a command in the app`;
+  return {
+    kind: "action",
+    name,
+    short:
+      alone.length === 0
+        ? said`${whoStarts(action)} can start it. It ${does}`.text
+        : said`${does} ${alone}`.text.replace(/^./, (first) => first.toUpperCase()),
+    group: alone.length === 0 ? "now" : "runs",
+    ...(news === undefined ? {} : { news }),
+  };
+}
+
 /** `supervised`: the app is a program of the machine itself. */
 const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
   called: (name) => said`Action ${name}`,
+  thing: (name, action, _names, news) => actionThing(name, action, news),
   line: (name, action, names) => mainLine(name, action, names, supervised),
   parts: {
     level: [

@@ -6,7 +6,16 @@
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
 import { nextPlainTime, scheduleWords } from "./schedule-words.ts";
 import type { ActiveConfig } from "./active-site.ts";
-import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
+import {
+  HIDDEN,
+  line,
+  saysValue,
+  showValue,
+  type AskLine,
+  type AskThing,
+  type AskTemplate,
+  type LineKind,
+} from "./ask.ts";
 import { storageText } from "./size.ts";
 import type { MachineName, StartChange } from "./stranger-starts.ts";
 
@@ -177,6 +186,8 @@ export interface AskNames {
 export interface InputLine extends AskLine {
   readonly label?: string;
   readonly items?: readonly string[];
+  /** The entry of a set that it is about, such as `Hook contact`. */
+  readonly entry?: string;
   /** The input that it is about. */
   readonly of?: string;
   /** The call leaves this input out, so the app keeps what it has. The line does not say what that is. */
@@ -191,6 +202,8 @@ interface Shown<V, I> {
   lines(value: V, input: I, names: AskNames): Lines;
   /** The placeholder of `ask` that says this input, when it has another name. */
   readonly as?: string;
+  /** The row that holds its lines on a page with rows. */
+  thing?(value: V, input: I, names: AskNames): AskThing | null;
 }
 /** The place of one input. */
 export type Place<V = never, I = never> =
@@ -352,6 +365,14 @@ export const parts = <V, I>(
 export const deciding = (each: Said): InputLine => inputLine("decides", "", each);
 export const detail = (each: Said): InputLine => inputLine("detail", "", each);
 
+/** The lines of `place`, in a row of the page. */
+export const asRow = <V, I>(
+  place: Shown<V, I>,
+  thing: { of(value: V, input: I, names: AskNames): AskThing | null }["of"],
+): Shown<V, I> => ({ ...place, thing });
+const inRow = (thing: AskThing | null, lines: Lines): Lines =>
+  thing === null ? lines : lines.map((each) => ({ thing, ...each }));
+
 function linesOf(
   shows: AnyShows,
   input: object,
@@ -363,7 +384,10 @@ function linesOf(
     ...Object.entries(shows).flatMap(([key, place]) =>
       place.at === "target" || place.at === "out" || saidAlready(place.as ?? key, values[key])
         ? []
-        : place.lines(values[key] as never, input as never, names).map((each) => ({ ...each, of: key })),
+        : inRow(
+            place.thing?.(values[key] as never, input as never, names) ?? null,
+            place.lines(values[key] as never, input as never, names),
+          ).map((each) => ({ ...each, of: key })),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
     ...sorted(
@@ -383,8 +407,14 @@ export function inputLines(
   input: unknown,
   names: AskNames,
   titled: boolean,
-): readonly AskLine[] {
-  return labeledLines(contract, input, names, titled).map(({ text, kind }) => ({ text, kind }));
+): readonly InputLine[] {
+  return labeledLines(contract, input, names, titled).map(({ text, kind, thing, row, entry }) => ({
+    text,
+    kind,
+    ...(thing ? { thing } : {}),
+    ...(row === undefined ? {} : { row }),
+    ...(entry === undefined ? {} : { entry }),
+  }));
 }
 /** The same lines with what `versionChanges` compares. */
 export function labeledLines(

@@ -7,7 +7,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { FINAL, WHOLE, merged, type Must } from "./consequences.ts";
+import { FINAL, WHOLE, merged, type Must, type Row } from "./consequences.ts";
 import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
@@ -131,6 +131,48 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
   ));
 }
 
+/** What a request is about, one short row for each thing. Approve waits for the rows, and not for what they open. */
+function Rows({ must, rows }: { readonly must: Must; readonly rows: readonly Row[] }) {
+  return (
+    <section className="ask-rows" aria-label={must.title}>
+      <h3>
+        {must.title}
+        {must.note && <small className="muted">{must.note}</small>}
+      </h3>
+      <ul>
+        {rows.map(({ icon, name, kind, news, more }, index) => (
+          <li key={index}>
+            <details>
+              <summary>
+                <span className="ask-row-icon">
+                  <Icon name={icon} />
+                </span>
+                <span className="ask-row-text">
+                  <span className="ask-row-name">
+                    <bdi>{name}</bdi>
+                    {kind && <small>{kind}</small>}
+                    {news && <Tag tone={news === "as before" ? "plain" : "info"}>{news}</Tag>}
+                  </span>
+                  <span className="ask-row-short">
+                    <MustLine must={must} index={index} />
+                  </span>
+                </span>
+                <Icon name="down" />
+              </summary>
+              <ul>
+                {more.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </details>
+          </li>
+        ))}
+      </ul>
+      <span className="must-end" data-must={endOf(must)} />
+    </section>
+  );
+}
+
 /**
  * Whether all of `musts` was on screen, in whatever box scrolls. Nothing else counts as read: not what a hidden tab
  * holds, nor what a jump to the end skips.
@@ -225,6 +267,33 @@ export function Decision(props: DecisionProps) {
   const actions = cannotApprove ? props.actions.filter((action) => !action.needsReading) : props.actions;
   // It stays after your own approval, while the request waits for the others.
   const shared = progress && progress.total > 1 ? progress : null;
+  const block = (must: Must) =>
+    must.rows ? (
+      <Rows key={must.title} must={must} rows={must.rows} />
+    ) : (
+      <section key={must.title} className={cx("must", must.tone)} aria-label={must.title}>
+        <h3>
+          <Icon name={must.icon} />
+          {must.title}
+        </h3>
+        {must.mono ? (
+          <pre className="mono">
+            {must.lines.map((_, index) => (
+              <MustLine key={index} must={must} index={index} />
+            ))}
+          </pre>
+        ) : (
+          <ul className={cx(must.render && "whole")}>
+            {must.lines.map((line, index) => (
+              <li key={line}>
+                <MustLine must={must} index={index} />
+              </li>
+            ))}
+          </ul>
+        )}
+        <span className="must-end" data-must={endOf(must)} />
+      </section>
+    );
   return (
     <section className="decision" aria-label="Request">
       <div
@@ -262,30 +331,7 @@ export function Decision(props: DecisionProps) {
           </blockquote>
         )}
         <div className="decision-pills">{pills}</div>
-        {musts.map((must) => (
-          <section key={must.title} className={cx("must", must.tone)} aria-label={must.title}>
-            <h3>
-              <Icon name={must.icon} />
-              {must.title}
-            </h3>
-            {must.mono ? (
-              <pre className="mono">
-                {must.lines.map((_, index) => (
-                  <MustLine key={index} must={must} index={index} />
-                ))}
-              </pre>
-            ) : (
-              <ul className={cx(must.render && "whole")}>
-                {must.lines.map((line, index) => (
-                  <li key={line}>
-                    <MustLine must={must} index={index} />
-                  </li>
-                ))}
-              </ul>
-            )}
-            <span className="must-end" data-must={endOf(must)} />
-          </section>
-        ))}
+        {musts.filter(({ last }) => !last).map(block)}
         {props.children}
         {changes.length > 0 && (
           <ul className="decision-changes" aria-label="What changes">
@@ -322,6 +368,7 @@ export function Decision(props: DecisionProps) {
             </div>
           </details>
         )}
+        {musts.filter(({ last }) => last).map(block)}
       </div>
       <div className="decision-bar" role="group" aria-label="Your decision">
         <div className="decision-notices" aria-live="polite">

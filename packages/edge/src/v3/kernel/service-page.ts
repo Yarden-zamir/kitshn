@@ -26,6 +26,7 @@ import { allActions } from "../plugins/action-shows.ts";
 import { actionsOf } from "./exec.ts";
 import type { Brought } from "./brought-events.ts";
 import type { Actions, actionsOfDeploy } from "./schedules.ts";
+import { onApprovals } from "./things.ts";
 import { aloneIn, eachEnds, standingLines } from "./standing-page.ts";
 
 type Call = {
@@ -311,6 +312,7 @@ export function withActions(
           ...[
             ...standingLines(sql, card, placeId, changed, who)(names),
             ...(events?.adds(names, titled, sees) ?? []),
+            ...(events ? [onApprovals(who)] : []),
             ...eachEnds((events?.count ?? 0) + aloneIn(changed)),
           ].filter(({ kind }) => kind !== "final"),
         ],
