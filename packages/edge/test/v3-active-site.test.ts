@@ -910,7 +910,7 @@ describe("an Active Site hook", () => {
     expect(roster()).toEqual([names[0]]);
     const second = await openLive(host, guests[1]!);
     await until(() => roster().length === 2, "the second guest");
-    expect(roster()).toEqual(names.toSorted());
+    expect(roster()).toEqual(names.map(String).toSorted());
 
     // A socket that was open before this version keeps what it had, and the next roster shows no address.
     await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {

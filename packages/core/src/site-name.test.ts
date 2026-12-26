@@ -4,7 +4,7 @@ import { externalProjection, daemonGrants } from "./compile.ts";
 import { buildGraph } from "./build.ts";
 import type { Member, Wire } from "./model.ts";
 import { siteName, withoutAddress } from "./site-name.ts";
-import { C, M, W, card, identity, leaf, onCard, set, wire, world } from "./testkit.ts";
+import { C, M, W, card, identity, leaf, onCard, set, wire, world, type WireOptions } from "./testkit.ts";
 
 const id = C("site");
 const site = card(id, "work", {
@@ -22,7 +22,7 @@ const people = [
   person("g2", "danna@hotmail.example"),
   person("sam", "sam@example.com", "Sam"),
 ];
-const on = (who: string, more: Partial<Wire> = {}, target = "site") =>
+const on = (who: string, more: WireOptions = {}, target = "site") =>
   wire(`${who}-${target}-${JSON.stringify(more)}`, onCard(target), who, { level: "view", ...more });
 const graphOf = (wires: Wire[], members: Member[] = people) =>
   buildGraph(world(wires, { cards: [site, other], members: [...members, set("all:signed-in")] }));
@@ -91,7 +91,7 @@ describe("the name of a person on a Site", () => {
   });
 
   it("is the same on a machine, also when the other one needs an approval", () => {
-    const wires = [on("g1"), on("g2", { asks: M("sam") }), on("sam", { level: "control" })];
+    const wires = [on("g1"), on("g2", { asks: "sam" }), on("sam", { level: "control" })];
     const graph = graphOf(wires);
     const plain = daemonGrants(graph, id, 0).activeSite!.people!["g1"]!.name;
     expect(plain).toBe(siteName(graph, () => graph, M("g1"), id, 0));
