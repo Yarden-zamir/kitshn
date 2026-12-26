@@ -75,6 +75,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "device.invite": "control",
   "device.revoke": "control",
   "diagnostics.read": "view",
+  "diagnostics.set_plan": "control",
   "events.publish": "control",
   "exec.forward": "control",
   "exec.run": "control",

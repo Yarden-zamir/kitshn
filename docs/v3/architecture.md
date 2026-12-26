@@ -166,7 +166,7 @@ The [schema](../../packages/edge/src/v3/db/schema.ts) defines authoritative rows
 
 A [change patch](../../packages/edge/src/v3/kernel/projections.ts) narrows which targets need updates. Unknown impact triggers a full check. The [reconciler](../../packages/edge/src/v3/reconcile/engine.ts) reports held routes separately. [Capability synchronization](../../packages/edge/src/v3/kernel/capability-sync.ts) matches the target, generation and desired version. A socket write proves dispatch only.
 
-The [event engine](../internals/events.md) stops new leases at 50,000 row writes per UTC day, including indexes. Completions and cleanup can take the count higher. The alarm wakes deferred work at the next UTC reset. Include receipts, alarms, Site storage and reads when [checking the free plan](../internals/bootstrap-and-budget.md#free-plan-budget).
+The [event engine](../internals/events.md) stops new leases at 50,000 row writes per UTC day, including indexes, or at 500,000 once an owner says that the account has the paid plan. Completions and cleanup can take the count higher. The alarm wakes deferred work at the next UTC reset. Include receipts, alarms, Site storage and reads when [checking the free plan](../internals/bootstrap-and-budget.md#free-plan-budget).
 
 ## 6. Typed `OpRegistry` & React 19 UI architecture
 

@@ -74,7 +74,7 @@ export function useHealth(props: HealthReadProps) {
 
   const checks = [
     ["Machines and Cloudflare", diagnostics],
-    ["Free plan", usage],
+    ["Cloudflare plan", usage],
     ["Copies and GitHub", installation],
     ["What is left after the return", returned],
     ["Failed jobs", failures],
@@ -106,6 +106,8 @@ export function useHealth(props: HealthReadProps) {
     mutes: viewerMutes,
     rules: activeRules(viewerMutes, now),
     usage: admin ? dataOf(usage.state) : null,
+    /** Reads it again after somebody named the plan. */
+    readUsage: usage.reload,
     loading: checks.some(
       ([, { state }]) =>
         state.status === "loading" || (state.status === "ready" && state.data.viewer !== viewer),

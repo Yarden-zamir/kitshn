@@ -88,6 +88,8 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
+import type { CloudflarePlan } from "@kitshn/core/usage";
+import { setPlan } from "./cloudflare-plan.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 import { visibleDescendants } from "./descendants.ts";
@@ -105,6 +107,7 @@ export interface Deployment {
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
+  readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
   readonly registry: () => Registry;
@@ -980,6 +983,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "diagnostics",
       ops: {
+        set_plan: setPlan(sql, (memberId, plan) => source.planChanged?.(memberId, plan)),
         read: callOp({
           description:
             "Diagnose one card (its Wires, Cloudflare objects, machine, changes and jobs), or without cardId the whole system (owners only).",

@@ -9,7 +9,7 @@ import {
   type HistoryQuery,
   type HistoryResponse,
 } from "@kitshn/core/history";
-import type { UsageSummary } from "@kitshn/core/usage";
+import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
@@ -166,8 +166,10 @@ export const REFUSED_INSTALLATION =
 export interface PanelsSource {
   /** System diagnostics require view on the top Room. */
   readonly diagnostics: () => Promise<HealthDiagnostics>;
-  /** The free-plan usage of today (`GET /api/usage`), under the rule of the diagnostics. */
+  /** What the account used today (`GET /api/usage`), under the rule of the diagnostics. */
   readonly usage: () => Promise<UsageSummary>;
+  /** Says which plan the Cloudflare account has (`diagnostics.set_plan`). */
+  readonly setPlan: (plan: CloudflarePlan) => Promise<void>;
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
   readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
   /** One page of the unified History: changes, jobs and Asks, newest first. */
@@ -560,6 +562,9 @@ export const httpPanelsSource: PanelsSource = {
     )
       throw new Error("/api/usage: expected the usage summary.");
     return body as unknown as UsageSummary;
+  },
+  async setPlan(plan) {
+    pluginData(await callPluginOp("diagnostics.set_plan", { plan }));
   },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
   async installation() {

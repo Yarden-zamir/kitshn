@@ -73,6 +73,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "device.invite",
   "device.revoke",
   "diagnostics.read",
+  "diagnostics.set_plan",
   "events.publish",
   "exec.forward",
   "exec.run",

@@ -1218,6 +1218,10 @@ export type AdapterOperations = {
           }>;
         };
   };
+  readonly "diagnostics.set_plan": {
+    readonly input: { readonly plan: "free" | "paid" };
+    readonly output: { readonly plan: "free" | "paid" };
+  };
   readonly "files.delete": {
     readonly input: { readonly cardId: string; readonly path: string | null };
     readonly output: {};

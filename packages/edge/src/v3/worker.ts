@@ -2,7 +2,7 @@ import { noteOutside, TAIL_MS } from "./kernel/openers.ts";
 import { seenMembers } from "./kernel/state.ts";
 import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
-import { dailyLimit, limitResponse } from "./plan-limit.ts";
+import { dailyLimit, limitResponse, noteRefusal } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
@@ -714,6 +714,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 
   protected override backupBucket(): BucketLister | null {
+    return this.env.BUCKET ?? null;
+  }
+
+  protected override planBucket() {
     return this.env.BUCKET ?? null;
   }
 
@@ -2055,7 +2059,11 @@ export default {
     try {
       return await routes.fetch(request, env, ctx);
     } catch (error) {
-      if (dailyLimit(error)) return limitResponse(request);
+      if (dailyLimit(error)) {
+        const noted = noteRefusal(env.BUCKET, Date.now());
+        if (ctx) ctx.waitUntil(noted);
+        return limitResponse(request);
+      }
       if (!(error instanceof LoginUnchecked)) throw error;
       console.error("v3 login not checked", error.cause);
       return uncheckedResponse(request);
@@ -2067,7 +2075,11 @@ export default {
       try {
         return await env.KITSHN.getByName("kitshn").wakeAfterLimit();
       } catch (error) {
-        if (tries === WAKE_TRIES || !dailyLimit(error)) throw error;
+        if (!dailyLimit(error)) throw error;
+        if (tries === WAKE_TRIES) {
+          await noteRefusal(env.BUCKET, Date.now());
+          throw error;
+        }
         await scheduler.wait(WAKE_AGAIN_MS);
       }
   },

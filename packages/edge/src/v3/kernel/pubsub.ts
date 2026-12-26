@@ -85,6 +85,7 @@ import { sampleSql } from "../db/cost.ts";
 import { NEWEST_FIRST, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
+import { planOf } from "./cloudflare-plan.ts";
 import {
   commitOf,
   editsOf,
@@ -127,6 +128,8 @@ export const WAITING_READ = 100;
  * of a table or of an index: `cursor.rowsWritten` counts both, and the engine adds up that real count (`spend`).
  */
 export const EVENT_ROWS_PER_DAY = 50_000;
+/** The same on the paid plan. A loop of events still ends, long before it costs much. */
+export const EVENT_ROWS_PER_DAY_PAID = 500_000;
 /**
  * What one new delivery costs before the engine can count it: the row, its key, the inbox UNIQUE index, the pending
  * index and the subscription index (5), plus the budget row in `meta`. The guard refuses a fan-out that this estimate
@@ -1266,6 +1269,13 @@ export class EventEngine {
     return Number(store.getMeta(this.#sql, `${BUDGET_PREFIX}${utcDay(now)}`) ?? 0);
   }
 
+  /** The most rows of a day on the plan of the account. */
+  #budget(): number {
+    return planOf(this.#sql) === "paid" ? EVENT_ROWS_PER_DAY_PAID : EVENT_ROWS_PER_DAY;
+  }
+  /** Whether `used` rows pass the budget. A usual day asks nobody for the plan. */
+  #over = (used: number): boolean => used > EVENT_ROWS_PER_DAY && used > this.#budget();
+
   /** Counts rows written, and drops the counts of earlier days. */
   #spend(now: number, rows: number): void {
     if (rows <= 0) return;
@@ -1623,18 +1633,18 @@ export class EventEngine {
       .map((sub) => ({ sub, shown: shownTo(graph, sub.owner, event, now) }))
       .filter(({ sub, shown }) => matches(sub.spec, shown.data));
     if (taking.length === 0) return { deliveries: 0, skipped: 0 };
-    if (this.rowsToday(now) + taking.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY) {
+    if (this.#over(this.rowsToday(now) + taking.length * ROWS_PER_DELIVERY)) {
       console.error(
         JSON.stringify({
           event: "v3-event-budget",
           type: event.type,
           used: this.rowsToday(now),
-          limit: EVENT_ROWS_PER_DAY,
+          limit: this.#budget(),
         }),
       );
       throw new EventError(
         "budget",
-        `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it delivers no event until midnight UTC.`,
+        `kitshn wrote its ${this.#budget()} event rows of today (UTC), so it delivers no event until midnight UTC.`,
       );
     }
     const cause = origin ?? this.#cause(event);
@@ -1880,7 +1890,7 @@ export class EventEngine {
 
   /** Whether the day's row budget is spent: then no new work starts, and leased work still ends. */
   budgetSpent(now: number): boolean {
-    return this.rowsToday(now) >= EVENT_ROWS_PER_DAY;
+    return this.#over(this.rowsToday(now) + 1);
   }
 
   /**
@@ -2677,11 +2687,11 @@ export class EventEngine {
    * keeps them for later.
    */
   report(graph: Graph, placeId: CardId, runs: readonly ReportedRun[], now: number): ReportResult[] {
-    if (this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY)
+    if (this.#over(this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY))
       throw new EventError(
         "budget",
         // A daemon before 4.17 knows this refusal by the words "event rows of today".
-        `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it records no offline run until midnight UTC.`,
+        `kitshn wrote its ${this.#budget()} event rows of today (UTC), so it records no offline run until midnight UTC.`,
       );
     const results: ReportResult[] = [];
     const mark = this.#ended.length;

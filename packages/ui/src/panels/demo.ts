@@ -31,6 +31,7 @@ import { demoCopies } from "./demo-copies.ts";
 import type { ReturnedSource } from "./returned.ts";
 import { demoStats } from "./demo-stats.ts";
 import { demoUsage } from "./demo-usage.ts";
+import type { PlanView } from "@kitshn/core/usage";
 import type {
   Change,
   IdentityStatus,
@@ -420,11 +421,16 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
+  let plan: PlanView = { plan: "free", assumed: true };
   let identity: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
   const source: PanelsSource = {
     async usage() {
       await wait();
-      return demoUsage(now);
+      return demoUsage(now, plan);
+    },
+    async setPlan(next) {
+      await wait();
+      plan = { plan: next };
     },
     async diagnostics() {
       return {

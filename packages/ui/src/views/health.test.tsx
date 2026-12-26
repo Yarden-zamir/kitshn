@@ -1,5 +1,6 @@
 // What counts as "Fix now" (issue #693): the effect on people decides, a notice ends with its cause, and money is no
 // outage. The view shows each issue in words, with one button or the name of who can fix it.
+import type { PlanView } from "@kitshn/core/usage";
 import { opNames } from "@kitshn/core";
 import { buildGraph, type CardId, type GraphInput, type JobId, type MemberId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
@@ -224,7 +225,7 @@ describe("what counts as Fix now", () => {
     expect(near).toMatchObject({
       when: "later",
       name: "Storage",
-      text: "9.8 GB of the free 10 GB used. More costs $0.015 per GB a month. Mostly sites.",
+      text: "9.8 GB of the free 10 GB used. More costs $0.0185 per GB a month. Mostly sites.",
       fix: { kind: "card", cardId: "trek-site", label: "Open trek-site" },
     });
     expect(near!.facts.slice(0, 2)).toEqual([
@@ -233,7 +234,7 @@ describe("what counts as Fix now", () => {
     ]);
     const [above] = stored(14_000_000_000);
     expect(above).toMatchObject({ when: "later" });
-    expect(above!.text).toContain("costs $0.06 a month");
+    expect(above!.text).toContain("costs $0.07 a month");
   });
 
   it("says why new people cannot sign in, and that a full account locks everybody new out", () => {
@@ -440,9 +441,24 @@ describe("what counts as Fix now", () => {
     ]);
     expect(only("usage_quota", found).find(({ name }) => name === "Durable Object requests")).toMatchObject({
       when: "later",
-      text: "Over the free plan's limit. On the free plan, Cloudflare refuses requests until 00:00 UTC. kitshn still answers now.",
+      text: "Over the free plan's limit. On the free plan, Cloudflare refuses requests until 00:00 UTC. kitshn still answers now. If this account has the paid plan, say so below.",
     });
+    const free = { ...usage, quotas: spent, plan: { plan: "free" } as const };
+    expect(only("usage_quota", healthIssues(input({ usage: free })))[0]!.text).toMatch(
+      /still answers now\.$/,
+    );
     expect(only("pause_active", healthIssues(input({ pauseMode: "pause" })))[0]?.when).toBe("later");
+  });
+
+  it("says now that Cloudflare refused like the free plan although kitshn is set to paid", () => {
+    const paid = (plan: PlanView) =>
+      only("usage_quota", healthIssues(input({ usage: demoUsage(NOW, plan) })));
+    expect(paid({ plan: "paid" }).map(({ name }) => name)).toEqual(["Storage"]);
+    expect(paid({ plan: "paid", refusedAt: NOW })[0]).toMatchObject({
+      name: "Cloudflare plan",
+      when: "now",
+      fix: { kind: "free-plan" },
+    });
   });
 
   it("flags a public Wire above view now, and one failing Action once", () => {

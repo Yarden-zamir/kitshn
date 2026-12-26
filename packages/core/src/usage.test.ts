@@ -5,10 +5,16 @@ import {
   baselineHourly,
   detectAnomalies,
   hourlyRate,
+  monthLine,
+  monthOf,
+  planRefused,
+  quotasOf,
   tierOf,
   tierToNotify,
   topCulprit,
   utcDay,
+  type UsageMetric,
+  type UsageTotals,
 } from "./usage.ts";
 
 describe("free-plan quotas", () => {
@@ -37,6 +43,92 @@ describe("free-plan quotas", () => {
   it("counts days in UTC", () => {
     expect(utcDay(Date.parse("2026-12-21T23:59:59Z"))).toBe("2026-12-21");
     expect(utcDay(Date.parse("2026-12-22T00:00:00Z"))).toBe("2026-12-22");
+  });
+});
+
+describe("the paid plan", () => {
+  const paid = { plan: "paid" } as const;
+  const usage = (used: Partial<Record<UsageMetric, number | null>>, yesterday?: UsageTotals) => ({
+    plan: paid,
+    quotas: quotasOf("paid").map((quota) => ({
+      ...quota,
+      used: used[quota.key] === undefined ? 0 : used[quota.key]!,
+      percent: null,
+      tier: 0 as const,
+      source: "cloudflare" as const,
+    })),
+    ...(yesterday ? { yesterday } : {}),
+  });
+
+  it("shows a day against a thirtieth of the month, and leaves the levels as they are", () => {
+    expect(quotasOf("free")).toBe(USAGE_QUOTAS);
+    expect(Object.fromEntries(quotasOf("paid").map(({ key, limit }) => [key, limit]))).toEqual({
+      workerRequests: 333_333,
+      doRequests: 33_333,
+      sqlRowsRead: 833_333_333,
+      sqlRowsWritten: 1_666_667,
+      doGbSeconds: 13_333,
+      r2Bytes: 10_000_000_000,
+      accessSeats: 50,
+    });
+  });
+
+  it("estimates the month in one line, from the larger one of today and yesterday", () => {
+    // 75,000 requests a day are 2.25 million: 1.25 million above, for $0.15 a million.
+    const busy = usage({ doRequests: 75_000, sqlRowsRead: 6_400_000 });
+    expect(monthOf(busy)!.cost).toBeCloseTo(0.1875);
+    expect(monthLine(busy)).toBe("A month like today costs about $0.19 above the $5 of the paid plan.");
+    expect(monthLine(usage({ doRequests: 10 }, { doRequests: 75_000 }))).toBe(monthLine(busy));
+    expect(monthLine(usage({ doRequests: 33_000 }))).toBe(
+      "A month like today costs nothing above the $5 of the paid plan.",
+    );
+    expect(monthLine(usage({ doRequests: 33_400 }))).toContain("about less than $0.01 above");
+    // Storage is a level: 20 GB are 10 GB above the free ones.
+    expect(monthOf(usage({ r2Bytes: 20e9 }))!.cost).toBeCloseTo(0.185);
+    expect(monthLine(usage({ workerRequests: null }))).toMatch(/Some numbers are missing\.$/);
+    expect(monthLine({ ...busy, plan: { plan: "free" } })).toBeNull();
+  });
+
+  it("names a refusal of Cloudflare only while it is set to paid", () => {
+    const refusedAt = Date.parse("2026-12-27T21:00:00Z");
+    expect(planRefused({ plan: { ...paid, refusedAt } })).toContain("on 2026-12-27 (UTC)");
+    expect(planRefused({ plan: paid })).toBeNull();
+    expect(planRefused({ plan: { plan: "free", refusedAt } })).toBeNull();
+  });
+
+  it("measures unusual usage against the usual days", () => {
+    const hour = 3_600_000;
+    const loop = { id: "loop", hits: 0, rowsRead: 9_000_000, rowsWritten: 0, httpRequests: 0 };
+    const found = (total: number, lastHour: number, usual: number) =>
+      detectAnomalies({
+        plan: "paid",
+        samples: [
+          [0, { sqlRowsRead: total - lastHour }],
+          [hour, { sqlRowsRead: total }],
+        ],
+        history: [{ sqlRowsRead: usual }, { sqlRowsRead: usual }],
+        totals: { sqlRowsRead: total },
+        cards: [loop],
+        ops: [],
+      });
+    // As much as on each day, although it is far above the free plan and one card holds most of it.
+    expect(found(10_000_000, 500_000, 10_000_000)).toEqual([]);
+    expect(found(30_000_000, 6_000_000, 10_000_000).map(({ kind }) => kind)).toEqual(["spike"]);
+    expect(found(21_000_000, 500_000, 10_000_000)).toEqual([
+      expect.objectContaining({ kind: "runaway", culprit: { kind: "card", id: "loop" } }),
+    ]);
+    expect(found(30_000_000, 6_000_000, 10_000_000)[0]!.reason).toMatch(/a pace of 144,000,000 a day\.$/);
+    // Nobody knows the usual day yet.
+    expect(
+      detectAnomalies({
+        plan: "paid",
+        samples: [],
+        history: [],
+        totals: { sqlRowsRead: 9e6 },
+        cards: [loop],
+        ops: [],
+      }),
+    ).toEqual([]);
   });
 });
 

@@ -5,6 +5,7 @@ import type { Card, CardId, Graph, RoomId, UpdateWait } from "@kitshn/core/clien
 import { useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
+import type { CloudflarePlan } from "@kitshn/core/usage";
 import type { PluginOpResult } from "../lib/op.ts";
 import { messageOf, when } from "../panels/load.tsx";
 import type { PanelsSource } from "../panels/source.ts";
@@ -62,6 +63,7 @@ type Opened =
 type ListProps = HealthViewProps & {
   readonly onOpen: (opened: Opened) => void;
   readonly onNotice: (notice: string) => void;
+  readonly onPlan: (plan: CloudflarePlan) => Promise<void>;
 };
 
 export function HealthView(props: HealthViewProps) {
@@ -71,10 +73,24 @@ export function HealthView(props: HealthViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const partial = health.gaps.length > 0 || !snapshot.admin;
-  const list = { ...props, onOpen: setOpened, onNotice: setNotice };
+  const list = {
+    ...props,
+    onOpen: setOpened,
+    onNotice: setNotice,
+    onPlan: (plan: CloudflarePlan) => namePlan(plan),
+  };
   const hidden = Math.max(health.ignored.length, health.rules.length);
   const later = all ? health.later : health.later.slice(0, LATER_ROWS);
   const close = () => setOpened(null);
+  const namePlan = async (plan: CloudflarePlan) => {
+    try {
+      await panels.setPlan(plan);
+      setNotice(`kitshn now takes the ${plan} plan.`);
+      health.readUsage();
+    } catch (error) {
+      setNotice(`Could not set the plan: ${messageOf(error)}`);
+    }
+  };
   return (
     <ViewFrame
       view="health"
@@ -145,7 +161,9 @@ export function HealthView(props: HealthViewProps) {
           </section>
         )}
         {showIgnored && hidden > 0 && <Ignored {...list} />}
-        {health.usage !== null && <UsageSection usage={health.usage} graph={graph} nav={nav} />}
+        {health.usage !== null && (
+          <UsageSection usage={health.usage} graph={graph} nav={nav} onPlan={namePlan} />
+        )}
       </div>
       {opened?.kind === "take-over" && (
         <TakeOver takeover={opened.takeover} graph={graph} panels={panels} onClose={close} />
@@ -287,6 +305,8 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       return open("Open the list", props.onOpenReturn);
     case "resume":
       return open("Resume…", props.onResume);
+    case "free-plan":
+      return open("Set to Free", () => void props.onPlan("free"));
     case "take-over":
       return open("Take over…", () => props.onOpen({ kind: "take-over", takeover: fix.takeover }));
     case "activity":
