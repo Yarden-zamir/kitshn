@@ -1739,3 +1739,207 @@ scenario(
     });
   },
 );
+scenario("an old passkey login pauses, and neither eases nor resumes", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  f.share(combined(["owner", "sam"], { who: "bot" }));
+  const old = { age: 11 * 60 };
+  expect(await f.op("pause.set", { paused: true, lockdown: true }, old)).toMatchObject({ ok: true });
+  for (const input of [{ paused: true }, { paused: false }])
+    expect(await f.op("pause.set", input, old)).toMatchObject({ ok: false, error: { code: "passkey" } });
+  expect(pauseModeOf(f.sql)).toBe("lockdown");
+});
+scenario("nobody alone waits while Cloudflare hangs, also not to hear of the passkey", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  f.share(combined(["owner", "sam"], { who: "bot" }));
+  f.advance(MINUTE);
+  f.live.hangs = true;
+  const plain = (input: object) => within(2000, f.op("pause.set", input, { passkey: false }));
+  expect(await plain({ paused: true })).toMatchObject({ error: { code: "passkey" } });
+  expect(await within(2000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+  expect(await plain({ paused: false })).toMatchObject({ error: { code: "passkey" } });
+  // It resumes with an ordinary share of its own.
+  putWire(f.sql, admin);
+  f.map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  expect(await plain({ paused: false })).toMatchObject({ ok: true });
+});
+
+/** As the command line calls it with a login of kitshn. */
+async function commandLine(f: Awaited<ReturnType<typeof fixture>>, person = "owner") {
+  const send = (path: string, body: object, headers: Record<string, string> = {}) =>
+    f.fetchAs(person, path, { method: "POST", body: JSON.stringify(body), headers });
+  const { handle } = await (
+    await send("/api/identity/capabilities", { version: 1 })
+  ).json<{ handle: string }>();
+  return async (input: object) =>
+    (await send("/op/pause.set", input, { "Kitshn-Login": handle, "Kitshn-Identity": "1" })).json<Answer>();
+}
+scenario("an owner pauses and resumes from the command line while Cloudflare hangs", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  f.share(combined(["owner", "sam"], { who: "bot" }));
+  const pause = await commandLine(f);
+  f.advance(MINUTE);
+  f.live.hangs = true;
+  for (const input of [{ paused: true }, { paused: true, lockdown: true }, { paused: false }])
+    expect(await within(3000, pause(input))).toMatchObject({ ok: true });
+});
+scenario("whoever needs a passkey verifies before a Pause, and hears where to resume", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const pause = await commandLine(f);
+  f.advance(MINUTE);
+  expect(await pause({ paused: true })).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  for (const input of [{ paused: false }, { paused: true, lockdown: true }])
+    expect(await pause(input)).toEqual({
+      ok: false,
+      error: {
+        code: "refused",
+        message: "pause.set needs you in person, with your passkey. Do it in the map.",
+      },
+    });
+  expect(pauseModeOf(f.sql)).toBe("pause");
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+});
+scenario("whoever needs a passkey gets the request to verify at once while Cloudflare hangs", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const pause = await commandLine(f);
+  f.advance(MINUTE);
+  f.live.hangs = true;
+  expect(await within(3000, pause({ paused: true }))).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+});
+
+/** A terminal and a browser of the owner. The browser verifies what the terminal asks. */
+async function devices(f: Awaited<ReturnType<typeof fixture>>) {
+  const post = (path: string, body: object, headers: Record<string, string> = {}) =>
+    f.fetchAs("owner", path, { method: "POST", body: JSON.stringify(body), headers });
+  const { handle } = await (
+    await post("/api/identity/capabilities", { version: 1 })
+  ).json<{ handle: string }>();
+  const opened = await post("/api/identity/capabilities", { version: 1 }, { origin });
+  const browser = { origin, cookie: opened.headers.get("set-cookie")!.split(";")[0]! };
+  const terminal = async (name: string, input: object) =>
+    (await post("/op/" + name, input, { "Kitshn-Login": handle, "Kitshn-Identity": "1" })).json<Answer>();
+  const verify = async (answer: Answer) => {
+    if (answer.ok || !("askId" in answer)) throw new Error(JSON.stringify(answer));
+    const { requests } = await (
+      await post("/api/identity/inbox", { opened: answer.askId }, browser)
+    ).json<{ requests: { id: string; rows: { id: string; nonce: string; actions: string[] }[] }[] }>();
+    const row = requests
+      .find(({ id }) => id === answer.askId)!
+      .rows.find(({ actions }) => actions.includes("verify"))!;
+    const challenge = {
+      purpose: "access",
+      response: { requestId: answer.askId, rowId: row.id, nonce: row.nonce, action: "verify" },
+    };
+    const { nonce } = await (
+      await post("/api/identity/challenge", challenge, browser)
+    ).json<{ nonce: string }>();
+    const done = await post("/op/passkey/identity/respond", { ...challenge, nonce }, browser);
+    expect(done.status, await done.text()).toBe(200);
+  };
+  const page = async (input: object, passkey: boolean) =>
+    (await post((passkey ? "/op/passkey/" : "/op/") + "pause.set", input, browser)).json<Answer>();
+  return { terminal, verify, page };
+}
+for (const wait of [5_000, 2 * MINUTE])
+  scenario(`a verified Pause runs when the terminal sends it again after ${wait / 1000} s`, async (f) => {
+    putWire(f.sql, { ...admin, needsPasskey: true });
+    await f.turnOn();
+    const { terminal, verify } = await devices(f);
+    const asked = await terminal("pause.set", { paused: true });
+    await verify(asked);
+    f.advance(wait);
+    expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+    expect(pauseModeOf(f.sql)).toBe("pause");
+  });
+scenario("a verification of two minutes ago pauses at once", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const { terminal, verify } = await devices(f);
+  const room = { name: "Shed", parentRoomId: null };
+  await verify(await terminal("room.create", room));
+  expect(await terminal("room.create", room)).toMatchObject({ ok: true });
+  f.advance(2 * MINUTE);
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+});
+scenario("a share that needs a passkey and one approval", async (f) => {
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId });
+  await f.turnOn();
+  putWire(f.sql, { ...admin, needsPasskey: true, asks: "sam" as MemberId });
+  const { terminal, verify } = await devices(f);
+  const asked = await terminal("pause.set", { paused: true });
+  if (asked.ok || !("askId" in asked)) throw new Error(JSON.stringify(asked));
+  const post = (path: string, body: object, headers: Record<string, string> = {}) =>
+    f.fetchAs("sam", path, { method: "POST", body: JSON.stringify(body), headers });
+  const { handle } = await (
+    await post("/api/identity/capabilities", { version: 1 })
+  ).json<{ handle: string }>();
+  const login = { "Kitshn-Login": handle };
+  const { requests } = await (
+    await post("/api/identity/inbox", { opened: asked.askId }, login)
+  ).json<{ requests: { rows: { id: string; nonce: string; actions: string[] }[] }[] }>();
+  const row = requests[0]!.rows.find(({ actions }) => actions.includes("approve"))!;
+  const response = { requestId: asked.askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+  expect((await post("/api/identity/respond", { response }, login)).status).toBe(200);
+  await terminal("pause.set", { paused: true });
+  await verify(asked);
+  f.advance(2 * MINUTE);
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+});
+scenario("the map resumes in a browser that signs in during the Pause", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  f.advance(MINUTE);
+  const { page } = await devices(f);
+  const map = await f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+  expect(map.status).toBe(200);
+  expect(await map.json()).toMatchObject({ pauseMode: "pause" });
+  expect(await page({ paused: false }, false)).toMatchObject({ error: { code: "passkey" } });
+  expect(await page({ paused: false }, true)).toMatchObject({ ok: true });
+});
+scenario("a verified Pause gives an answer while Cloudflare hangs, and the map still pauses", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const { terminal, verify } = await devices(f);
+  await verify(await terminal("pause.set", { paused: true }));
+  f.advance(2 * MINUTE);
+  f.live.hangs = true;
+  // kitshn cannot count the verification now, so it says what is left to do, and never that it paused.
+  expect(await within(8000, terminal("pause.set", { paused: true }))).toMatchObject({
+    ok: false,
+    askId: expect.any(String),
+  });
+  expect(pauseModeOf(f.sql)).toBe("off");
+  expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+});
+scenario("nobody else resumes through the command line or MCP during a Pause", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", needsPasskey: true });
+  await f.turnOn();
+  await f.op("pause.set", { paused: true });
+  const { terminal } = await devices(f);
+  const inMap = (name: string) => ({
+    ok: false,
+    error: { code: "refused", message: `${name} needs you in person, with your passkey. Do it in the map.` },
+  });
+  expect(await terminal("pause.set", { paused: false })).toEqual(inMap("pause.set"));
+  expect(await terminal("member.delete", { memberId: "bot" })).toEqual(inMap("member.delete"));
+  expect(await terminal("room.create", { name: "X", parentRoomId: null })).toMatchObject({
+    error: { code: "paused" },
+  });
+  expect(await f.op("pause.set", { paused: false }, { passkey: false, person: "bot" })).toMatchObject({
+    ok: false,
+  });
+  const params = { name: "pause.set", arguments: { paused: false } };
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params });
+  await (await f.fetchAs("owner", "/mcp", { method: "POST", body })).text();
+  expect(pauseModeOf(f.sql)).toBe("pause");
+});

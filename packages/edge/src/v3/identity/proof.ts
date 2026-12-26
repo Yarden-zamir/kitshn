@@ -158,6 +158,12 @@ export function consumeProof(s: Sessions, a: Verification, id: string) {
   if (!checked.reusable) s.sql.exec("DELETE FROM verification_proofs WHERE id=?", id);
 }
 
+/** Whether this login has a proof that still runs. Only `checkProof` says whether it counts. */
+export const hasProof = (s: Sessions, session: string) =>
+  s.sql
+    .exec("SELECT 1 FROM verification_proofs WHERE session=? AND expires>? LIMIT 1", session, s.now())
+    .toArray().length > 0;
+
 /**
  * When this login last proved itself on a page that said that it opens more than its one command (`window`), and how.
  * Any other proof, such as one of an answer, counts only where it was given.
