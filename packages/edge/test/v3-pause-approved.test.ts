@@ -42,7 +42,7 @@ for (const [way, several] of [
           "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
         );
         expect(lines).toContain(
-          "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",
+          "Nobody can ask to resume. Only somebody who may do it without an approval can.",
         );
         expect(lines).toContain(
           "lockdown" in input ? "Public sites need a login too." : "Public sites stay up.",

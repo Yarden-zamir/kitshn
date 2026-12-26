@@ -14,6 +14,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
+import { pauseModeOf } from "../src/v3/kernel/op.ts";
 import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
 import {
   addMemberEdge,
@@ -1683,5 +1684,58 @@ scenario(
       Object.fromEntries(shown.flatMap((each) => (each.asks ? [[each.wireId ?? each.id, each.self]] : [])));
     for (const shown of [wires, grants, rooms.find(({ id }) => id === "garden")!.wires])
       expect(said(shown)).toEqual({ all: false, other: undefined });
+  },
+);
+
+/** What the call answers within `ms`, or "hangs". */
+const within = <T>(ms: number, answer: Promise<T>) =>
+  Promise.race([answer, new Promise<"hangs">((resolve) => setTimeout(() => resolve("hangs"), ms))]);
+
+for (const input of [{ paused: true }, { paused: true, lockdown: true }])
+  scenario(`an owner alone pauses at once while Cloudflare hangs ${JSON.stringify(input)}`, async (f) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    // Any share with several approvals, of somebody else.
+    f.share(combined(["owner", "sam"], { who: "bot" }));
+    f.advance(MINUTE);
+    f.live.hangs = true;
+    expect(await within(3000, f.op("pause.set", input))).toMatchObject({ ok: true });
+  });
+scenario("a Pause of an owner alone reads nothing from Cloudflare first", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  f.share(combined(["owner", "sam"], { who: "bot" }));
+  f.advance(MINUTE);
+  const reads: string[] = [];
+  f.live.onRead = () => void reads.push(pauseModeOf(f.sql));
+  const caller = {
+    memberId: "owner" as MemberId,
+    passkey: false,
+    preview: false,
+    ask: { intent: null, requestedDuration: "once" as const, labels: null, noAsk: false },
+    plugin: null,
+  };
+  // As MCP calls it.
+  expect((await f.map.op(caller, "pause.set", { paused: true })).result).toMatchObject({ ok: true });
+  expect(reads.filter((mode) => mode === "off")).toEqual([]);
+});
+scenario("an owner whose share needs a passkey is sent to it to resume", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const plain = (input: object) => f.op("pause.set", input, { passkey: false });
+  expect(await plain({ paused: true })).toMatchObject({ ok: false, error: { code: "passkey" } });
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await plain({ paused: false })).toMatchObject({ ok: false, error: { code: "passkey" } });
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+});
+scenario(
+  "an owner whose share needs a passkey is sent to it to resume with combined approvals off",
+  async (f) => {
+    putWire(f.sql, { ...admin, needsPasskey: true });
+    expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+    expect(await f.op("pause.set", { paused: false }, { passkey: false })).toMatchObject({
+      ok: false,
+      error: { code: "passkey" },
+    });
   },
 );

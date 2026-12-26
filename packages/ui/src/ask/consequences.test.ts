@@ -2,6 +2,7 @@
 // What the first screen says of the decision that the Worker builds, with the Worker's own code. Which kind each line
 // has is tested there (packages/edge/src/v3/kernel/asks.test.ts).
 import {
+  KITSHN_ROOM_ID,
   afterOf,
   buildGraph,
   kernelAskContext,
@@ -15,6 +16,7 @@ import { renderAsk } from "../../../core/src/ask.ts";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import {
+  aboutAll,
   accessText,
   changesOf,
   commandMusts,
@@ -339,4 +341,13 @@ it("counts days while more than a day is left, and the clock after that", () => 
     "23:59:59",
     "01:01",
   ]);
+});
+
+describe("what is about all of kitshn", () => {
+  it("is a Pause in any Room, and an Undo only in the top Room", () => {
+    for (const room of [KITSHN_ROOM_ID, "garden", null]) expect(aboutAll("pause.set", room)).toBe(true);
+    expect(aboutAll("change.undo", KITSHN_ROOM_ID)).toBe(true);
+    expect(aboutAll("change.undo", "garden")).toBe(false);
+    expect(aboutAll("room.rename", KITSHN_ROOM_ID)).toBe(false);
+  });
 });
