@@ -172,10 +172,9 @@ The five minutes do not count while the run waits for its room in a `queue`. `st
 **GitHub can have no free machine either,** for example for a rare macOS runner. It gives up after 15 to 20 minutes and calls the workflow failed, although nothing was built. kitshn does not count that as a failed build. It starts again from the beginning: each machine of `runOn` gets one more chance, and then the workflow. After three rounds the check fails with "No machine was free".
 
 - The same check goes on and counts the rounds: "GitHub had no machine free. Trying again (2 of 3)". A newer commit with `cancel-previous` and **Stop** end it as always.
-- It counts only if at least one job got no machine, and every other job passed or was skipped. Else the build failed.
+- It counts only if GitHub cancelled at least one job without a machine, and every other job passed or was skipped. Else the build failed, also when a person rejects the environment of a job. So nobody gets asked again.
 - A `job.ended` with `state: "failed"` does not come for it, so nothing starts that repairs failed builds.
 - If you start the old workflow again on GitHub while kitshn already tries the next round, both can build the commit. The check shows the round of kitshn.
-- Do not use a workflow that waits for an approval as `fallback`. A person who rejects it can look to kitshn like a missing machine.
 
 This `.github/workflows/build.yml` is the fallback, and it also checks the pull requests of strangers, which kitshn never runs:
 

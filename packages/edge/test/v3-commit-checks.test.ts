@@ -1299,7 +1299,6 @@ describe("GitHub Actions without a free machine", () => {
   it.each<[string, object[]]>([
     ["two Mac jobs beside a small one that passed", [unborn, unborn, passed]],
     ["and the jobs after it were skipped", [passed, unborn, job("skipped", false)]],
-    ["GitHub calls it failed", [job("failure", false)]],
   ])("tries again when a job got no machine: %s", async (_, all) => {
     const object = await seed(FALLBACK, false);
     await tag(object);
@@ -1315,6 +1314,18 @@ describe("GitHub Actions without a free machine", () => {
     [
       "a job failed in a step",
       [unborn, job("failure", true, ["success", "failure"])],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "a person rejected the environment of a job",
+      [passed, job("failure", false)],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "one job was rejected and another got no machine",
+      [unborn, job("failure", false)],
       "failure",
       "failure: Failed",
     ],
