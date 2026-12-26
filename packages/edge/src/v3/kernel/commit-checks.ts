@@ -193,23 +193,36 @@ function workflowWords({ conclusion, why }: Workflow): Words {
   }
 }
 
+interface Tried {
+  readonly why?: string;
+  readonly gettingCode?: true;
+}
+/** What the machines said that had it, or `none`. */
+function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
+  const said = new Set(attempts.flatMap(({ why }) => (why === undefined ? [] : [why.replace(/\.$/, "")])));
+  return said.size === 0 ? none : `Our machines gave it back: ${[...said].join("; ")}.${more}`;
+}
+
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
 function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { state, target, attempt } = delivery;
+  const attempts = JSON.parse(delivery.attempts) as Tried[];
   const onGitHub = target === "edge-fallback";
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
   switch (state) {
     case "pending":
       return onGitHub
-        ? goesOn("GitHub Actions takes over", "No machine could run it.")
+        ? goesOn("GitHub Actions takes over", gaveBack(attempts, "No machine could run it."))
         : attempt === 0
           ? waits("Waits for a machine")
-          : goesOn("Waits for the next machine");
+          : goesOn("Waits for the next machine", gaveBack(attempts, ""));
     case "leased":
       return !onGitHub
-        ? goesOn("Runs on our own machine")
+        ? attempts.at(-1)?.gettingCode === true
+          ? goesOn("Our own machine still gets the code", "The log says how far it is.")
+          : goesOn("Runs on our own machine")
         : workflow?.id === undefined
           ? goesOn("GitHub Actions takes over", "No machine could run it.")
           : goesOn("Runs on GitHub Actions", "No machine could run it.");
@@ -238,17 +251,12 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
       : workflowWords(workflow);
   if (state === "dead")
     return ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
-  if (end?._tag !== "exited" || end.code === 75) {
-    const attempts = JSON.parse(delivery.attempts) as { readonly why?: string }[];
-    const said = new Set(attempts.flatMap(({ why }) => (why === undefined ? [] : [why.replace(/\.$/, "")])));
+  if (end?._tag !== "exited" || end.code === 75)
     return ended(
       "failure",
       "No machine could run it",
-      said.size === 0
-        ? "No machine was there for it, and it has no fallback."
-        : `Our machines gave it back: ${[...said].join("; ")}. It has no fallback.`,
+      gaveBack(attempts, "No machine was there for it, and it has no fallback.", " It has no fallback."),
     );
-  }
   if (end.code === 0)
     return ended(
       "failure",

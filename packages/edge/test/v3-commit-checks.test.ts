@@ -353,6 +353,41 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
+  it("says that the machine still gets the code, and why it gave the run back, also in the Job and its log", async () => {
+    const object = await seed();
+    await tag(object);
+    const { deliveryId, attempt } = (await claim(object))!;
+    const beat = async (gettingCode?: boolean) => {
+      const input = { deliveryId, attempt, ...(gettingCode !== undefined && { gettingCode }) };
+      expect(await op(object, mac, "deliveries.heartbeat", input)).toMatchObject({ data: { status: "ok" } });
+      await settle(object);
+    };
+    const calls = () => github.count(/check-runs/);
+    await beat(true);
+    expect(github.said.at(-1)).toBe("in_progress: Our own machine still gets the code");
+    const before = calls();
+    await beat();
+    await beat(true);
+    expect(calls()).toBe(before);
+    await beat(false);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on our own machine");
+    const shown = "The fetch of the repository stopped: no data came for 2 minutes.";
+    const reason = "git fetch stopped on mac: no data came for 2 minutes";
+    await complete(object, { deliveryId, attempt }, { _tag: "not-started", reason, shown });
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.at(-1)!.output.summary).toContain(`Our machines gave it back: ${shown}`);
+    expect(github.checks.at(-1)!.output.summary).not.toMatch(/\bmac\b/);
+    const [job] = await jobs(object);
+    expect(job).toMatchObject({ state: "canceled", summary: `release: it did not start. ${shown}` });
+    // The machine has no log of it, so nobody asks it.
+    const log = async (err = 0) =>
+      op(object, ana, "jobs.output", { cardId: "shop", jobId: job!.jobId, from: { out: 0, err } });
+    const { data } = await log();
+    const says = `kitshn: The program never started. ${shown}\n`;
+    expect(data).toEqual({ out: "", err: says, next: { out: 0, err: says.length }, done: true });
+    expect((await log(says.length)).data).toMatchObject({ err: "", done: true });
+  });
+
   it("says why no machine built it, and names none", async () => {
     const object = await seed();
     await tag(object);

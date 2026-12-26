@@ -55,6 +55,7 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
     heartbeat: async () => "ok",
     printed: () => {},
     commandEnded: () => {},
+    gettingCode: () => {},
     releaseToken: () => Promise.reject(new Error("no release")),
   }) as HandlerRun;
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.ts";
 import { commandHandler } from "./event-command.ts";
-import type { Checkouts } from "./event-checkout.ts";
+import { type Checkouts, NoCode } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
 import { SHIM, holdTimers, tempFolder, testJobs, noFunctions, noPublish } from "./testkit.ts";
@@ -310,6 +310,36 @@ describe("delivery worker", () => {
     expect(callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
       { _tag: "exited", code: 0, signal: null },
     ]);
+  });
+
+  it("tells kitshn once that it gets the code and once that it has it, and why it got none", async () => {
+    const { ops, callsOf } = fakeOps([lease("d1", "x")]);
+    const command: DeliveryHandler = async (run) => {
+      run.gettingCode(true);
+      run.gettingCode(true);
+      await run.heartbeat();
+      run.gettingCode(false);
+      await run.heartbeat();
+      await run.heartbeat();
+      throw new NoCode("git fetch failed: /home/ann is full", "The fetch of the repository failed.");
+    };
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command, recipe: noRecipe },
+      files: noFiles,
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    const told = callsOf("deliveries.heartbeat").flatMap(({ input }) => input["gettingCode"] ?? []);
+    expect(new Set(told)).toEqual(new Set([true, false]));
+    expect(told.at(-1)).toBe(false);
+    expect(callsOf("deliveries.heartbeat").at(-1)!.input).not.toHaveProperty("gettingCode");
+    expect(callsOf("deliveries.complete")[0]!.input["outcome"]).toEqual({
+      _tag: "not-started",
+      reason: "git fetch failed: /home/ann is full",
+      shown: "The fetch of the repository failed.",
+    });
   });
 
   it("kills a run past its timeoutMs and completes it with retry", async () => {

@@ -3,11 +3,20 @@
 import { NO_RECIPE_RUNTIME, type Printed } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { HandlerRun } from "./deliveries.ts";
-import { CommitRefused, checkouts } from "./event-checkout.ts";
+import { type CheckoutOptions, CommitRefused, NoCode, checkouts } from "./event-checkout.ts";
 import { type Functions, commandHandler } from "./event-command.ts";
 import { isolatedEnv } from "./binary-fixture.ts";
 import { Jobs } from "./jobs.ts";
@@ -42,6 +51,7 @@ function world(
   runner: Runner = bunRunner,
   publish: Publish = noPublish,
   functions: Functions = noFunctions,
+  limits: Pick<CheckoutOptions, "idleMs" | "slowMs"> = {},
 ) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
@@ -50,6 +60,7 @@ function world(
     runner,
     log: () => {},
     remoteUrl: typeof remote === "string" ? () => remote : remote,
+    ...limits,
   });
   const handler = commandHandler(jobs, checkout, publish, functions);
   let runs = 0;
@@ -99,6 +110,7 @@ function world(
       signal,
       heartbeat,
       commandEnded: () => void steps.push("the time of the command stops"),
+      gettingCode: (is: boolean) => void steps.push(is ? "gets the code" : "has the code"),
       releaseToken: async () => {
         steps.push("token");
         return { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
@@ -281,9 +293,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const uploading = Promise.withResolvers<void>();
       const runner: Runner = {
         ...bunRunner,
-        async run(argv, options) {
+        async stream(argv, ...rest) {
           if (argv.includes("fetch")) await fetching.promise;
-          return bunRunner.run(argv, options);
+          return bunRunner.stream(argv, ...rest);
         },
       };
       const { data, start, jobs } = world(repo.dir, runner, async ({ says }) => {
@@ -343,11 +355,14 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         async run(argv, options) {
           if (mode === "broken" && argv.includes("add"))
             return { code: 128, stdout: "", stderr: "No space left on device" };
+          return bunRunner.run(argv, options);
+        },
+        async stream(argv, ...rest) {
           if (mode === "slow" && argv.includes("fetch")) {
             fetches.resolve();
             await fetching.promise;
           }
-          return bunRunner.run(argv, options);
+          return bunRunner.stream(argv, ...rest);
         },
       };
       const { data, start, left } = world(repo.dir, runner);
@@ -369,6 +384,176 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     },
     SHIM.timeout,
   );
+
+  describe("a repository with many old files", () => {
+    /** GitHub leaves files out when somebody asks, and gives a single one later. */
+    const big = () => {
+      const repo = source();
+      git(repo.dir, "config", "uploadpack.allowFilter", "true");
+      git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
+      return repo;
+    };
+    const missing = (mirror: string) =>
+      git(mirror, "rev-list", "--objects", "--all", "--missing=print")
+        .split("\n")
+        .filter((line) => line.startsWith("?")).length;
+    const packs = (mirror: string) =>
+      readdirSync(join(mirror, "objects", "pack")).filter((name) => name.startsWith("tmp_"));
+    /** A fetch that writes a pack each few ms for as long as `goes` says, and then stands still until it is stopped. */
+    const hangs = (mirror: () => string, goes: (written: number) => boolean): Runner => ({
+      ...bunRunner,
+      async stream(argv, onChunk, signal, options) {
+        if (!argv.includes("fetch")) return bunRunner.stream(argv, onChunk, signal, options);
+        const file = join(mirror(), "objects", "pack", "tmp_pack_mine");
+        for (let written = 1; !signal.aborted; written++) {
+          if (goes(written)) writeFileSync(file, "x".repeat(written));
+          await Bun.sleep(10);
+        }
+        return null;
+      },
+    });
+
+    it(
+      "gets every commit and tag, and only the files of its own commit",
+      async () => {
+        const repo = big();
+        const { data, start } = world(repo.dir);
+        const mirror = join(data, "repos", "shop.git");
+        const run = start(
+          "github.pushed",
+          pushed(repo.feature, "feature"),
+          "cat code; git log --format=%s; git describe --tags; git show HEAD~1:code",
+        );
+        expect(await run.end).toEqual(passed);
+        // An old file comes when the build asks for it.
+        expect(run.log()).toBe("two" + "two\none\nv2-beta\n" + "one");
+        const other = world(repo.dir);
+        await other.start("github.pushed", pushed(repo.feature, "feature"), "true").end;
+        expect(missing(join(other.data, "repos", "shop.git"))).toBe(1);
+        expect(missing(mirror)).toBe(0);
+        // The head of a fork is on GitHub too, and no lazy fetch brings it in.
+        await expect(start("github.pushed", pushed(repo.fork, "main"), "true").end).rejects.toThrow(
+          "is on no branch or tag",
+        );
+      },
+      SHIM.timeout,
+    );
+
+    it(
+      "goes on with a mirror that has all files already",
+      async () => {
+        const repo = big();
+        const { data, start } = world(repo.dir);
+        mkdirSync(join(data, "repos"));
+        git(data, "clone", "--quiet", "--mirror", repo.dir, "repos/shop.git");
+        git(repo.dir, "checkout", "--quiet", "main");
+        writeFileSync(join(repo.dir, "code"), "three");
+        git(repo.dir, "commit", "--quiet", "-am", "three");
+        const sha = git(repo.dir, "rev-parse", "HEAD");
+        const run = start("github.pushed", pushed(sha, "main"), "cat code; git show HEAD~1:code");
+        expect(await run.end).toEqual(passed);
+        expect(run.log()).toBe("threeone");
+      },
+      SHIM.timeout,
+    );
+
+    it("may take as long as it moves, ends when it stands still, and leaves nothing of itself", async () => {
+      const repo = big();
+      const folders: string[] = [];
+      const mirror = () => join(folders[0]!, "repos", "shop.git");
+      const idleMs = 400;
+      let last = 0;
+      const { data, start } = world(
+        repo.dir,
+        hangs(mirror, (written) => written < 100 && (last = Date.now()) > 0),
+        noPublish,
+        noFunctions,
+        { idleMs },
+      );
+      folders.push(data);
+      const begun = Date.now();
+      const first = start("github.pushed", pushed(repo.main, "main"), "true").end;
+      // Another git writes too, and an old one died long ago.
+      await until(() => existsSync(join(mirror(), "objects", "pack")), "the mirror");
+      const theirs = join(mirror(), "objects", "pack", "tmp_pack_theirs");
+      const old = join(mirror(), "objects", "pack", "tmp_pack_old");
+      const writes = setInterval(() => writeFileSync(theirs, String(Date.now())), 20);
+      onTestFinished(() => clearInterval(writes));
+      const error = await first.catch((failed: unknown) => failed);
+      clearInterval(writes);
+      expect(error).toBeInstanceOf(NoCode);
+      expect((error as NoCode).shown).toContain("The fetch of the repository stopped: no data came");
+      expect(last - begun).toBeGreaterThan(idleMs * 2);
+      expect(packs(mirror())).toEqual(["tmp_pack_theirs"]);
+      writeFileSync(old, "x");
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      utimesSync(old, hourAgo, hourAgo);
+      await start("github.pushed", pushed(repo.main, "main"), "true").end.catch(() => {});
+      expect(packs(mirror())).toEqual(["tmp_pack_theirs"]);
+      expect(statSync(theirs).size).toBeGreaterThan(0);
+    });
+
+    it("ends with its run, and a run that waits in line leaves it at once", async () => {
+      const repo = big();
+      const folders: string[] = [];
+      const runner = hangs(
+        () => join(folders[0]!, "repos", "shop.git"),
+        () => true,
+      );
+      const { data, start } = world(repo.dir, runner);
+      folders.push(data);
+      const [one, two] = [new AbortController(), new AbortController()];
+      const event = pushed(repo.main, "main");
+      const first = start("github.pushed", event, "true", { signal: one.signal }).end;
+      const second = start("github.pushed", event, "true", { signal: two.signal }).end;
+      const mirror = join(data, "repos", "shop.git");
+      await until(() => existsSync(join(mirror, "objects")) && packs(mirror).length > 0, "the fetch");
+      two.abort();
+      await expect(second).rejects.toThrow("the run stopped");
+      expect(packs(mirror)).toHaveLength(1);
+      one.abort();
+      await expect(first).rejects.toThrow("the run stopped");
+      expect(packs(mirror)).toEqual([]);
+    });
+
+    it(
+      "says in the log how far it is, and the program writes after that",
+      async () => {
+        const repo = big();
+        const go = Promise.withResolvers<void>();
+        const runner: Runner = {
+          ...bunRunner,
+          async stream(argv, onChunk, ...rest) {
+            if (argv.includes("fetch")) {
+              await onChunk(
+                Buffer.from("remote: hi\nReceiving objects:  43% (43/100), 5.00 MiB\r"),
+                "stderr",
+              );
+              await go.promise;
+            }
+            return bunRunner.stream(argv, onChunk, ...rest);
+          },
+        };
+        const { jobs, start } = world(repo.dir, runner, noPublish, noFunctions, { slowMs: 200 });
+        const steps: string[] = [];
+        const run = start("github.pushed", pushed(repo.main, "main"), "echo ran", { steps });
+        const read = (from = 0) => jobs.output(run.id, { out: from, err: 0 }, 10_000, true);
+        await until(() => read().out !== "", "the first line");
+        const line = "kitshn still gets the code. Receiving objects:  43% (43/100), 5.00 MiB\n";
+        const early = read();
+        expect(early).toMatchObject({ out: line, done: false });
+        expect(read(early.next.out).out.replaceAll(line, "")).toBe("");
+        go.resolve();
+        expect(await run.end).toEqual(passed);
+        expect(run.log().replaceAll(/kitshn still gets the code\..*\n/g, "")).toBe("ran\n");
+        expect(run.log().startsWith(line)).toBe(true);
+        // The commit gets the lines of the program only.
+        expect(run.printed()!.log).toBe("ran");
+        expect(steps).toEqual(["gets the code", "has the code"]);
+      },
+      SHIM.timeout,
+    );
+  });
 
   it("starts the daemon also when an old checkout stays", async () => {
     const data = tempFolder();
