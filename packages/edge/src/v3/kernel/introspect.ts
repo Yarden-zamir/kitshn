@@ -2,6 +2,7 @@ import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
+  cardHostnames,
   EVERYONE_MEMBER_ID,
   canCheckRoute,
   visibleConnection,
@@ -247,6 +248,8 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 interface Scope {
   readonly map?: PolicyMap;
   readonly heads?: ReturnType<typeof siteHeads>;
+  /** The Cards whose workload waits for its reconciler. */
+  readonly unapplied?: ReadonlyMap<string, "waiting" | "failed">;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -299,6 +302,7 @@ function cardView(
   const audience = effectiveAudience(scope.map?.display ?? scope.graph, target, scope.now);
   const all = controls(scope, target);
   const head = scope.heads?.get(card.id);
+  const connecting = scope.unapplied?.get(card.id);
   return {
     id: card.id,
     name: cardTitle(card),
@@ -309,6 +313,7 @@ function cardView(
     placeId: card.placeId,
     // The name of a version starts with its time. `detached` (`changes.ts`) is none.
     ...(head && /^\d/.test(head) && card.placeId === PLACE_EDGE_ID ? { release: head } : {}),
+    ...(connecting && cardHostnames(card).length > 0 ? { connecting } : {}),
     ...(head === ""
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
@@ -399,13 +404,25 @@ export function readStateSummary(
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
   const heads = siteHeads(source.sql);
+  // Only what waits is in this index, so the cards that are connected cost nothing.
+  const unapplied = new Map(
+    store
+      .pendingCapabilitySync(source.sql)
+      .filter(({ capability }) => capability === "workload")
+      .map(({ cardId, error }) => {
+        const card = graph.cards.get(cardId as CardId);
+        // One object that fails keeps every card waiting, so the error of the row does not say whose it is.
+        const failed = error !== null && card && store.cfObjectFails(source.sql, cardId, cardHostnames(card));
+        return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
+      }),
+  );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads }, card, pauseMode)),
+    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads, unapplied }, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {

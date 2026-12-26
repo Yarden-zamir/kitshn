@@ -713,6 +713,32 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "address",
+    scope: "app",
+    group: "Publish & access",
+    summary: "give a page another address",
+    server: true,
+    arity: 2,
+    usage: ["address <page|address> <hostname> [--wait-for-approval <s>] [--json]"],
+    args: [{ look: ["site", "file"] }, { text: "the whole new address, such as report.example.com" }],
+    flags: [
+      {
+        name: "wait-for-approval",
+        value: "s",
+        completes: { like: ["120", "600"] },
+        about: "wait for the approval, then continue",
+      },
+      { name: "json", about: "print the page, its address and the one before" },
+    ],
+    examples: ["kitshn address report trip.example.com", "kitshn address old.example.com new.example.com"],
+    notes: [
+      "The old address stops answering at once. Nothing else about the page changes.",
+      "Of several addresses it replaces the main one, which is the first. The others stay.",
+      "Exit 3: the change waits for an approval. Run the same command again after it.",
+      "The address of an app from a recipe changes in its recipe.",
+    ],
+  },
+  {
     name: "share",
     scope: "app",
     group: "Publish & access",

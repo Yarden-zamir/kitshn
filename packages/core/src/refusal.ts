@@ -193,6 +193,10 @@ const REASONS = {
   starting: says("kitshn is still turning combined approvals on.", "Try again in about two minutes."),
   paused: says("kitshn is paused.", "Resume it, then try again."),
   changed: says("Somebody changed access while you edited this.", "Review it again."),
+  "settings-changed": says(
+    "Somebody changed these settings in the meantime.",
+    "Look at them again, then try once more.",
+  ),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
   "limited-share": own<{ readonly what: string; readonly why: string }>(({ what, why }) => ({

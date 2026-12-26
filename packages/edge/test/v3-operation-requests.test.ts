@@ -618,6 +618,7 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
     ) as {
       text: string;
       effects: string[];
+      decision: { headline: string | null };
     };
   return { call, yes, says };
 }
@@ -919,7 +920,7 @@ async function people(f: Awaited<ReturnType<typeof setup>>, count: number) {
     if (!("data" in done)) throw Error(JSON.stringify(done));
     return (done.data as { changeId: string }).changeId;
   };
-  return { send, page, approveAll, own };
+  return { send, page, says, approveAll, own };
 }
 const share = (f: Awaited<ReturnType<typeof setup>>, id: string, more: object) =>
   store.putWire(f.sql, { ...f.grant, id, level: "view", asks: null, needsPasskey: false, ...more } as never);
@@ -1044,6 +1045,47 @@ for (const count of [1, 2]) {
       capabilities: { zone: { version: 1, config: {}, grantedBy: null } },
     });
     expect(pending(await send("card.set_capability", address))).not.toBe(id);
+  });
+
+  test(`tells ${by} which address of a Card comes and which one stops`, async (f) => {
+    const { page, says, send, approveAll, own } = await people(f, count);
+    const to = (host: string) => ({
+      cardId: "app",
+      capability: "workload",
+      config: { driver: "compose", project: "app", hostnames: [host] },
+    });
+    await own("card.set_capability", to("old.example.org"));
+    const id = pending(await send("card.set_capability", to("new.example.org")));
+    expect(page(id)).toEqual(
+      expect.arrayContaining(["Address: new.example.org", "It stops answering at: old.example.org"]),
+    );
+    if (count === 2) expect(says(id).decision.headline).toBe("Give app the address new.example.org");
+    await approveAll(id);
+    expect(await send("card.set_capability", to("new.example.org"))).toMatchObject({ ok: true });
+  });
+
+  test(`tells ${by} the address of a Card in each form of its settings, and which one comes first`, async (f) => {
+    const { page, says, send, own } = await people(f, count);
+    const set = (config: object) => ({
+      cardId: "app",
+      capability: "workload",
+      config: { driver: "compose", project: "app", ...config },
+    });
+    await own("card.set_capability", set({ address: "https://old.example.org/start" }));
+    const lines = page(
+      pending(await send("card.set_capability", set({ address: "https://new.example.org/x" }))),
+    );
+    expect(lines).toContain("Address: new.example.org");
+    expect(lines).toContain("It stops answering at: old.example.org");
+    const [a, b] = ["a.example.org", "b.example.org"];
+    await own("card.set_capability", set({ hostnames: [a, b], address: a }));
+    const id = pending(await send("card.set_capability", set({ hostnames: [b, a], address: b })));
+    expect(page(id)).toContain(`Address: ${b}, ${a}`);
+    expect(page(id).join()).not.toContain("stops answering");
+    expect(
+      JSON.stringify(count === 2 ? says(id) : f.sql.exec("SELECT spec FROM asks WHERE id=?", id).one()),
+    ).toContain(`make ${b} the first address of the card app`);
+    if (count === 2) expect(says(id).decision.headline).toBe(`Make ${b} the first address of app`);
   });
 
   test(`says to ${by} what an upload starts in the new Room, also for a Site that is public already`, async (f) => {

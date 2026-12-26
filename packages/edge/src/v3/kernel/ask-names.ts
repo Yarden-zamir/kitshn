@@ -40,6 +40,7 @@ import {
   workloadDriver,
   releaseTime,
   type Card,
+  hostnamesElsewhere,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -403,6 +404,10 @@ function plainNames(
     hostnames(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return card === undefined ? [] : keptHostnames(card);
+    },
+    hostnamesElsewhere(cardId, capability) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? [] : hostnamesElsewhere(card, capability);
     },
     preview(cardId) {
       const card = graph.cards.get(cardId as CardId);

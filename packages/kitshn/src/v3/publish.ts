@@ -260,8 +260,8 @@ function nextHost(name: string, zone: string, server: string, current: string | 
   return fail(`kitshn found no free address for ${name}. Choose another name with --name.`);
 }
 
-/** The page of `--to`: a card id, an address or a title. */
-function pageOf(all: readonly CardRef[], wanted: string): CardRef {
+/** The page that somebody names by its card id, an address or its title. */
+export function findPage(all: readonly CardRef[], wanted: string): CardRef | null {
   const cards = all.filter((card) => card.look === "site" || card.look === "file");
   const host = URL.canParse(wanted) ? new URL(wanted).hostname : wanted.toLowerCase();
   const byId = cards.find((card) => card.id === wanted);
@@ -272,8 +272,12 @@ function pageOf(all: readonly CardRef[], wanted: string): CardRef {
     return usage(
       `${wanted} is the address of one page and the title of another: name one by id (${there.id}, ${page.id}).`,
     );
-  return there ?? page ?? usage(`No page has the id, address or name ${wanted}.`);
+  return there ?? page ?? null;
 }
+export const noPage = (wanted: string) => `No page has the id, address or name ${wanted}.`;
+/** The page of `--to`. */
+const pageOf = (all: readonly CardRef[], wanted: string): CardRef =>
+  findPage(all, wanted) ?? usage(noPage(wanted));
 
 /** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */
 function chooseRoom(state: State, options: PublishOptions): string {

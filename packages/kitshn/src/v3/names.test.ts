@@ -114,6 +114,7 @@ const LINES: Readonly<Record<string, string>> = {
   "access grant 1": `access grant x7fk2p @ ${GRANT}`,
   "access grant --approver": `access grant x7fk2p m-0 ${GRANT} --approver @`,
   "access edit --approver": "access edit w-1 --approver @",
+  "address 0": "address @ new.example.com",
   "publish --to": "publish page.html --to @",
   "publish --room": "publish page.html --room @",
   "share --machine": "share 3000 --machine @",

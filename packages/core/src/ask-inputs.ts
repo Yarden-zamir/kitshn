@@ -159,6 +159,8 @@ export interface AskNames {
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
   /** The addresses that a deploy keeps when the call names none. */
   hostnames(cardId: string): readonly string[];
+  /** The addresses that the card holds outside of this capability. */
+  hostnamesElsewhere(cardId: string, capability: string): readonly string[];
   /** Whether the card is the preview of a pull request, which gets less than the app itself. */
   preview(cardId: string): boolean;
   /** The proxies that the app calls outside APIs through now. */
@@ -456,10 +458,9 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
-const stopsAnswering = (cardId: string, names: AskNames): Lines => {
-  const hosts = names.hostnames(cardId);
-  return hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
-};
+export const stopsAt = (hosts: readonly string[]): Lines =>
+  hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+const stopsAnswering = (cardId: string, names: AskNames): Lines => stopsAt(names.hostnames(cardId));
 /** The place of `cardId` for a call that stops the app: where it answers now, and then no more. */
 export const STOPS = parts((cardId: string, _input: unknown, names) => stopsAnswering(cardId, names));
 /** The same for a call that removes it. The time of the version makes a newer one ask again. */
