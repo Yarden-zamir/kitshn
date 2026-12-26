@@ -130,8 +130,9 @@ export function nextRound(sql: SqlStorage, exec: Exec, run: string, attempt: num
 
 /**
  * Why a workflow run failed. `no-machine`: at least one job got no machine of GitHub, and every other one passed or was
- * skipped. GitHub ends such a job after 15 to 20 minutes. `goes-on`: somebody started the workflow again since. Whatever
- * kitshn does not know is a failure.
+ * skipped. GitHub cancels such a job after 15 to 20 minutes. A job that failed without a machine is another thing: a
+ * person rejected its environment, for example, and nobody may ask them again. `goes-on`: somebody started the workflow
+ * again since. Whatever kitshn does not know is a failure.
  */
 export function whyFailed(
   jobs: readonly WorkflowJob[] | null,
@@ -140,9 +141,9 @@ export function whyFailed(
   if (jobs === null) return "failure";
   if (jobs.some((job) => !job.ended || job.attempt > attempt)) return "goes-on";
   const others = jobs.filter(({ conclusion }) => conclusion !== "success" && conclusion !== "skipped");
-  const gotNone = ({ taken, conclusion }: WorkflowJob) =>
-    !taken && (conclusion === "cancelled" || conclusion === "failure");
-  return others.length > 0 && others.every(gotNone) ? "no-machine" : "failure";
+  return others.length > 0 && others.every(({ taken, conclusion }) => !taken && conclusion === "cancelled")
+    ? "no-machine"
+    : "failure";
 }
 
 /** Whether GitHub Actions has this run, and did not say yet that it started. */
