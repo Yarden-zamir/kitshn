@@ -94,8 +94,11 @@ import { Schema } from "effect";
  *
  * Minor 4.24 takes a whole script with a command (`script` of a job spec). An older daemon would start its program without
  * it, so it gets no script (`speaksScripts`).
+ *
+ * Minor 4.25 makes a release normal once all its files are there (`prerelease` of a run). An older daemon would leave a
+ * pre-release without a word, so a run waits for a daemon that can do this too (`speaksEventJobs`).
  */
-export const V3_PROTOCOL = "4.24.0";
+export const V3_PROTOCOL = "4.25.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -125,7 +128,7 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 }
 
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 25);
 
 /** Whether a daemon that named `protocol` can take a Session on its local network. */
 export const speaksLocalNetwork = (protocol: string) => atLeast(protocol, 4, 20);

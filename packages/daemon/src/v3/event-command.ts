@@ -286,7 +286,7 @@ export function commandHandler(
           if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
           const log = new PrintedLog([folder, ...(program.input ? [program.input.folder] : [])], maskValues);
           const end = await start(program, folder, { ...named, sha: commit }, log);
-          const { files } = lease;
+          const { files, prerelease } = lease;
           const { tag } = named;
           if (files === undefined || tag === undefined || end._tag !== "exited" || end.code !== 0) return end;
           run.commandEnded();
@@ -299,6 +299,7 @@ export function commandHandler(
             const release = await publish({
               folder,
               files,
+              ...(prerelease === undefined ? {} : { prerelease }),
               tag,
               commit,
               token: () => run.releaseToken(),

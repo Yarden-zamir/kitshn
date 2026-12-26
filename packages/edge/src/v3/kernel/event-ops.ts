@@ -1318,6 +1318,7 @@ function run(
             oneChance(leased.sub.spec),
           timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
           ...(leased.sub.spec.files === undefined ? {} : { files: leased.sub.spec.files }),
+          ...(leased.sub.spec.prerelease === undefined ? {} : { prerelease: leased.sub.spec.prerelease }),
         },
       });
     }

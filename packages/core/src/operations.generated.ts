@@ -240,6 +240,7 @@ export type AdapterOperations = {
           readonly offline?: boolean;
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly files?: globalThis.ReadonlyArray<string>;
+          readonly prerelease?: boolean;
           readonly notify?: "on-fail" | "always" | "never";
           readonly fallback?: string;
           readonly recipe?: { readonly repo?: string; readonly source: string; readonly name: string };
@@ -524,6 +525,7 @@ export type AdapterOperations = {
         readonly timeout?: number;
         readonly offline?: boolean;
         readonly files?: globalThis.ReadonlyArray<string>;
+        readonly prerelease?: boolean;
         readonly notify?: "on-fail" | "always" | "never";
         readonly fallback?: string;
         readonly secrets?: true | globalThis.ReadonlyArray<string>;
@@ -736,6 +738,7 @@ export type AdapterOperations = {
           readonly offline?: boolean;
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly files?: globalThis.ReadonlyArray<string>;
+          readonly prerelease?: boolean;
           readonly notify?: "on-fail" | "always" | "never";
           readonly fallback?: string;
           readonly recipe?: { readonly repo?: string; readonly source: string; readonly name: string };
@@ -1996,6 +1999,7 @@ export type AdapterOperations = {
           readonly offline?: boolean;
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly files?: globalThis.ReadonlyArray<string>;
+          readonly prerelease?: boolean;
           readonly notify?: "on-fail" | "always" | "never";
           readonly fallback?: string;
           readonly recipe?: { readonly repo?: string; readonly source: string; readonly name: string };
