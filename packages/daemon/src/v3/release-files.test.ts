@@ -139,6 +139,7 @@ function world(
   }
   const publish = releasePublisher({ api: github.api, retryMs: [1, 1], ...options });
   const tokens: number[] = [];
+  const said: string[] = [];
   const run = (files: string[], job: Partial<ReleaseJob> = {}) =>
     publish({
       folder,
@@ -156,15 +157,30 @@ function world(
       },
       holds: async () => true,
       signal: new AbortController().signal,
+      says: (line) => said.push(line),
       ...job,
     });
-  return { ...github, folder, run, tokens };
+  return { ...github, folder, run, tokens, said };
 }
 const url = "https://github.com/acme/shop/releases/tag/v1";
 const uploads = (hub: Hub) =>
   hub.calls.flatMap((call) => /^POST .*assets kitshn-upload-(.*)$/.exec(call)?.[1] ?? []);
 
 describe("the files of a run", () => {
+  it("tell the log of the run when they go up and when all are there", async () => {
+    const { run, said } = world({ "a.zip": "a", "b.zip": "b" });
+    await run(["*.zip"]);
+    await run(["a.zip"]);
+    expect(said).toEqual([
+      "kitshn puts 2 files into the release of v1.",
+      "The release has all 2 files.",
+      "kitshn puts 1 file into the release of v1.",
+      "The release has the file.",
+    ]);
+    expect(await run(["*.dmg"])).toMatchObject({ problem: expect.any(String) });
+    expect(said).toHaveLength(4);
+  });
+
   it("go into a new release in the order of the list, and no file has its name before it is whole", async () => {
     const { hub, run, has, tokens } = world({
       "release/b.zip": "zip",
