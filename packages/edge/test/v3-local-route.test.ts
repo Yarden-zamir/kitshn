@@ -76,6 +76,9 @@ const stored = () =>
       .join("\n");
   });
 
+/** Whether the port stands there as a value. Its five digits alone can also be a part of a time or of a random ID. */
+const namesPort = (text: string) => new RegExp(`(?<![\\w.-])${AT.port}(?![\\w-])`).test(text);
+
 describe("the direct route of a Session", () => {
   it("tells a caller with a Pass where the machine is, with a name that only this call has", async () => {
     const { daemon, run } = await home();
@@ -113,8 +116,13 @@ describe("the direct route of a Session", () => {
     const read = await state(HOME);
     expect(read.route).toBe("ready");
     const everything = `${read.text}\n${await stored()}`;
-    for (const secret of [AT.addresses[0]!, AT.certificate, String(AT.port), local!.name])
+    for (const secret of [AT.addresses[0]!, AT.certificate, local!.name])
       expect(everything.includes(secret), secret).toBe(false);
+    expect(namesPort(everything)).toBe(false);
+    for (const kept of [{ port: AT.port }, { at: `${AT.addresses[0]}:${AT.port}` }, { port: `${AT.port}` }])
+      expect(namesPort(JSON.stringify(JSON.stringify(kept))), JSON.stringify(kept)).toBe(true);
+    for (const other of [1_798_311_050_123, "a750123f-50123c", "0.50123"])
+      expect(namesPort(JSON.stringify(other)), `${other}`).toBe(false);
   });
 
   it("asks a machine that is switched off for no address, and gives none", async () => {

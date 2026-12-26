@@ -6281,7 +6281,9 @@ describe("parity routes", () => {
     await tried(3);
     expect(await seen()).toEqual(["docs-old", "approved"]);
     world.holder = "docs-new";
-    await inDb(object, (sql) => sql.exec("UPDATE cf_objects SET retry_at = 1 WHERE kind = 'dns'"));
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE cf_objects SET retry_at = ? WHERE kind = 'dns'", Date.now()),
+    );
     await runInDurableObject(stub(object), (kernel) => kernel.alarm());
     await tried(4);
     expect(world.tries.at(-1)).toBe("docs-new false");
