@@ -2043,21 +2043,12 @@ export async function showAsk(remote: Remote, value: string, json: boolean) {
   return EXIT.ok;
 }
 
-/** `kitshn asks cancel <askId|link>`: takes back a request of the caller that nobody answered yet. */
-export async function cancelAsk(remote: Remote, value: string, json: boolean) {
-  const { client, io } = remote;
+/** `kitshn asks cancel <askId|link>`: takes back a request that did not run yet, also one of several people. */
+export async function cancelAsk({ client, io }: Remote, value: string, json: boolean) {
   const askId = askIdOf(value);
   const answer = await client.call("ask.cancel", { askId });
-  if (!answer.ok && "error" in answer && answer.error.code === "not-found") {
-    // Only an ordinary request can be taken back. One of several people reads as missing there.
-    const data = await askData(remote, askId);
-    if (data["state"] !== "pending")
-      return fail(`This request is ${safeText(text(data["state"]))} already. ${nextCommand(data)}`);
-    const ends = typeof data["expiresAt"] === "number" ? new Date(data["expiresAt"]).toISOString() : null;
-    return fail(
-      `kitshn cannot take back a request of several people yet. ${ends === null ? "It ends by itself" : `It ends by itself at ${ends}`} if nobody answers it: ${linkOf(client, askId, data)}`,
-    );
-  }
+  if (!answer.ok && "error" in answer && answer.error.code === "not-found")
+    throw new UsageError(answer.error.message, false);
   dataOf(client, "ask.cancel", answer);
   if (json) io.out(JSON.stringify({ askId, state: "cancelled" }));
   else io.out("Taken back. Nobody can approve it any more, and nothing ran.");

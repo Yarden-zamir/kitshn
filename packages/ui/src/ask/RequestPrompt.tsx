@@ -239,7 +239,9 @@ function Review(props: RequestPromptProps) {
             ]
               .filter(Boolean)
               .join(" ")
-          : outcomes[request.state]
+          : request.takenBackBy
+            ? `${request.takenBackBy} took it back, so nothing happened.`
+            : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))

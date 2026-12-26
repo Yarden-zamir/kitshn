@@ -616,12 +616,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         for (const each of signIns) s.end(each);
         return { name: result.value?.name ?? "The other login", ended: signIns.length > 0, here };
       }),
-    cancel: (call: Call, id: string) =>
-      requests.cancel(
-        id,
-        context().source.origin(identity, s.auth.installation, bound(call, call.continuation)),
-        s.now(),
-      ),
+    takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
+      requests.takeBack(id, context().actor, s.now(), refuse),
     answerRequirements: (response: RequestResponse) =>
       inspect(response, (...args) => {
         const { proofs, ready } = approval(response.action, ...args);
