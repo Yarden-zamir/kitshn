@@ -146,8 +146,14 @@ describe("toAskView", () => {
       ran: "Everybody approved, but it could not start. The button changed.",
     });
     expect(view(askBody({ ...pressed, ran: null, why: null })).state).not.toHaveProperty("ran");
-    const ended = { ...pressed, state: "expired", changed: true, ran: "refused", why: "The button changed." };
-    expect(view(askBody(ended)).state).toMatchObject({ status: "outdated", why: "The button changed." });
+    const failed = {
+      ...pressed,
+      state: "expired",
+      changed: true,
+      ran: "refused",
+      why: "The button changed.",
+    };
+    expect(view(askBody(failed)).state).toMatchObject({ status: "outdated", why: "The button changed." });
     expect(view(askBody({ state: "denied", answeredBy: "ana", answeredByName: "Ana" })).state).toEqual({
       status: "denied",
       by: "Ana",
