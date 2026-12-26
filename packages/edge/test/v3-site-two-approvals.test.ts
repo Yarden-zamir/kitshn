@@ -11872,14 +11872,20 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(await update(f, id, edited)).toMatchObject({ ok: true });
     expect((await beat(f, run)).data.status).toBe("canceled");
     const old = "canceled: The settings of this build changed, so it started again.";
-    expect(deliveries(f).toSorted()).toEqual([old, old, "pending", "pending"]);
+    expect((deliveries(f) as string[]).toSorted()).toEqual([old, old, "pending", "pending"]);
     expect(await claim(f)).toMatchObject({ attempt: 1, handler: edited.handler });
     // What waits for the new version ends with its approvals too, and no later edit brings it back.
     expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
     const again = await update(f, id);
     await both(f, again.askId);
     expect(await update(f, id)).toMatchObject({ ok: true });
-    expect(deliveries(f).toSorted()).toEqual([old, old, old, "dropped: Its approvals ended.", "pending"]);
+    expect((deliveries(f) as string[]).toSorted()).toEqual([
+      old,
+      old,
+      old,
+      "dropped: Its approvals ended.",
+      "pending",
+    ]);
   });
 
   scenario("an edit of the time limit leaves a run alone, and its new approvals count for it", async (f) => {
