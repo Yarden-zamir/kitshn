@@ -4501,7 +4501,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
-    const since = request === undefined ? activeConfigOf(site)?.hooks?.[hook]?.since : closedAt(sql, request);
+    // Between the approval and going live, the hook from before still took calls.
+    const own = activeConfigOf(site)?.hooks?.[hook]?.since;
+    const since = request === undefined ? own : Math.max(own ?? 0, closedAt(sql, request));
     return {
       ...resolution,
       ...(site !== null && machinePlace(site) !== null && { onMachine: true as const }),

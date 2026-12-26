@@ -1229,7 +1229,7 @@ export function releasePlugin(
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
         : null;
     if (consentId) plan.consentId = consentId;
-    const bind = { plan, digest, requestId: id ?? null, ...(brought ? { subscriptions } : {}) };
+    const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
     const who = nameOf(graph, caller.memberId);
     const after =
       retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
@@ -1359,9 +1359,9 @@ export function releasePlugin(
         deploys: { cardId },
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
-        ...(brought ? { found: RUNS_STAY } : {}),
+        ...(brought?.count ? { found: RUNS_STAY } : {}),
         // Going live changes the app, and may not end what it brought. Until then `before` compares the app.
-        ...(rests.size > 0 || brought ? { fields: [] } : {}),
+        ...(rests.size > 0 || brought?.count ? { fields: [] } : {}),
         inputs: (names, titled, sees) => [
           ...(transition
             ? moveLines(
@@ -1378,7 +1378,7 @@ export function releasePlugin(
                   entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
           ),
           ...(brought?.adds(names, titled, sees) ?? []),
-          ...(brought ? [onApprovals(who)] : []),
+          ...(brought?.count ? [onApprovals(who)] : []),
           ...eachEnds(rests.size + (brought?.count ?? 0)),
         ],
         ...pageSays,

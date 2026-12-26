@@ -126,12 +126,17 @@ export function ownPart<E extends Config>(entry: E): Omit<E, Stamped> {
 }
 const STAMPED = ["grantedBy", "approval", "since"] as const;
 type Stamped = (typeof STAMPED)[number];
+/** When a hook began to work as it does now. */
+export const sinceOf = (old: SiteEntry | undefined) =>
+  old !== undefined && "since" in old.config ? old.config.since : undefined;
 /** One that rests on approvals and stays the same keeps them, whoever sends it. null: it is another one. */
 export function keptOf(old: SiteEntry | undefined, entry: SiteEntry) {
-  const { grantedBy, approval } = old?.config ?? {};
-  return approval !== undefined && grantedBy !== undefined && old!.same === entry.same
-    ? { grantedBy, approval }
-    : null;
+  if (old === undefined || old.same !== entry.same) return null;
+  const { grantedBy, approval } = old.config;
+  const since = sinceOf(old);
+  return approval === undefined || grantedBy === undefined
+    ? null
+    : { grantedBy, approval, ...(since === undefined ? {} : { since }) };
 }
 /** The hooks, webhooks and buttons of a Site, by their name among what runs by itself. */
 export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, SiteEntry> {
@@ -460,19 +465,22 @@ export function entriesPage(
       ...about
         // On approvals it works although whoever set it up may not do it.
         .filter(({ row }) => !row?.startsWith("Works only while"))
-        .map((each): AskLine => ({
-          text: each.text,
-          // The row says it in words of its own already.
-          kind: each.text.startsWith(`${each.entry}: `) ? "detail" : each.kind,
-          ...(thing ? { thing } : {}),
-          // The short line and the command say these already.
-          row:
-            each.text.startsWith(`${each.entry}: `) ||
-            (thing?.command !== undefined && each.row?.startsWith("Always sends")) ||
-            each.row?.startsWith("The visitor chooses")
-              ? ""
-              : (each.row ?? each.text),
-        })),
+        .map((each): AskLine => {
+          const row = each.row ?? each.text;
+          // The row says all about a new one in words of its own. Of a changed one it never says what was before.
+          const whole = each.fresh === true && each.text.startsWith(`${each.entry}: `);
+          const said =
+            whole ||
+            (each.fresh === true &&
+              ((thing?.command !== undefined && row.startsWith("Always sends")) ||
+                row.startsWith("The visitor chooses")));
+          return {
+            text: each.text,
+            kind: whole ? "detail" : each.kind,
+            ...(thing ? { thing } : {}),
+            row: said ? "" : row,
+          };
+        }),
     ]),
     ...(names.uses(card.id) ? [] : [opensLater]),
     onApprovals(who),

@@ -2071,10 +2071,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         async starts(input, caller) {
           await startable(input, caller);
           const running = await workedOn(input.cardId, caller.memberId);
-          const { key: _key, ...plan } = input;
+          const { key: _key, subscriptions, ...plan } = input;
           const { files, commit: _commit, ...bundle } = input.bundle;
           return {
-            plan,
+            // Else subscriptions.replace asks for them, and the next commit alone asks nobody about the same app.
+            plan: { ...plan, ...(eventsOfStart(input, caller)?.count ? { subscriptions } : {}) },
             live: liveOf(sql, input.cardId),
             version: activeRelease(store.getCard(sql, input.cardId)?.capabilities.workload?.config),
             content: files ?? bundle,
@@ -2101,11 +2102,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               adds: (names, titled, sees) => [
                 ...(actions ? actions(names) : []),
                 ...(events?.adds(names, titled, sees) ?? []),
-                ...(events ? [onApprovals(who)] : []),
+                ...(events?.count ? [onApprovals(who)] : []),
                 ...eachEnds((events?.count ?? 0) + (found ? aloneIn(found.changed) : 0)),
               ],
-              found: RUNS_STAY,
-              ...(events
+              ...(found?.needs.length || events?.count ? { found: RUNS_STAY } : {}),
+              ...(events?.count
                 ? {
                     check: () => {
                       ready(input, caller.memberId, true);

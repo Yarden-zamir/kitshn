@@ -281,16 +281,16 @@ const assetShows: Shows<typeof AssetsInput.Type> = {
   headers: details.content("File of headers"),
   redirects: details.content("File of redirects"),
 };
-/** The row of the Worker itself, on a page that also names what runs by itself. An ordinary deploy is a plain list. */
-function workerThing(_value: unknown, input: unknown): ThingFacts | null {
-  const { subscriptions, assets } = input as typeof DeployInput.Type;
-  if (subscriptions === undefined) return null;
+/** The row of the Worker itself. An ordinary deploy is a plain list. */
+function workerThing(_value: unknown, input: unknown): ThingFacts {
+  const { assets } = input as typeof DeployInput.Type;
   const files = assets?.files.length ?? 0;
   return {
     kind: "files",
     name: files === 0 ? "Worker" : files === 1 ? "Worker and 1 file" : `Worker and ${files} files`,
     short: "New code, which Cloudflare runs",
     group: "now",
+    beside: true,
   };
 }
 const cfDeployShows: Shows<typeof DeployInput.Type> = {
@@ -544,19 +544,25 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
                 needs: events.needs,
                 adds: (...by) => [
                   ...events.adds(...by),
-                  onApprovals(config.nameOf?.(caller.memberId) ?? caller.memberId),
+                  ...(events.count > 0
+                    ? [onApprovals(config.nameOf?.(caller.memberId) ?? caller.memberId)]
+                    : []),
                   ...eachEnds(events.count),
                 ],
-                check: () => events.check(),
-                found: RUNS_STAY,
-                // Going live changes the app, and may not end what it brought. Until then its record compares the app.
-                fields: [],
+                ...(events.count > 0
+                  ? {
+                      check: () => events.check(),
+                      found: RUNS_STAY,
+                      // Going live changes the app, and may not end what it brought. Until then its record compares the app.
+                      fields: [],
+                    }
+                  : {}),
               }
             );
           },
         },
         async starts(input, caller) {
-          const { vars, secrets, ...rest } = input;
+          const { vars, secrets, subscriptions, ...rest } = input;
           const { script, hostnames } = scriptOf(input.cardId);
           const next = input.hostnames ?? hostnames;
           if (next.length > 0)
@@ -582,6 +588,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             values: [vars ?? {}, secrets ?? {}],
             plan: {
               ...rest,
+              // Else subscriptions.replace asks for them, and the next commit alone asks nobody about the same Worker.
+              ...(eventsOf(input, caller)?.count ? { subscriptions } : {}),
               script,
               ...(input.hostnames ? {} : { keeps: hostnames }),
               // The values can change until the deploy is live. The approval covers their names.

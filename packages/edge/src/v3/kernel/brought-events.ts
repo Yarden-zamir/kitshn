@@ -2,6 +2,7 @@
 // recipe that a deploy brings along. A deploy stores them when its app is live, together with its Actions (`starts.ts`).
 import {
   canonicalJson,
+  line,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   type CardId,
   type Graph,
@@ -31,6 +32,7 @@ import {
 } from "./pubsub.ts";
 import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { listed, quoted } from "./things.ts";
 
 const refused = (message: string) => new OpFailure("refused", message);
 
@@ -192,7 +194,7 @@ export interface Brought {
   /** What the deploy needs for them besides its app. */
   readonly needs: readonly Requirement[];
   readonly adds: Inputs;
-  /** How many of them the page names. */
+  /** How many of them this request covers. The page also names those that nobody can give. */
   readonly count: number;
   /** Why they can never run like this. */
   check(): void;
@@ -225,23 +227,32 @@ export function broughtEvents(
     return [{ spec: step.spec, old: step.kind === "update" ? was! : null, was }];
   });
   const asked = entriesOf(sql, graph, owner, changes, true, combined, now);
-  const member = graph.members.get(owner);
-  const repo = member?.kind === "leaf" && member.verifier === "repo";
-  // One person may give a repository a lasting share for its builds, and `subscriptions.replace` asks for it.
-  const entries = repo ? asked.given : asked.entries;
+  // The app does not wait for what nobody can give either. `subscriptions.replace` says afterwards what is missing.
+  const entries = asked.given;
+  const left = asked.entries.filter((entry) => !entries.includes(entry));
   // Without a question, `subscriptions.replace` says what is wrong with the recipe, and the app goes live as before.
-  if (entries.length === 0) return null;
-  checkRecipe(own.length - mine.length, new Set(), recipe);
+  if (asked.entries.length === 0) return null;
+  if (entries.length > 0) checkRecipe(own.length - mine.length, new Set(), recipe);
   return {
-    // `check` says which one nobody can give.
-    needs: asked.needsOf(asked.given),
+    needs: asked.needsOf(entries),
     count: entries.length,
-    adds: (names, titled, sees) =>
-      subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
-    check() {
-      if (!repo) asked.requireAll();
-      asked.check(engine, entries);
-    },
+    adds: (names, titled, sees) => [
+      ...(entries.length === 0
+        ? []
+        : subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(
+            names,
+            titled,
+            sees,
+          )),
+      ...(left.length === 0
+        ? []
+        : [
+            line.decides(
+              `Not part of this: ${listed(left.map(({ spec }) => quoted(spec.recipe?.name ?? spec.on)))}, because nobody who approves this can give what ${left.length === 1 ? "it needs" : "they need"}.`,
+            ),
+          ]),
+    ],
+    check: () => asked.check(engine, entries),
     on(request) {
       const approved = requestNeeds(sql, request);
       return entries.flatMap(({ spec, old, was, asks }) => {

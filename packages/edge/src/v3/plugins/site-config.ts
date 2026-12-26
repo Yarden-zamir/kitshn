@@ -24,6 +24,7 @@ import {
   hookName,
   keptOf,
   ownPart,
+  sinceOf,
   siteEntries,
   webhookName,
   type SiteEntry,
@@ -145,8 +146,6 @@ export interface OnApprovals {
   readonly now?: number;
 }
 
-const sinceOf = (old: SiteEntry | undefined) =>
-  old !== undefined && "since" in old.config ? old.config.since : undefined;
 export function siteGrants(config: { readonly cards: CardReader; readonly graph: () => Graph }) {
   /**
    * The checks that the schema cannot make: each target card and store exists (and is no site-to-itself loop), then
@@ -192,7 +191,8 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
         return alone;
       }
       if (request !== undefined && lacks.every((need) => approved?.has(canonicalJson(need)) ?? true))
-        return { grantedBy: memberId, approval: request };
+        // From now on, and not from the approval: until this moment the hook from before took calls.
+        return { grantedBy: memberId, approval: request, ...(entry.kind === "hook" ? { since: at } : {}) };
       refuse(lacks[0]!);
       return alone;
     };
@@ -304,7 +304,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
             : `permission to read ${op!.slice("secrets.read.".length)} of ${targetId}`;
         throw new PluginError(
           "refused",
-          `Hook ${name} needs ${what} without an Ask or passkey.${instead(lacks)}`,
+          `Hook ${name} needs ${what} without an Ask or passkey.${instead(lacks) || " Somebody who has it that way can make this change."}`,
         );
       });
       hooks[name] = { ...ownPart(hook), ...grant };

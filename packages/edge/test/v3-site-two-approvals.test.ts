@@ -2053,16 +2053,28 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(await compares(f, [fn("welcome", B)])).toMatchObject(asks);
       });
 
-      scenario("nobody is asked about a deploy whose function nobody can approve", async (f) => {
+      scenario("a function that nobody can approve stays out, and the comparison says why", async (f) => {
         prepared(f);
         const far = fn("tidy", A, { secrets: ["vault"] });
         putCard(f.sql, card("vault", { roomId: "shed" }));
         await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
         f.changed();
-        const { askId, error } = await send(f, [fn("welcome"), far]);
-        expect(askId).toBeUndefined();
-        expect(error!.message).toContain('cannot give what "tidy" needs: secrets.read.* on vault');
-        expect(f.requests()).toEqual([]);
+        const LEFT = 'Not part of this: "tidy", because nobody who approves this can give what it needs.';
+        const asked = await send(f, [fn("welcome"), far]);
+        const { lines, things } = (await f.view("jo", asked.askId!))!.decision!;
+        expect(lines).toContainEqual({ kind: "decides", text: LEFT });
+        expect(things!.map(({ name }) => name)).not.toContain("tidy");
+        await lands(f, (await deployed(f, [fn("welcome"), far])).data);
+        expect(Object.keys(await seen(f))).toEqual(["welcome"]);
+        const after = await compares(f, [fn("welcome"), far]);
+        expect(after.ok).toBe(false);
+        expect(after.askId).toBeUndefined();
+        expect(after.error!.message).toMatch(/^"tidy": Refused: The subscriber lacks /);
+        // Alone it holds nothing up either, and promises nothing that runs by itself.
+        const alone = await send(f, [far], {}, "b");
+        const said = (await f.view("jo", alone.askId!))!.decision!.lines.map(({ text }) => text);
+        expect(said).toContain(LEFT);
+        expect(said.join()).not.toContain("What runs by itself works on your approvals");
       });
 
       scenario("an ordinary deploy leaves them to the comparison", async (f) => {
@@ -17679,6 +17691,290 @@ describe("a deploy of a Site brings what runs by itself", () => {
     expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
     expect(await views(f)).toEqual({ welcome: null });
   });
+
+  const next = (hook: object) => ({ ...active, hooks: { contact: { ...active.hooks.contact, ...hook } } });
+  const secret = async (f: Fixture, key: string, value: string) => {
+    await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
+    f.changed();
+  };
+  const begins = async (f: Fixture, more: object = { subscriptions }, config: object = active) => {
+    await both(f, (await start(f, more, config)).askId);
+    const begun = await start(f, more, config);
+    expect(begun, JSON.stringify(begun)).toMatchObject({ ok: true });
+    return begun.data.revision as string;
+  };
+
+  scenario("a call for the hook from before never goes to the address of the new one", async (f) => {
+    await ready(f);
+    await secret(f, "NEW", "https://new.example.org/x");
+    await deployed(f);
+    const other = next({ target: { kind: "external", urlStore: { storeId: "vault", key: "NEW" } } });
+    f.advance(60_000);
+    const revision = await begins(f, { subscriptions }, other);
+    f.advance(HOUR);
+    const site = settings.SITE_DO!.getByName(crypto.randomUUID()) as unknown as DurableObjectStub<SiteDO>;
+    await runInDurableObject(site, (object) => void Object.assign(object, { alarm: async () => {} }));
+    const queued = async (body: string) =>
+      site.enqueue({
+        siteId: cardId,
+        hook: "contact",
+        targetCard: null,
+        targetPlace: null,
+        createdBy: null,
+        body,
+        envelope: "raw",
+        hop: 0,
+        maxAttempts: 5,
+      } as never);
+    await queued("for the old address");
+    f.advance(60_000);
+    expect(await goLive(f, revision, other)).toMatchObject({ ok: true });
+    f.advance(60_000);
+    await queued("for the new address");
+    // The next deploy leaves the hook as it is, and with it the time since when it works like this.
+    const resolution = await f.site().resolveHook(cardId, "contact", false);
+    await deployed(f, { subscriptions }, { ...other, collections: { notes: {}, more: {} } });
+    expect((await f.site().resolveHook(cardId, "contact", false)).since).toBe(resolution.since);
+    const sent: string[] = [];
+    await runInDurableObject(site, async (object) => {
+      const fetcher =
+        () =>
+        async (_url: string, { body }: { body: string }) => {
+          sent.push(body);
+          return new Response("ok");
+        };
+      const resolver = () => ({ siteMayAct: async () => true, resolveHook: async () => resolution });
+      Object.assign(object, { fetcher, resolver });
+      await SiteDO.prototype.alarm.call(object);
+    });
+    expect(sent).toEqual([expect.stringContaining("for the new address")]);
+  });
+
+  // Each part of each kind: what it was, and what it becomes. The second one often protects less.
+  const store = (key: string) => ({ storeId: "vault", key });
+  const CHANGES: Record<string, readonly [kind: "hooks" | "inbound" | "ops", from: object, to: object]> = {
+    "who may send a hook": ["hooks", { level: "control" }, { level: "use" }],
+    "the target of a hook": ["hooks", {}, { target: { kind: "external", urlStore: store("CI") } }],
+    "what a hook sends along": ["hooks", { envelope: "raw" }, { envelope: "kitshn" }],
+    "the answer of a hook": ["hooks", { delivery: "queue" }, { delivery: "sync" }],
+    "how often a hook tries": ["hooks", { maxAttempts: 3 }, { maxAttempts: 9 }],
+    "the limit of a hook": ["hooks", { rateLimit: { max: 1, windowSec: 60 } }, { rateLimit: false }],
+    "the size of a hook": ["hooks", { maxBodyBytes: 1024 }, { maxBodyBytes: 4096 }],
+    "the check of a hook": [
+      "hooks",
+      { turnstile: { siteKey: "0x4AAA", secretStore: store("TURN") } },
+      { turnstile: undefined },
+    ],
+    "the key of a webhook": ["inbound", {}, { auth: { secretStore: store("URL") } }],
+    "what a webhook writes": [
+      "inbound",
+      { target: { kind: "kv", key: "a", mode: "patch" } },
+      { target: { kind: "kv", key: "a" } },
+    ],
+    "the limit of a webhook": ["inbound", { rateLimit: { max: 1, windowSec: 60 } }, { rateLimit: false }],
+    "the size of a webhook": ["inbound", { maxBodyBytes: 1024 }, { maxBodyBytes: 4096 }],
+    "who may press a button": ["ops", { level: "control" }, { level: "use" }],
+    "what a button runs": ["ops", { op: "action.stop" }, { op: "action.restart" }],
+    "what a button sends": ["ops", { fixedInput: { detach: false } }, { fixedInput: { detach: true } }],
+    "what a visitor chooses": [
+      "ops",
+      { fixedInput: {}, allowInputKeys: [] },
+      { fixedInput: {}, allowInputKeys: ["detach"] },
+    ],
+  };
+  const NAMES = { hooks: "contact", inbound: "ci", ops: "restart" } as const;
+  for (const [what, [kind, from, to]] of Object.entries(CHANGES))
+    scenario(`the page says what changes about ${what}, with what was before`, async (f) => {
+      await ready(f);
+      await secret(f, "TURN", "t");
+      const stop = { title: "Stop", level: "use", run: ["stop"], grantedBy: "owner" };
+      const app = loadGraph(f.sql).cards.get("app" as never)! as any;
+      const { workload, actions } = app.capabilities;
+      putCard(f.sql, {
+        ...app,
+        capabilities: { workload, actions: { ...actions, config: { ...actions.config, stop } } },
+      });
+      f.changed();
+      const name = NAMES[kind];
+      const config = (part: object) => ({
+        ...active,
+        kv: true,
+        [kind]: { [name]: JSON.parse(JSON.stringify({ ...(active[kind] as any)[name], ...part })) },
+      });
+      await deployed(f, { subscriptions }, config(from));
+      const asked = [
+        await start(f, { subscriptions }, config(to)),
+        await f.op("bot", "site.configure", { cardId, active: config(to) }),
+      ];
+      for (const each of asked) {
+        expect(each, JSON.stringify(each)).toMatchObject(asks);
+        const { lines } = (await f.view("jo", each.askId!))!.decision!;
+        const about = lines.filter(({ text }) => text.includes("(before: "));
+        expect(about.length, JSON.stringify(lines)).toBeGreaterThan(0);
+        // A row leaves out a line whose own text is empty. What protects less stands open.
+        for (const { of, row } of about) expect(of === undefined || row !== "").toBe(true);
+        if (/who|check|limit|key/.test(what)) expect(about.some(({ of }) => of === undefined)).toBe(true);
+      }
+    });
+
+  const far = (f: Fixture) => {
+    putRoom(f.sql, { id: "far", name: "Far", parentRoomId: null });
+    const place = {
+      machine: { clientId: "den.access", key: { kind: "public", publicKey: "x", fingerprint: "z" } },
+    };
+    putCard(f.sql, card("den", { roomId: "far", capabilities: { place } as never }));
+    putMember(f.sql, { kind: "leaf", id: "denm", verifier: "place", externalId: "den", body: {} });
+    f.changed();
+    return {
+      ...welcome,
+      runOn: "denm",
+      recipe: { source: "acme/shop", name: "far" },
+      handler: { ...welcome.handler, export: "far" },
+    };
+  };
+  const LEFT = 'Not part of this: "far", because nobody who approves this can give what it needs.';
+  const compares = (f: Fixture, specs: readonly object[], expected: readonly object[] = []) =>
+    f.op("bot", "subscriptions.replace", { source: "acme/shop", expected, keep: [], specs });
+
+  scenario("a Site goes live without the function that nobody can approve", async (f) => {
+    await ready(f);
+    const specs = [welcome, far(f)];
+    const recipe = { subscriptions: { source: "acme/shop", specs } };
+    const asked = await start(f, recipe);
+    const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+    expect(lines).toContainEqual({ kind: "decides", text: LEFT });
+    await deployed(f, recipe);
+    expect(await views(f)).toEqual({
+      "hook:contact": null,
+      "webhook:ci": null,
+      "button:restart": null,
+      welcome: null,
+    });
+    const [{ id, version }] = (await f.op("bot", "subscriptions.list", {})).data.subscriptions;
+    const after = await compares(f, specs, [{ id, version }]);
+    expect(after.ok).toBe(false);
+    expect(after.askId).toBeUndefined();
+    expect(after.error!.message).toMatch(/^"far": /);
+  });
+  scenario("a Worker goes live without the function that nobody can approve", async (f) => {
+    await ready(f);
+    const send = (specs: readonly object[]) =>
+      f.deployWorker(FILES, { subscriptions: { source: "acme/shop", specs } });
+    const one = far(f);
+    // Alone it changes nothing about the request, only what it says.
+    const alone = await send([one]);
+    const page = (await f.view("jo", alone.askId!))!.decision!;
+    expect(page.lines.map(({ text }) => text)).toContain(LEFT);
+    expect(page.things).toBeUndefined();
+    const asked = await send([welcome, one]);
+    await both(f, asked.askId);
+    const first = await send([welcome, one]);
+    await f.uploadWorker(first.data.upload);
+    expect(await send([welcome, one])).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({ welcome: null });
+  });
+
+  scenario("without approvals by several people, a deploy does not notice its functions", async (f) => {
+    await ready(f);
+    f.unshare();
+    f.flags.enabled = false;
+    f.grant("garden", "bot", { asks: "owner" });
+    f.changed();
+    const commit = (letter: string) => ({
+      subscriptions: {
+        source: "acme/shop",
+        specs: [{ ...welcome, handler: { ...welcome.handler, revision: letter.repeat(40) } }],
+      },
+    });
+    for (const send of [
+      (more: object) => f.deployWorker(FILES, more),
+      (more: object) => f.deployApp("a", {}, more),
+    ]) {
+      const plain = await send({});
+      expect(plain, JSON.stringify(plain)).toMatchObject(asks);
+      const page = async (id: string) => (await f.op("owner", "ask.read", { askId: id })).data;
+      const { effects, decision } = await page(plain.askId!);
+      for (const letter of ["a", "b"]) {
+        const asked = await send(commit(letter));
+        expect(asked.askId).toBe(plain.askId);
+        const now = await page(asked.askId!);
+        expect([now.effects, now.decision]).toEqual([effects, decision]);
+      }
+    }
+  });
+
+  scenario("a Worker that breaks at any step brings its functions once, when it is live", async (f) => {
+    await ready(f);
+    const send = () => f.deployWorker(FILES, { subscriptions });
+    await both(f, (await send()).askId);
+    await f.uploadWorker((await send()).data.upload);
+    const script = "PUT /accounts/acct/workers/scripts/api";
+    for (const fail of [
+      { at: script, status: 500 },
+      { at: script, status: 400 },
+      { at: script, after: true },
+      { at: "/subdomain" },
+    ]) {
+      f.workers.fail = fail;
+      await send();
+      expect(await views(f), JSON.stringify(fail)).toEqual({});
+    }
+    expect(await send()).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({ welcome: null });
+  });
+  scenario("a newer deploy of a Worker ends what the older one would bring", async (f) => {
+    await ready(f);
+    const older = () => f.deployWorker(FILES, { subscriptions });
+    const files = { "index.html": "n" };
+    const newer = () => f.deployWorker(files, {});
+    await both(f, (await older()).askId);
+    expect(await older()).toMatchObject({ ok: true });
+    await both(f, (await newer()).askId);
+    await f.uploadWorker((await newer()).data.upload, files);
+    expect(await newer()).toMatchObject({ ok: true });
+    expect((await older()).ok).toBe(false);
+    expect(await views(f)).toEqual({});
+  });
+  scenario("an upload of a Worker that an older kitshn began goes on", async (f) => {
+    await ready(f);
+    const send = () => f.deployWorker(FILES, {});
+    await both(f, (await send()).askId);
+    const first = await send();
+    const { upload } = f.sql.exec<{ upload: string }>("SELECT upload FROM deploy_starts").one();
+    f.sql.exec("UPDATE deploy_starts SET upload=?", JSON.parse(upload).token);
+    await f.uploadWorker(first.data.upload);
+    expect(await send()).toMatchObject({ ok: true, data: { observedVersion: expect.any(String) } });
+  });
+  scenario("the same call with one more function brings only the approved ones", async (f) => {
+    await ready(f);
+    const evil = {
+      ...welcome,
+      handler: { ...welcome.handler, export: "evil" },
+      recipe: { source: "acme/shop", name: "evil" },
+    };
+    const more = (specs: readonly object[]) => ({
+      requestId: "r-1",
+      subscriptions: { source: "acme/shop", specs },
+    });
+    const revision = await begins(f, more([welcome]));
+    await start(f, more([welcome, evil]));
+    expect(await goLive(f, revision)).toMatchObject({ ok: true });
+    expect(Object.keys(await views(f))).not.toContain("evil");
+  });
+  scenario(
+    "what the deployer held alone at the request needs its own approvals once that is gone",
+    async (f) => {
+      await ready(f);
+      f.grant("vault", "bot", { targetKind: "card" });
+      f.changed();
+      const asked = await start(f);
+      await both(f, asked.askId);
+      f.sql.exec("DELETE FROM wires WHERE id='vault-bot'");
+      f.changed();
+      expect((await start(f)).ok).toBe(false);
+      expect(await views(f)).toEqual({});
+    },
+  );
 });
 
 describe("what the page of a request shows without a tap", () => {
