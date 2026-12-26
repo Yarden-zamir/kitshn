@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
 import { leftOut } from "../packages/edge/scripts/left-out.mjs";
-import { failedTests, onlySlow, parts, runAll } from "./checks.ts";
+import { failedTests, parts, runAll } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -508,10 +508,6 @@ Error: Cannot perform I/O
 
 ::error file=/x/src/b.test.ts,title=src/b.test.ts > outer > hangs,line=5,column=3::TestTimeoutError
 `;
-const SLOW_LOG = `src/b.test.ts:
-(fail) waits [5001.56ms]
-  ^ this test timed out after 5000ms.
-`;
 
 test("the checks name each failed test with the first line of its error", () => {
   expect(failedTests(BUN_LOG)).toEqual([
@@ -535,20 +531,62 @@ test("the checks name each failed test with the first line of its error", () => 
     { test: "An error outside of the tests", error: "Error: Cannot perform I/O" },
   ]);
   expect(failedTests("src/a.test.ts:\n 3 pass\nerror: a line of a test that passed\n")).toEqual([]);
-  expect([BUN_LOG, VITEST_LOG, SLOW_LOG, "no test at all"].map(onlySlow)).toEqual([
-    false,
-    false,
-    true,
-    false,
-  ]);
-  // A process that died says nothing about time.
-  expect(onlySlow(`${SLOW_LOG}Test process ended with SIGSEGV`)).toBe(false);
 });
 
-test("a Mac gives a commit back when tests only ran out of time at a high load", async () => {
+// As the check on a Mac prints them. An agent gets the plainer form above.
+test("the checks also read the format with colors and lines for GitHub", () => {
+  const bun = `::group::src/a.test.tsx:
+error: logged by a test that passed
+(pass) outer > fine [1.00ms]
+163 |   const stackTraceError = new Error('STACK_TRACE_MESSAGE');
+TestingLibraryElementError: Unable to find role="region" and name "Room Games"
+
+Ignored nodes: comments, script, style
+\u001B[36m<body>\u001B[39m
+error: logged after it
+
+::error file=node_modules/wait-for.js,line=163,col=31,title=TestingLibraryElementError: Unable to find role="region"::Ignored%0A
+(fail) a reload > keeps the zoom [4125.78ms]
+
+::endgroup::
+
+::group::src/b.test.ts:
+::error title=error: Test "hangs" timed out after 300ms::
+(fail) outer > hangs [301.12ms]
+  ^ this test timed out after 300ms.
+
+::endgroup::
+
+2 tests failed:
+(fail) a reload > keeps the zoom [4125.78ms]
+(fail) outer > hangs [301.12ms]
+  ^ this test timed out after 300ms.
+
+ 1976 pass
+`;
+  expect(failedTests(bun)).toEqual([
+    {
+      test: "src/a.test.tsx > a reload > keeps the zoom",
+      error: 'TestingLibraryElementError: Unable to find role="region"',
+    },
+    { test: "src/b.test.ts > outer > hangs", error: "this test timed out after 300ms." },
+  ]);
+  const vitest = `\u001B[41m\u001B[1m FAIL \u001B[22m\u001B[49m \u001B[30m\u001B[43m node \u001B[49m\u001B[39m src/c.test.ts\u001B[2m > \u001B[22msays each input
+\u001B[31m\u001B[1mTestTimeoutError\u001B[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value.\u001B[39m
+::error file=/x/src/c.test.ts,title=[node] src/c.test.ts > says each input,line=1::TestTimeoutError
+`;
+  expect(failedTests(vitest)).toEqual([
+    { test: "src/c.test.ts > says each input", error: "TestTimeoutError: Test timed out in 5000ms." },
+  ]);
+});
+
+test("a Mac that got too busy gives a failed commit back, whatever the error says", async () => {
   const dir = mkdtempSync(join(tmpdir(), "checks-"));
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+  const why = process.env.KITSHN_WHY;
+  process.env.KITSHN_WHY = join(dir, "why");
   try {
     const printed = (name: string, text: string) => {
       writeFileSync(join(dir, name), text);
@@ -556,22 +594,57 @@ test("a Mac gives a commit back when tests only ran out of time at a high load",
     };
     const all = {
       fine: { takes: 1, run: "true" },
-      slow: printed("slow", SLOW_LOG),
       wrong: printed("wrong", BUN_LOG),
       many: printed("many", "src/c.test.ts:\n" + "(fail) one\n".repeat(50)),
+      static: { takes: 1, run: "exit 1" },
     };
     const run = (names: string[], load: number) => runAll(names, all, () => ({ load, processors: 18 }));
-    expect(await run(["fine", "slow"], 19)).toBe(75);
-    expect(lines.at(-1)).toBe("src/b.test.ts > waits\n    this test timed out after 5000ms.");
-    expect(lines.join("\n")).toContain("This Mac got too busy (load 19, 18 processors).");
-    // A real failure stays one, and so does a test that is too slow on a quiet Mac.
-    expect(await run(["slow", "wrong"], 400)).toBe(1);
-    expect(await run(["fine", "slow"], 18)).toBe(1);
+    expect(await run(["fine", "wrong"], 19)).toBe(75);
+    expect(lines.at(-1)).toBe("src/a.test.ts > outer > hangs\n    this test timed out after 300ms.");
+    expect(readFileSync(join(dir, "why"), "utf8")).toBe("This Mac got too busy (load 19, 18 processors).");
+    expect(await run(["fine", "wrong"], 18)).toBe(1);
+    expect(readFileSync(join(dir, "why"), "utf8")).toStartWith(
+      "These parts failed: wrong. Failed tests: src/a.test.ts > outer > compares > two things; src/a.test.ts",
+    );
+    // The static checks fail for no other reason than the commit.
+    expect(await run(["static", "wrong"], 400)).toBe(1);
     expect(await run(["fine", "fine"], 400)).toBe(0);
     lines.length = 0;
     expect(await run(["fine", "many"], 1)).toBe(1);
     expect(lines).toContain("\nFailed tests (50, the first 40):");
     expect(lines.filter((line) => line.startsWith("src/c.test.ts > one"))).toHaveLength(40);
+  } finally {
+    log.mockRestore();
+    if (why === undefined) delete process.env.KITSHN_WHY;
+    else process.env.KITSHN_WHY = why;
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("the checks fit into the processors that are free when they start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "checks-"));
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const seen = join(dir, "seen");
+    const part = { takes: 3, run: `echo + >>'${seen}'; sleep 0.3; echo - >>'${seen}'` };
+    const all = Object.fromEntries(["a", "b", "c", "d"].map((name) => [name, part]));
+    for (const [load, most] of [
+      [0, 3],
+      [12, 2],
+      // One part always runs.
+      [17, 1],
+      [60, 1],
+    ] as const) {
+      writeFileSync(seen, "");
+      expect(await runAll(Object.keys(all), all, () => ({ load, processors: 18 }))).toBe(0);
+      let now = 0;
+      let highest = 0;
+      for (const each of readFileSync(seen, "utf8").trim().split("\n")) {
+        now += each === "+" ? 1 : -1;
+        highest = Math.max(highest, now);
+      }
+      expect([load, highest]).toEqual([load, most]);
+    }
   } finally {
     log.mockRestore();
     rmSync(dir, { recursive: true });

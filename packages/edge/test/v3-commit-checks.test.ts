@@ -588,6 +588,15 @@ describe("the check of a commit", () => {
     expect(await checksDue(object)).toEqual([null]);
   });
 
+  it("shows why a build failed, in its own words, above its log", async () => {
+    const object = await seed();
+    await tag(object);
+    const why = "These parts failed: edge. Failed tests: src/a.test.ts > one";
+    await complete(object, (await claim(object))!, { _tag: "exited", code: 1, signal: null, why });
+    expect(github.said.at(-1)).toBe("failure: Failed with exit code 1");
+    expect(github.checks.at(-1)!.output.summary).toMatch(new RegExp(`^${why}\\n\\n\\[The whole log\\]`));
+  });
+
   it("ends without the notes when GitHub refuses them", async () => {
     const object = await seed();
     await tag(object);
