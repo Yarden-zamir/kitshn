@@ -1601,6 +1601,28 @@ const featureOff = (feature: ActiveFeature) =>
 const passkeyCookie = (token: string, maxAge: number) =>
   `${PASSKEY_STEP_COOKIE}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 
+/** Sends a person to the passkey login of the Site, and from there to `next`. */
+export const toPasskeyLogin = (next: string) =>
+  new Response(null, {
+    status: 302,
+    headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
+  });
+const passkeyNotReady = () =>
+  fail(
+    403,
+    "passkey",
+    "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
+  );
+/** Back to `next` after a login. A verified passkey login goes along in the cookie of the host. */
+function signedIn(next: string, verified: ContentLogin | null) {
+  const headers = new Headers({ ...HEADERS, location: next });
+  if (verified?.passkey === true) {
+    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
+    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
+  }
+  return new Response(null, { status: 302, headers });
+}
+
 /**
  * `GET /_kitshn/login` and `/_kitshn/login/passkey` (K-415): Access guards each path for the Members of its app
  * (`siteLogins`) and lets them through once it has signed them in; the Worker then sends them back to `next`.
@@ -1615,27 +1637,14 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
   const passkeyPath = url.pathname === LOGIN_PASSKEY_PATH;
   const onward =
     !passkeyPath && (site.caller.signedIn ? passkeyRaises(site) : signInPath(site) === LOGIN_PASSKEY_PATH);
-  if (onward)
-    return new Response(null, {
-      status: 302,
-      headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
-    });
+  if (onward) return toPasskeyLogin(next);
   if (
     passkeyPath &&
     !site.caller.passkey &&
     (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
   )
-    return fail(
-      403,
-      "passkey",
-      "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
-    );
-  const headers = new Headers({ ...HEADERS, location: next });
-  if (passkeyPath && site.caller.passkey && verified?.passkey === true) {
-    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
-    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
-  }
-  return new Response(null, { status: 302, headers });
+    return passkeyNotReady();
+  return signedIn(next, passkeyPath && site.caller.passkey ? verified : null);
 }
 
 /**
@@ -1654,6 +1663,28 @@ function logout(request: Request): Response {
     `CF_Authorization=; Max-Age=0; Path=${LOGIN_PASSKEY_PATH}; Secure; HttpOnly; SameSite=Lax`,
   );
   return new Response(null, { status: 302, headers });
+}
+
+/**
+ * The login routes of a private Site that turns on no Active Site feature, or null for any other path. `reads`: the
+ * verified login opens the Site. `passkeyLogin`: a passkey login would.
+ */
+export function readerLoginRoute(
+  request: Request,
+  url: URL,
+  { reads, passkeyLogin }: { readonly reads: boolean; readonly passkeyLogin: boolean },
+  verified: ContentLogin | null,
+): Response | null {
+  const { pathname } = url;
+  if (pathname === LOGOUT_PATH) return logout(request);
+  if (pathname !== LOGIN_PATH && pathname !== LOGIN_PASSKEY_PATH) return null;
+  if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
+  const next = safeNext(url.searchParams.get("next"), url.origin);
+  if (next === null) return fail(400, "invalid", "next is a path of this site.");
+  if (pathname === LOGIN_PATH && passkeyLogin) return toPasskeyLogin(next);
+  // Without a proof it never goes back to `next`, which would send the visitor here again.
+  if (pathname === LOGIN_PASSKEY_PATH && !reads) return passkeyNotReady();
+  return signedIn(next, pathname === LOGIN_PASSKEY_PATH ? verified : null);
 }
 
 const AT_KITSHN = /^(notify$|(op|ask|hook|delivery|recovery\/(op|hook))\/)/;
