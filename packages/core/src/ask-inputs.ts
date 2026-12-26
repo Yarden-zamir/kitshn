@@ -416,10 +416,9 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
-const stopsAnswering = (cardId: string, names: AskNames): Lines => {
-  const hosts = names.hostnames(cardId);
-  return hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
-};
+export const stopsAt = (hosts: readonly string[]): Lines =>
+  hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+const stopsAnswering = (cardId: string, names: AskNames): Lines => stopsAt(names.hostnames(cardId));
 /** The place of `cardId` for a call that stops the app: where it answers now, and then no more. */
 export const STOPS = parts((cardId: string, _input: unknown, names) => stopsAnswering(cardId, names));
 /** The same for a call that removes it. The time of the version makes a newer one ask again. */

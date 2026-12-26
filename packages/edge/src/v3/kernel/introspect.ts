@@ -2,6 +2,7 @@ import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
+  cardHostnames,
   EVERYONE_MEMBER_ID,
   canCheckRoute,
   visibleConnection,
@@ -247,6 +248,8 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 interface Scope {
   readonly map?: PolicyMap;
   readonly heads?: ReturnType<typeof siteHeads>;
+  /** The Cards whose workload waits for its reconciler. */
+  readonly unapplied?: ReadonlySet<string>;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -309,6 +312,7 @@ function cardView(
     placeId: card.placeId,
     // The name of a version starts with its time. `detached` (`changes.ts`) is none.
     ...(head && /^\d/.test(head) && card.placeId === PLACE_EDGE_ID ? { release: head } : {}),
+    ...(scope.unapplied?.has(card.id) && cardHostnames(card).length > 0 ? { connecting: true as const } : {}),
     ...(head === ""
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
@@ -399,13 +403,19 @@ export function readStateSummary(
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
   const heads = siteHeads(source.sql);
+  // Only what waits has a row in this index, so a map at rest reads none.
+  const unapplied = new Set(
+    store
+      .pendingCapabilitySync(source.sql)
+      .flatMap((row) => (row.capability === "workload" ? row.cardId : [])),
+  );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads }, card, pauseMode)),
+    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads, unapplied }, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {

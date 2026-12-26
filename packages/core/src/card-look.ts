@@ -88,6 +88,15 @@ export function configHostnames(body: unknown): string[] {
   return [...new Set(all.flatMap((text) => hostOf(text) ?? []))];
 }
 
+/** What a new config of one capability changes about the addresses of its card. */
+export function addressChange(before: unknown, after: unknown) {
+  const [old, next] = [configHostnames(before), configHostnames(after)];
+  return {
+    added: next.filter((host) => !old.includes(host)),
+    gone: old.filter((host) => !next.includes(host)),
+  };
+}
+
 /**
  * The config after a deploy that names the addresses of its card: it holds exactly `hostnames`, the first one as its
  * `address`. A deploy that names none keeps the config as it is and never calls this.

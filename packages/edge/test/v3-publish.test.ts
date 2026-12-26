@@ -461,6 +461,91 @@ describe("the approval of a page", () => {
   });
 });
 
+describe("another address for a page", () => {
+  const ZONE = { targetKind: "card" as const, targetId: "zone-example_com", level: "use" as const };
+  const pageOf = async (object: string, who: Identity, cardId: string) =>
+    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId);
+  /** A page of the agent, which may ask for names on the domain, and the call that gives it `host`. */
+  async function page() {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("agent-zone", { ...ZONE, who: "agent", asks: "ana" })));
+    const { cardId } = await first(object);
+    const to = async (host: string, who: Identity = agent) => {
+      const { version, config } = (await pageOf(object, who, cardId)).capabilities.workload;
+      return {
+        cardId,
+        capability: "workload",
+        version,
+        config: { ...config, hostnames: [host], address: host },
+      };
+    };
+    return { object, cardId, to };
+  }
+
+  it("says in the request which address comes and which one stops", async () => {
+    const { object, to } = await page();
+    const input = await to("new.example.com");
+    const { askId } = await op(object, agent, "card.set_capability", input);
+    const { data } = await op(object, ana, "ask.read", { askId });
+    expect(data.text).toBe(`give the card ${input.cardId} the address new.example.com`);
+    expect(data.decision.headline).toBe("Give report the address new.example.com");
+    const decides = data.decision.lines.filter(({ kind }: { kind: string }) => kind === "decides");
+    expect(decides.map(({ text }: { text: string }) => text)).toEqual([
+      "Address: new.example.com",
+      "It stops answering at: report.example.com",
+    ]);
+    // Another setting says nothing about addresses.
+    const { config } = (await pageOf(object, agent, input.cardId)).capabilities.workload;
+    const other = { ...input, config: { ...config, title: "Report" } };
+    const same = await op(object, agent, "card.set_capability", other);
+    expect(await effects(object, same.askId)).not.toContainEqual(expect.stringContaining("stops answering"));
+    expect((await op(object, ana, "ask.read", { askId: same.askId })).data.text).toContain(
+      "set the workload",
+    );
+  });
+
+  it("changes nothing when somebody changed the settings since they were read", async () => {
+    const { object, cardId, to } = await page();
+    const [mine, theirs] = [await to("new.example.com", ana), await to(HOST, ana)];
+    expect(
+      (
+        await op(object, ana, "card.set_capability", {
+          ...theirs,
+          config: { ...theirs.config, title: "Report" },
+        })
+      ).ok,
+    ).toBe(true);
+    const late = await op(object, ana, "card.set_capability", mine);
+    expect(late.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("Somebody changed these settings"),
+    });
+    expect((await pageOf(object, ana, cardId)).capabilities.workload.config).toMatchObject({
+      address: HOST,
+      title: "Report",
+    });
+    expect((await op(object, ana, "card.set_capability", await to("new.example.com", ana))).ok).toBe(true);
+    // Without a version it works as before, also for a capability that the card does not have yet.
+    const values = { cardId, capability: "values_meta", config: { allowInPreviews: false } };
+    expect((await op(object, ana, "card.set_capability", { ...values, version: 3 })).ok).toBe(false);
+    expect((await op(object, ana, "card.set_capability", { ...values, version: 0 })).ok).toBe(true);
+    expect((await op(object, ana, "card.set_capability", { ...values, config: {} })).ok).toBe(true);
+  });
+
+  it("says that an address still connects, until its reconciler applied it", async () => {
+    const { object, cardId, to } = await page();
+    const connecting = async () => (await pageOf(object, agent, cardId)).connecting;
+    const settle = () =>
+      inDb(object, (sql) => sql.exec("UPDATE capability_sync SET applied_version=desired_version"));
+    await settle();
+    expect(await connecting()).toBeUndefined();
+    await op(object, ana, "card.set_capability", await to("new.example.com", ana));
+    expect(await connecting()).toBe(true);
+    await settle();
+    expect(await connecting()).toBeUndefined();
+  });
+});
+
 describe("the versions of a page", () => {
   const content = (object: string, pathname: string) =>
     inDb(object, (sql) =>

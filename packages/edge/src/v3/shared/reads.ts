@@ -294,6 +294,8 @@ export const CardView = Schema.Struct({
   empty: Schema.optionalKey(Schema.Literals(["publish", "view"])),
   /** The live version of a Site on the edge. It starts with the time of its deploy in UTC, to the millisecond. */
   release: Schema.optionalKey(Schema.String),
+  /** kitshn still connects the addresses that the card has now. Missing: it did, or the card has none. */
+  connecting: Schema.optionalKey(Schema.Literal(true)),
   capabilities: Schema.Record(Schema.String, CapabilityView),
   links: Schema.Array(
     Schema.Struct({
