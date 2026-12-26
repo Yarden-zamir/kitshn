@@ -1122,7 +1122,7 @@ export function removePushDevice(sql: SqlStorage, viewer: MemberId, id: string):
 
 const AppliedId = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1)) });
 const SIGN_OUT_LEFT_KEY = "sign_out_left";
-/** So long a second call goes on with what the first one left. Later it is a sign-out of its own. */
+/** So long after its first call, a sign-out goes on with what is left. Later it is one of its own. */
 const SIGN_OUT_GOES_ON_MS = 10 * 60_000;
 const decodeSignOutLeft = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ at: Schema.Number, ids: Schema.Array(Schema.String) })),
@@ -1131,8 +1131,9 @@ const decodeSignOutLeft = Schema.decodeUnknownOption(
 /**
  * Ends every session of every Access application that kitshn made (K-408: only `cf_objects` rows, so never another
  * application), and every content login from before now (K-1004). It writes no `cf_objects` row, so it cannot race the
- * reconciler in the alarm. One call ends 40 applications. The answer names the others, and the next call goes on with
- * them. Known limit: no History entry. Revisit when the History panel needs one.
+ * reconciler in the alarm. One call ends 40 applications. The next one takes first what this one left, and then the
+ * others again, because somebody may have signed in there since. `left` names what failed and what a call did not reach
+ * of the list that it had to do. Known limit: no History entry. Revisit when the History panel needs one.
  */
 export async function signOutAll(
   sql: SqlStorage,
@@ -1165,14 +1166,15 @@ export async function signOutAll(
     // The hosts first: kitshn itself refuses an old token of a login path.
   ].sort((a, b) => Number(a.key.includes("/")) - Number(b.key.includes("/")));
   const before = Option.getOrNull(decodeSignOutLeft(store.getMeta(sql, SIGN_OUT_LEFT_KEY)));
-  const rest =
-    before && now - before.at < SIGN_OUT_GOES_ON_MS ? apps.filter(({ id }) => before.ids.includes(id)) : [];
+  const goesOn = before !== null && now - before.at < SIGN_OUT_GOES_ON_MS;
+  const rest = goesOn ? apps.filter(({ id }) => before.ids.includes(id)) : [];
+  const owed = rest.length > 0 ? rest : apps;
   const revoked: string[] = [];
   const left: typeof apps = [];
   // K-406: one request stays under the subrequest limit; the rest is left for the next call.
-  for (const [index, app] of (rest.length > 0 ? rest : apps).entries()) {
+  for (const [index, app] of [...owed, ...apps.filter((each) => !owed.includes(each))].entries()) {
     if (index >= CALLS_PER_RUN) {
-      left.push(app);
+      if (owed.includes(app)) left.push(app);
       continue;
     }
     try {
@@ -1184,7 +1186,11 @@ export async function signOutAll(
     }
   }
   if (left.length > 0)
-    store.putMeta(sql, SIGN_OUT_LEFT_KEY, JSON.stringify({ at: now, ids: left.map(({ id }) => id) }));
+    store.putMeta(
+      sql,
+      SIGN_OUT_LEFT_KEY,
+      JSON.stringify({ at: rest.length > 0 ? before!.at : now, ids: left.map(({ id }) => id) }),
+    );
   else store.deleteMeta(sql, SIGN_OUT_LEFT_KEY);
   return ok({ revoked, left: left.map(({ key }) => key) });
 }

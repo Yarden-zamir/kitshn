@@ -5932,7 +5932,13 @@ describe("parity routes", () => {
           retryAt: null,
         });
       const ended: string[] = [];
-      const client = { revokeSessions: async (id: string) => void ended.push(id) };
+      let fails: string | null = null;
+      const client = {
+        revokeSessions: async (id: string) => {
+          if (id === fails) throw new Error("Cloudflare refused it");
+          ended.push(id);
+        },
+      };
       const signOut = async (now: number) => {
         ended.length = 0;
         const answer = await signOutAll(sql, now, client as never, () => {});
@@ -5942,12 +5948,23 @@ describe("parity routes", () => {
       expect(await signOut(now)).toEqual(paths.slice(10));
       expect(ended).toEqual([...hosts, ...paths.slice(0, 10)]);
       expect(await signOut(now + 60_000)).toEqual([]);
-      expect(ended).toEqual(paths.slice(10));
-      // Later it is a sign-out of its own, also when nobody pressed again.
-      expect(await signOut(now + 2 * 60_000)).toHaveLength(20);
-      expect(ended.slice(0, 30)).toEqual(hosts);
-      await signOut(now + HOUR);
-      expect(ended.slice(0, 30)).toEqual(hosts);
+      // Somebody may have signed in again since, so the calls that remain end the first ones once more.
+      expect(ended).toEqual([...paths.slice(10), ...hosts.slice(0, 20)]);
+
+      // One application that always fails keeps no other one open, and no list longer than ten minutes.
+      sql.exec("DELETE FROM cf_objects WHERE key LIKE '%/%'");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      fails = hosts[3]!;
+      const others = hosts.filter((key) => key !== fails);
+      for (const minutes of [10, 11, 19, 21]) {
+        expect(await signOut(now + minutes * 60_000)).toEqual([fails]);
+        expect(ended).toEqual(others);
+      }
+      expect(JSON.parse(getMeta(sql, "sign_out_left")!)).toMatchObject({ at: now + 21 * 60_000 });
+      fails = null;
+      expect(await signOut(now + 22 * 60_000)).toEqual([]);
+      expect(ended).toHaveLength(30);
+      expect(getMeta(sql, "sign_out_left")).toBeNull();
     });
   });
 
