@@ -26,6 +26,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
 | [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
 | [`publish`](#publish-npm-and-daemon) | npm and daemon | Makes a page of a file or folder, or a new version of it. Changes no access. | Open the printed address. Check who can open it and which files it left out. | Up to 500 files. No headers, navigation fallback or Active Site. |
+| [`address`](#address-npm-and-daemon) | npm and daemon | Replaces the main address of a page. The old one stops answering at once. Changes no access and no file. | Open the printed address. It can still connect for a minute, and the command says so. | Pages only. The address of an app from a recipe changes in its recipe. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a local port. A public share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | Ports only. Use publish for files. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
 | [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
@@ -388,6 +389,23 @@ kitshn publish <file|folder> --to <page|address>
 kitshn publish ./dist
 kitshn publish notes.md --room Team
 kitshn publish ./dist --to report.example.com
+~~~
+
+### `address` (npm and daemon)
+
+~~~text
+kitshn address <page|address> <hostname> [--wait-for-approval <s>] [--json]
+~~~
+
+**Flags**  `--wait-for-approval <s>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn address report trip.example.com
+kitshn address old.example.com new.example.com
 ~~~
 
 ### `share` (npm and daemon)

@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   deleteCard,
   getCard,
+  pendingCapabilitySync,
   putCard,
+  putCfObject,
   putMember,
   putMeta,
   putRoom,
@@ -458,6 +460,174 @@ describe("the approval of a page", () => {
     );
     expect((await update.finish()).data.page).toMatchObject({ version: 2, viewers: { everyone: true } });
     expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
+  });
+});
+
+describe("another address for a page", () => {
+  const ZONE = { targetKind: "card" as const, targetId: "zone-example_com", level: "use" as const };
+  const pageOf = async (object: string, who: Identity, cardId: string) =>
+    (await op(object, who, "state.read", {})).data.cards.find((each: { id: string }) => each.id === cardId);
+  /** A page of the agent, which may ask for names on the domain, and the call that gives it `host`. */
+  async function page() {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("agent-zone", { ...ZONE, who: "agent", asks: "ana" })));
+    const { cardId } = await first(object);
+    const to = async (host: string, who: Identity = agent) => {
+      const { version, config } = (await pageOf(object, who, cardId)).capabilities.workload;
+      return {
+        cardId,
+        capability: "workload",
+        version,
+        config: { ...config, hostnames: [host], address: host },
+      };
+    };
+    return { object, cardId, to };
+  }
+
+  it("says in the request which address comes and which one stops", async () => {
+    const { object, to } = await page();
+    const input = await to("new.example.com");
+    const { askId } = await op(object, agent, "card.set_capability", input);
+    const { data } = await op(object, ana, "ask.read", { askId });
+    expect(data.text).toBe(`give the card ${input.cardId} the address new.example.com`);
+    expect(data.decision.headline).toBe("Give report the address new.example.com");
+    const decides = data.decision.lines.filter(({ kind }: { kind: string }) => kind === "decides");
+    expect(decides.map(({ text }: { text: string }) => text)).toEqual([
+      "Address: new.example.com",
+      "It stops answering at: report.example.com",
+    ]);
+    // Another setting says nothing about addresses.
+    const { config } = (await pageOf(object, agent, input.cardId)).capabilities.workload;
+    const other = { ...input, config: { ...config, title: "Report" } };
+    const same = await op(object, agent, "card.set_capability", other);
+    expect(await effects(object, same.askId)).not.toContainEqual(expect.stringContaining("stops answering"));
+    expect((await op(object, ana, "ask.read", { askId: same.askId })).data.text).toContain(
+      "set the workload",
+    );
+  });
+
+  it("changes nothing when somebody changed the settings since they were read", async () => {
+    const { object, cardId, to } = await page();
+    const [mine, theirs] = [await to("new.example.com", ana), await to(HOST, ana)];
+    expect(
+      (
+        await op(object, ana, "card.set_capability", {
+          ...theirs,
+          config: { ...theirs.config, title: "Report" },
+        })
+      ).ok,
+    ).toBe(true);
+    const late = await op(object, ana, "card.set_capability", mine);
+    expect(late.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("Somebody changed these settings"),
+    });
+    expect((await pageOf(object, ana, cardId)).capabilities.workload.config).toMatchObject({
+      address: HOST,
+      title: "Report",
+    });
+    expect((await op(object, ana, "card.set_capability", await to("new.example.com", ana))).ok).toBe(true);
+    // Without a version it works as before, also for a capability that the card does not have yet.
+    const values = { cardId, capability: "values_meta", config: { allowInPreviews: false } };
+    expect((await op(object, ana, "card.set_capability", { ...values, version: 3 })).ok).toBe(false);
+    expect((await op(object, ana, "card.set_capability", { ...values, version: 0 })).ok).toBe(true);
+    expect((await op(object, ana, "card.set_capability", { ...values, config: {} })).ok).toBe(true);
+  });
+
+  it("says that an address still connects, until its reconciler applied it", async () => {
+    const { object, cardId, to } = await page();
+    const connecting = async () => (await pageOf(object, agent, cardId)).connecting;
+    const settle = () =>
+      inDb(object, (sql) => sql.exec("UPDATE capability_sync SET applied_version=desired_version"));
+    await settle();
+    expect(await connecting()).toBeUndefined();
+    // Cards that are connected cost nothing: an empty read counts as one row, however many there are.
+    await inDb(object, (sql) => {
+      for (let i = 0; i < 20; i++) putCard(sql, { ...getCard(sql, cardId)!, id: `copy-${i}` });
+      sql.exec(
+        "INSERT INTO capability_sync (card_id, capability, desired_version, applied_version, generation) SELECT id, 'workload', 1, 1, 'g' FROM cards WHERE id LIKE 'copy-%'",
+      );
+      const tracked = trackSql(sql);
+      expect(pendingCapabilitySync(tracked.sql)).toEqual([]);
+      expect(tracked.cost().rowsRead).toBe(1);
+      sql.exec("DELETE FROM capability_sync WHERE card_id LIKE 'copy-%'");
+      for (let i = 0; i < 20; i++) deleteCard(sql, `copy-${i}`);
+    });
+    await op(object, ana, "card.set_capability", await to("new.example.com", ana));
+    expect(await connecting()).toBe("waiting");
+    // One object that fails writes an error to every row that waits. It counts for the card of that object only.
+    await inDb(object, (sql) => sql.exec("UPDATE capability_sync SET error='An object waits for a retry.'"));
+    const cfObject = (kind: string, key: string, error: string | null) =>
+      inDb(object, (sql) => putCfObject(sql, { kind, key, desired: {}, applied: {}, error, retryAt: null }));
+    await cfObject("dns", "broken.example.com", "no");
+    await cfObject("access_app", `${cardId}-2:broken.example.com`, "no");
+    await cfObject("dns", "new.example.com", null);
+    expect(await connecting()).toBe("waiting");
+    for (const [kind, key] of [
+      ["dns", "new.example.com"],
+      ["access_app", `${cardId}:new.example.com`],
+      ["access_policy", `${cardId}:anyone`],
+    ] as const) {
+      await cfObject(kind, key, "no");
+      expect(await connecting(), kind).toBe("failed");
+      await cfObject(kind, key, null);
+    }
+    expect(await connecting()).toBe("waiting");
+    await settle();
+    expect(await connecting()).toBeUndefined();
+  });
+
+  it("says failed only for the card whose object fails in a real run", async () => {
+    const { object, cardId } = await page();
+    const states = async () =>
+      Object.fromEntries(
+        (await op(object, ana, "state.read", {})).data.cards.map(
+          ({ id, connecting }: { id: string; connecting?: string }) => [
+            id === cardId ? "page" : id,
+            connecting,
+          ],
+        ),
+      );
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      instance.offlineZones = false;
+      instance["cloudflareOnce"] = undefined;
+      const old = getCard(sql, cardId)!;
+      const config = { driver: "site", hostnames: ["broken.example.com"], address: "broken.example.com" };
+      putCard(sql, {
+        ...old,
+        id: "broken",
+        name: "Broken",
+        capabilities: { workload: { ...old.capabilities.workload!, config } },
+      });
+      sql.exec(
+        "INSERT INTO capability_sync (card_id, capability, desired_version, applied_version, generation) VALUES ('broken','workload',2,NULL,'g')",
+      );
+      instance.cf.fail((call) => JSON.stringify(call).includes("broken.example.com"), 500);
+      await instance["reconcile"](Date.now() + 120_000, []).catch(() => {});
+    });
+    expect(await states()).toMatchObject({ page: "waiting", broken: "failed" });
+    await runInDurableObject(stub(object), async (instance) => {
+      instance.cf.heal();
+      await instance["reconcile"](Date.now() + 9_000_000, []);
+      instance.offlineZones = true;
+    });
+    expect(await states()).toMatchObject({ page: undefined, broken: undefined });
+  });
+
+  it("does not say that an address stops which the import from kitshn 2 still holds, until that is removed", async () => {
+    const { object, cardId, to } = await page();
+    await inDb(object, (sql) => {
+      const old = getCard(sql, cardId)!;
+      const imported = { version: 1, grantedBy: null, config: { type: "site.static", address: HOST } };
+      putCard(sql, { ...old, capabilities: { ...old.capabilities, "external:kitshn2": imported } } as never);
+    });
+    const says = async () =>
+      effects(object, (await op(object, agent, "card.set_capability", await to("new.example.com"))).askId);
+    expect(await says()).not.toContainEqual(expect.stringContaining("stops answering"));
+    // The way that `kitshn address` names.
+    const theImport = { cardId, capability: "external:kitshn2" };
+    expect((await op(object, ana, "card.remove_capability", theImport)).ok).toBe(true);
+    expect(await says()).toContainEqual(expect.stringContaining(`It stops answering at: ${HOST}`));
   });
 });
 

@@ -1420,6 +1420,20 @@ export const getCfObject = (sql: SqlStorage, kind: string, key: string): CfObjec
 export const cfObjectsOfKind = (sql: SqlStorage, kind: string): ReadonlyArray<CfObject> =>
   sql.exec<CfObjectRow>("SELECT * FROM cf_objects WHERE kind = ? ORDER BY key", kind).toArray().map(cfObject);
 
+/** Whether an object of this card has an error. A record or a route has its host as the key, an Access object its id. */
+export const cfObjectFails = (sql: SqlStorage, cardId: string, hosts: readonly string[]): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM cf_objects WHERE kind IN ('dns','worker_route','page_worker')
+         AND key IN (SELECT value FROM json_each(?)) AND error IS NOT NULL
+       UNION ALL SELECT 1 FROM cf_objects WHERE kind IN ('access_app','access_policy')
+         AND key > ? || ':' AND key < ? || ';' AND error IS NOT NULL LIMIT 1`,
+      JSON.stringify(hosts),
+      cardId,
+      cardId,
+    )
+    .toArray().length > 0;
+
 export const deleteCfObject = (sql: SqlStorage, kind: string, key: string): void => {
   sql.exec("DELETE FROM cf_objects WHERE kind = ? AND key = ?", kind, key);
 };
