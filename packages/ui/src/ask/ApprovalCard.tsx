@@ -9,6 +9,7 @@ import { AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx"
 import {
   accessText,
   changesOf,
+  leadOf,
   mustsOf,
   revisionOf,
   sentenceOf,
@@ -427,6 +428,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
         </>
       }
+      lead={leadOf(decision)}
       musts={[...mustsOf(ask), ...(parts.musts ?? [])]}
       changes={parts.changes ?? changesOf(decision)}
       detailsLabel={parts.detailsLabel ?? "Details"}

@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage } from "node
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withLastingPort } from "../../../daemon/src/v3/lasting-port.ts";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
@@ -134,6 +135,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
         GITHUB_REPOSITORY: "ana/shop",
         XDG_CONFIG_HOME: join(home, "cli"),
+        // Whoever has a login of kitshn lets each command wait here. The others start it again after the approval.
+        ...(signedIn.has(email) ? { KITSHN_WAIT_FOR_APPROVAL: "60" } : {}),
       },
       sshCommand: ["bun", SSH_PROXY],
       cwd: app,
@@ -280,9 +283,7 @@ globalThis.fetch = Object.assign(
 );`,
     );
     step.port = await listen(steps);
-    const free = createServer();
-    port = await listen(free);
-    free.close();
+    port = await withLastingPort(data, (free) => free);
   }, 120_000);
   afterAll(async () => {
     daemon?.kill();

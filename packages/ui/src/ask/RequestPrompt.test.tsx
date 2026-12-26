@@ -116,6 +116,178 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
+const runs: RequestView = {
+  ...request,
+  op: "deploy.start",
+  decision: {
+    headline: null,
+    undo: { lost: "What a run does stays done." },
+    access: "none",
+    shared: { on: "box", code: "bbbbbbb" },
+    things: [
+      { kind: "files", name: "2 files", short: "Starts compose.yaml", group: "now" },
+      { kind: "function", name: "check", short: "Push to main", group: "runs", news: "new" },
+      { kind: "function", name: "lint", short: "Push to main", group: "runs" },
+      { kind: "action", name: "backup", short: "Every day", group: "runs", command: "backup --all" },
+      { kind: "later", name: "odd", short: "Does more", group: "runs" } as never,
+    ],
+    lines: [
+      { text: "Files · Port: 80", kind: "decides", of: 0, row: "Port: 80" },
+      { text: "Function check · As bot.", kind: "decides", of: 1, row: "As bot." },
+      { text: "Function lint · As sam.", kind: "decides", of: 2, row: "As sam." },
+      { text: "Action backup · Every day.", kind: "decides", of: 3, row: "" },
+      { text: "May use the camera", kind: "decides" },
+      { text: "Somebody else can change it", kind: "differs" },
+      { text: "Could copy the key", kind: "final", of: 1, row: "hidden by mistake" },
+      { text: "Everyone can open it", kind: "public", of: 2 },
+    ],
+  },
+};
+it("shows one row for each thing, and opens the rest of it", async () => {
+  render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
+  const rows = screen.getByRole("region", { name: "Then runs by itself on box" });
+  expect(rows.textContent).toContain("nobody is asked again");
+  // Two of them say the same, and a kind that this screen does not know shows too.
+  const names = [...rows.querySelectorAll(".ask-row-name bdi")].map(({ textContent }) => textContent);
+  expect(names).toEqual(["check", "lint", "backup", "odd"]);
+  expect(screen.getByText("New code from commit bbbbbbb")).toBeTruthy();
+  const [check, lint] = [...rows.querySelectorAll("details")];
+  expect(check!.open).toBe(false);
+  fireEvent.click(check!.querySelector("summary")!);
+  expect(check!.open).toBe(true);
+  expect(check!.textContent).toContain("As bot.");
+  expect(lint!.open).toBe(false);
+  // The short line says all of it, so there is nothing to open. The command shows without a tap.
+  expect(rows.querySelectorAll("details")).toHaveLength(2);
+  expect(screen.getByText("backup --all").closest("details")).toBeNull();
+  await enabled("Approve");
+});
+it("waits until a command that is longer than its row was read to the end", async () => {
+  const long = Array.from({ length: 9 }, (_, at) => `step-${at}`).join("\n");
+  const things = runs.decision!.things!.map((each) =>
+    each.name === "backup" ? { ...each, command: long } : each,
+  );
+  const isCut = (element: Element) =>
+    element.matches(".ask-row-command code") && element.textContent === long;
+  const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return isCut(this) ? 200 : 0;
+  });
+  // As in a browser, nothing in a closed row is on screen.
+  const shows = screenOf.shows;
+  screenOf.shows = (target) =>
+    target.closest("summary") !== null || target.closest(".ask-rows details:not([open])") === null;
+  try {
+    render(
+      <RequestPrompt
+        request={{ ...runs, decision: { ...runs.decision!, things } }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    const row = screen.getByText("backup").closest("details")!;
+    expect(row.querySelector("summary")!.textContent).toContain("more");
+    await screen.findByText("A command is longer than its row. Read all of it to approve.");
+    expect(screen.getByRole("button", { name: "Approve" }).matches(":disabled")).toBe(true);
+    // "Read on" opens the row at the first piece that nobody read.
+    click("Read on");
+    expect(row.open).toBe(true);
+    expect(row.querySelector("pre")!.textContent).toBe(long);
+    act(() => screenOf.scroll());
+    await enabled("Approve");
+  } finally {
+    screenOf.shows = shows;
+    height.mockRestore();
+  }
+});
+it("does not count the first lines of a command as all of it when the screen gets wider", async () => {
+  const long = "echo a few words that take four lines on a phone && rm -rf /srv/photos";
+  const things = runs.decision!.things!.map((each) =>
+    each.name === "backup" ? { ...each, command: long } : each,
+  );
+  let narrow = true;
+  const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return narrow && this.matches(".ask-row-command code") && this.textContent === long ? 200 : 0;
+  });
+  const turned = new Set<() => void>();
+  const Observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(report: () => void) {
+      turned.add(report);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as never;
+  const shows = screenOf.shows;
+  screenOf.shows = (target) =>
+    target.closest("summary") !== null || target.closest(".ask-rows details:not([open])") === null;
+  try {
+    render(
+      <RequestPrompt
+        request={{ ...runs, decision: { ...runs.decision!, things } }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("A command is longer than its row. Read all of it to approve.");
+    // Turned to its side: all of it fits into the row now, and the row is below the screen.
+    screenOf.shows = (target) => target.closest(".ask-row-command") === null;
+    narrow = false;
+    act(() => turned.forEach((report) => report()));
+    await act(async () => screenOf.scroll());
+    expect(screen.queryByText("more")).toBeNull();
+    // Approve also rests for a moment after each change, so only the notice tells.
+    expect(screen.getByText("This does not fit here. Read it all to approve.")).toBeTruthy();
+    screenOf.shows = () => true;
+    act(() => screenOf.scroll());
+    await enabled("Approve");
+  } finally {
+    screenOf.shows = shows;
+    globalThis.ResizeObserver = Observer;
+    height.mockRestore();
+  }
+});
+it("shows the command of a request about one command once", () => {
+  const things = [
+    { kind: "command", name: "Command", short: "Each tag", group: "runs", command: "make it" },
+  ] as const;
+  const command = { argv: ["make", "it"], service: true, facts: [], variables: [], input: "none" } as const;
+  const show = (more: object) =>
+    render(
+      <RequestPrompt
+        request={{ ...runs, ...more, decision: { ...runs.decision!, things, lines: [] } } as never}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const once = show({ op: "subscriptions.create", command });
+  expect(once.container.textContent!.split("make it")).toHaveLength(2);
+  expect(once.container.querySelector(".ask-row-command")).toBeNull();
+  once.unmount();
+  // A service runs one command, and this row another one.
+  const service = show({ op: "service.apply", command: { ...command, argv: ["./serve"] } });
+  expect(service.container.querySelector(".ask-row-command")!.textContent).toContain("make it");
+});
+it("never folds what can hurt, also when it names a row", () => {
+  render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
+  const care = screen.getByRole("region", { name: "Before you approve" });
+  expect(care.closest("details")).toBeNull();
+  expect([...care.querySelectorAll("li")].map(({ textContent }) => textContent)).toEqual([
+    "Everyone can open it",
+    "Somebody else can change it",
+    "Could copy the key",
+  ]);
+  expect(document.body.textContent).not.toContain("hidden by mistake");
+  // An input that no row holds is open too.
+  expect(screen.getByRole("region", { name: "What it asks for" }).textContent).toContain(
+    "May use the camera",
+  );
+});
+
 it("says of a service what it can reach, before its command and the red boxes", () => {
   const show = (op: string) => {
     const { container, unmount } = render(
@@ -708,4 +880,12 @@ it("the name of a variable cannot hide a part of itself", () => {
   );
   const text = container.textContent!;
   expect(text).not.toContain("\u202e");
+});
+
+// Review of #1020: what a newer kitshn says in a kind of line that this screen does not know stands open, also in a row.
+it("shows a line of a kind that it does not know open, also when it names a row", () => {
+  const odd = { text: "Rents a car", kind: "costs", of: 1, row: "Rents a car" } as never;
+  const changed = { ...runs, decision: { ...runs.decision!, lines: [...runs.decision!.lines, odd] } };
+  render(<RequestPrompt request={changed} onRespond={async () => {}} onClose={() => {}} />);
+  expect(screen.getByText("Rents a car").closest("details")).toBeNull();
 });

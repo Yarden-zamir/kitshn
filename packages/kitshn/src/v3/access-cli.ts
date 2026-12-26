@@ -13,7 +13,6 @@ import {
   UNSEEN_APPROVER,
   UNSEEN_PERSON,
   isUnseenApprover,
-  type OpOutput,
   type CardId,
   type Wire,
 } from "@kitshn/core/client";
@@ -27,10 +26,9 @@ import {
   type AccessMutation,
   type AccessReview,
 } from "./access.ts";
-import type { runApproved } from "./approval.ts";
-import { askLink, type OpAnswer, type OpClient } from "./client.ts";
+import type { OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
-import { EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
+import { AskedError, EXIT, askedError, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
 import { repeatHint } from "./until.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
@@ -212,13 +210,7 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
 }
 
 type PersonalClient = ReturnType<typeof identityClient>;
-type AccessOptions = AccessFlags & { json?: boolean; intent?: string; "wait-for-approval"?: string };
-/** Waits until the exact call of an Ask is approved. Any other end throws. */
-export type WaitForApproval = <T>(
-  name: string,
-  answer: OpAnswer<T>,
-  options: Parameters<typeof runApproved<T>>[3],
-) => Promise<OpAnswer<T>>;
+type AccessOptions = AccessFlags & { json?: boolean; intent?: string };
 
 async function personalAccess(
   identity: PersonalClient,
@@ -230,6 +222,7 @@ async function personalAccess(
   io: CliIo,
   line: (text: string) => void,
   lookup: (id: CardId) => Promise<Card>,
+  approvalMs: number | null,
 ) {
   if (flags.intent !== undefined)
     return fail("Personal sharing does not support --intent. Review without it.");
@@ -326,7 +319,7 @@ async function personalAccess(
   }
   if (flags.confirm !== confirm) return fail("Sharing review changed. Preview again before confirming.");
   io.err("Check this change with kitshn requests sharing-status " + requestId);
-  await identity.commitSharing("delete" in wire ? "wire.delete" : "wire.set", requestId, review);
+  await identity.commitSharing("delete" in wire ? "wire.delete" : "wire.set", requestId, review, approvalMs);
   const cardId = ("delete" in wire ? before!.targetId : wire.targetId) as CardId;
   let verified = false;
   let observed: Card | undefined;
@@ -360,7 +353,7 @@ export async function access(
   io: CliIo,
   args: readonly string[],
   flags: AccessOptions,
-  waitForApproval: WaitForApproval,
+  approvalMs: number | null,
   identity?: PersonalClient,
 ) {
   const command = parseAccess(args, flags);
@@ -398,15 +391,16 @@ export async function access(
     return view;
   }
   // The same call for each kind of login: it adds people and Wires, and edits none (docs/internals/access.md).
-  if (command.kind === "share") return shareAccess(client, io, command, state, flags, waitForApproval);
+  if (command.kind === "share") return shareAccess(client, io, command, state, flags);
   if (person && identity && command.kind !== "lookup") {
-    return personalAccess(identity, person, command, flags, state, selected, io, line, lookup);
+    return personalAccess(identity, person, command, flags, state, selected, io, line, lookup, approvalMs);
   }
   const wires = selected.map(wireRecord);
   const result = await executeAccess(command, {
     client,
     state: { ...state, wires },
     lookup,
+    waits: approvalMs !== null,
     async review(mutation) {
       const { op, input, before } = mutation;
       const impact = await read({ call: { op, input }, ...(before && { expectedWire: before }) });
@@ -433,9 +427,8 @@ export async function access(
   if (result.kind === "review") {
     const { status, impact } = result.review;
     if (status === "pending" && "pendingProposals" in impact) {
-      const links = impact.pendingProposals!.map((id) => askLink(client.server, id));
-      links.forEach(line);
-      return finish(EXIT.asked, { links });
+      const askId = impact.pendingProposals![0]!;
+      throw askedError(client.server, result.mutation.op, { ok: false, askId }).with(undefined, result);
     }
     if (command.kind !== "lookup" && command.preview) line("Preview only. Nothing submitted.");
     return finish(
@@ -450,30 +443,18 @@ export async function access(
     return finish(EXIT.failed);
   }
   const { mutation } = result;
-  let { answer } = result;
-  const approvalMs = Number(flags["wait-for-approval"] ?? 0) * 1000;
-  if (!answer.ok && "askId" in answer && !answer.identityRequest && approvalMs > 0) {
-    answer = await waitForApproval<OpOutput<typeof mutation.op>>(mutation.op, answer, {
-      ms: approvalMs,
-      waiting: (askId) => io.err(`Waiting for approval: ${askLink(client.server, askId)}`),
-      send: () =>
-        client.call(mutation.op, {
-          reviewedWire: { viewerId: state.viewerId, expectedWire: mutation.before },
-          input: mutation.input,
-        }),
-    });
-  }
+  const { answer } = result;
   if (!answer.ok) {
-    if ("askId" in answer) {
-      const { continuation: _, ...pending } = answer;
-      finish(EXIT.asked, {
-        answer: pending,
-        link: askLink(client.server, answer.askId) + (answer.identityRequest ? "?request=1" : ""),
-      });
+    if (!("askId" in answer)) finish(EXIT.failed);
+    try {
+      dataOf(client, mutation.op, answer);
+    } catch (error) {
+      if (!(error instanceof AskedError)) throw error;
       const hint = repeatHint(flags.until, mutation.op === "wire.set" ? mutation.input.endsAt : null);
-      if (hint !== null) io.err(hint);
-    } else finish(EXIT.failed);
-    dataOf(client, mutation.op, answer);
+      // The answer can hold a private continuation.
+      const { answer: _, ...detail } = result;
+      throw error.with(hint === null ? undefined : [hint], detail);
+    }
     return EXIT.failed;
   }
   const cardId = (mutation.op === "wire.set" ? mutation.input.targetId : mutation.before.targetId) as CardId;

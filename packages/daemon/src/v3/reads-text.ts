@@ -2,7 +2,7 @@
 // person scans without the JSON. `--json` prints the op answer instead.
 import type { Diagnostics, PluginsList, StateSummary } from "@kitshn/edge/reads";
 import { approverText } from "@kitshn/core/client";
-import { nameWithId, safeText } from "kitshn/v3";
+import { machineFacts, machineText as stateOf, nameWithId, safeText } from "kitshn/v3";
 
 type Wire = StateSummary["rooms"][number]["wires"][number];
 type Card = StateSummary["cards"][number];
@@ -28,13 +28,12 @@ function wireText(wire: Wire, members: ReadonlyMap<string, string>): string {
 }
 
 function machineText(machine: Machine): string {
-  const state = machine.connected ? `${machine.protocol} ${machine.version ?? "?"}` : "offline";
   const plugins = machine.plugins.map(
     (plugin) => `${plugin.name} ${plugin.version}${plugin.scope === "external" ? " (external)" : ""}`,
   );
   return [
     nameWithId(machine.name, machine.placeId),
-    state,
+    stateOf(machineFacts(machine)),
     ...(machine.connection
       ? [
           "Agent " + machine.connection.agent,

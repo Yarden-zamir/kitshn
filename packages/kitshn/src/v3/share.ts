@@ -5,29 +5,15 @@ import { HOSTNAME, isIncluded, zoneCardId, zoneOfCard, type CardId } from "@kits
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ASK_RECOVERY_LIMIT, EACH_ASKS } from "@kitshn/core/client";
-import { askLink } from "./client.ts";
-import { CliError, errorText, fail } from "../cli-error.ts";
-import {
-  AskedError,
-  EXIT,
-  askStaysOpen,
-  callData,
-  dataOf,
-  isRecord,
-  nameWithId,
-  pickNamed,
-  usage,
-  type CliIo,
-} from "./common.ts";
+import { EACH_ASKS } from "@kitshn/core/client";
+import { CliError, NotApproved, errorText, fail } from "../cli-error.ts";
+import { EXIT, callData, dataOf, isRecord, nameWithId, pickNamed, usage, type CliIo } from "./common.ts";
 import { shareTtlOf } from "./syntax.ts";
-import { runApproved, stoppedText } from "./approval.ts";
 import { clockTime, findPlace, readState, type Place, type Remote } from "./remote.ts";
 
 const DEFAULT_TTL = "1h";
 
 export interface EphemeralShare {
-  readonly approvalMs?: number;
   readonly port: number;
   readonly ttl: string | undefined;
   readonly room: string | undefined;
@@ -162,10 +148,12 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   const setup = async (op: string, input: Record<string, unknown>) => {
     keep = true;
     const send = (noAsk?: true) =>
-      client.call(op, input, {
-        requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
-        ...(noAsk ? { noAsk } : {}),
-      });
+      client
+        .call(op, input, { stopWaiting: stop.signal, ...(noAsk ? { noAsk } : {}) })
+        .catch((error: unknown) => {
+          if (error instanceof NotApproved) keep = error.unsure;
+          throw error;
+        });
     // Before the first step asks somebody: whether each of the steps would.
     let answer = await send(op === "card.create" || undefined);
     if (!answer.ok && "error" in answer && answer.error.code === "approval") {
@@ -176,39 +164,6 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
         );
       }
       answer = await send();
-    }
-    if (share.approvalMs !== undefined && !signalled) {
-      const result = await runApproved(remote, op, answer, {
-        ms: share.approvalMs,
-        signal: stop.signal,
-        waiting: (askId, recoveryLost) => {
-          io.err(`kitshn: ${op} needs approval. Choose Once at ${askLink(client.server, askId)}`);
-          if (recoveryLost) io.err(ASK_RECOVERY_LIMIT);
-        },
-        send: async () => {
-          if (typeof input["endsAt"] === "number" && input["endsAt"] <= Date.now()) {
-            keep = false;
-            return fail("The public share expired while waiting for approval.");
-          }
-          return client.call(op, input);
-        },
-      });
-      switch (result.stopped) {
-        case null:
-          answer = result.answer;
-          break;
-        case "aborted":
-        case "pending":
-          throw new AskedError(
-            `Stopped waiting for ${op}. ${result.problem === undefined ? "" : askStaysOpen(result.problem) + " "}Check the Ask before continuing.`,
-            result.askId,
-          );
-        case "verify":
-          return fail(`Check the Ask and the target. The CLI did not retry ${op}.`);
-        default:
-          keep = false;
-          return fail(stoppedText(op, result.stopped));
-      }
     }
     keep =
       !answer.ok &&

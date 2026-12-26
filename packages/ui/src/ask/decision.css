@@ -150,7 +150,8 @@
   border-radius: var(--r-card);
 }
 /* Off the rim, where rounding would hide the one pixel of an edge. */
-.must [data-must] {
+.must [data-must],
+.ask-rows [data-must] {
   scroll-margin: 4px;
 }
 .must-end {
@@ -209,7 +210,141 @@
   margin: 0;
   font-size: 0.8rem;
   line-height: 1.45;
+  /* Spaces at the end of a line wrap too. Else they stand outside of the box, where nobody can read them. */
+  white-space: break-spaces;
+}
+/* One short row for each thing of a request. A tap opens the rest. */
+.ask-rows {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.ask-rows h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  font-size: 0.95rem;
+}
+.ask-rows small {
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.ask-rows ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ask-rows > ul {
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ask-rows > ul > li + li {
+  border-top: 1px solid var(--hairline);
+}
+.ask-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 10px;
+}
+summary.ask-row {
+  list-style: none;
+  cursor: pointer;
+}
+.ask-rows summary::-webkit-details-marker {
+  display: none;
+}
+.ask-rows summary > svg {
+  flex: none;
+  color: var(--muted);
+}
+.ask-rows details[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.ask-row-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: var(--raised);
+  border-radius: var(--r-ctl);
+}
+.ask-row-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.ask-row-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  font-weight: 700;
+}
+.ask-row-name .tag {
+  max-width: 100%;
+  white-space: normal;
+}
+.ask-row-short {
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.ask-row-command {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.ask-row-command code {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.ask-rows details > pre {
+  margin: 0;
+  padding: 0 12px 8px 50px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+.ask-row-command small {
+  flex: none;
+  font-weight: 700;
+}
+/* A phone at 200 % zoom has no room for more than the words. */
+@media (max-width: 260px) {
+  .ask-row-icon {
+    display: none;
+  }
+  .ask-rows details > :is(ul, pre) {
+    padding-left: 10px;
+  }
+}
+.decision-lead {
+  margin: 0;
+  font-weight: 700;
+}
+.ask-rows details > ul {
+  display: grid;
+  gap: 5px;
+  padding: 0 12px 11px 50px;
+  font-size: 0.86rem;
+  line-height: 1.35;
 }
 .decision-more {
   font-weight: 700;
@@ -311,6 +446,10 @@
   gap: 6px 10px;
   font-size: 0.85rem;
   font-weight: 700;
+}
+.decision-counts .tag {
+  max-width: 100%;
+  white-space: normal;
 }
 /* A strip takes the row under the facts. */
 .decision-counts .seg {

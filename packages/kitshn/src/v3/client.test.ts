@@ -131,12 +131,15 @@ describe("credentials", () => {
     expect(server.calls[0]?.headers.authorization).toBe("bearer request");
   });
 
-  it("gives a workflow run the request that its deploy waits for", async () => {
+  it.each([
+    ["a workflow run", { authorization: "Bearer jwt" }],
+    ["an agent that calls through the daemon, which adds the credentials", {}],
+  ])("gives %s the request that its deploy waits for", async (_, headers) => {
     server = await fakeKitshn(() => ({
       status: 202,
       json: { ok: false, askId: "request-1", identityRequest: true },
     }));
-    const client = opClient(server.url, async () => ({ authorization: "Bearer jwt" }));
+    const client = opClient(server.url, async () => headers as Record<string, string>);
     expect(await client.call("release.deploy", {})).toEqual({
       ok: false,
       askId: "request-1",

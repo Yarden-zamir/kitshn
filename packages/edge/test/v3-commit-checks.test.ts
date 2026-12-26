@@ -36,7 +36,30 @@ interface Run {
   readonly inputs: Record<string, string>;
   status: string;
   conclusion: string | null;
+  attempt: number;
+  jobs: object[];
 }
+/** One job, field for field as GitHub answered for a real run whose Mac jobs got no machine. */
+const job = (conclusion: string | null, taken: boolean, steps: (string | null)[] = []) => ({
+  run_attempt: 1,
+  status: conclusion === null ? "queued" : "completed",
+  conclusion,
+  created_at: "2026-12-26T08:14:18Z",
+  started_at: "2026-12-26T08:14:18Z",
+  completed_at: "2026-12-26T08:35:16Z",
+  labels: [taken ? "ubuntu-latest" : "xcode-27"],
+  steps: steps.map((each, index) => ({ number: index + 1, status: "completed", conclusion: each })),
+  runner_group_id: 0,
+  ...(taken
+    ? { runner_id: 1000088519, runner_name: "GitHub Actions 1000088519", runner_group_name: "GitHub Actions" }
+    : conclusion === "skipped"
+      ? { runner_id: null, runner_name: null, runner_group_name: null }
+      : { runner_id: 0, runner_name: "", runner_group_name: "" }),
+});
+const passed = job("success", true, ["success", "success", "success"]);
+/** GitHub ends a job so that got no machine for 15 to 20 minutes. The run counts as failed. */
+const unborn = job("cancelled", false);
+
 /** GitHub, as its API answers now. */
 class GitHub {
   readonly calls: string[] = [];
@@ -51,6 +74,8 @@ class GitHub {
   refuses: { readonly path: RegExp; readonly status: number; readonly message: string } | null = null;
   /** Without the version 2026-03-10 of the API, GitHub names no run in the answer of a dispatch. */
   namesRun = true;
+  /** A run has this many jobs, more than one answer holds. */
+  jobsInAll = 0;
   #ids = 100;
 
   start(file: string, ref: string, inputs: Record<string, string>) {
@@ -61,6 +86,8 @@ class GitHub {
       inputs,
       status: "queued",
       conclusion: null,
+      attempt: 1,
+      jobs: [],
     };
     this.runs.push(run);
     return run;
@@ -88,7 +115,7 @@ class GitHub {
       id: run.id,
       status: run.status,
       conclusion: run.conclusion,
-      run_attempt: 1,
+      run_attempt: run.attempt,
       html_url: `https://github.com/acme/shop/actions/runs/${run.id}`,
     });
     if (path === "GET /app/installations") return Response.json([{ id: 5 }]);
@@ -123,10 +150,12 @@ class GitHub {
         ? Response.json({ workflow_run_id: run.id, html_url: ran(run).html_url })
         : new Response(null, { status: 204 });
     }
-    const [, runId, cancel] = /^\w+ \/repos\/acme\/shop\/actions\/runs\/(\d+)(\/cancel)?$/.exec(path) ?? [];
+    const [, runId, more] = /^\w+ \/repos\/acme\/shop\/actions\/runs\/(\d+)(\/\w+)?$/.exec(path) ?? [];
     const run = this.runs.find(({ id }) => id === Number(runId));
     if (run === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
-    if (cancel === undefined) return Response.json(ran(run));
+    if (more === "/jobs")
+      return Response.json({ total_count: Math.max(run.jobs.length, this.jobsInAll), jobs: run.jobs });
+    if (more === undefined) return Response.json(ran(run));
     Object.assign(run, { status: "completed", conclusion: "cancelled" });
     return new Response(null, { status: 202 });
   }
@@ -134,6 +163,11 @@ class GitHub {
     void this.said.push(`${status === "completed" ? conclusion : status}: ${output.title}`);
   readonly end = (conclusion: string, run = this.runs.at(-1)!) =>
     void Object.assign(run, { status: "completed", conclusion });
+  /** No machine of GitHub took the job, and the run counts as failed. */
+  readonly nobody = (run = this.runs.at(-1)!) => {
+    run.jobs = [passed, unborn, job("skipped", false)];
+    this.end("failure", run);
+  };
   readonly count = (path: RegExp) => this.calls.filter((each) => path.test(each)).length;
 }
 
@@ -179,8 +213,16 @@ const release = {
   handler: { kind: "command", run: "make release" },
   recipe: { repo: "shop", source: "acme/shop", name: "release" },
 };
+/** The objects of earlier tests. Their alarms are often due at once, and would ask the GitHub of the next test. */
+const earlier: string[] = [];
 async function seed(spec: object = {}, online = true) {
+  for (const old of earlier.splice(0))
+    await runInDurableObject(stub(old), async (instance, { storage }) => {
+      await instance.backgroundDone();
+      await storage.deleteAlarm();
+    });
   const object = await seedMap();
+  earlier.push(object);
   await addMachine(object, "mac");
   await inDb(object, (sql) =>
     putCard(
@@ -353,6 +395,34 @@ describe("the check of a commit", () => {
     await tag(object);
     await complete(object, (await claim(object))!, end);
     expect(github.said.at(-1)).toBe(says);
+  });
+
+  it("says that the machine still gets the code, and why it gave the run back, also in the Job", async () => {
+    const object = await seed();
+    await tag(object);
+    const { deliveryId, attempt } = (await claim(object))!;
+    const beat = async (gettingCode?: boolean) => {
+      const input = { deliveryId, attempt, ...(gettingCode !== undefined && { gettingCode }) };
+      expect(await op(object, mac, "deliveries.heartbeat", input)).toMatchObject({ data: { status: "ok" } });
+      await settle(object);
+    };
+    const calls = () => github.count(/check-runs/);
+    await beat(true);
+    expect(github.said.at(-1)).toBe("in_progress: Our own machine still gets the code");
+    const before = calls();
+    await beat();
+    await beat(true);
+    expect(calls()).toBe(before);
+    await beat(false);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on our own machine");
+    const shown = "The fetch of the repository stopped: no data came for 2 minutes.";
+    const reason = "git fetch stopped on mac: no data came for 2 minutes";
+    await complete(object, { deliveryId, attempt }, { _tag: "not-started", reason, shown });
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.at(-1)!.output.summary).toContain(`Our machines gave it back: ${shown}`);
+    expect(github.checks.at(-1)!.output.summary).not.toMatch(/\bmac\b/);
+    const [job] = await jobs(object);
+    expect(job).toMatchObject({ state: "canceled", summary: `release: it did not start. ${shown}` });
   });
 
   it("says why no machine built it, and names none", async () => {
@@ -1332,5 +1402,692 @@ describe("the fallback on GitHub Actions", () => {
     await complete(object, first, 0);
     expect(await claim(object)).not.toBeNull();
     expect(github.runs).toEqual([]);
+  });
+});
+
+describe("GitHub Actions without a free machine", () => {
+  const FALLBACK = { fallback: "build.yml" };
+  const TRYING = (round: number) => `in_progress: GitHub had no machine free. Trying again (${round} of 3)`;
+  const NOBODY = "failure: No machine was free";
+  const looks = () => github.count(/GET .*\/jobs$/);
+  const summary = () => github.checks[0]!.output.summary;
+
+  it.each<[string, object[]]>([
+    ["two Mac jobs beside a small one that passed", [unborn, unborn, passed]],
+    ["and the jobs after it were skipped", [passed, unborn, job("skipped", false)]],
+  ])("tries again when a job got no machine: %s", async (_, all) => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.runs[0]!.jobs = all;
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    expect(github.said).toContain(TRYING(2));
+    expect(github.runs).toHaveLength(2);
+    expect(looks()).toBe(1);
+  });
+
+  it.each<[string, object[], string, string]>([
+    [
+      "a job failed in a step",
+      [unborn, job("failure", true, ["success", "failure"])],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "a person rejected the environment of a job",
+      [passed, job("failure", false)],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "one job was rejected and another got no machine",
+      [unborn, job("failure", false)],
+      "failure",
+      "failure: Failed",
+    ],
+    [
+      "a job stopped on a machine",
+      [unborn, job("cancelled", true, ["success", "cancelled"])],
+      "failure",
+      "failure: Failed",
+    ],
+    ["a machine lost its job", [unborn, job("failure", true)], "failure", "failure: Failed"],
+    ["a job took too long", [unborn, job("timed_out", true, ["cancelled"])], "failure", "failure: Failed"],
+    ["each job that had to run passed", [passed, job("skipped", false)], "failure", "failure: Failed"],
+    ["GitHub names no job", [], "failure", "failure: Failed"],
+    ["a job has another form", [unborn, { conclusion: "cancelled" }], "failure", "failure: Failed"],
+    ["a person cancelled it before a machine was there", [unborn], "cancelled", "cancelled: Cancelled"],
+  ])("is no second try when %s", async (_, all, conclusion, says) => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.runs[0]!.jobs = all;
+    github.end(conclusion);
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toContain(says);
+    expect(github.runs).toHaveLength(1);
+    // Only a failed run costs the call.
+    expect(looks()).toBe(conclusion === "failure" ? 1 : 0);
+  });
+
+  it("is a failure when GitHub does not show all jobs", async () => {
+    for (const refused of [false, true]) {
+      github = new GitHub();
+      vi.stubGlobal("fetch", github.fetch);
+      const object = await seed(FALLBACK, false);
+      await tag(object);
+      github.nobody();
+      if (refused) github.refuses = { path: /jobs$/, status: 403, message: "Resource not accessible" };
+      else github.jobsInAll = 130;
+      await passes(object, 20 * MINUTE);
+      expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
+      expect(github.runs).toHaveLength(1);
+    }
+  });
+
+  it("asks each machine once more in each round, and names the reason of the last one, but no machine", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    const giveBack = async (why: string) => {
+      const lease = (await claim(object))!;
+      await complete(object, lease, { _tag: "exited", code: 75, signal: null, why });
+      // One chance in one round.
+      expect(await claim(object)).toBeNull();
+      return lease;
+    };
+    const first = await giveBack("on battery.");
+    expect(github.runs).toHaveLength(1);
+    await passes(object, MINUTE);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
+    expect(summary()).toContain("Our machines gave it back: on battery.");
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe(TRYING(2));
+    expect(github.runs).toHaveLength(1);
+    const second = await giveBack("the disk is full");
+    expect(second).toMatchObject({ deliveryId: first.deliveryId, attempt: 3 });
+    await passes(object, MINUTE);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions (2 of 3)");
+    expect(summary()).toContain("Our machines gave it back: the disk is full.");
+    expect(summary()).not.toMatch(/battery|mac\b/);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    // Now the machine is free.
+    const third = (await claim(object))!;
+    expect(github.said.at(-1)).toBe("in_progress: Runs on our own machine (3 of 3)");
+    expect(await complete(object, third, 0)).toBe("ok");
+    expect(github.said.at(-1)).toBe("success: Passed");
+    expect(github.checks).toHaveLength(1);
+    expect(github.runs).toHaveLength(2);
+    expect((await jobs(object)).map(({ state }) => state)).toEqual([
+      "succeeded",
+      "canceled",
+      "canceled",
+      "canceled",
+      "canceled",
+    ]);
+  });
+
+  it("shows a real failure of a later round as that", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    await complete(object, (await claim(object))!, 2, { log: "make failed", notes: [] });
+    expect(github.said.at(-1)).toBe("failure: Failed with exit code 2");
+    expect(github.checks[0]!.output.text).toContain("make failed");
+  });
+
+  it("ends after three rounds without a machine, and is no failed build for whoever repairs those", async () => {
+    const object = await seed({ ...FALLBACK, notify: "on-fail" }, false);
+    const handler = { kind: "op", op: "files.delete", input: { cardId: "shop", path: null } };
+    const on = { on: "job.ended", where: { subject: "shop", match: { state: "failed" } }, handler };
+    expect(await op(object, ana, "subscriptions.create", on)).toMatchObject({ ok: true });
+    await tag(object);
+    for (let round = 0; round < 5; round++) {
+      github.nobody();
+      await passes(object, 20 * MINUTE);
+    }
+    expect(github.runs).toHaveLength(3);
+    expect(looks()).toBe(3);
+    expect(github.said.filter((each) => each.includes("Trying"))).toEqual([TRYING(2), TRYING(3)]);
+    expect(github.said.at(-1)).toBe(NOBODY);
+    expect(summary()).toContain("GitHub had none for it, 3 times, so the build is not complete.");
+    expect(github.checks).toHaveLength(1);
+    const [run, ...others] = await deliveries(object);
+    expect(others).toEqual([]);
+    expect(run).toMatchObject({ state: "failed", check: { title: "No machine was free" } });
+    const all = await jobs(object);
+    expect(all.map(({ state }) => state)).toEqual(["canceled", "canceled", "canceled"]);
+    // The log of each Job leads to its own workflow.
+    for (const [index, { jobId }] of all.toReversed().entries()) {
+      const output = await op(object, ana, "jobs.output", {
+        cardId: "shop",
+        jobId,
+        from: { out: 0, err: 0 },
+      });
+      expect(output.data?.["out"]).toContain(`/runs/${github.runs[index]!.id}\n`);
+    }
+    expect(await checksDue(object)).toEqual([null]);
+
+    // "Re-run" is a new run, with rounds of its own.
+    await again(object, run!.id);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(5);
+    expect(github.said.at(-1)).toContain("GitHub Actions");
+  });
+
+  it("goes to GitHub after five minutes when a machine is there and does not take the round", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    await passes(object, FALLBACK_AFTER_MS - MINUTE);
+    expect(github.runs).toHaveLength(1);
+    await passes(object, 2 * MINUTE);
+    expect(github.runs).toHaveLength(2);
+  });
+
+  it("neither loses nor doubles a round when the object stops between any two calls", async () => {
+    for (let stopsAfter = 0; stopsAfter < 60; stopsAfter++) {
+      github = new GitHub();
+      let broken = false;
+      const object = await seed(FALLBACK, false);
+      vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) => {
+        if (broken) throw new Error("The object stopped");
+        const answer = await github.fetch(input, init);
+        broken = github.calls.length === stopsAfter + 1;
+        if (broken) throw new Error("The object stopped");
+        return answer;
+      });
+      const life = async (work: () => Promise<unknown>) => {
+        await work();
+        if (!broken) return;
+        await restart(object, false);
+        broken = false;
+      };
+      await life(() => tag(object));
+      for (let step = 0; step < 12 && !github.said.includes(NOBODY); step++) {
+        for (const run of github.runs) if (run.status !== "completed") github.nobody(run);
+        await life(() => passes(object, 30 * MINUTE));
+      }
+      await life(() => passes(object, 60 * MINUTE));
+      // A workflow whose start nobody heard of starts once more in the same round.
+      const runs = github.calls[stopsAfter]?.endsWith("/dispatches") ? 4 : 3;
+      expect(github.runs, `stopped after call ${stopsAfter + 1}`).toHaveLength(runs);
+      expect(github.checks).toHaveLength(1);
+      expect(github.said.filter((each) => each === NOBODY)).toHaveLength(1);
+      expect(github.said.at(-1)).toBe(NOBODY);
+      expect(await deliveries(object)).toMatchObject([{ state: "failed" }]);
+      if (github.calls.length <= stopsAfter) return;
+    }
+    throw new Error("The rounds never came to their end.");
+  });
+
+  it("goes on with its round after a restart in each state", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    // It waits for a machine.
+    await restart(object);
+    const lease = (await claim(object))!;
+    // A machine has it.
+    await restart(object);
+    expect(await complete(object, lease, 75)).toBe("ok");
+    expect(github.runs).toHaveLength(2);
+    // GitHub has it.
+    await restart(object);
+    github.nobody();
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe(TRYING(3));
+    await complete(object, (await claim(object))!, 75);
+    github.nobody();
+    await restart(object);
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe(NOBODY);
+    expect(await claim(object)).toBeNull();
+    expect(github.runs).toHaveLength(3);
+  });
+
+  it("ends with a newer commit and with Stop, in each part of a round", async () => {
+    for (const part of ["waits", "on GitHub"])
+      for (const how of ["newer", "stop"]) {
+        github = new GitHub();
+        vi.stubGlobal("fetch", github.fetch);
+        const object = await seed({ ...FALLBACK, concurrency: { mode: "cancel-previous" } });
+        await tag(object);
+        await complete(object, (await claim(object))!, 75);
+        github.nobody();
+        await passes(object, 20 * MINUTE);
+        expect(github.said.at(-1)).toBe(TRYING(2));
+        if (part === "on GitHub") await complete(object, (await claim(object))!, 75);
+        const [run] = await deliveries(object);
+        const before = github.runs.length;
+        if (how === "stop") await stop(object, run!.id);
+        else await tag(object, "v2", "c".repeat(40));
+        await passes(object, MINUTE);
+        expect(github.checks[0], `${part}, ${how}`).toMatchObject({ conclusion: "cancelled" });
+        expect(github.runs).toHaveLength(before);
+        if (part === "on GitHub") expect(github.runs.at(-1)).toMatchObject({ conclusion: "cancelled" });
+        const next = await claim(object);
+        expect(next?.deliveryId === run!.id).toBe(false);
+        expect(next === null).toBe(how === "stop");
+      }
+  });
+
+  it("starts no round for a run that somebody stops while GitHub names its jobs", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    github.nobody();
+    const [run] = await deliveries(object);
+    const stopped = meanwhile(
+      (path) => path.endsWith("/jobs?per_page=100"),
+      () => op(object, ana, "deliveries.cancel", { deliveryId: run!.id }),
+    );
+    await passes(object, 20 * MINUTE);
+    expect(stopped()).toBe(true);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(await claim(object)).toBeNull();
+    expect(await jobs(object)).toMatchObject([{ state: "canceled" }, { state: "canceled" }]);
+  });
+
+  it("asks again after a lost answer, and starts one round", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.nobody();
+    github.loses = /\/jobs$/;
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
+    await passes(object, 2 * MINUTE);
+    expect(github.runs).toHaveLength(2);
+    expect(looks()).toBe(2);
+  });
+
+  it("follows the run that a person starts again on GitHub", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const [run] = github.runs;
+    github.nobody();
+    // It starts again between the two questions of kitshn.
+    meanwhile(
+      (path) => path.endsWith("/jobs?per_page=100"),
+      async () =>
+        Object.assign(run!, {
+          status: "queued",
+          conclusion: null,
+          attempt: 2,
+          jobs: [{ ...job(null, false), run_attempt: 2 }],
+        }),
+    );
+    await passes(object, 20 * MINUTE);
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
+    run!.jobs = [{ ...passed, run_attempt: 2 }];
+    github.end("success");
+    await passes(object, 60 * MINUTE);
+    expect(github.said.at(-1)).toBe("success: Passed on GitHub Actions");
+  });
+
+  it("takes the jobs that passed in an older attempt as they are", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const [run] = github.runs;
+    Object.assign(run!, { attempt: 2, jobs: [passed, { ...unborn, run_attempt: 2 }] });
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(2);
+  });
+
+  const nothing = (run = github.runs.at(-1)!) => {
+    run.jobs = [unborn];
+    github.end("failure", run);
+  };
+  const only = (object: string) =>
+    inDb(object, (sql) => sql.exec("SELECT * FROM deliveries ORDER BY created_at, id").toArray());
+
+  it("says that nothing was built when no job of the workflow got a machine", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    for (let round = 0; round < 3; round++) {
+      nothing();
+      await passes(object, 20 * MINUTE);
+    }
+    expect(github.said.at(-1)).toBe(NOBODY);
+    expect(summary()).toContain("GitHub had none for it, 3 times, so nothing was built.");
+  });
+
+  it("starts a round also after a machine asked for a delay", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, { _tag: "snooze", delay: 10_000 });
+    await passes(object, MINUTE);
+    await complete(object, (await claim(object))!, 75);
+    nothing();
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe(TRYING(2));
+    expect(await only(object)).toMatchObject([{ state: "pending", attempt: 3, attempt_base: 3, snoozes: 0 }]);
+  });
+
+  it("is a failure at once when a job failed, also while another one has no end", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.runs[0]!.jobs = [job("failure", true, ["failure"]), job(null, false)];
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
+    expect(looks()).toBe(1);
+  });
+
+  it("is a failure at once when GitHub answers with something else than jobs", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    nothing();
+    vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) =>
+      input.includes("/jobs?") ? Response.json([]) : github.fetch(input, init),
+    );
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
+  });
+
+  it("is a failure when the last job runs always and fails because of the others", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.runs[0]!.jobs = [passed, unborn, job("failure", true, ["success", "failure"])];
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
+    expect(github.runs).toHaveLength(1);
+  });
+
+  it("ends as cancelled when the branch went between two rounds, and starts no repair", async () => {
+    for (const later of [true, false]) {
+      github = new GitHub();
+      vi.stubGlobal("fetch", github.fetch);
+      const object = await seed({ ...FALLBACK, on: "github.pushed" }, false);
+      const gone = { path: /dispatches$/, status: 422, message: "No ref found for: refs/heads/main" };
+      if (!later) github.refuses = gone;
+      await push(object);
+      if (later) {
+        github.refuses = gone;
+        nothing();
+        await passes(object, 20 * MINUTE);
+      }
+      // In the first round it is wrong like any other start.
+      expect(github.said.at(-1)).toBe(
+        later ? "cancelled: Cancelled" : "failure: GitHub Actions could not start it",
+      );
+      if (later) expect(summary()).toContain("its branch was gone before the next try");
+      expect(await deliveries(object)).toMatchObject([{ state: later ? "canceled" : "failed" }]);
+      expect((await jobs(object)).map(({ state }) => state)).toEqual(
+        later ? ["canceled", "canceled"] : ["failed"],
+      );
+      expect(await checksDue(object)).toEqual([null]);
+    }
+  });
+
+  describe("with a queue", () => {
+    const QUEUE = { ...FALLBACK, on: "github.pushed", concurrency: { mode: "queue" } };
+    const pushes = async (object: string, letter: string) => {
+      // The order of the commits is the order of their time.
+      offset += 1000;
+      await sends(object, "push", {
+        ref: "refs/heads/main",
+        after: letter.repeat(40),
+        pusher: { name: "ann" },
+      });
+    };
+    const built = () => github.runs.map(({ inputs }) => inputs["sha"]![0]).join("");
+
+    it("builds no newer commit between two rounds of an older one, with and without machines", async () => {
+      for (const online of [false, true]) {
+        github = new GitHub();
+        vi.stubGlobal("fetch", github.fetch);
+        const object = await seed(QUEUE, online);
+        await pushes(object, "a");
+        if (online) await complete(object, (await claim(object))!, 75);
+        await pushes(object, "b");
+        for (let round = 0; round < 2; round++) {
+          nothing();
+          await passes(object, 20 * MINUTE);
+          if (!online) continue;
+          const lease = (await claim(object))!;
+          // The machine gets the older commit, and nothing else beside it.
+          expect(await claim(object)).toBeNull();
+          await complete(object, lease, 75);
+          await passes(object, MINUTE);
+        }
+        expect(built(), String(online)).toBe("aaa");
+        github.end("success");
+        await passes(object, 20 * MINUTE);
+        // Now it is the turn of the newer one. The machine does not ask for it, so GitHub gets it after five minutes.
+        expect(built()).toBe("aaab");
+        github.end("success");
+        await passes(object, 20 * MINUTE);
+        expect((await deliveries(object)).map(({ state }) => state)).toEqual(["succeeded", "succeeded"]);
+      }
+    });
+
+    it("builds the older commit first when a machine goes away with it", async () => {
+      const object = await seed(QUEUE);
+      await pushes(object, "a");
+      expect(await claim(object)).not.toBeNull();
+      await runInDurableObject(stub(object), (instance) => void instance.online.delete("mac"));
+      await pushes(object, "b");
+      for (let turn = 0; turn < 4; turn++) {
+        await passes(object, 4 * MINUTE);
+        if (github.runs.at(-1)?.status === "queued") github.end("success");
+      }
+      expect(built()).toBe("ab");
+    });
+
+    it("lets a commit of another branch go on, and two that both started never wait for each other", async () => {
+      const keyed = await seed({ ...QUEUE, concurrency: { mode: "queue", key: "branch" } }, false);
+      await pushes(keyed, "a");
+      nothing();
+      await runInDurableObject(stub(keyed), (instance) => void instance.online.add("mac"));
+      await passes(keyed, 20 * MINUTE);
+      await sends(keyed, "push", { ref: "refs/heads/work", after: "c".repeat(40), pusher: { name: "ann" } });
+      const both = [await claim(keyed), await claim(keyed)];
+      expect(both.every((each) => each !== null)).toBe(true);
+
+      github = new GitHub();
+      vi.stubGlobal("fetch", github.fetch);
+      const object = await seed(QUEUE, false);
+      await pushes(object, "a");
+      await pushes(object, "b");
+      nothing();
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      await passes(object, 20 * MINUTE);
+      // A kitshn of before could start the newer one in between.
+      await inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE deliveries SET target = 'machine', attempt = 1, attempt_base = 1, next_at = 0, start_by = NULL WHERE attempt = 0",
+        ),
+      );
+      const [older, newer] = await only(object);
+      const first = (await claim(object))!;
+      expect(first.deliveryId).toBe(older!["id"]);
+      await complete(object, first, 0);
+      const second = (await claim(object))!;
+      expect(second.deliveryId).toBe(newer!["id"]);
+      expect(await complete(object, second, 0)).toBe("ok");
+    });
+
+    it("starts the newer commit at once when somebody stops the older one between two rounds", async () => {
+      const object = await seed(QUEUE, false);
+      await pushes(object, "a");
+      await pushes(object, "b");
+      nothing();
+      // The machine is back, so the next round waits for it.
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      await passes(object, 20 * MINUTE);
+      const [older] = await only(object);
+      expect([older!["state"], built()]).toEqual(["pending", "a"]);
+      await stop(object, older!["id"] as string);
+      // No alarm ran.
+      expect(built()).toBe("ab");
+    });
+
+    it("keeps the release of a tag for the older run too", async () => {
+      const spec = { ...FALLBACK, files: ["*.dmg"], concurrency: { mode: "queue", limit: 5 } };
+      const object = await seed(spec, false);
+      await tag(object, "v1", "a".repeat(40));
+      offset += 1000;
+      await tag(object, "v1", "b".repeat(40));
+      // Another tag does not wait.
+      await tag(object, "v2", "c".repeat(40));
+      expect(built()).toBe("ac");
+      nothing(github.runs[0]);
+      await passes(object, 20 * MINUTE);
+      expect(built()).toBe("aca");
+    });
+  });
+
+  it("fences the late words of an older round, and a Stop of its Job", async () => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    const first = (await claim(object))!;
+    // The machine is silent, so its lease ends, and nobody else is there.
+    await passes(object, 3 * MINUTE);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    nothing();
+    await passes(object, 20 * MINUTE);
+    expect(await complete(object, first, 0)).toBe("fenced");
+    const second = (await claim(object))!;
+    const oldest = (await jobs(object)).at(-1)!;
+    expect(await op(object, ana, "jobs.stop", { cardId: "shop", jobId: oldest.jobId })).toMatchObject({
+      ok: false,
+    });
+    expect(await complete(object, first, 0)).toBe("fenced");
+    expect(github.said.at(-1)).toBe("in_progress: Runs on our own machine (2 of 3)");
+    expect(await complete(object, second, 0)).toBe("ok");
+    expect(github.said.at(-1)).toBe("success: Passed");
+  });
+
+  it("starts one round when a second alarm comes while GitHub names the jobs", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    nothing();
+    const came = meanwhile(
+      (path) => path.endsWith("/jobs?per_page=100"),
+      async () => void runInDurableObject(stub(object), (instance) => instance.alarm()),
+    );
+    await passes(object, 20 * MINUTE);
+    expect([came(), github.runs.length, looks(), github.checks.length]).toEqual([true, 2, 1, 1]);
+    expect(await only(object)).toMatchObject([{ attempt: 2, attempt_base: 1 }]);
+  });
+
+  it("knows the time of its next step in each state", async () => {
+    const seconds = (object: string) =>
+      runInDurableObject(stub(object), (instance) => {
+        const inside = instance as unknown as {
+          events(): { nextDue(now: number): number | null };
+          checkDue(): number | null;
+        };
+        const now = Date.now();
+        return [inside.events().nextDue(now), inside.checkDue()].map((at) =>
+          at === null ? null : Math.round((at - now) / 1000),
+        );
+      });
+    const [waits, onMachine, onGitHub] = [
+      [FALLBACK_AFTER_MS / 1000, null],
+      [120, null],
+      [3 * 24 * 60 * 60, 30],
+    ];
+    const object = await seed(FALLBACK);
+    await tag(object);
+    for (let round = 1; round <= 3; round++) {
+      expect(await seconds(object), `waits, round ${round}`).toEqual(waits);
+      const lease = (await claim(object))!;
+      expect(await seconds(object), `on a machine, round ${round}`).toEqual(onMachine);
+      await complete(object, lease, 75);
+      expect(await seconds(object), `at GitHub, round ${round}`).toEqual(onGitHub);
+      nothing();
+      await passes(object, 20 * MINUTE);
+    }
+    expect(await seconds(object)).toEqual([null, null]);
+  });
+
+  it.each(["update", "delete", "card", "machine"])("ends a waiting round with its %s", async (how) => {
+    const object = await seed(FALLBACK);
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    nothing();
+    await passes(object, 20 * MINUTE);
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
+    if (how === "update") {
+      const spec = { ...release, ...FALLBACK, timeout: 60_000 };
+      await op(object, ana, "subscriptions.update", { subscriptionId, spec });
+    }
+    if (how === "delete") await op(object, ana, "subscriptions.delete", { subscriptionId });
+    if (how === "card") await op(object, ana, "card.delete", { cardId: "shop" });
+    if (how === "machine") await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'mac'"));
+    await settle(object);
+    for (let turn = 0; turn < 3; turn++) await passes(object, 20 * MINUTE);
+    expect(github.said.at(-1)).toBe(how === "machine" ? "failure: It did not start" : "cancelled: Cancelled");
+    expect(github.runs).toHaveLength(1);
+    expect((await checksDue(object)).every((due) => due === null)).toBe(true);
+    const open = await inDb(object, (sql) =>
+      sql.exec("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").toArray(),
+    );
+    expect(open).toEqual([]);
+  });
+
+  it("gives each of two machines one chance in a round", async () => {
+    const object = await seed(FALLBACK);
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
+    const spec = { ...release, ...FALLBACK, runOn: ["mac", "pi"] };
+    await op(object, ana, "subscriptions.update", { subscriptionId, spec });
+    await tag(object);
+    const had: string[] = [];
+    const machines = { mac, pi: { verifier: "place", externalId: "pi" } };
+    const asks = async (code: number) => {
+      for (const name of ["mac", "pi", "mac", "pi"] as const) {
+        const { data: got } = await op(object, machines[name], "deliveries.claim", { pinnedRecipes: true });
+        const lease = got?.["delivery"] as Lease | null;
+        if (!lease) continue;
+        had.push(name);
+        const outcome = { _tag: "exited", code: name === "pi" ? code : 75, signal: null };
+        await op(object, machines[name], "deliveries.complete", {
+          deliveryId: lease.deliveryId,
+          attempt: lease.attempt,
+          outcome,
+        });
+        await settle(object);
+      }
+    };
+    await asks(75);
+    nothing();
+    await passes(object, 20 * MINUTE);
+    await asks(1);
+    expect(had).toEqual(["mac", "pi", "mac", "pi"]);
+    expect(github.said.at(-1)).toBe("failure: Failed with exit code 1");
+    expect(github.runs).toHaveLength(1);
+  });
+
+  it("starts nothing during a Pause, and goes on after it", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.nobody();
+    expect(await op(object, ana, "pause.set", { paused: true })).toMatchObject({ ok: true });
+    await passes(object, 20 * MINUTE);
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    expect(await op(object, ana, "pause.set", { paused: false })).toMatchObject({ ok: true });
+    await settle(object);
+    await passes(object, MINUTE);
+    expect(github.runs).toHaveLength(2);
   });
 });

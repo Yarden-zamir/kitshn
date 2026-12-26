@@ -371,7 +371,7 @@ describe("kitshn run", () => {
   it.each(["linux x64", "darwin arm64"])("binds the whole --sh line on %s", async (os) => {
     state = { ...STATE, places: [{ ...STATE.places[0], os }] };
     expect(await cli(["run", "box", "--sh", "a; b"], () => ask("a1"), null)).toBe(EXIT.asked);
-    expect(lines[0]).toContain("kitshn asks wait a1");
+    expect(lines[0]).toContain("/ask/a1");
     expect(op("exec.run")?.input).toMatchObject({ argv: ["/bin/sh", "-c", "--", "a; b"] });
   });
 
@@ -1604,6 +1604,26 @@ describe("kitshn jobs and asks", () => {
     );
     expect(op("jobs.stop")?.input).toEqual({ cardId: "place-1", jobId: "j1" });
     expect(op("jobs.stop")?.headers["x-kitshn-intent"]).toBe("stuck");
+  });
+
+  it("names the machine of each run of an app to whoever sees it on the map", async () => {
+    const at = { kind: "exec.run", state: "running", callerName: "ana", createdAt: 0, summary: "build" };
+    const rows = ["place-2", "place-9", "place-edge", null].map((placeId, index) => ({
+      ...at,
+      jobId: `j${index}`,
+      placeId,
+    }));
+    const rest = (id: string) => `ana  1970-01-01T00:00:00.000Z  ${id}`;
+    const plain = ["j0", "j1", "j2", "j3"].map((id) => `build  exec.run  running  ${rest(id)}`);
+    expect(await cli(["jobs", "web"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
+    // This caller sees no card place-9, and the edge is no machine.
+    expect(lines).toEqual([`build  exec.run  running  on Pi  ${rest("j0")}`, ...plain.slice(1)]);
+    expect(op("state.read")?.input).toEqual({ _passive: true });
+    // Without a machine on the map the list stands.
+    state = { ...STATE, places: [] };
+    lines = [];
+    expect(await cli(["jobs", "web"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
+    expect(lines).toEqual(plain);
   });
 
   it("attaches to a running Job over its own Session", async () => {
@@ -3038,7 +3058,7 @@ describe("a command of an agent that waits for its approvals", () => {
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
       onTestFinished(() => clock.mockRestore());
       const code = await cli(
-        ["run", "box", "--json", "--", "cat"],
+        ["run", "box", "--json", "--wait-for-approval", "--", "cat"],
         ({ path }) =>
           path !== "/op/ask.read"
             ? request
@@ -3057,11 +3077,13 @@ describe("a command of an agent that waits for its approvals", () => {
       expect(server!.calls.filter((c) => c.path === "/op/exec.run")).toHaveLength(1);
       if (state === "refused") {
         expect(lines.join("\n")).toContain("Login ended");
-        expect(lines.join("\n")).not.toContain("asks wait");
-        expect(code).toBe(255);
+        // The request stays open, so this is no failure.
+        expect(code).toBe(3);
       } else {
         expect(code).toBe(state === "pending" ? 3 : 255);
-        expect(lines.join("\n")).toContain(state === "pending" ? "asks wait" : state);
+        expect(lines.join("\n")).toContain(
+          state === "pending" ? "Nobody approved exec.run within 300 s." : state,
+        );
       }
     });
   }
@@ -3074,7 +3096,7 @@ describe("a command of an agent that waits for its approvals", () => {
     }));
     const input = vi.fn(() => chunks(Buffer.from("pipe")));
     const code = await cli(
-      ["run", "box", "--", "cat"],
+      ["run", "box", "--wait-for-approval", "--", "cat"],
       (call) => {
         if (call.path === "/op/ask.read") {
           reads++;
@@ -3207,7 +3229,7 @@ it("jobs attach waits for combined approval, keeps stdout byte-exact, and accept
   let reads = 0;
   const askId = "example";
   const code = await cli(
-    ["jobs", "attach", "box", "j1"],
+    ["jobs", "attach", "box", "j1", "--wait-for-approval", "60"],
     (call) => {
       if (call.path === "/op/ask.read")
         return run({
@@ -3233,7 +3255,7 @@ it("jobs attach waits for combined approval, keeps stdout byte-exact, and accept
   );
   expect(code).toBe(9);
   expect(sends).toBe(2);
-  expect(lines.join("\n")).toContain("Waiting");
+  expect(lines.join("\n")).toContain("jobs.attach waits for approval: ");
   expect(lines.join("\n")).not.toContain("closes this");
   expect(Buffer.concat(stdout)).toEqual(Buffer.from([0, 255, 1]));
 });

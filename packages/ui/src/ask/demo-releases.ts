@@ -44,30 +44,36 @@ const RELEASES: readonly Call[] = [
     {
       headline: null,
       lines: [
-        line.detail("control on Report · release.deploy"),
-        line.detail("control on Report · site.configure"),
-        line.decides(
-          "Collection entries: whoever may open the app can now read an entry (before: whoever controls the app)",
-        ),
-        line.decides(
-          "Uploads: whoever may open the app can now read a file (before: whoever controls the app)",
-        ),
-        line.decides("Files: 1 changed"),
-        line.detail(
-          "After this: Collection entries: Whoever may open the app can read an entry. Whoever may use the app can add one. Whoever added it can change one. Whoever added it can delete one.",
-        ),
-        line.detail(
-          "After this: Uploads: Whoever may open the app can read a file. Whoever may use the app can add one. Whoever controls the app can delete one.",
-        ),
-        line.detail("Changed files: index.html"),
-        line.detail(
-          "Stays as it is: the address report.example.com; 2 other files; where it runs, on kitshn itself",
-        ),
-        line.detail("Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812"),
-        line.detail("Name in its recipe: site"),
-        line.detail(
-          "Checksum of the files: 9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
-        ),
+        { text: "control on Report · release.deploy", kind: "detail" },
+        { text: "control on Report · site.configure", kind: "detail" },
+        { text: "Files: 1 changed", kind: "decides" },
+        { text: "Changed files: index.html", kind: "detail" },
+        {
+          text: "Collection entries: whoever may open the app can now read an entry (before: whoever controls the app)",
+          kind: "decides",
+        },
+        {
+          text: "After this: Collection entries: Whoever may open the app can read an entry. Whoever may use the app can add one. Whoever added it can change one. Whoever added it can delete one.",
+          kind: "detail",
+        },
+        {
+          text: "Uploads: whoever may open the app can now read a file (before: whoever controls the app)",
+          kind: "decides",
+        },
+        {
+          text: "After this: Uploads: Whoever may open the app can read a file. Whoever may use the app can add one. Whoever controls the app can delete one.",
+          kind: "detail",
+        },
+        {
+          text: "Stays as it is: the address report.example.com; 2 other files; where it runs, on kitshn itself",
+          kind: "detail",
+        },
+        { text: "Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812", kind: "detail" },
+        { text: "Name in its recipe: site", kind: "detail" },
+        {
+          text: "Checksum of the files: 9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
+          kind: "detail",
+        },
       ],
       undo: "call",
       access: "none",
@@ -114,35 +120,45 @@ const RELEASES: readonly Call[] = [
     {
       headline: null,
       lines: [
-        line.detail('control on "Guest book" · release.deploy'),
-        line.detail('control on "Guest book" · site.configure'),
-        line.detail("use on api · site.configure"),
-        line.detail('control on "Guest book" · secrets.read.TURNSTILE'),
-        line.decides(
-          'Hook newsletter: it checks visitors with Turnstile: yes, with the key TURNSTILE of "Guest book" (before: no)',
-        ),
-        line.decides("Button announce: works only while claude-laptop may do it too (before: dana)"),
-        line.decides(
-          "Query latest: it now runs the SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\" (before: \"SELECT data_json FROM rows WHERE collection = 'entries'\")",
-        ),
-        line.open("Anyone on the internet can open this app. Everyone may view it."),
-        line.detail(
-          'After this: Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TURNSTILE of "Guest book"',
-        ),
-        line.detail(
-          "After this: Button announce: Whoever may use the app and has the access for it can run site.kv_set on api",
-        ),
-        line.detail(
-          "After this: Query latest: Whoever may open the app can run it and read what it finds. SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\"",
-        ),
-        line.detail(
-          "Stays as it is: the collections entries; the address guests.example.com; all files; where it runs, on kitshn itself",
-        ),
-        line.detail("Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812"),
-        line.detail("Name in its recipe: site"),
-        line.detail(
-          "Checksum of the files: 9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
-        ),
+        { text: 'control on "Guest book" · release.deploy', kind: "detail" },
+        { text: 'control on "Guest book" · site.configure', kind: "detail" },
+        { text: "use on api · site.configure", kind: "detail" },
+        { text: 'control on "Guest book" · secrets.read.TURNSTILE', kind: "detail" },
+        {
+          text: "Button announce: works only while claude-laptop may do it too (before: dana)",
+          kind: "decides",
+        },
+        {
+          text: "Query latest: it now runs the SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\" (before: \"SELECT data_json FROM rows WHERE collection = 'entries'\")",
+          kind: "decides",
+        },
+        {
+          text: 'Hook newsletter: it checks visitors with Turnstile: yes, with the key TURNSTILE of "Guest book" (before: no)',
+          kind: "decides",
+        },
+        {
+          text: 'After this: Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TURNSTILE of "Guest book"',
+          kind: "detail",
+        },
+        {
+          text: "After this: Button announce: Whoever may use the app and has the access for it can run site.kv_set on api",
+          kind: "detail",
+        },
+        {
+          text: "After this: Query latest: Whoever may open the app can run it and read what it finds. SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\"",
+          kind: "detail",
+        },
+        { text: "Anyone on the internet can open this app. Everyone may view it.", kind: "public" },
+        {
+          text: "Stays as it is: the collections entries; the address guests.example.com; all files; where it runs, on kitshn itself",
+          kind: "detail",
+        },
+        { text: "Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812", kind: "detail" },
+        { text: "Name in its recipe: site", kind: "detail" },
+        {
+          text: "Checksum of the files: 9c1185a5c5e9fc54612808977ee8f548b2258d31ddadef707ba19a2d6f6b1f4e",
+          kind: "detail",
+        },
       ],
       undo: "call",
       access: "none",

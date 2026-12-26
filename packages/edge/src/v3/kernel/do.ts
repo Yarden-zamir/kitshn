@@ -10,7 +10,7 @@ import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
 import { control, replaceControl } from "../page-control.ts";
-import { unattendedGraph } from "./unattended.ts";
+import { pushGraph, unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
@@ -601,8 +601,9 @@ const startsDeliveries = (name: string, data: unknown) =>
   name === "events.publish"
     ? (data as { readonly deliveries: number }).deliveries > 0
     : name === "deliveries.replay" ||
-      // The machine can have given its run back, or left room for the next one.
+      // The machine can have given its run back. The end of a run leaves room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.cancel" ||
       name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
@@ -1507,7 +1508,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
           const batch = actionFailingPush(
             sql,
-            unattendedGraph(sql),
+            pushGraph(sql),
             card,
             action.title,
             owner,
@@ -1737,9 +1738,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
             keep: (run) => engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds),
-            end: (run, state, error) => {
-              engine.endWorkflow(run, state, error, Date.now());
+            end: (run, state, error, built) => {
+              engine.endWorkflow(run, state, error, Date.now(), built);
               room = true;
+            },
+            nextRound: (run) => {
+              const again = engine.nextRound(run, Date.now());
+              room ||= again;
+              return again;
             },
             stopped: (run) => {
               engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());
@@ -1760,7 +1766,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const batch = deliveryPush(sql, unattendedGraph(sql), ended, Date.now());
+    const batch = deliveryPush(sql, pushGraph(sql), ended, Date.now());
     if (batch !== null)
       await this.deliverPush(batch.targets, batch.message, {
         urgency: "normal",
@@ -1864,7 +1870,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           null,
         );
       this.pushLater(`the expiry of a key of ${cardId}`, async () => {
-        const graph = unattendedGraph(sql);
+        const graph = pushGraph(sql);
         const card = graph.cards.get(cardId);
         const batch = card === undefined ? null : keyExpiryPush(sql, graph, card, key, expired, Date.now());
         if (batch !== null)
@@ -2931,7 +2937,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const job = store.getJob(sql, jobId);
     if (job === null || job.state !== "failed") return;
     await Promise.all(
-      jobPushes(sql, unattendedGraph(sql), job, Date.now()).map(({ targets, message }) =>
+      jobPushes(sql, pushGraph(sql), job, Date.now()).map(({ targets, message }) =>
         this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
       ),
     );
@@ -2942,7 +2948,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
     if (job === null) return;
-    const batch = jobEndPush(sql, unattendedGraph(sql), job, Date.now());
+    const batch = jobEndPush(sql, pushGraph(sql), job, Date.now());
     if (batch !== null)
       await this.deliverPush(batch.targets, batch.message, { urgency: "normal", event: `job:${jobId}` });
   }
@@ -2973,7 +2979,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const due = takeOfflineDue(sql, now).filter((placeId) => !this.machineStatus(placeId).online);
     if (due.length === 0) return;
-    const graph = unattendedGraph(sql);
+    const graph = pushGraph(sql);
     await Promise.all(
       due.map(async (placeId) => {
         const place = graph.cards.get(placeId);
@@ -3090,7 +3096,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const culprit = alert.kind === "anomaly" ? alert.anomaly.culprit : null;
       const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? culprit.id : null;
       const key = `${kind}:${cardId ?? ""}`;
-      if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, graph, kind, now, cardId));
+      if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, pushGraph(sql), kind, now, cardId));
       const to = targets.get(key)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
@@ -3748,7 +3754,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
                 this.pushLater(`issues on ${entries.length} card(s)`, async () => {
                   const sql = this.ctx.storage.sql;
-                  const graph = unattendedGraph(sql);
+                  const graph = pushGraph(sql);
                   const now = Date.now();
                   // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
                   const cooldownKind = "issue-push-cooldown";

@@ -355,6 +355,7 @@ export async function deployComposeSession(
     readonly access?: AccessTable;
     readonly cgroup?: CgroupDeps;
     readonly onDeployed?: (cardId: CardId) => void;
+    readonly log?: (text: string) => void;
   },
   cardId: CardId,
   input: ComposeBundleInput,
@@ -406,6 +407,7 @@ export async function deployComposeSession(
             runner: deps.runner,
             keep: KEEP(),
             emit,
+            log: deps.log ?? (() => {}),
             ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
           },
           planOf(deps.access, cardId, folders, { ...command, hostnames: input.hostnames, preview }),
@@ -489,6 +491,7 @@ export function composePlugin({
     runner,
     keep: KEEP(),
     emit,
+    log,
     ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
   });
 
@@ -626,6 +629,7 @@ export function composePlugin({
               ...(access === undefined ? {} : { access }),
               cgroup,
               ...(onDeployed ? { onDeployed } : {}),
+              log,
             },
             cardId,
             input,

@@ -81,7 +81,7 @@ import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
-import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, neverStarted, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
@@ -1023,7 +1023,7 @@ function planOf(
         // An `http` Action: the call ended inside the Worker, and its summary is all of its output. A run of GitHub
         // Actions keeps its log there, and a stop cancels it there.
         const run = runOfJob(job.id);
-        const check = run === null ? null : checkView(sql, run.deliveryId);
+        const check = run === null ? null : checkView(sql, run.deliveryId, run.attempt);
         if (op === "jobs.attach" || (op === "jobs.stop" && check === null))
           throw invalid(`The Job ${job.id} ran in kitshn itself: it has no process.`);
         const requirements: readonly Requirement[] =
@@ -1105,6 +1105,8 @@ function planOf(
           publish,
         });
       }
+      // The machine keeps no log of a program that never started, and kitshn knows why it did not.
+      const never = job.endedAt == null ? null : neverStarted(job);
       let sendStop = false;
       // A run stops in kitshn first, so no other machine starts it, and its own machine hears it also after a cut.
       const run = runOfJob(jobId);
@@ -1118,6 +1120,7 @@ function planOf(
         runsOnApproval: null,
         session: null,
         check: () => {
+          if (never !== null && op === "jobs.output") return;
           if (!runtime.connected(placeId) && (op !== "jobs.stop" || run === null)) throw offline(placeId);
           if (op === "jobs.stop" && goesOn(job) && ACTIVE_JOB_STATES.some((state) => state === job.state))
             throw invalid(
@@ -1152,6 +1155,15 @@ function planOf(
             return {};
           }
           const from = (input as ExecOpInput<"jobs.output">).from;
+          if (never !== null) {
+            const err = from.err > 0 ? "" : `kitshn: The program never started. ${never}\n`;
+            return {
+              out: "",
+              err,
+              next: { out: from.out, err: from.err + new TextEncoder().encode(err).length },
+              done: true,
+            };
+          }
           const output = (await fromDaemon(() =>
             runtime.jobOutput(placeId, jobId, from, JOB_OUTPUT_MAX_BYTES),
           )) as JobOutput;
