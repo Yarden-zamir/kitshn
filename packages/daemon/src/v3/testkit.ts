@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { onTestFinished } from "vitest";
 import { type JobEvent, Jobs } from "./jobs.ts";
+import { withLastingPort } from "./lasting-port.ts";
 import type { PluginHost } from "./plugin.ts";
 import type { Caller, DeployReport } from "./protocol.ts";
 import type { Argv, Ran, RunOptions, Runner } from "./run.ts";
@@ -26,6 +27,10 @@ export function tempFolder(): string {
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   return folder;
 }
+
+/** A port for the recipe of an app in `data`, which no other program gets while the app is stopped. */
+export const recipePort = (data: string, ...others: number[]) =>
+  withLastingPort(data, (port) => port, others);
 
 /** Jobs in `data` with real job-shims. `reports` holds what kitshn heard. */
 export function testJobs(data = tempFolder()) {
@@ -69,6 +74,7 @@ export function fakeRunner(answer: (command: string, call: Call) => Partial<Ran>
         code: ran.code === undefined ? 0 : ran.code,
         stdout: ran.stdout ?? "",
         stderr: ran.stderr ?? "",
+        ...(ran.timedOut ? { timedOut: ran.timedOut } : {}),
       };
     },
     async stream(argv, onChunk, signal, options) {

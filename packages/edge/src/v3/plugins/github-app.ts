@@ -281,13 +281,37 @@ export interface WorkflowRun {
   readonly start: () => Promise<boolean>;
 }
 
+/** One job of the newest attempt of a workflow run. */
+export interface WorkflowJob {
+  readonly attempt: number;
+  readonly ended: boolean;
+  readonly conclusion: string | null;
+  /** A machine took it. */
+  readonly taken: boolean;
+}
+
+const workflowJob = (job: unknown): WorkflowJob | null => {
+  if (!isRecord(job) || typeof job["run_attempt"] !== "number" || !Array.isArray(job["steps"])) return null;
+  const { run_attempt: attempt, status, conclusion, steps, runner_id: id, runner_name: name } = job;
+  return {
+    attempt,
+    ended: status === "completed",
+    conclusion: typeof conclusion === "string" ? conclusion : null,
+    // Without a machine GitHub sends the id 0 and an empty name, and no steps.
+    taken: Boolean(id) || Boolean(name) || steps.length > 0,
+  };
+};
+
 /** The run of the repo with this id. All calls use one token of Actions: write. */
 export function workflowRun(
   app: GitHubApp,
   repoId: string,
   runId: string,
   tokens: Tokens = new Map(),
-): WorkflowRun {
+): WorkflowRun & {
+  /** The jobs of its newest attempt. null: GitHub did not send all of them in one answer, or not as expected. */
+  readonly jobs: () => Promise<readonly WorkflowJob[] | null>;
+} {
   const send = async (method: string, path = "") => {
     if (!/^[0-9]+$/.test(runId)) throw new Error(`${runId} is not a workflow run id.`);
     return await withRepo(app, repoId, ACTIONS, tokens, ({ token, name }) =>
@@ -304,6 +328,14 @@ export function workflowRun(
         succeeded: conclusion === "success",
         conclusion: typeof conclusion === "string" ? conclusion : null,
       };
+    },
+    async jobs() {
+      const answer = await send("GET", "/jobs?per_page=100");
+      if (!isRecord(answer)) return null;
+      const { total_count: total, jobs } = answer;
+      if (!Array.isArray(jobs) || jobs.length !== total) return null;
+      const all = jobs.map(workflowJob);
+      return all.every((job) => job !== null) ? all : null;
     },
     async cancel() {
       await send("POST", "/cancel");

@@ -1606,6 +1606,26 @@ describe("kitshn jobs and asks", () => {
     expect(op("jobs.stop")?.headers["x-kitshn-intent"]).toBe("stuck");
   });
 
+  it("names the machine of each run of an app to whoever sees it on the map", async () => {
+    const at = { kind: "exec.run", state: "running", callerName: "ana", createdAt: 0, summary: "build" };
+    const rows = ["place-2", "place-9", "place-edge", null].map((placeId, index) => ({
+      ...at,
+      jobId: `j${index}`,
+      placeId,
+    }));
+    const rest = (id: string) => `ana  1970-01-01T00:00:00.000Z  ${id}`;
+    const plain = ["j0", "j1", "j2", "j3"].map((id) => `build  exec.run  running  ${rest(id)}`);
+    expect(await cli(["jobs", "web"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
+    // This caller sees no card place-9, and the edge is no machine.
+    expect(lines).toEqual([`build  exec.run  running  on Pi  ${rest("j0")}`, ...plain.slice(1)]);
+    expect(op("state.read")?.input).toEqual({ _passive: true });
+    // Without a machine on the map the list stands.
+    state = { ...STATE, places: [] };
+    lines = [];
+    expect(await cli(["jobs", "web"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
+    expect(lines).toEqual(plain);
+  });
+
   it("attaches to a running Job over its own Session", async () => {
     const machine = fakeMachine(() => ({
       ready: (session) => {

@@ -601,8 +601,9 @@ const startsDeliveries = (name: string, data: unknown) =>
   name === "events.publish"
     ? (data as { readonly deliveries: number }).deliveries > 0
     : name === "deliveries.replay" ||
-      // The machine can have given its run back, or left room for the next one.
+      // The machine can have given its run back. The end of a run leaves room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.cancel" ||
       name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
@@ -1738,9 +1739,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
             keep: (run) => engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds),
-            end: (run, state, error) => {
-              engine.endWorkflow(run, state, error, Date.now());
+            end: (run, state, error, built) => {
+              engine.endWorkflow(run, state, error, Date.now(), built);
               room = true;
+            },
+            nextRound: (run) => {
+              const again = engine.nextRound(run, Date.now());
+              room ||= again;
+              return again;
             },
             stopped: (run) => {
               engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());

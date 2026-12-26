@@ -7,6 +7,8 @@ export interface Ran {
   readonly code: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  /** It did not end within `timeoutMs`. */
+  readonly timedOut?: true;
 }
 
 export interface RunOptions {
@@ -70,7 +72,13 @@ export const bunRunner: Runner = {
           new Response(child.stderr).text(),
           child.exited,
         ]);
-        if (timedOut) return { code: null, stdout: stdout.slice(-STDOUT_KEEP), stderr: "command timed out" };
+        if (timedOut)
+          return {
+            code: null,
+            stdout: stdout.slice(-STDOUT_KEEP),
+            stderr: "command timed out",
+            timedOut: true,
+          };
         return { code, stdout: stdout.slice(-STDOUT_KEEP), stderr: stderr.slice(-STDERR_KEEP) };
       } finally {
         clearTimeout(timer);
