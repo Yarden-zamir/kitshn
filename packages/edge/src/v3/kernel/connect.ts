@@ -816,7 +816,7 @@ export interface SessionHooks {
  * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
-const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
+export const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */

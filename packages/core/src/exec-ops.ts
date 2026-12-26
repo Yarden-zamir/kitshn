@@ -208,6 +208,8 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly read?: true;
   readonly lowersAccess?: true;
   readonly jobCaller?: true;
+  /** A call can need more than this level on its card: the keys of a store, or what started the Job. */
+  readonly needsMore?: true;
 }
 
 const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef<I, O>) => def;
@@ -308,6 +310,7 @@ export const execOps = {
   "exec.run": defineExecOp({
     input: Schema.Struct({ cardId: CardId, argv: Argv, env: defaultTo(Env, {}), ...runOptions }),
     output: RunOutput,
+    needsMore: true,
     level: "control",
     target: "place",
     description:
@@ -373,6 +376,7 @@ export const execOps = {
       fingerprint: Schema.String,
       endsAt: Schema.optionalKey(Time),
     }),
+    needsMore: true,
     level: "control",
     target: "place",
     description:
@@ -389,6 +393,7 @@ export const execOps = {
   "action.run": defineExecOp({
     input: Schema.Struct({ ...actionRunInput.fields, action: ActionName }),
     output: RunOutput,
+    needsMore: true,
     level: "use",
     target: "app",
     description:
@@ -448,6 +453,7 @@ export const execOps = {
   "jobs.attach": defineExecOp({
     input: Schema.Struct({ cardId: CardId, jobId: JobId, key: KeyThumbprint }),
     output: SessionGrant,
+    needsMore: true,
     level: "control",
     target: "any",
     description:

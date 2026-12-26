@@ -2,6 +2,7 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { storeRequirements } from "./action-needs.ts";
 import {
   type AskNames,
   askText,
@@ -77,7 +78,6 @@ import {
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Found } from "../plugins/contract.ts";
-import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
@@ -278,30 +278,11 @@ function actionOf(card: Card, name: string): RecipeAction {
 const notifyOf = (requested: boolean | undefined, own: ActionNotify | undefined): ActionNotify =>
   requested === undefined ? (own ?? "never") : requested ? "always" : "never";
 
-/** The read of every key of each card whose values the process gets (`readAllNeed`), so the rule, Asks and passkeys apply. */
-function storeRequirements(graph: Graph, stores: readonly CardId[]): Requirement[] {
-  return stores.map((storeId) => {
-    if (!graph.cards.has(storeId)) throw new OpFailure("not-found", `No card ${storeId}.`);
-    return readAllNeed(storeId);
-  });
-}
-
 const need = (cardId: CardId, level: Level, op: string): Requirement => ({
   ...cardTarget(cardId),
   level,
   op,
 });
-
-/**
- * What a manual run of the Action `name` of `card` with no params needs: its level, and the read of each key that an
- * `http` Action sends or of each store that a command Action injects.
- */
-export function actionRunNeeds(graph: Graph, card: Card, name: string, action: RecipeAction): Requirement[] {
-  const own = need(card.id, action.level, actionOp(name));
-  return isHttpAction(action)
-    ? [own, ...httpActionGrants(card.id, action)]
-    : [own, ...storeRequirements(graph, (action.secrets ?? []) as CardId[])];
-}
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
 export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>

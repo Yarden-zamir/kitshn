@@ -2,7 +2,7 @@
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
 import { allOf } from "./passes.ts";
-import { withoutApprovals } from "./site-standing.ts";
+import { olderConfigs } from "./site-standing.ts";
 import {
   fresh,
   askBinding,
@@ -543,9 +543,13 @@ export function releasePlugin(
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
-  /** What to do about a hook that this caller may not set up alone, if several people can approve it for them. */
+  /**
+   * What to do about a hook that this caller may not set up alone, if several people can approve it for them. Somebody
+   * whose share asks one person, or needs a passkey, gets none: `site.configure` would not ask for them either.
+   */
   const hooksFirst = (memberId: MemberId) => (lacks: Requirement) =>
-    config.combined?.()?.readers(memberId, [lacks])
+    evaluateRule(loadGraph(sql), { caller: memberId, passkey: true, requirements: [lacks] }, Date.now())
+      .verdict === "refuse" && config.combined?.()?.readers(memberId, [lacks])
       ? " A deploy brings no new or changed one on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
       : "";
   const grants = siteGrants({
@@ -1663,8 +1667,7 @@ export function releasePlugin(
       if (status.current !== row.revision) changed();
       const active = activeConfigOf(card);
       const digest = (config: ActiveConfig | null) => jobSpecHash(hasActiveFeatures(config) ? config : null);
-      // An older daemon does not know that a hook can rest on approvals.
-      const digests = [await digest(active), await digest(active && withoutApprovals(active))];
+      const digests = await Promise.all([active, ...(active ? olderConfigs(active) : [])].map(digest));
       if (status.configDigest === undefined || !digests.includes(status.configDigest))
         return { ...outcome(row), state: "routing" };
     }
