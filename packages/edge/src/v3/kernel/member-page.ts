@@ -667,9 +667,7 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
   const name = nameIn(plan.graph, plan.before);
   // The lines name each one. A title with some of them would hide the others.
   const list = (ids: readonly MemberId[]) =>
-    ids.length > SHOWN
-      ? oneOf(`${ids.length} people`)
-      : (named(ids, name, ["person", "people"]) ?? said`nobody`);
+    ids.length > 2 ? oneOf(`${ids.length} people`) : (named(ids, name, ["person", "people"]) ?? said`nobody`);
   if (!("kind" in input)) return said`Delete ${name(input.memberId)}`.text;
   if (input.memberId === null) {
     if (input.kind === "leaf") return said`Add ${nameIn(plan.graph, plan.after)(NEW)}`.text;
@@ -742,8 +740,10 @@ export function memberLines(
   if (token !== null)
     lines.push(
       line.power(
-        said`Whoever holds the Access token ${token} then opens what ${name(plan.changed)} opens.`.text,
+        said`Whoever holds the Access token ${token.slice(0, 8)}… then opens what ${name(plan.changed)} opens.`
+          .text,
       ),
+      line.detail(said`The whole ID of the Access token: ${token}`.text),
     );
 
   lines.push(...apartLines(plan, sees, now));
