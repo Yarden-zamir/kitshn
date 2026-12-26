@@ -39,6 +39,21 @@ const start = async () => {
     );
     return;
   }
+  if (fromPath?.startsWith("oauth-")) {
+    const id = fromPath.slice("oauth-".length);
+    const AppConsent = lazy(() => import("./ask/AppConsent.tsx"));
+    const source = demo ? (await import("./ask/demo-apps.ts")).demoApps() : undefined;
+    createRoot(root).render(
+      <PlanBoundary>
+        <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
+          <ReloadPrompt />
+          <OpenPrompt />
+          <AppConsent requestId={id} {...(source && { source })} />
+        </Suspense>
+      </PlanBoundary>,
+    );
+    return;
+  }
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
   const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
