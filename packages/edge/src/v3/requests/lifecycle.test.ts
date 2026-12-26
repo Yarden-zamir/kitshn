@@ -92,6 +92,7 @@ function fixture() {
     session: (_, ref) => (revoked.has(ref) ? "ended" : "live"),
     valid: (_, __, answer) => answer.evidenceRef === "proof-ref",
     feasible: () => true,
+    asked: (review, who) => who.leaf === review.origin.caller,
     visible: (_, who) => who.leaf !== "stranger",
     eligible: (_, __, who) => who.leaf !== "restricted",
     invalidate: (_, attempt) => {
@@ -333,7 +334,7 @@ it.each(["current", "valid", "origin", "feasible"] as const)("stales on revoked 
   expect(f.count("effects")).toBe(0);
 });
 
-it("bounds open requests, cancels only for the origin and sweeps a bounded batch", () => {
+it("bounds open requests, takes one back only for who asked and sweeps a bounded batch", () => {
   const f = fixture();
   for (let i = 0; i < 32; i++)
     f.requests.create(
@@ -343,9 +344,13 @@ it("bounds open requests, cancels only for the origin and sweeps a bounded batch
       0,
     );
   expect(() => f.requests.create(ask, [approval], null, 0)).toThrow();
-  expect(() => f.requests.cancel("0", { ...origin, identity: "other" }, 2)).toThrow();
-  expect(f.requests.cancel("0", origin, 2)).toBe(true);
-  expect(f.requests.cancel("0", origin, 3)).toBe(false);
+  const no = (mine: boolean) => (mine ? null : ({ reason: "not-yours-to-take-back" } as const));
+  expect(f.requests.takeBack("0", { leaf: "other", principal: "other" }, 2, no)).toMatchObject({
+    reason: expect.stringMatching(/request-gone|not-yours/),
+  });
+  expect(f.requests.takeBack("none", caller, 2, no)).toEqual({ reason: "request-gone" });
+  expect(f.requests.takeBack("0", caller, 2, no)).toBe(true);
+  expect(f.requests.takeBack("0", caller, 3, no)).toEqual({ reason: "request-closed", state: "cancelled" });
   f.requests.create(ask, [approval], null, 4);
   f.requests.sweep(100);
   expect(f.requests.nextDue()).toBe(2 + RECEIPT_TTL);

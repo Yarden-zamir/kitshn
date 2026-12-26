@@ -357,6 +357,10 @@ function changeItems(
       const op = changeOp(row.summary);
       // A look changes no row, so only its text names the card.
       if (op === "card.look" || op === "card.look_end") cards.push(row.summary.split(" ")[1]!);
+      if (op === "request.cancel") {
+        const [kind, id] = (row.summary.split(" ")[2] ?? "").split(/:(.*)/s);
+        if (id) (kind === "room" ? rooms : cards).push(id);
+      }
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,
