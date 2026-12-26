@@ -53,7 +53,7 @@ export function versionChanges(
   const warnings: AskLine[] = [];
   const changes: AskLine[] = [];
   const details: AskLine[] = [];
-  /** A changed line stands in the row of the line that it compares. */
+  /** What stays the same goes into the row of its line. A change stands open. */
   const inRow = ({ thing, row }: InputLine) => ({
     ...(thing ? { thing } : {}),
     ...(row === undefined ? {} : { row }),
@@ -76,7 +76,7 @@ export function versionChanges(
     else if (!was) {
       // The version before left this input out, so nobody knows whether it is new.
       const known = !before.some(({ of, keeps }) => keeps && of === each.of);
-      changes.push({ ...line.decides(known ? `New · ${view.text}` : view.text), ...own });
+      changes.push(line.decides(known ? `New · ${view.text}` : view.text));
     } else if (was.items && each.items) {
       const more = each.items.flatMap((item, i) =>
         was.items!.includes(item) ? [] : [view.items?.[i] ?? item],
@@ -86,13 +86,9 @@ export function versionChanges(
         ...(more.length > 0 ? [`new ${more.join(", ")}`] : []),
         ...(less.length > 0 ? [`gone ${less.join(", ")}`] : []),
       ];
-      changes.push({ ...line.decides(`${each.label}${parts.join("; ") || "another order"}`), ...own });
+      changes.push(line.decides(`${each.label}${parts.join("; ") || "another order"}`));
       details.push({ ...line.detail(view.text), ...own });
-    } else
-      changes.push({
-        ...line.decides(`${view.text} (before: ${was.text.slice(was.label!.length)})`),
-        ...own,
-      });
+    } else changes.push(line.decides(`${view.text} (before: ${was.text.slice(was.label!.length)})`));
   });
   const twins = new Set(now.map(twin));
   const kept = new Set(now.flatMap(({ of, keeps }) => (keeps ? [of] : [])));

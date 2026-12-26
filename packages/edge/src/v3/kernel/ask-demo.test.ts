@@ -55,6 +55,7 @@ const names: AskNames = {
   open: (id) => id === "status-page",
   uses: () => false,
   spends: () => false,
+  machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),

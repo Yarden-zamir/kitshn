@@ -150,7 +150,8 @@
   border-radius: var(--r-card);
 }
 /* Off the rim, where rounding would hide the one pixel of an edge. */
-.must [data-must] {
+.must [data-must],
+.ask-rows [data-must] {
   scroll-margin: 4px;
 }
 .must-end {
@@ -295,22 +296,43 @@ summary.ask-row {
 }
 .ask-row-command {
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   gap: 6px;
   min-width: 0;
 }
 .ask-row-command code {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: 0.8rem;
+  line-height: 1.4;
   color: var(--ink);
+}
+.ask-rows details > pre {
+  margin: 0;
+  padding: 0 12px 8px 50px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .ask-row-command small {
   flex: none;
   font-weight: 700;
+}
+/* A phone at 200 % zoom has no room for more than the words. */
+@media (max-width: 260px) {
+  .ask-row-icon {
+    display: none;
+  }
+  .ask-rows details > :is(ul, pre) {
+    padding-left: 10px;
+  }
 }
 .decision-lead {
   margin: 0;

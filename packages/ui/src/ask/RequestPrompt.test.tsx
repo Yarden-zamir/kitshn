@@ -162,6 +162,45 @@ it("shows one row for each thing, and opens the rest of it", async () => {
   expect(screen.getByText("backup --all").closest("details")).toBeNull();
   await enabled("Approve");
 });
+it("waits until a command that is longer than its row was read to the end", async () => {
+  const long = Array.from({ length: 9 }, (_, at) => `step-${at}`).join("\n");
+  const things = runs.decision!.things!.map((each) =>
+    each.name === "backup" ? { ...each, command: long } : each,
+  );
+  const isCut = (element: Element) =>
+    element.matches(".ask-row-command code") && element.textContent === long;
+  const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return isCut(this) ? 200 : 0;
+  });
+  // As in a browser, nothing in a closed row is on screen.
+  const shows = screenOf.shows;
+  screenOf.shows = (target) =>
+    target.closest("summary") !== null || target.closest(".ask-rows details:not([open])") === null;
+  try {
+    render(
+      <RequestPrompt
+        request={{ ...runs, decision: { ...runs.decision!, things } }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    const row = screen.getByText("backup").closest("details")!;
+    expect(row.querySelector("summary")!.textContent).toContain("more");
+    await screen.findByText("A command is longer than its row. Read all of it to approve.");
+    expect(screen.getByRole("button", { name: "Approve" }).matches(":disabled")).toBe(true);
+    // "Read on" opens the row at the first piece that nobody read.
+    click("Read on");
+    expect(row.open).toBe(true);
+    expect(row.querySelector("pre")!.textContent).toBe(long);
+    act(() => screenOf.scroll());
+    await enabled("Approve");
+  } finally {
+    screenOf.shows = shows;
+    height.mockRestore();
+  }
+});
 it("never folds what can hurt, also when it names a row", () => {
   render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
   const care = screen.getByRole("region", { name: "Before you approve" });
@@ -770,4 +809,12 @@ it("the name of a variable cannot hide a part of itself", () => {
   );
   const text = container.textContent!;
   expect(text).not.toContain("\u202e");
+});
+
+// Review of #1020: what a newer kitshn says in a kind of line that this screen does not know stands open, also in a row.
+it("shows a line of a kind that it does not know open, also when it names a row", () => {
+  const odd = { text: "Rents a car", kind: "costs", of: 1, row: "Rents a car" } as never;
+  const changed = { ...runs, decision: { ...runs.decision!, lines: [...runs.decision!.lines, odd] } };
+  render(<RequestPrompt request={changed} onRespond={async () => {}} onClose={() => {}} />);
+  expect(screen.getByText("Rents a car").closest("details")).toBeNull();
 });

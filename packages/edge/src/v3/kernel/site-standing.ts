@@ -45,9 +45,11 @@ import {
   listed,
   onApprovals,
   opensLater,
+  pagePresses,
   quoted,
   readsAnswer,
   staysDone,
+  valuesText,
 } from "./things.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
 
@@ -287,12 +289,11 @@ function hookLines(
   const answers = target.kind === "card" ? names.card(target.cardId) : said`that address`;
   const crons = cronsOf(active, name);
   const sender = envelopeOf(config.envelope) !== "raw";
-  const goes = `where the data of ${quoted(name)} goes`;
   return [
     ...entryRow(
       entryThing(
         entry,
-        `${who} can send data to ${target.kind === "card" ? answers.text : "an address outside"}${crons.length > 0 ? ". kitshn also sends some at set times" : ""}`,
+        `${who} can send data to ${target.kind === "card" ? answers.text : "an address outside"}${sender ? ", with their name and groups" : ""}${crons.length > 0 ? ". kitshn also sends some at set times" : ""}`,
       ),
       [
         line.decides(
@@ -327,7 +328,13 @@ function hookLines(
     ),
     target.kind === "card"
       ? controlPower(target.cardId, answers, `give ${answers.text} another address`)
-      : keyPower(target.urlStore.storeId, target.urlStore.key, names.card(target.urlStore.storeId), goes),
+      : keyPower(
+          target.urlStore.storeId,
+          target.urlStore.key,
+          names.card(target.urlStore.storeId),
+          "sends",
+          name,
+        ),
     ...(config.delivery !== "queue" && everybody ? [readsAnswer(name, answers)] : []),
     staysDone("a call sent"),
   ];
@@ -360,7 +367,7 @@ function webhookLines(
         ),
       ],
     ),
-    keyPower(storeId, key, names.card(storeId), `who can call ${quoted(name)}`),
+    keyPower(storeId, key, names.card(storeId), "calls", name),
     staysDone("a call wrote"),
   ];
 }
@@ -370,7 +377,7 @@ function buttonLines(
   entry: SiteEntry & { readonly config: OpButtonConfig },
   names: AskNames,
 ): AskLine[] {
-  const { op, cardId, level = "use" } = entry.config;
+  const { op, cardId, level = "use", fixedInput = {} } = entry.config;
   const card = names.card(cardId);
   const action = actionIn(entry.config);
   const runs = action && actionOn(graph.cards.get(cardId as CardId), action);
@@ -380,16 +387,21 @@ function buttonLines(
   const who =
     level === "control" ? "Whoever controls the app and is signed in" : "Signed-in visitors with that right";
   return [
-    ...entryRow(entryThing(entry, `${who} can ${does}`), [
-      line.decides(
-        "Only for somebody who may do that without the button too. Whoever presses gets the answer.",
-      ),
-      line.differs(
-        "The page can press it by itself for such a person. Whoever deploys the app can change that.",
-      ),
-      ...(action ? [line.decides("If a change of the Action gives it other keys, the button stops.")] : []),
-    ]),
+    ...entryRow(
+      {
+        ...entryThing(entry, `${who} can ${does}`),
+        // What each press sends can be the whole point of it.
+        ...(Object.keys(fixedInput).length > 0 ? { command: valuesText(fixedInput).text } : {}),
+      },
+      [
+        line.decides(
+          "Only for somebody who may do that without the button too. Whoever presses gets the answer.",
+        ),
+        ...(action ? [line.decides("If a change of the Action gives it other keys, the button stops.")] : []),
+      ],
+    ),
     ...(action ? [controlPower(cardId, card, said`change what the Action ${action} does`.text)] : []),
+    pagePresses(entry.name),
     ...(runs ? keysDiffer(sql, runs, names, said`The Action ${action!}`.text) : []),
     staysDone("a press did"),
   ];
@@ -417,7 +429,7 @@ export function entriesPage(
           ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
           : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names);
     const called = `${entry.kind[0]!.toUpperCase()}${entry.kind.slice(1)} ${said`${entry.name}`.text}`;
-    const about = lines.filter((each) => each.entry === called);
+    const about = lines.filter((each) => each.entry === called && !each.open);
     const thing = own.find((each) => each.thing)?.thing;
     return { own, about, thing };
   });
@@ -435,7 +447,12 @@ export function entriesPage(
           // The row says it in words of its own already.
           kind: each.text.startsWith(`${each.entry}: `) ? "detail" : each.kind,
           ...(thing ? { thing } : {}),
-          row: each.text.startsWith(`${each.entry}: `) ? "" : (each.row ?? each.text),
+          // The short line and the command say these already.
+          row:
+            each.text.startsWith(`${each.entry}: `) ||
+            (thing?.command !== undefined && each.row?.startsWith("Always sends"))
+              ? ""
+              : (each.row ?? each.text),
         })),
     ]),
     ...(names.uses(card.id) ? [] : [opensLater]),
@@ -446,8 +463,8 @@ export function entriesPage(
 /** The settings of a Site that no approval has to stand for, as one row. */
 export function settingsRow(all: readonly InputLine[], also: readonly string[] = []): AskLine[] {
   const plain = ({ text, kind }: InputLine): AskLine => ({ text, kind });
-  const open = all.filter((each) => each.open);
-  const lines = all.filter((each) => !each.open);
+  const open = all.filter((each) => each.open || each.rights);
+  const lines = all.filter((each) => !open.includes(each));
   const named = lines.filter(({ kind }) => kind !== "detail" && mayFold(kind));
   if (named.length === 0) return all.map(plain);
   const entries = [...new Set(named.flatMap(({ entry }) => entry ?? []))];

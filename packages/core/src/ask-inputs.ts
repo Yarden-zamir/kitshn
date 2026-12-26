@@ -140,6 +140,8 @@ export interface AskNames {
   icon(cardId: string, icon: string): string | null;
   /** The Active Site features of the card as kitshn stores them. */
   features(cardId: string): ActiveConfig;
+  /** The machine that the card is on, or null. */
+  machineOf(cardId: string): Said | null;
   /** Whether a machine gets the logins of its visitors: it runs there, and not only for the local network. */
   onMachine(cardId: string): boolean;
   /** Whether people who did not sign in may open the card. */
@@ -188,8 +190,10 @@ export interface AskNames {
 export interface InputLine extends AskLine {
   readonly label?: string;
   readonly items?: readonly string[];
-  /** It changes who can do something, so no row holds it. */
+  /** It gives somebody else power or takes something away, so no row holds it. */
   readonly open?: true;
+  /** It is new and gives somebody a right. It stands open too, unless its entry has a row of its own. */
+  readonly rights?: true;
   /** The entry of a set that it is about, such as `Hook contact`. */
   readonly entry?: string;
   /** The input that it is about. */
@@ -419,14 +423,18 @@ export function inputLines(
   names: AskNames,
   titled: boolean,
 ): readonly InputLine[] {
-  return labeledLines(contract, input, names, titled).map(({ text, kind, thing, row, entry, open }) => ({
-    text,
-    kind,
-    ...(thing ? { thing } : {}),
-    ...(row === undefined ? {} : { row }),
-    ...(entry === undefined ? {} : { entry }),
-    ...(open ? { open } : {}),
-  }));
+  return labeledLines(contract, input, names, titled).map(
+    ({ text, kind, thing, row, entry, open, rights, same }) => ({
+      text,
+      kind,
+      ...(thing ? { thing } : {}),
+      ...(row === undefined ? {} : { row }),
+      ...(entry === undefined ? {} : { entry }),
+      ...(open ? { open } : {}),
+      ...(rights ? { rights } : {}),
+      ...(same ? { same } : {}),
+    }),
+  );
 }
 /** The same lines with what `versionChanges` compares. */
 export function labeledLines(

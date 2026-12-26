@@ -23,6 +23,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   open: () => open,
   uses: () => false,
   spends: () => false,
+  machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   features: () => features,
@@ -225,11 +226,11 @@ describe("the page of a release", () => {
       headers: { "X-Frame-Options": "SAMEORIGIN", "X-New": "a b" },
     };
     expect(first(now as Manifest, old as Manifest)).toEqual([
+      "The answers no longer have the header X-Old (before: 1).",
       "An address without a file now shows the page app.html (before: the page index.html).",
       "Visitors can now see the list of files of a folder without a page.",
       "Each answer now has the header X-Frame-Options: SAMEORIGIN (before: DENY)",
       'Each answer now has the header X-New: "a b"',
-      "The answers no longer have the header X-Old (before: 1).",
     ]);
     // A machine keeps what a release leaves out.
     expect(first(plain, old as Manifest)).toEqual([
@@ -368,13 +369,19 @@ describe("the page of a release", () => {
   it("puts files and settings into rows, and never who can do something or where the app answers", () => {
     const rules = (read: "view" | "control") => ({ rules: { read } });
     const old = { ...plain, active: { collections: { notes: rules("control") } } };
-    const active = { collections: { notes: rules("view"), more: {} } };
+    const active = {
+      collections: { notes: rules("view"), more: {} },
+      hooks: { pay: { target: { kind: "card", cardId: "bank", path: "/in" } } },
+      crons: { daily: { hook: "pay", schedule: "0 6 * * *" } },
+    } as unknown as ActiveConfig;
     const lines = page({ ...plain, hostnames: ["new.example.com"], files: [file("a")], active }, old);
     const row = (text: string) => lines.find((each) => each.text.startsWith(text))!.thing;
     expect(row("Files: ")).toMatchObject({ kind: "files", name: "1 file", short: "1 new, 1 gone" });
-    expect(row("Collection more: ")).toMatchObject({ kind: "settings", short: "Collection more" });
+    expect(row("Schedule daily: ")).toMatchObject({ kind: "settings", short: "Schedule daily" });
     for (const text of [
       "Collection notes: whoever may open the app can now read an entry",
+      "Collection more: Whoever may open the app can read an entry",
+      "Hook pay: Whoever may use the app can make it send",
       "Address: new.example.com",
       "The app no longer opens at: report.example.com",
     ])
