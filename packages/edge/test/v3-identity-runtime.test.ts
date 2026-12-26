@@ -1658,6 +1658,128 @@ scenario(
   },
 );
 
+describe("a request of several people that somebody takes back", () => {
+  type Login = Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["login"]>>;
+  const cancel = async (from: Login, askId: string) => {
+    const response = await from.op("ask.cancel", { askId }, undefined, crypto.randomUUID());
+    return (await response.json()) as { ok: boolean; error?: { code: string; message: string } };
+  };
+  /** Sam asks. The owner of everything approves, and Jo, who may do only this here. */
+  const asked = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    putWire(f.sql, {
+      ...owner,
+      id: "second",
+      who: "jo",
+      targetId: "garden",
+      ops: ["room.rename", "wire.set", "wire.delete"],
+    });
+    await f.grant([second, approval]);
+    const [sam, jo] = [await f.login("sam"), await f.login("jo")];
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    const approve = async (who: Login) =>
+      expect((await who.post("respond", { response: await who.action(askId, "approve") })).status).toBe(200);
+    const read = async (who: Login) =>
+      (await (await who.op("ask.read", { askId })).json<{ data?: { next: string } }>()).data;
+    const again = (id: string) => sam.op("room.rename", input, undefined, id);
+    return { sam, jo, askId, approve, read, again };
+  };
+
+  scenario("ends each approval so far, and its pages say who did it", async (f) => {
+    const { sam, jo, askId, approve, read, again } = await asked(f);
+    await approve(jo);
+    const window = await jo.listen();
+    const heard = new Promise((resolve) => window.addEventListener("message", (e) => resolve(e.data)));
+    expect(await cancel(sam, askId)).toEqual({ ok: true, data: {} });
+    expect(await heard).toBe('{"type":"changed"}');
+    for (const who of [sam, jo, f.admin]) {
+      expect(await who.inbox()).toEqual([]);
+      expect(await who.inbox(askId)).toMatchObject([
+        { state: "cancelled", takenBackBy: "sam", rows: [{ actions: [] }, { actions: [] }] },
+      ]);
+      expect((await read(who))?.next).toMatch(/^sam took this request back, so nothing ran\./);
+    }
+    expect(await read(sam)).toMatchObject({
+      state: "denied",
+      used: false,
+      nextAction: { kind: "stop", reason: "cancelled" },
+    });
+    // The same call of then hears of it, and a new one starts over with nobody's approval.
+    expect(await (await again("first")).json()).toMatchObject({
+      error: { message: expect.stringContaining("This request was cancelled.") },
+    });
+    const next = await (await again("next")).json<{ askId: string }>();
+    expect(next.askId).not.toBe(askId);
+    expect(f.room()).toBe("Garden");
+    const [entry, ...rest] = f.sql.exec("SELECT * FROM changes WHERE summary LIKE 'request.%'").toArray();
+    expect(rest).toEqual([]);
+    expect(entry).toMatchObject({ member: "sam", summary: "request.cancel sam room:garden", patch: "[]" });
+  });
+
+  scenario("takes an answer that comes at the same time no more", async (f) => {
+    const { sam, jo, askId } = await asked(f);
+    const response = await jo.action(askId, "approve");
+    expect(await cancel(sam, askId)).toMatchObject({ ok: true });
+    const late = await jo.post("respond", { response });
+    expect([late.status, await late.json()]).toMatchObject([409, { error: { reason: "request-closed" } }]);
+  });
+
+  scenario("can be taken back by an owner of its target, and by nobody else", async (f) => {
+    const { sam, jo, askId, read } = await asked(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "kim@example.com",
+      body: {},
+    });
+    // Jo has to approve it, and controls only a part of the Room.
+    expect(await cancel(jo, askId)).toMatchObject({
+      error: { code: "refused", message: expect.stringContaining("Only the one who asked, or an owner") },
+    });
+    // Kim may not know of it. Neither may Sam's own share, which needs approvals, make them an owner of anything.
+    expect(await cancel(await f.login("kim"), askId)).toMatchObject({ error: { code: "not-found" } });
+    expect(f.sql.exec("SELECT closed FROM request_parents WHERE id=?", askId).one()).toEqual({
+      closed: null,
+    });
+    expect(await cancel(f.admin, askId)).toMatchObject({ ok: true });
+    expect((await read(jo))?.next).toMatch(/^An owner took this request back/);
+    // Neither Jo nor Sam sees that person on their map. The owner does.
+    expect((await sam.inbox(askId))[0]?.takenBackBy).toBe("An owner");
+    expect((await f.admin.inbox(askId))[0]?.takenBackBy).toBe("owner");
+    expect(f.sql.exec("SELECT member, summary FROM changes ORDER BY id DESC LIMIT 1").one()).toEqual({
+      member: "owner",
+      summary: "request.cancel sam room:garden",
+    });
+  });
+
+  scenario("lets nothing run once everybody approved, and changes nothing once it ran", async (f) => {
+    const first = await asked(f);
+    await first.approve(first.jo);
+    await first.approve(f.admin);
+    expect(await cancel(first.sam, first.askId)).toMatchObject({ ok: true });
+    expect((await first.sam.op("room.rename", input, first.askId, "late")).ok).toBe(false);
+    expect(f.room()).toBe("Garden");
+
+    const { askId } = await (await first.again("second")).json<{ askId: string }>();
+    for (const who of [first.jo, f.admin])
+      await who.post("respond", { response: await who.action(askId, "approve") });
+    expect((await first.again("third")).status).toBe(200);
+    expect(f.room()).toBe("Orchard");
+    const before = f.sql.exec("SELECT count(*) AS n FROM changes").one();
+    expect(await cancel(first.sam, askId)).toMatchObject({
+      error: { code: "invalid", message: expect.stringContaining("This request already ran.") },
+    });
+    expect(f.room()).toBe("Orchard");
+    expect(f.sql.exec("SELECT count(*) AS n FROM changes").one()).toEqual(before);
+    expect((await first.sam.inbox(askId))[0]).toMatchObject({ state: "consumed" });
+    // Twice, or one that never was.
+    expect(await cancel(first.sam, first.askId)).toMatchObject({
+      error: { message: expect.stringContaining("This request was cancelled.") },
+    });
+    expect(await cancel(first.sam, crypto.randomUUID())).toMatchObject({ error: { code: "not-found" } });
+  });
+});
+
 const named = (f: { sql: SqlStorage }) =>
   f.sql.exec("UPDATE auth_sessions SET name='Chrome on a Mac' WHERE member='sam'");
 async function disown(from: { post(path: string, body: unknown): Promise<Response> }, requestId: string) {

@@ -22,10 +22,12 @@ import {
   refusalSentence,
   type OpOutput,
   type RequestView,
+  type Refusal,
+  type Target,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { getJob, identityEnabled } from "../db/store.ts";
+import { addChange, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -45,6 +47,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
@@ -330,7 +333,11 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
+  Partial<Pick<Caller, "ask" | "onlyOn">> & {
+    noAsk?: boolean;
+    repeats?: boolean;
+    oidcRunAttempt?: string | null;
+  };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -346,6 +353,41 @@ export function severalWaits(hooks: OperationRequest, caller: Asking, call: Seve
   });
 }
 
+/** The one thing that a call or its request is about: the app of a deploy, else its first target. */
+const targetOf = (
+  { requirements }: { readonly requirements: readonly Requirement[] },
+  app: { readonly cardId: CardId } | undefined,
+) => app?.cardId ?? requirements[0]!.targetId;
+
+/**
+ * Whether kitshn started this attempt of a workflow run on approvals for the same thing that somebody took back since.
+ * A person who starts the run again makes another attempt, and that one asks as usual.
+ */
+const startedOnTakenBack = (
+  sql: SqlStorage,
+  { repoId, runId, attempt }: Run,
+  op: string,
+  target: string,
+  part: RecipePart | undefined,
+) =>
+  attempt !== undefined &&
+  sql
+    .exec<{ projection: string }>(
+      `SELECT projection FROM run_restarts JOIN request_operation_refs ON parent=request
+        WHERE json_extract(run,'$.repoId')=? AND json_extract(run,'$.runId')=?
+          AND json_extract(restart,'$.attempt')=? AND json_extract(projection,'$.takenBackBy') IS NOT NULL`,
+      repoId,
+      runId,
+      attempt,
+    )
+    .toArray()
+    .some(({ projection }) => {
+      const { review, recipe } = JSON.parse(projection) as Projection;
+      // Two apps of one recipe can have the same target, such as the machine of their functions.
+      const another = part && recipe && !(part.key === recipe.key && sameNames(recipe, part));
+      return !another && review.op === op && targetOf(review.spec, review.app) === target;
+    });
+
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
   hooks: OperationRequest,
@@ -355,6 +397,9 @@ export function gateSeveral(
 ): Gated | null {
   const { sessions: s } = hooks;
   const { sql } = s;
+  // kitshn was about to start it. Without this, the same call would ask everybody anew.
+  const cancelled = () => refused({ reason: "request-closed", state: "cancelled" });
+  if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy) throw cancelled();
   const graph = loadGraph(sql);
   const { op, deploys } = call;
   const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
@@ -471,6 +516,12 @@ export function gateSeveral(
       );
       if (started.state === "stale") ended = started.id;
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
+      if (
+        started.state === "pending" &&
+        asks &&
+        startedOnTakenBack(sql, asks, op, targetOf(call, app), call.recipe)
+      )
+        throw cancelled();
       if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         // Whoever only has to verify needs nobody else.
@@ -744,6 +795,58 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
       return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
     },
+    /**
+     * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
+     * transaction of its call. null: kitshn knows no such request here. `passkey`: it would do it after the passkey.
+     */
+    takeBack(
+      caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
+      id: string,
+    ): true | Refusal | "passkey" | null {
+      const { sql } = sessions;
+      const asked = hooks.enabled() ? operationReference(sql, id) : null;
+      if (!asked) return null;
+      const { memberId, passkey } = caller;
+      const now = sessions.now();
+      const graph = loadGraph(sql);
+      const { app, spec } = asked.review;
+      const { targetKind, targetId } =
+        app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
+      const target = { targetKind, targetId } as Target;
+      // All of the control, alone. A share that needs an approval is not in this map.
+      const owns = (proved: boolean) =>
+        runs(graph, memberId, proved, { ...target, level: "control", op: null }, now);
+      // A pull request and a plugin act with less than their Member.
+      const whole = caller.plugin === null && !caller.preview;
+      const identity = { memberId, plugin: null, preview: false };
+      const result = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).takeBack(
+        id,
+        (mine): Refusal | null =>
+          whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
+      );
+      if (result !== true) {
+        if (result.reason === "request-closed") return result;
+        // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
+        const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
+        const sees = [...cards, ...rooms].some((each) => each.id === targetId);
+        return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+      }
+      endRestart(sql, id);
+      sql.exec(
+        "UPDATE request_operation_refs SET projection=json_set(projection,'$.takenBackBy',?) WHERE parent=?",
+        memberId,
+        id,
+      );
+      addChange(sql, {
+        at: now,
+        member: memberId,
+        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)}`,
+        patch: encodePatch([]),
+        undoes: null,
+        undoBlocked: "The request is closed. Send it again instead.",
+      });
+      return true;
+    },
     confirm: (id: string) => requests().confirm(id),
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
@@ -751,8 +854,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 export type DeployRequests = ReturnType<typeof deployRequests>;
 
 /** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */
-const sameNames = (part: string, { names }: RecipePart) =>
-  (JSON.parse(part) as RecipePart).names.some((name) => names.includes(name));
+const sameNames = (one: RecipePart, other: RecipePart) =>
+  one.names.some((name) => other.names.includes(name));
 /** The other open requests of this caller that change the same part of this recipe. */
 const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, except: string) =>
   sql
@@ -764,7 +867,7 @@ const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, exc
       except,
     )
     .toArray()
-    .filter(({ part }) => sameNames(part, recipe))
+    .filter(({ part }) => sameNames(JSON.parse(part) as RecipePart, recipe))
     .map(({ id }) => id);
 
 /** Whether an open request for this Card, or for this part of a recipe, comes from a later run of the same repository. */
@@ -782,7 +885,7 @@ const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: Rec
       recipe?.key ?? null,
     )
     .toArray()
-    .filter(({ part }) => recipe === null || sameNames(part!, recipe))
+    .filter(({ part }) => recipe === null || sameNames(JSON.parse(part!) as RecipePart, recipe))
     .some((row) => {
       const other = JSON.parse(row.run) as Run;
       return other.runId !== run.runId && newerRun(other, run);
@@ -803,6 +906,18 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
       .map((key) => targetText(names, key))
       .join(", "),
   });
+}
+
+/** Who took a request back, for this reader. Everybody knows who asked, and an owner stays unnamed where the map hides them. */
+export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: number) {
+  const stored = operationReference(sql, id);
+  const by = stored?.takenBackBy;
+  if (by === undefined) return {};
+  const known =
+    by === reader ||
+    by === stored!.identity.memberId ||
+    policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
+  return { takenBackBy: known ? nameOf(loadGraph(sql), by) : "An owner" };
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
@@ -887,6 +1002,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
     start &&
@@ -904,6 +1020,12 @@ export async function requestStatus(
             RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
             { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
           ]
+        : takenBackBy
+          ? [
+              STATUS.cancelled[0],
+              `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
+              STATUS.cancelled[2],
+            ]
         : view.disowned && view.state === "cancelled"
           ? [
               STATUS.cancelled[0],

@@ -64,6 +64,7 @@ function request(value: unknown, installation: string): value is RequestView {
       (isRecord(value.names) &&
         typeof value.names.caller === "string" &&
         typeof value.names.target === "string")) &&
+    (value.takenBackBy === undefined || typeof value.takenBackBy === "string") &&
     typeof value.text === "string" &&
     Array.isArray(value.effects) &&
     value.effects.every((effect) => typeof effect === "string") &&

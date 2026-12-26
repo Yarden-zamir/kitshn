@@ -374,6 +374,21 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
   },
 );
 
+it("says who took the request back", () => {
+  const taken = { ...request, state: "cancelled" as const };
+  const shown = (more: object) => {
+    const { container, unmount } = render(
+      <RequestPrompt request={{ ...taken, ...more }} onRespond={vi.fn()} onClose={vi.fn()} />,
+    );
+    const { textContent } = container;
+    unmount();
+    return textContent;
+  };
+  expect(shown({ takenBackBy: "Robin" })).toContain("Robin took it back, so nothing happened.");
+  // An older kitshn does not say who.
+  expect(shown({})).toContain("It was taken back, so nothing happened.");
+});
+
 it("says how a command ended, and leads to its Jobs", () => {
   const shown = (ran: NonNullable<RequestView["ran"]>, onMap = true) => {
     const { container, unmount } = render(

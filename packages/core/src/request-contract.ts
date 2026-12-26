@@ -132,6 +132,8 @@ export const RequestView = Schema.Struct({
   ),
   /** Why a command that everybody approved did not start yet. */
   why: Schema.optionalKey(Schema.String),
+  /** Who took it back before it ran, as this reader knows them. */
+  takenBackBy: Schema.optionalKey(Schema.String),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */
