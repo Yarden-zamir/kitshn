@@ -53,6 +53,7 @@ import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import { recipeLine } from "./run-approvals.ts";
 import type { Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -445,6 +446,7 @@ export function gateSeveral(
     ...call,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
+    lines: [...(call.lines ?? []), ...recipeLine(op, asks)],
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };

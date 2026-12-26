@@ -2352,15 +2352,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: Schema.Struct({
           repoId: Schema.String,
           replaced: Schema.Boolean,
-          /** Nobody approved anything in this run, so the recipe of the last approved deploy stays. */
-          stored: Schema.optionalKey(Schema.Literal(false)),
+          /** The apps that nobody approved in this run. Their recipe stays the one of the last approved deploy. */
+          kept: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         level: "control",
-        withDeploy: (_input, { oidcRepoId }) => ({
-          repoId: oidcRepoId ?? "",
-          replaced: false,
-          stored: false,
-        }),
+        withDeploy(input, approved) {
+          const all = Object.entries(input.cards);
+          const cards = Object.fromEntries(all.filter(([, id]) => approved(id)));
+          const kept = all.flatMap(([key]) => (Object.hasOwn(cards, key) ? [] : [key]));
+          return { input: Object.keys(cards).length === 0 ? null : { ...input, cards }, kept };
+        },
         beforeAsk(_input, memberId) {
           if (callerRepo(loadGraph(sql), memberId) === null) throw new PluginError("invalid", ONLY_A_RUN);
         },

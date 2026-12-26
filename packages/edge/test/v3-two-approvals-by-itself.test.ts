@@ -7151,7 +7151,7 @@ describe("looking at the events of a card", () => {
     for (const op of ops) expect(await f.op("bot", op, { cardId }), op).toMatchObject(asks);
   });
 
-  scenario("whoever approved one finds it", async (f) => {
+  scenario("whoever approved one finds it while they can end it", async (f) => {
     machineOf(f);
     f.changed();
     const spec = {
@@ -7165,10 +7165,11 @@ describe("looking at the events of a card", () => {
     const { data } = await send();
     const seen = async (who: string) =>
       (await f.op(who, "subscriptions.list", {})).data.subscriptions.map(({ id }: any) => id);
-    // The owner approved it, and controls nothing here any more.
+    expect(await seen("owner")).toEqual([data.subscriptionId]);
+    // Without control the approval is over, so there is nothing left to end or to find.
     f.dropOwner();
     f.changed();
-    expect(await seen("owner")).toEqual([data.subscriptionId]);
+    expect(await seen("owner")).toEqual([]);
   });
 
   for (const op of ["subscriptions.end", "subscriptions.delete", "deliveries.cancel"] as const)
@@ -7214,7 +7215,7 @@ describe("looking at the events of a card", () => {
 describe("looking at who uses the keys of a card", () => {
   scenario("names the apps that the caller sees, counts the others, and shows no value", async (f) => {
     putCard(f.sql, card("vault", { roomId: "garden", capabilities: { values_meta: {} } }));
-    putCard(f.sql, card("hidden", { roomId: "shed" }));
+    putCard(f.sql, card("far-app", { roomId: "shed" }));
     const value = "THE-VALUE";
     await f.op("owner", "secrets.set", { cardId: "vault", key: "TOKEN", value, preview: false });
     const env = { TOKEN: { kind: "secret", from: "vault" } };
@@ -7223,7 +7224,7 @@ describe("looking at who uses the keys of a card", () => {
       ...RECIPE,
       at: 1,
       apps: { seen: { compose, env }, other: { compose, env } },
-      cards: { seen: "app", other: "hidden" },
+      cards: { seen: "app", other: "far-app" },
     });
     f.changed();
     const read = (more: object = {}) => f.op("bot", "stores.consumers", { cardId: "vault", ...more });
@@ -7235,7 +7236,7 @@ describe("looking at who uses the keys of a card", () => {
     const { data } = await read();
     expect(data.consumers, JSON.stringify(data)).toMatchObject([{ cardId: "app", storeKey: "TOKEN" }]);
     expect(data.outside).toBe(1);
-    expect(JSON.stringify(data)).not.toMatch(/hidden|THE-VALUE/);
+    expect(JSON.stringify(data)).not.toMatch(/far-app|THE-VALUE/);
     // Nobody tries out values on a look.
     expect((await read({ candidate: { key: "TOKEN", value: "x" } })).ok).toBe(false);
     expect((await f.op("bot", "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toBeUndefined();

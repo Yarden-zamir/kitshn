@@ -14,6 +14,13 @@ import {
   capabilityConfig,
   HIDDEN_RUN,
   cardTarget,
+  resolveRunOnRef,
+  line,
+  lookRows,
+  lookSays,
+  type LookOp,
+  type Requirement,
+  type RoomId,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   decodeEventOpInput,
   decodeEventPayload,
@@ -32,6 +39,7 @@ import {
   type MemberId,
   type Outcome,
   type SubscriptionView,
+  type DeliveryView,
   namesCommit,
   type Printed,
 } from "@kitshn/core";
@@ -58,6 +66,7 @@ import {
   type StandingNeeds,
 } from "./standing.ts";
 import { readOnce, type RecipePart } from "./operation-references.ts";
+import type { Page } from "./service-page.ts";
 import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
@@ -77,7 +86,6 @@ import {
   type Gated,
 } from "./op.ts";
 import { withName, checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
-import type { Requirement } from "@kitshn/core";
 import { inTime } from "./operation-requests.ts";
 import {
   APPROVALS_ENDED,
@@ -315,7 +323,15 @@ export async function runEventOp(
         ? (input as EventOpInput<"subscriptions.list">).cardId
         : undefined;
     const need = card && ({ ...cardTarget(card), level: "control", op: name } as const);
-    const looksAt = need && plugins.combined?.()?.look(caller, [need]) ? card : undefined;
+    let looksAt = need && plugins.combined?.()?.look(caller, [need]) ? card : undefined;
+    // A workflow run opens no hour, so it asks for the one read.
+    let read: Allowed | null = null;
+    if (need && card !== undefined && caller.oidcRunId !== undefined && graph.cards.has(card)) {
+      const gated = await asksToRead(sql, graph, caller, name as LookOp, need, rawInput, now, plugins);
+      if (gated?.kind === "ask") return gated.outcome;
+      read = gated;
+      if (read) looksAt = card;
+    }
     const apply = () =>
       storage.transactionSync(() => {
         const done = run(storage, graph, runtime, caller, name, input, now, {
@@ -325,6 +341,7 @@ export async function runEventOp(
           stops: stops !== null,
         });
         stops?.use(now);
+        read?.use(now);
         return done;
       });
     const command = plugins.command;
@@ -625,6 +642,39 @@ const viewFor = (
     ? view(sub)
     : view({ ...sub, spec: { ...sub.spec, handler: { kind: "command", run: HIDDEN_RUN } } });
 
+/** Asks several people for one read of a list. null: the caller may read it alone, or nobody can be asked. */
+async function asksToRead(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  op: LookOp,
+  need: Requirement,
+  rawInput: unknown,
+  now: number,
+  plugins: EventPlugins,
+): Promise<Gated | null> {
+  const combined = plugins.combined?.("any");
+  await combined?.prepare();
+  const several = severalOf(sql, op, graph, caller, plugins);
+  const requirements = [need];
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  if (!several || !combined || rule.verdict !== "refuse") return null;
+  const page: Page = {
+    fields: [],
+    restartsRun: true,
+    inputs: () => [
+      ...lookRows([op]).map(({ text }) => line.decides(text)),
+      ...lookSays([op]).map(({ text }) => line.detail(text)),
+    ],
+  };
+  const hash = await askBinding(plugins.askKey, op, rawInput);
+  const after = { undo: { lost: "What was read stays known." }, access: "none" } as const;
+  return withPage(several, page, graph, caller, plugins.combined)!(
+    { op, text: op, hash, requirements, after },
+    rule,
+  );
+}
+
 /** Asks several people for a stop of what somebody else set up. null: the caller may do it alone, or nobody can be asked. */
 async function stopsOther(
   sql: SqlStorage,
@@ -641,6 +691,14 @@ async function stopsOther(
   const sub = id === undefined ? null : engine.subscription(id);
   if (sub === null || manages(graph, caller, sub, op, now)) return null;
   const own = sub.request !== undefined && standingBy(sql, sub.request)?.by.includes(caller.memberId);
+  // Nobody is asked to stop what does not run.
+  const over =
+    op === "subscriptions.end"
+      ? !approvalStands(sql, sub.request, standingName(sub.id)) &&
+        "This subscription does not run by itself on approvals any more. Delete it to stop it."
+      : op === "deliveries.cancel" &&
+        !["pending", "leased"].includes(engine.delivery(input.deliveryId!)!.row.state) &&
+        "This run is over already.";
   if (own && op === "subscriptions.end") return null;
   const combined = plugins.combined?.("any");
   await combined?.prepare();
@@ -649,13 +707,31 @@ async function stopsOther(
   const requirements = [{ ...subjectTarget(sub.spec), level: "control", op } as const];
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
   if (rule.verdict !== "refuse") return null;
+  if (over && combined.readers(caller.memberId, requirements)) throw invalid(over);
   const page = stopPage(op, sub);
-  const hash = await askBinding(plugins.askKey, op, rawInput);
+  // Somebody can change it after the approvals, and nobody read about the new version. A run stays the run that it is.
+  const version = op === "deliveries.cancel" ? null : sub.version;
+  const hash = await askBinding(plugins.askKey, op, { input: rawInput, version });
   return withPage(several, page, graph, caller, plugins.combined)!(
     { op, text: page.headline, hash, requirements, after: page.after },
     rule,
   );
 }
+
+/** Something that starts or runs on a card that the caller does not see. Only when it starts is left of it. */
+const OUTSIDE = { kind: "command", run: "(something outside of this)" } as const;
+/** Every name in it. A command is left out, because `viewFor` decides who reads it. */
+const namesIn = (value: unknown, key = ""): readonly string[] =>
+  typeof value === "string"
+    ? key === "run"
+      ? []
+      : [value]
+    : typeof value === "object" && value !== null
+      ? Object.entries(value).flatMap(([field, each]) => [
+          ...(Array.isArray(value) ? [] : [field]),
+          ...namesIn(each, field),
+        ])
+      : [];
 
 /** Which subscriptions a list shows. `looksAt`: the card that this caller looks into on approvals. */
 function listed(
@@ -666,53 +742,40 @@ function listed(
   now: number,
   looksAt: CardId | undefined,
 ) {
-  /** Whoever approved it can end it, so they find it too. */
-  const approvedIt = ({ request }: Subscription) =>
-    request !== undefined && standingBy(sql, request)?.by.includes(caller.memberId) === true;
+  /** Whoever approved it finds it while they can end it. What its runs did needs a share. */
+  const canEnd = ({ id, request }: Subscription) =>
+    op === "subscriptions.list" &&
+    request !== undefined &&
+    approvalStands(sql, request, standingName(id)) &&
+    standingBy(sql, request)?.by.includes(caller.memberId) === true;
   const ordinary = (sub: Subscription, passkey = caller.passkey) =>
-    manages(graph, { ...caller, passkey }, sub, op, now) || approvedIt(sub);
+    manages(graph, { ...caller, passkey }, sub, op, now) || canEnd(sub);
   const looked = (sub: Subscription) => sub.spec.where.subject === looksAt;
-  let cards: ReadonlySet<string> | undefined;
+  let map: ReadonlySet<string> | undefined;
   const sees = (id: string) =>
-    (cards ??= new Set(
+    (map ??= new Set(
       Object.values(policyMap(identitySnapshot(sql), caller.memberId, now).visible).flatMap((all) =>
         Array.isArray(all) ? all.map((each: { readonly id: string }) => each.id) : [],
       ),
     )).has(id);
+  /** Whether this names a card, a Room, a machine or a group, by its ID or its name, that the caller does not see. */
+  const hides = (ref: string): boolean => {
+    const member = graph.members.get(ref as MemberId);
+    // A machine by its own Member: what counts is its card.
+    if (member?.kind === "leaf" && member.verifier === "place")
+      return !sees(member.externalId.split("/")[0]!);
+    if (member || graph.cards.has(ref as CardId) || graph.rooms.has(ref as RoomId)) return !sees(ref);
+    const found = resolveRunOnRef(graph, ref);
+    return "member" in found && found.member !== ref && hides(found.member);
+  };
   return {
     shows: (sub: Subscription, passkey?: boolean) => ordinary(sub, passkey) || looked(sub),
     /** Only the approvals of a look show it. */
     onlyLooked: (sub: Subscription) => !ordinary(sub) && looked(sub),
-    /** Whether it starts something on a card that this caller does not see. */
-    outside: ({ spec: { runOn, handler } }: Subscription) => {
-      const named = [
-        ...(typeof runOn === "string"
-          ? [runOn]
-          : runOn === undefined
-            ? []
-            : "allOf" in runOn
-              ? runOn.allOf
-              : runOn),
-        ...(handler.kind === "op" ? cardsIn(handler.input) : []),
-      ];
-      // `runOn` also names groups of machines.
-      const known = (id: string) => graph.cards.has(id as CardId) || graph.members.has(id as MemberId);
-      // A machine by its own Member: what counts is its card.
-      const cardOf = (id: string) => {
-        const leaf = graph.members.get(id as MemberId);
-        return leaf?.kind === "leaf" && leaf.verifier === "place" ? leaf.externalId.split("/")[0]! : id;
-      };
-      return named.some((id) => known(id) && !sees(cardOf(id)));
-    },
+    hides,
+    outside: ({ spec: { where: _where, ...spec } }: Subscription) => namesIn(spec).some(hides),
   };
 }
-const cardsIn = (value: unknown): readonly string[] =>
-  typeof value === "string"
-    ? [value]
-    : typeof value === "object" && value !== null
-      ? Object.values(value).flatMap(cardsIn)
-      : [];
-const OUTSIDE = { kind: "command", run: "(something outside of this)" } as const;
 
 /** The History summary of a subscription change: the op, the subscription, the event and its subject. */
 const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
@@ -1040,9 +1103,13 @@ function run(
       const shows = (sub: Subscription, passkey: boolean) =>
         list.shows(sub, passkey) && showsSubscription(graph, caller.memberId, sub, now, passkey);
       const seenView = (sub: Subscription): SubscriptionView => {
-        if (!list.onlyLooked(sub) || !list.outside(sub)) return viewFor(storage.sql, graph, caller, sub, now);
-        const { runOn: _elsewhere, ...spec } = sub.spec;
-        return view({ ...sub, spec: { ...spec, handler: OUTSIDE } });
+        if (!list.onlyLooked(sub)) return viewFor(storage.sql, graph, caller, sub, now);
+        const { on, where, handler } = sub.spec;
+        const owner = (list.hides(sub.owner) ? "" : sub.owner) as MemberId;
+        if (list.outside(sub)) return view({ ...sub, owner, spec: { on, where, handler: OUTSIDE } });
+        // The input of an operation can hold a command.
+        const spec = handler.kind === "op" ? { ...sub.spec, handler: { ...handler, input: {} } } : sub.spec;
+        return { ...viewFor(storage.sql, graph, caller, { ...sub, spec }, now), owner };
       };
       const all = engine.allSubscriptions();
       let members: ReadonlySet<string> | undefined;
@@ -1087,40 +1154,44 @@ function run(
           .retiredIds(caller.memberId)
           .filter((id) => input.subscriptionId === undefined || input.subscriptionId === id),
       );
-      // K-2119: a delivery of an event that names a key or an upload shows only to a caller who may read it now. Known
-      // limit: it filters after `limit`, so a page may hold fewer rows; revisit if a page of hidden rows hides older ones.
+      // K-2119: a delivery of an event that names a key or an upload shows only to a caller who may read it now. A page
+      // that hides some reads on, or its length would tell that there are any.
+      const limit = input.limit ?? 50;
+      const page = (size: number): DeliveryView[] => {
+        const read = engine.deliveries(ids, {
+          ...(input.state === undefined ? {} : { state: input.state }),
+          limit: size,
+        });
+        const shown = read.filter((each) =>
+          showsEvent(graph, caller.memberId, each.event, now, caller.passkey),
+        );
+        return shown.length >= limit || read.length < size || size >= 3200
+          ? shown.slice(0, limit)
+          : page(size * 4);
+      };
       return plain({
-        deliveries: engine
-          .deliveries(ids, {
-            ...(input.state === undefined ? {} : { state: input.state }),
-            limit: input.limit ?? 50,
-          })
-          .filter((delivery) => showsEvent(graph, caller.memberId, delivery.event, now, caller.passkey))
-          .map((delivery) => {
-            const sub = engine.subscription(delivery.subscriptionId);
-            const waits =
-              sub === null
-                ? null
-                : waitsForMachine(
-                    graph,
-                    sub,
-                    delivery,
-                    now,
-                    isOnline,
-                    takesRuns,
-                    approvedOf(storage.sql, sub),
-                  );
-            const check = namesCommit(delivery.event.type) ? checkView(storage.sql, delivery.id) : null;
-            return {
-              ...delivery,
-              ...(waits === null ? {} : { error: waits }),
-              ...(check === null ? {} : { check }),
-              // Its error can name what runs there.
-              ...(sub !== null && list.onlyLooked(sub) && list.outside(sub)
-                ? { placeId: null, executions: [], error: null }
-                : {}),
-            };
-          }),
+        deliveries: page(limit).map((delivery) => {
+          const sub = engine.subscription(delivery.subscriptionId);
+          const waits =
+            sub === null
+              ? null
+              : waitsForMachine(graph, sub, delivery, now, isOnline, takesRuns, approvedOf(storage.sql, sub));
+          const check = namesCommit(delivery.event.type) ? checkView(storage.sql, delivery.id) : null;
+          return {
+            ...delivery,
+            ...(waits === null ? {} : { error: waits }),
+            ...(check === null ? {} : { check }),
+            // Its error can name what runs there.
+            ...(sub !== null &&
+            list.onlyLooked(sub) &&
+            (list.outside(sub) ||
+              [delivery.placeId, ...delivery.executions.map(({ owner }) => owner)].some(
+                (id) => id !== null && list.hides(id),
+              ))
+              ? { placeId: null, executions: [], error: null }
+              : {}),
+          };
+        }),
       });
     }
     case "deliveries.replay":

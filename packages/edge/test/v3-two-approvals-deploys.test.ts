@@ -4217,8 +4217,12 @@ describe("the recipe of a deploy that people approved", () => {
       share();
       const asked = await f.run("1");
       expect(asked).toMatchObject(asks);
-      const notStored = { ok: true, data: { repoId: "777", replaced: false, stored: false } };
-      expect(await save(f, "1")).toEqual(notStored);
+      // Several people are never asked for a recipe alone. One person is, as for any other change.
+      const several = people.length === 2;
+      const notStored = several
+        ? { ok: true, data: { repoId: "777", replaced: false, kept: ["app"] } }
+        : asks;
+      expect(await save(f, "1")).toMatchObject(notStored);
       if (people.length === 2) await both(f, asked.askId);
       else
         await f.op("owner", "ask.answer", {
@@ -4229,16 +4233,19 @@ describe("the recipe of a deploy that people approved", () => {
           opScope: "op",
         });
       // They said yes, but nothing used it yet.
-      expect(await save(f, "1")).toEqual(notStored);
+      expect(await save(f, "1")).toMatchObject(notStored);
       expect(await f.run("1")).toMatchObject({ ok: true });
-      expect(await save(f, "2"), "another run").toEqual(notStored);
-      expect(await save(f, "1", { app: "site", other: "api" }), "another app").toEqual(notStored);
+      expect(await save(f, "2"), "another run").toMatchObject(notStored);
       f.share(people, { who: "kim" });
       expect((await save(f, "1")).ok, "no share any more").toBe(false);
       expect(stored(f)).toBe(false);
       share();
       expect((await save(f, "1")).error).toBeUndefined();
       expect(stored(f)).toBe(true);
+      // An app that nobody approved in this run stays as it was, and the others are stored.
+      const partly = await save(f, "1", { app: "site", other: "api" });
+      expect(partly, "another app").toMatchObject(several ? { ok: true, data: { kept: ["other"] } } : asks);
+      expect(recipeByRepoId(f.sql, "777")!.current.cards).toEqual({ app: "site" });
     });
 
   byRun("is stored with the Actions that people approved, in a run that deployed nothing", async (f) => {

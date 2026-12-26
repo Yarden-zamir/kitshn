@@ -312,7 +312,7 @@ import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare, passkeyShare } from "./limited-share.ts";
-import { deployCovers } from "./run-approvals.ts";
+import { deployCovers, recipeLine } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -2941,11 +2941,32 @@ async function runPrepared(
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    const { verdict } = evaluateRule(graph, asker, now);
     const several = () => limitedShare(sql, graph, caller.memberId, call.requirements, now, name) !== null;
-    // Nobody approved anything in this run, so it changed nothing that belongs here either.
-    if (verdict === "ask" || (verdict === "refuse" && several()))
-      return { result: { ok: true, data: call.op.withDeploy(call.input, pluginCaller(caller)) }, events: [] };
+    // One person can still be asked for it alone.
+    if (evaluateRule(graph, asker, now).verdict === "refuse" && several()) {
+      const mine = (need: Requirement) => deployCovers(sql, graph, caller, [need], name, now);
+      const { input: part, kept } = call.op.withDeploy(call.input, (cardId) =>
+        call.requirements.every((need) => need.targetId !== cardId || mine(need)),
+      );
+      const says = (data: object) => ({ ...data, kept });
+      if (part === null)
+        return {
+          result: { ok: true, data: says({ repoId: caller.oidcRepoId, replaced: false }) },
+          events: [],
+        };
+      const stored = await runPrepared(
+        storage,
+        caller,
+        { ...call, input: part, requirements: call.requirements.filter(mine) },
+        part,
+        now,
+        plugins,
+        deploy,
+      );
+      return stored.result.ok
+        ? { ...stored, result: { ok: true, data: says(stored.result.data as object) } }
+        : stored;
+    }
   }
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
@@ -3700,7 +3721,8 @@ export function createAsk(
     };
   }
   const finished = ask.tryOut?.();
-  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now, finished);
+  const said = { ...ask, lines: [...(ask.lines ?? []), ...recipeLine(op, ask.repoRun)] };
+  const described = describeAsk(storage.sql, graph, caller, said, approver, argsHash, now, finished);
   const base: AskSpec = {
     ...described,
     pending: ask.pending.map(({ requirement }) => ({

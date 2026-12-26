@@ -637,7 +637,11 @@ export type AdapterOperations = {
       readonly cards: { readonly [x: string]: string };
       readonly params?: globalThis.ReadonlyArray<string>;
     };
-    readonly output: { readonly repoId: string; readonly replaced: boolean; readonly stored?: false };
+    readonly output: {
+      readonly repoId: string;
+      readonly replaced: boolean;
+      readonly kept?: globalThis.ReadonlyArray<string>;
+    };
   };
   readonly "deploy.start": {
     readonly input: {
