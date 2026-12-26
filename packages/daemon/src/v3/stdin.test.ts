@@ -25,7 +25,7 @@ function readFrom(module: string, bytes: Buffer, offset: number, mode: "input" |
       console.log(hash.digest("hex"));
     `;
     const result = spawnSync("bun", ["-e", script], {
-      cwd: new URL("../..", import.meta.url).pathname,
+      cwd: join(import.meta.dirname, "../.."),
       stdio: [fd, "pipe", "pipe"],
       encoding: "utf8",
       timeout: 10_000,

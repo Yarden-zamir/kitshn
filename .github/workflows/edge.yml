@@ -43,7 +43,21 @@ jobs:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
 
-  static:
+  # A Mac of the owner runs these too, as `kitshn / checks` (kitshn.recipe.ts). While that check is not required, a pull
+  # request could merge without it, so it needs them here.
+  checks:
+    needs: [source]
+    uses: ./.github/workflows/checks.yml
+    with:
+      sha: ${{ needs.source.outputs.sha }}
+
+  # What no Mac runs: the daemon and Docker, because the real kitshn is there, the tests that start thousands of
+  # processes, and what only Linux can show.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [daemon, installer, whole-way]
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -66,42 +80,18 @@ jobs:
           bun-version-file: .bun-version
       - &install
         run: pnpm install --frozen-lockfile
-      # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
-      # mean that the tests and `wrangler dev` run different runtimes.
-      - name: workerd lockstep
-        run: |
-          versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
-          echo "$versions"
-          test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run check:static
-      - run: bun test scripts/delivery.test.ts
-      - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-
-  # No part here takes much longer than the slowest of `workers`, because a pull request waits for the last one.
-  tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        of: [packages, edge, whole-way]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
       # app that `compose-docker.test.ts` deploys to the Docker of the runner.
-      - if: matrix.of == 'packages'
+      - if: matrix.of == 'daemon'
         run: sudo apt-get install -y --no-install-recommends bash-completion busybox-static fish zsh
-      - if: matrix.of == 'packages'
-        run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+      - if: matrix.of == 'daemon'
+        run: pnpm --filter @kitshn/daemon run test
         env:
           KITSHN_REAL_DOCKER: "1"
+      - if: matrix.of == 'daemon'
+        run: pnpm --filter kitshn run test src/v3/completion src/v3/ssh-agent-real.test.ts
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.
-      - if: matrix.of == 'edge'
+      - if: matrix.of == 'installer'
         run: |
           mkdir "$KITSHN_OLDEST_JQ"
           curl --retry 3 --max-time 60 -fsSL https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64 -o "$KITSHN_OLDEST_JQ/jq"
@@ -109,54 +99,18 @@ jobs:
           chmod +x "$KITSHN_OLDEST_JQ/jq"
         env: &oldest-jq
           KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
-      - if: matrix.of == 'edge'
-        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
+      - if: matrix.of == 'installer'
+        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 src/v3/install src/v3/update.test.ts
         env: *oldest-jq
-      # As in the job `browser`, for the page of a Site.
+      - if: matrix.of == 'installer'
+        run: bun test ./scripts/delivery.test.ts
+      # As in checks.yml, for the page of a Site.
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:
           KITSHN_REAL_DOCKER: "1"
-
-  workers:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
-      - run: pnpm --filter @kitshn/edge run test
-        env:
-          KITSHN_WORKER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-
-  browser:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    needs: [source]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *bun
-      - *install
-      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium.
-      - &chromium
-        run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
-      - run: pnpm --filter @kitshn/ui overflow --shard ${{ matrix.shard }}/${{ strategy.job-total }}
-      - run: pnpm --filter @kitshn/ui site-worker
 
   plan:
     outputs:
@@ -202,7 +156,8 @@ jobs:
       - *install
       # Runs the command of docs/README.md on this new checkout, so it also builds the UI for the steps below.
       - run: pnpm --filter @kitshn/edge dev-start
-      - *chromium
+      # No `--with-deps`: it downloads from an Ubuntu mirror. The runner image has the libraries of Chromium.
+      - run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - run: pnpm --filter @kitshn/ui exec node scripts/tabs.ts
       - name: Build and pack the CLI and check its standalone declarations (K-801)
@@ -262,7 +217,7 @@ jobs:
   check:
     name: kitshn v3 checks
     if: always()
-    needs: [source, static, tests, workers, browser, packaging, updates, plan]
+    needs: [source, checks, linux, packaging, updates, plan]
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ needs.source.outputs.sha }}
