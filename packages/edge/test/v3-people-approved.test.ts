@@ -95,12 +95,12 @@ describe("pages", () => {
     "a new group": ["Create the group Crew with Sam, Ada", "change: Sam, Ada get nothing yet."],
     "a login for an account": [
       "Add Tablet to Robin",
-      "power: Tablet then acts as Robin, also to approve.",
+      "power: Tablet then acts as Robin.",
       "change: Tablet gets: Yard (control)",
     ],
     "another address": [
       "Change the sign-in of Sam",
-      "power: Whoever signs in as new@example.com then acts as Sam, also to approve.",
+      "power: Whoever signs in as new@example.com then acts as Sam.",
       "change: Sam gets: Yard (control, with approvals)",
     ],
     "a new name": ["Rename Sam to Samuel"],
@@ -205,8 +205,9 @@ describe("who counts as an approver", () => {
       "Add Sam to Judges",
       "power: Sam can then approve requests, also those of bot, for: Garden, Yard",
     ]);
+    expect(await page(f, ...CASES["a login for an account"]!)).toContain("power: Tablet then acts as Robin.");
     expect(await page(f, ...CASES["a login for an account"]!)).toContain(
-      "power: Tablet then acts as Robin, also to approve what bot asks.",
+      "power: Tablet can then approve requests, also those of bot, for: Garden",
     );
   });
   scenario("a group that everybody joins opens to the internet", async (f) => {
@@ -340,7 +341,7 @@ describe("the invite code of a device", () => {
     const as = await page(f, "device.invite", { name: "Pixel", identityId: "robin" });
     expect(as).toEqual([
       "Pair Pixel as Robin",
-      "power: Pixel then acts as Robin, also to approve.",
+      "power: Pixel then acts as Robin.",
       "change: Pixel gets: Yard (control)",
       "change: bot gets the link and can use it instead. It works once, for 15 minutes.",
       "change: What it may do changes with Robin.",

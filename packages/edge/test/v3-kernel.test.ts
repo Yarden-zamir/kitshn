@@ -1186,7 +1186,7 @@ describe("Asks", () => {
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
     const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
     expect(effects).toEqual([
-      "Whoever signs in as new@example.com then acts as bob, also to approve.",
+      "Whoever signs in as new@example.com then acts as bob.",
       "bob can then approve requests for: team",
       "bob gets: lab (control), team (view)",
       // The exact terms are folded.

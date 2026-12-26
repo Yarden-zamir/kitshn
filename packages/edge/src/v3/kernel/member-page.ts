@@ -304,11 +304,8 @@ export function joinRows(
       ? []
       : [
           line.power(
-            said`${joins.acts.login === "" ? who : said`Whoever signs in as ${joins.acts.login}`} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve${
-              answersCaller(dutiesOf(plan.graph, holdersOf(plan.after, joins.acts.as), now))
-                ? said` what ${asker} asks`
-                : said``
-            }.`.text,
+            said`${joins.acts.login === "" ? who : said`Whoever signs in as ${joins.acts.login}`} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}.`
+              .text,
           ),
         ]),
     ...(waits === null

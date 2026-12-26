@@ -213,7 +213,7 @@ describe("device invites (K-1601)", () => {
       return { askId, text: data?.text, effects: data?.effects as string[], decision: data?.decision };
     };
     const FULL = '"My phone" can then do everything here.';
-    const AS_BOB = '"My phone" then acts as Bob, also to approve.';
+    const AS_BOB = '"My phone" then acts as Bob.';
 
     it.each([
       ["a set that controls kitshn", { memberSetId: "helpers" }, [FULL], "Helpers"],
