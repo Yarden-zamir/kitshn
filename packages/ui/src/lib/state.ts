@@ -30,6 +30,8 @@ export interface SiteReleaseStatus {
   readonly active: string | null;
   /** Files that somebody put there, not a recipe. */
   readonly page?: boolean;
+  /** The live version kept the confirmed address of the one before. */
+  readonly known?: boolean;
 }
 
 export interface KernelState {

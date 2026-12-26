@@ -200,7 +200,15 @@ import {
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
-import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import {
+  activeSiteRevision,
+  nextLook,
+  pendingSiteRoutes,
+  reserveSite,
+  saysWhyNow,
+  unconfirmed,
+  unconfirmedWaits,
+} from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
   beginBringing,
@@ -3527,13 +3535,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       object: (id) => this.siteObject(id),
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
-      applyData: async (cardId, active) => {
+      applyData: async (cardId) => {
         await this.installSiteIndexes(cardId);
-        if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
-        await this.syncSiteCrons(
-          cardId,
-          Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
-        );
+        const active = this.siteConfig(cardId);
+        if (!active?.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
+        await this.syncSiteCrons(cardId, this.siteCrons(cardId));
       },
     }));
     const device = devicePlugin({
@@ -4083,6 +4089,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.deployBridge()?.machineCall(placeId, card.id, "site.data", machine, input);
   }
 
+  /**
+   * The timed runs of a Site as its card has them now. Read them right before they go out: `site.configure` can change them
+   * while something else waits, and the older ones must not come last.
+   */
+  private siteCrons(siteId: string): readonly CronSchedule[] {
+    const crons = Object.entries(this.siteConfig(siteId)?.crons ?? {});
+    return crons.map(([name, cron]) => ({ name, schedule: cron.schedule }));
+  }
+
   /** The `active` config of a site card now, or null. */
   private siteConfig(siteId: string): ActiveConfig | null {
     const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
@@ -4450,13 +4465,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: applied }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
-    const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
-      name,
-      schedule: cron.schedule,
-    }));
     if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
-    if (hadCrons || crons.length > 0)
-      await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
+    if (hadCrons || Object.keys(active.crons ?? {}).length > 0)
+      await this.syncSiteCrons(cardId, this.siteCrons(cardId)).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
       });
     await this.reconcileSoon();
@@ -4586,6 +4597,51 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 moves of Sites not ended; the next alarm tries it again", error);
       // Past due, so `nextAlarm` waits its retry time.
       this.handoverDue = now;
+    }
+  }
+
+  /** When the alarm looks again at the live versions without a confirmed address. undefined: not read since then. */
+  private releaseLook: number | null | undefined;
+  private nextReleaseLook(sql: SqlStorage): number | null {
+    // A restart is no look, and must not count as one that failed either.
+    if (this.releaseLook === undefined)
+      this.releaseLook = nextLook(unconfirmed(sql), Math.max(this.alarmBegan, this.startedAt));
+    return this.releaseLook;
+  }
+  /** Whether the reconciler of this alarm saw one, so an idle kitshn reads them once. */
+  private unconfirmedLive = true;
+  /** It never throws. The reconciler confirms, so this adds only what comes before that, and tells the open maps. */
+  private lookAtReleases(now: number): void {
+    // A version that goes live after that plans an alarm of its own.
+    this.releaseLook = this.unconfirmedLive ? undefined : null;
+    if (!this.unconfirmedLive) return;
+    try {
+      const rows = unconfirmed(this.ctx.storage.sql);
+      if (rows.length === 0) return;
+      if (saysWhyNow(rows, now))
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.registry();
+      let asked = false;
+      let next = 0;
+      // Not awaited, so an app that does not answer holds up no other work of the alarm.
+      this.ctx.waitUntil(
+        this.release!.setUpData(rows, async (ready) => {
+          if (ready) {
+            // The first one goes on at once. One run of the reconciler serves all that follow within two seconds.
+            if (asked) return;
+            asked = true;
+            await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - Date.now())));
+            asked = false;
+            next = Date.now() + 2_000;
+            return this.reconcileSoon();
+          }
+          // The failure said when to look again.
+          this.releaseLook = undefined;
+          await this.scheduleAlarm(null);
+        }),
+      );
+    } catch (error) {
+      console.error("v3 live versions not looked at", error);
     }
   }
 
@@ -5456,7 +5512,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               )(graph, memberId),
             ]),
         ),
-        waits: this.waitsFor(sql, graph, memberId, now, state.cards),
+        waits: this.waitsFor(
+          sql,
+          graph,
+          memberId,
+          now,
+          state.cards,
+          Object.values(state.siteReleases).some((each) => ["routing", "cleanup"].includes(each.state)),
+        ),
       });
     });
   }
@@ -5478,6 +5541,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     viewer: MemberId,
     now: number,
     cards: readonly Card[],
+    unconfirmedLive: boolean,
   ): CardWaits {
     const shown = new Set<string>(cards.map((card) => card.id));
     const mayUndo = (cardId: CardId) => {
@@ -5485,6 +5549,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
       runs: this.events().waitingRuns(
@@ -5502,7 +5567,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
-      ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
+      ...((address || releases?.size) && {
+        // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
+        address: Object.fromEntries(
+          [...(releases ?? []), ...(address ?? [])].filter(([id]) => shown.has(id)),
+        ),
+      }),
     };
   }
 
@@ -7318,6 +7388,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return;
       }
     }
+    // A new version of kitshn can finish what the one before left, so it looks at once.
+    if (settings !== this.alarmSettings && unconfirmed(sql).length > 0) return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -7444,6 +7516,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(check),
       next(purge),
       next(this.handoverDue),
+      // Without the usage tick, the caller knows of a look only after a full run. The check of a new kitshn reads little.
+      next(usage ? this.nextReleaseLook(sql) : (this.releaseLook ?? null)),
       next(goBack),
       next(restart),
       next(Number.isFinite(look) ? look : null),
@@ -7508,7 +7582,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
     const projection = currentProjection(sql);
     const graph = projection?.facts ?? loadGraph(sql);
-    const pending = pendingSiteRoutes(sql);
+    const live = unconfirmed(sql);
+    this.unconfirmedLive = live.length > 0;
+    const pending = pendingSiteRoutes(sql, live);
     const hooks = (index: Graph) => this.ensureHookTokens(index, now);
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
@@ -7747,6 +7823,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 unused join codes not cleaned", joinError);
       }
       this.endHandovers(now);
+      this.lookAtReleases(now);
       try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);
