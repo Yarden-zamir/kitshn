@@ -1999,6 +1999,34 @@ describe("kitshn jobs and asks", () => {
     expect(sleeps).toEqual([2000, 4000]);
   });
 
+  it("reads less often the longer it waits, and never past --timeout", async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const sleeps: number[] = [];
+    const read = () => run({ askId: "a1", state: "pending", next: "", expiresAt: start + 24 * 3_600_000 });
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+      now += ms;
+    };
+    try {
+      expect(await cli(["asks", "wait", "a1", "--timeout", "86400"], read, null, { sleep })).toBe(EXIT.asked);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(sleeps.slice(0, 5)).toEqual([2000, 4000, 8000, 10_000, 10_000]);
+    // Nobody waits noticeably longer: the read comes after a tenth of the time so far.
+    let waited = 0;
+    for (const pause of sleeps) {
+      expect(pause).toBeLessThanOrEqual(Math.max(10_000, Math.min(60_000, waited / 10)));
+      waited += pause;
+    }
+    expect(Math.max(...sleeps)).toBe(60_000);
+    expect(waited).toBe(86_400_000);
+    // Before, a day took about 8,640 reads.
+    expect(sleeps.length).toBeLessThan(1_500);
+  });
+
   const answered = (state: string) => run({ askId: "a1", state, next: "" });
   /** `asks wait` against these answers in order, with no real pause. */
   const waitFor = (answers: Reply[], ...flags: string[]) =>
