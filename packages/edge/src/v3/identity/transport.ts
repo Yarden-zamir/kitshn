@@ -32,7 +32,7 @@ export interface RequestActions {
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
     others: number;
     /** Of a request that kitshn keeps only for its page: the Job that it started, and how it ran. */
-    past?: { readonly job: PastPage["job"] | undefined; readonly ran: PastPage["ran"] | undefined };
+    past?: Pick<PastPage, "job" | "ran">;
   };
   /** Closes the open requests of this person that these logins sent, and says how many. */
   endRequests(logins: readonly string[]): number;

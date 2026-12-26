@@ -19,7 +19,7 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { howItRan, requestCommand } from "../kernel/operation-requests.ts";
+import { howItEnded, requestCommand } from "../kernel/operation-requests.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -209,7 +209,7 @@ function disowned(
             ? "Undo it by hand."
             : "";
   const job = (past ?? operationReference(sql, id))?.job ?? "";
-  const ran = past ? (howItRan(sql, job) ?? past.ran) : requestCommand(sql, id).ran;
+  const ran = past ? howItEnded(sql, past) : requestCommand(sql, id).ran;
   const { jobs, closes, looks, codes } = access;
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);

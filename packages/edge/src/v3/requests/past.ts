@@ -2,7 +2,7 @@
 // page and its row in History show, for as long as History keeps a change (`pruneHistory`). It has no binding, answer,
 // nonce or input, and nothing that starts something reads it. Its row in `request_history` stays where it is.
 import type { RequestState, RequestView } from "@kitshn/core";
-import { getMember } from "../db/store.ts";
+import { getCard, getMember } from "../db/store.ts";
 import type { Sessions } from "../identity/session.ts";
 import type { StartedBy } from "./authority.ts";
 import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
@@ -39,7 +39,19 @@ interface Reader {
   /** They asked or answered. Any other reader could have, and reads it only while they see what it was about. */
   readonly took?: true;
 }
-type Kept = PastPage & { readonly readers: readonly Reader[] };
+type Kept = PastPage & {
+  readonly readers: readonly Reader[];
+  /** Where a new app was to go, for as long as there is none. */
+  readonly room?: string;
+};
+
+/** The lines are for whoever decides. The caller of a request does not read them. */
+export const withoutLines = (decision: NonNullable<PastPage["decision"]>) => ({
+  ...decision,
+  headline: null,
+  lines: [],
+  access: null,
+});
 
 function personOf(s: Sessions, member: string): string | null {
   const row = getMember(s.sql, member);
@@ -49,13 +61,19 @@ function personOf(s: Sessions, member: string): string | null {
 
 export function keepPast(
   s: Sessions,
-  { id, expiresAt, audience }: { id: string; expiresAt: number; audience?: string | undefined },
+  {
+    id,
+    expiresAt,
+    audience,
+    room,
+  }: { id: string; expiresAt: number; audience?: string | undefined; room?: string | undefined },
   page: PastPage,
   readers: readonly { readonly member: string; readonly took: boolean }[],
   closedAt: number,
 ) {
   const kept: Kept = {
     ...page,
+    ...(room === undefined ? {} : { room }),
     readers: readers.flatMap(({ member, took }) => {
       const person = personOf(s, member);
       return person === null ? [] : [{ member, person, ...(took ? { took } : {}) }];
@@ -98,10 +116,11 @@ export function pastPage(
     .exec<{ page: string; expires_at: number }>("SELECT page, expires_at FROM past_requests WHERE id=?", id)
     .toArray();
   if (!row) return null;
-  const { readers, ...page } = JSON.parse(row.page) as Kept;
+  const { readers, room, ...page } = JSON.parse(row.page) as Kept;
   const reader = readers.find((each) => each.member === member);
   if (!reader || reader.person !== personOf(s, member)) return null;
-  return reader.took || sees(page.target) ? { ...page, expiresAt: row.expires_at } : null;
+  const made = room === undefined || getCard(s.sql, page.target.slice("card:".length)) !== null;
+  return reader.took || sees(made ? page.target : room) ? { ...page, expiresAt: row.expires_at } : null;
 }
 
 export const disownPast = (sql: SqlStorage, id: string) =>

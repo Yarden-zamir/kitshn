@@ -10,7 +10,7 @@ import { isSharing } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
-  howItRan,
+  howItEnded,
   opensFor,
   requestCommand,
   requestNames,
@@ -30,7 +30,7 @@ import {
   type Kernel,
 } from "../requests/adapter.ts";
 import { STORED_REQUEST } from "../requests/lifecycle.ts";
-import { pastPage } from "../requests/past.ts";
+import { pastPage, withoutLines } from "../requests/past.ts";
 import { policyMap } from "../sharing/map.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
@@ -125,7 +125,10 @@ function pastView(s: Sessions, member: MemberId, session: string | null) {
       page;
     const mine = caller === member;
     const all = !mine || callerDecides;
-    const how = (job === undefined ? null : howItRan(s.sql, job)) ?? ran;
+    const how = howItEnded(s.sql, {
+      ...(job === undefined ? {} : { job }),
+      ...(ran === undefined ? {} : { ran }),
+    });
     return {
       ...shown,
       id,
@@ -135,9 +138,7 @@ function pastView(s: Sessions, member: MemberId, session: string | null) {
       originDevice: mine ? (startedBy?.name ?? null) : null,
       ...(mine && startedBy && session !== null ? { login: senderOf(s, session, startedBy) } : {}),
       effects: all ? effects : [],
-      ...(decision
-        ? { decision: all ? decision : { ...decision, headline: null, lines: [], access: null } }
-        : {}),
+      ...(decision ? { decision: all ? decision : withoutLines(decision) } : {}),
       ...(how ? { ran: how } : {}),
       ...(takenBackBy === undefined
         ? {}

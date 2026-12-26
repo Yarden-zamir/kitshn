@@ -1368,7 +1368,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "asks cancel <askId|link> [--json]",
     ],
     subcommands: [
-      { name: "show", arity: 1, about: "what it is about, its state and what to do next", args: ["ask"] },
+      {
+        name: "show",
+        arity: 1,
+        about:
+          "what it is about, its state and what to do next. One that several people decide: for a week after its end",
+        args: ["ask"],
+      },
       {
         name: "wait",
         arity: 1,

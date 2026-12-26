@@ -53,6 +53,9 @@ function exactOrigin({ installation, caller, principal, identity, argsHash, refe
   };
 }
 
+/** How long a clean-up tries to keep the page of a request (`past.ts`), and when it tries again. */
+const KEEP_TRIES_MS = 3 * 24 * 60 * 60_000;
+const KEEP_AGAIN_MS = 6 * 60 * 60_000;
 /** What `load` reads first. A look at many requests asks with it whether there is one, and pays for that only once. */
 export const STORED_REQUEST = "SELECT frozen,attempt,closed,closed_at FROM request_parents WHERE id=?";
 type Looked<T> = { readonly value: T } | { readonly refusal: Refusal };
@@ -510,12 +513,14 @@ export class Requests {
     const result = this.inspect(response, actor, now, (review, row) => {
       const { requestId, rowId, action } = response;
       const proof = typeof evidence === "function" ? evidence(review, row) : evidence;
+      const holder = this.authority.holder?.(actor.leaf);
       const answer: Answer = {
         leaf: actor.leaf,
         principal: actor.principal,
         action,
         evidenceRef: proof.evidenceRef,
         validUntil: Math.min(review.expiresAt, proof.validUntil),
+        ...(holder && { holder }),
       };
       if (
         !(answer.validUntil > now) ||
@@ -769,18 +774,39 @@ export class Requests {
           this.kept(),
         )
         .toArray();
-      for (const { id } of old) {
+      for (const { id } of old)
         try {
-          const { review, closed, closedAt } = this.load(id, now);
-          if (closed && closedAt !== null) this.authority.past?.(review, closed, closedAt);
+          // Each one alone, so that half of a move never stays.
+          this.storage.transactionSync(() => {
+            const { review, closed, closedAt } = this.load(id, now);
+            if (closed && closedAt !== null) this.authority.past?.(review, closed, closedAt);
+            this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
+          });
         } catch (error) {
           if (dailyLimit(error)) throw error;
-          // Its page is lost then, and it must not hold up the others.
-          console.error("v3 request not kept for History", id, error);
+          this.keepLater(id, now, error);
         }
-        this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
-      }
       if (old.length > 0) forgetAudiences(this.sql);
     });
+  }
+  /** What stops one move can go over, so it comes up again later, behind the others. Some days later its page is lost. */
+  private keepLater(id: string, now: number, error: unknown) {
+    const { since } = this.sql
+      .exec<{ since: number }>(
+        "SELECT coalesce(json_extract(frozen,'$.notKeptSince'),?) AS since FROM request_parents WHERE id=?",
+        now,
+        id,
+      )
+      .one();
+    const lost = now - since >= KEEP_TRIES_MS;
+    console.error(`v3 request ${id} not kept for History${lost ? ", and now deleted" : " yet"}`, error);
+    if (lost) this.sql.exec("DELETE FROM request_parents WHERE id=?", id);
+    else
+      this.sql.exec(
+        "UPDATE request_parents SET closed_at=?, frozen=json_set(frozen,'$.notKeptSince',?) WHERE id=?",
+        now - RECEIPT_TTL + KEEP_AGAIN_MS,
+        since,
+        id,
+      );
   }
 }

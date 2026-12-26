@@ -166,7 +166,7 @@ export KITSHN_WAIT_FOR_APPROVAL=300                         # every command of t
 - **Without the exit code.** The last line on stderr says `Waits for approval. Nothing ran yet.` With `--json`, stdout has one document with `state: "waiting"`, `askId` and `askUrl`.
 - **A command that asks more than once,** such as a copy from one machine to another, says so. Let it wait, because a one-time approval of the first step is used up when you start it again.
 - **A Job that starts by itself.** An approval can start a command with `--detach`. The command then never sends it again. With a wait it prints the Job.
-- **`kitshn asks show <id|link>`** says what a request is about, its state and what to do next. **`kitshn asks cancel <id|link>`** takes back your request, or one about something that you control alone. If several people approve it, you can take it back until it runs, and every approval so far ends with it.
+- **`kitshn asks show <id|link>`** says what a request is about, its state and what to do next. It knows a request that several people decide for a week after its end. After that, its page in the browser still opens. **`kitshn asks cancel <id|link>`** takes back your request, or one about something that you control alone. If several people approve it, you can take it back until it runs, and every approval so far ends with it.
 
 A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
 

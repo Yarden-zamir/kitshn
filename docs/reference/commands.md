@@ -825,7 +825,7 @@ kitshn asks cancel <askId|link> [--json]
 
 **Daemon only**  `--as-machine`
 
-- `show` — what it is about, its state and what to do next
+- `show` — what it is about, its state and what to do next. One that several people decide: for a week after its end
 - `wait` — wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting
 - `cancel` — take back a request that did not run yet
 
