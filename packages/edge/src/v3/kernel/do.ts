@@ -6053,7 +6053,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
       try {
         const actor = await operationSession(request, runtime, member);
-        await runtime.sessions.preparePlanning();
+        // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
+        if (opName !== "pause.set") await runtime.sessions.preparePlanning();
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),

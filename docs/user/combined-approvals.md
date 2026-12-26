@@ -161,7 +161,7 @@ After the first start, kitshn checks each passkey login more strictly, even whil
 - If someone changed that app, run the kitshn installer again to repair it.
 - If kitshn cannot reach Cloudflare, try again in a minute.
 
-You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one.
+You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one, and then it works only in the map.
 
 A share that asks for a recent passkey also limits how long an approval waits. Ten minutes after the passkey login of the person who asked or approved, that login no longer counts. Send the request again to renew it. An approval that you give for a longer time does not depend on that login afterwards.
 

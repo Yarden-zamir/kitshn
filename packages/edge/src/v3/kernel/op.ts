@@ -1205,6 +1205,8 @@ async function verifyFirst(
       .verdict !== "run"
   )
     return refusal;
+  // A Pause takes no new requests, also not one to verify.
+  if (isPaused(storage.sql)) return refusal;
   const gated = gateSeveral(login, caller, { ...call, window: true }, command);
   if (gated?.kind === "ask") return gated.outcome;
   if (!gated?.id) return refusal;
