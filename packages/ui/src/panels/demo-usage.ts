@@ -55,8 +55,21 @@ export function demoUsage(now: number): UsageSummary {
       { id: "docs", hits: 2_140, rowsRead: 38_400, rowsWritten: 120, httpRequests: 4_870 },
       { id: "secrets", hits: 880, rowsRead: 9_100, rowsWritten: 64, httpRequests: 0 },
     ],
+    spaces: [
+      { kind: "kitshn", name: "kitshn · Kitshn", rowsRead: 1_460_000, rowsWritten: 45_300 },
+      { kind: "sites", name: "kitshn · SiteDO", rowsRead: 610_000, rowsWritten: 37_900 },
+      { kind: "other", name: "feed · Store", rowsRead: 70_000, rowsWritten: 920 },
+    ],
+    unexplained: { rowsRead: 212_000, rowsWritten: 0 },
     causes: [
-      { id: "visitor:activeSite", hits: 44_100, rowsRead: 1_020_000, rowsWritten: 39_800, httpRequests: 0 },
+      {
+        id: "visitor:activeSite",
+        hits: 44_100,
+        rowsRead: 1_020_000,
+        rowsWritten: 39_800,
+        httpRequests: 0,
+        estimated: true,
+      },
       { id: "browser:state.read", hits: 12_400, rowsRead: 610_000, rowsWritten: 0, httpRequests: 0 },
       { id: "visitor:content", hits: 9_870, rowsRead: 140_000, rowsWritten: 0, httpRequests: 0 },
       { id: "cli:stores.check", hits: 3_020, rowsRead: 52_000, rowsWritten: 410, httpRequests: 0 },
