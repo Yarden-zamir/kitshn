@@ -1,4 +1,5 @@
 import {
+  type MemberId,
   canonicalJson,
   describeOperations,
   isUnseenApprover,
@@ -9,7 +10,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { graphEntities } from "../kernel/graph.ts";
-import { isMapOperation } from "../kernel/operation-references.ts";
+import { isMapOperation, operationReference } from "../kernel/operation-references.ts";
 import type { FrozenAsk } from "../requests/authority.ts";
 import { index, rowId } from "../requests/planning.ts";
 import type { sharingAdapter } from "../sharing/adapter.ts";
@@ -134,6 +135,60 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
   });
 }
 
+/** So often somebody approved the same before, within a day, until the request offers a share. */
+const ASKED_BEFORE = 2;
+/**
+ * The smallest share that answers an open request for a while: this caller, this one card and this one operation, without
+ * the approval of the person who gives it. Whom else the request asks, the share still asks. null: it offers none.
+ */
+function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snapshot: Snapshot, id: string) {
+  const now = s.now();
+  const view = requests.list(actor, id).find((each) => each.id === id);
+  const row = view?.rows.find(({ actions }) => actions.includes("approve"));
+  const spec = operationReference(s.sql, id)?.review.spec;
+  if (view?.state !== "pending" || !row || spec?.requirements.length !== 1) return null;
+  const [need] = spec.requirements;
+  const [stored] = s.sql
+    .exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id)
+    .toArray();
+  const { op, origin, paths, target } = JSON.parse(stored!.frozen) as FrozenAsk;
+  if (need!.targetKind !== "card" || targetKey(need!) !== target || paths.length !== 1) return null;
+  const before = s.sql
+    .exec<{ count: number }>(
+      `SELECT count(DISTINCT p.id) AS count FROM request_parents p JOIN request_answers a ON a.parent=p.id
+        JOIN request_rows r ON r.parent=p.id
+        WHERE p.closed='consumed' AND p.closed_at>? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
+          AND json_extract(p.frozen,'$.target')=? AND json_extract(p.frozen,'$.origin.principal')=?
+          AND json_extract(a.decision,'$.leaf')=? AND json_extract(a.decision,'$.action')='approve'`,
+      now - 24 * hour,
+      origin.caller,
+      op,
+      target,
+      origin.principal,
+      snapshot.viewer,
+    )
+    .one().count;
+  const wire = snapshot.wires.find((each) => each.id === paths[0]);
+  if (before < ASKED_BEFORE || !wire) return null;
+  const requirements = normalizeWireRequirements(wire).filter((each) => rowId(each) !== row.id);
+  // Nobody can save a share with an approver whom they do not see.
+  if (requirements.some((each) => each.kind === "approval" && isUnseenApprover(each.memberId))) return null;
+  return {
+    id: digest(canonicalJson(["offer", id, row.id])),
+    count: before + 1,
+    label: label({ ...wire, who: origin.caller as MemberId, ops: [op] }, snapshot.trust.defaultAgeMs),
+    expiresAt: Math.min(now + 24 * hour, wire.endsAt ?? Infinity),
+    scope: {
+      who: origin.caller,
+      targetKind: need!.targetKind,
+      targetId: need!.targetId,
+      level: need!.level,
+      ops: [op],
+      requirements,
+    },
+  };
+}
+
 async function choices(s: Sessions, actor: Session, share: Share) {
   const snapshot = (await share("sharing/snapshot", {})) as Snapshot;
   steady(snapshot.viewer === actor.member);
@@ -153,17 +208,20 @@ export async function temporary(
   body: Record<string, unknown>,
 ) {
   const share: Share = (path, input) => requests.sharing!(actor, path, input);
-  const { action, requestId, revision, id, endsAt } = body;
+  const { action, requestId, revision, id, endsAt, request } = body;
   allow(requests.sharing && body.viewer === actor.member && body.installation === s.auth.installation, {
     reason: "another-account",
   });
   const fields = ["action", "installation", "viewer"];
-  if (action !== "list") fields.push("requestId");
+  if (action !== "list" && action !== "offer") fields.push("requestId");
   if (action === "review" || action === "commit") fields.push("id", "revision", "endsAt");
   if (action === "commit") fields.push("binding");
+  // The open request that offers the share.
+  if (action === "offer" || request !== undefined) fields.push("request");
   wellFormed(
     typeof action === "string" &&
-      ["list", "status", "review", "commit"].includes(action) &&
+      ["list", "offer", "status", "review", "commit"].includes(action) &&
+      (request === undefined || uuid(request)) &&
       Object.keys(body).length === fields.length &&
       fields.every((k) => Object.hasOwn(body, k)),
   );
@@ -177,7 +235,16 @@ export async function temporary(
       ready: parent?.caller === actor.member && parent.state === "ready" && parent.expiresAt > s.now(),
     };
   }
-  const { snapshot, grants, suggested } = await choices(s, actor, share);
+  const { snapshot, grants, suggested: repeated } = await choices(s, actor, share);
+  const offered =
+    typeof request === "string" && snapshot.extendedWrites
+      ? offerFor(s, actor, requests, snapshot, request)
+      : null;
+  const suggested = request === undefined ? repeated : offered ? [offered] : [];
+  if (action === "offer") {
+    const { scope: _, ...offer } = offered ?? { scope: null };
+    return { revision: snapshot.revision, offer: offered && offer };
+  }
   if (action === "list")
     return {
       revision: snapshot.revision,
