@@ -14,8 +14,7 @@ export const pauseLines = ({ lockdown }: Pause): readonly AskLine[] => [
   line.change("Changes and new requests wait."),
   line.change(lockdown ? "Public sites need a login too." : "Public sites stay up."),
   line.change("Nobody can ask to resume. Only somebody who may do it without an approval can."),
-  // The page shows three changes, and the rest in its details.
-  line.change("The hour ends in which somebody may read the logs or the data of an app after an approval."),
-  ...(lockdown ? [line.change("Each approval of new versions of a page for a day ends.")] : []),
-  line.change("An open request to several people can end too. Then somebody has to ask again."),
+  line.detail("The hour ends in which somebody may read the logs or the data of an app after an approval."),
+  ...(lockdown ? [line.detail("Each approval of new versions of a page for a day ends.")] : []),
+  line.detail("An open request to several people can end too. Then somebody has to ask again."),
 ];

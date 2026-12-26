@@ -442,7 +442,7 @@ export const execOps = {
     shows: {
       cardId: TARGET,
       purpose: leftOut("The page of its own says what the key is for."),
-      fingerprint: details("Key"),
+      fingerprint: leftOut("The page of its own says it, also for the only key of a machine."),
     },
     after: lost("A signature cannot be taken back."),
   }),
