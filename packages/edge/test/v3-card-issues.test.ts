@@ -296,9 +296,9 @@ describe("issue mutes (notify_mutes)", () => {
     await mute({ kind: "manager.logged_out", until: null });
     const feed = (await (await dev("/api/notifications")).json()) as { mutes: Mutes };
     expect(Object.keys(feed.mutes).sort()).toEqual([
-      "manager.stale@claude",
       "ask",
       "manager.quota_low@claude",
+      "manager.stale@claude",
     ]);
     // One viewer holds at most MUTES_MAX mutes.
     await inDb((sql) =>

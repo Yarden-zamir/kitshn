@@ -427,16 +427,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import {
-  cardTitle,
-  daemonCaller,
-  findLeaf,
-  loadGraph,
-  nameOf,
-  omittedWires,
-  threadName,
-  wholeGraph,
-} from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, omittedWires, threadName, wholeGraph } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import {

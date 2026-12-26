@@ -30,7 +30,6 @@ import {
   type CardIssue,
   type JsonObject,
   type PlaceLive,
-  type SessionGrant,
   invitationText,
   normalAddress,
   type MachineConnection,

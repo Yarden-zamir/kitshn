@@ -34,7 +34,6 @@ import {
   workloadDriver,
   type Card,
   type CardId,
-  type CardIssue,
   type CardProblem,
   type Graph,
   type Level,

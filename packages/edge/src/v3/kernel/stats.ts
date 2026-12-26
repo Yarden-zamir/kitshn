@@ -5,7 +5,6 @@
 //   problem in `plugin_kv` (kind `card-health`, one row per place), never in `cards`, so a badge makes no History,
 //   no Undo and no reconcile. A write happens only when the stored map changes.
 import {
-  BUILT_IN_ISSUE_KINDS,
   CARD_ISSUE_MAX_PER_CARD,
   CardHealthSchema,
   CardIssueSchema,
@@ -453,7 +452,6 @@ export function syncCardIssues(
   for (const [cardId, raw] of Object.entries(cards)) {
     const card = reportedCard(graph, placeId, cardId);
     if (card === null) continue;
-    const before = Object.hasOwn(stored, cardId) ? stored[cardId]! : [];
     const issues = normalizeCardIssues(card, raw, now);
     if (issues.length > 0) next[cardId] = issues;
   }

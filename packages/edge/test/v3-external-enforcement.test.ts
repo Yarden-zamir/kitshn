@@ -26,7 +26,6 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge, EDGE_SITE } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
@@ -296,7 +295,7 @@ it("closes a Site for a blocked visitor with combined approvals on too", async (
 it("requires a complete unprotected Wire for a named door", async () => {
   await runInDurableObject(db(), async (_, ctx) => {
     const { storage } = ctx;
-    const graph = seed(storage);
+    seed(storage);
     const { sql } = storage;
     migrateV3(storage, "activate-identity");
     const now = Date.now();

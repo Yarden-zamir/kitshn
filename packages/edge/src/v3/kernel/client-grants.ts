@@ -1,22 +1,16 @@
 import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
 import {
-  EVERYONE_MEMBER_ID,
-  atLeast,
   canonicalJson,
   cardTarget,
-  childrenOf,
   daemonGrants,
-  effectiveWires,
   evaluateRule,
   externalCapability,
   hasCapability,
   holdsGrant,
   isActive,
-  isRestrictedVerifier,
   kernelRequirements,
   machinePlace,
-  opPatternCovers,
   showValue,
   type AskId,
   type CardId,
@@ -27,7 +21,6 @@ import {
   line,
   type OpName,
   type OpOutput,
-  type Wire,
   type WireId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
