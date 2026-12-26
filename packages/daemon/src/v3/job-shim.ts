@@ -82,6 +82,8 @@ export interface ShimSpec {
   readonly leavesNothing?: true;
   /** `windowsVerbatimArguments` of the program. */
   readonly verbatim?: true;
+  /** The start of the spool of stdout: what kitshn said before the program started. */
+  readonly early?: string;
 }
 
 /** `shim.json`: written once the program runs. */
@@ -261,6 +263,7 @@ export async function runJobShim(folder: string): Promise<void> {
       out: openSync(join(folder, JOB_FILES.out), "w", 0o600),
       err: openSync(join(folder, JOB_FILES.err), "w", 0o600),
     };
+    if (spec.early !== undefined) writeSync(spool.out, spec.early);
     const child = Bun.spawn([...spec.argv], {
       cwd: spec.cwd,
       env: { ...spec.env },
@@ -388,7 +391,7 @@ export async function runJobShim(folder: string): Promise<void> {
   }
   await answer({ ready: true });
 
-  const kept = { out: 0, err: 0 };
+  const kept = { out: Buffer.byteLength(spec.early ?? ""), err: 0 };
   /**
    * After the program ended, a program that it left in the background can hold its pipes, so a read that waits longer
    * than `PIPE_GRACE_MS` from then on ends its pump. A send that waits for a slow client never does: the output that

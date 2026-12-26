@@ -105,6 +105,26 @@ it("shows the run of a tag as a Job of the app, and only the end of its lease en
   daemon.socket.close(1000);
 });
 
+it("says in the log of a run that never started why it did not, also while its machine is away", async () => {
+  const box = await machine("code-box");
+  const daemon = await box.daemon(V3_PROTOCOL);
+  const { tag, jobs } = await app("code-app", "504", [box.id]);
+  await tag("code-1");
+  const { deliveryId, attempt } = (await claim(box))!;
+  const shown = "The fetch of the repository failed.";
+  const outcome = { _tag: "not-started", reason: "git fetch failed: the disk of code-box is full", shown };
+  await box.op("deliveries.complete", { deliveryId, attempt, outcome });
+  const [job] = await jobs();
+  expect(job).toMatchObject({ state: "canceled", summary: `github.tagged: it did not start. ${shown}` });
+  daemon.socket.close(1000);
+  const read = async (err: number) =>
+    op("jobs.output", { cardId: "code-app", jobId: job!.jobId, from: { out: 0, err } }, null);
+  const says = `kitshn: The program never started. ${shown}\n`;
+  const { data } = await read(0);
+  expect(data).toEqual({ out: "", err: says, next: { out: 0, err: says.length }, done: true });
+  expect((await read(says.length)).data).toMatchObject({ err: "", done: true });
+});
+
 it("stops a run for whoever controls the app, also while its machine is away, and starts it nowhere else", async () => {
   const box = await machine("stop-box");
   const other = await machine("stop-other");

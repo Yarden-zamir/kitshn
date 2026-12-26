@@ -1144,7 +1144,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
-  const checkout = checkouts({ data, runner, log });
+  const stopping = new AbortController();
+  const checkout = checkouts({ data, runner, log, stopping: stopping.signal });
   const functions = { runtime: resolveRecipeRuntime, zone: () => machine.get().zone };
   const deliveries = new DeliveryWorker({
     ops,
@@ -1162,7 +1163,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   });
 
-  const stopping = new AbortController();
   const updates = new UpdateHub(recovery, log, sessions, options.updateConfirmed);
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
   void connectLoop(

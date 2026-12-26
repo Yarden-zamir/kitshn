@@ -47,6 +47,8 @@ export const SHIM_EXIT_WAIT_MS = 500;
 const STDIN_FRAME_BYTES = 64 * 1024;
 /** The end of the stderr of a shim that did not start, for its error. */
 const SHIM_STDERR_BYTES = 16 * 1024;
+/** The most that kitshn says before a program starts. */
+const EARLY_MAX = 64 * 1024;
 /** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
 export const JOB_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -326,6 +328,8 @@ export class JobHandle {
 export class Jobs {
   readonly #running = new Map<JobId, JobHandle>();
   readonly #pending = new Set<JobId>();
+  /** What kitshn says of a Job whose program did not start yet. It becomes the start of the output. */
+  readonly #early = new Map<JobId, string>();
   readonly #root: string;
   readonly #now: () => number;
 
@@ -348,6 +352,11 @@ export class Jobs {
     const cwdOf = (job: JobHandle) => readJson<ShimInfo>(join(job.folder, JOB_FILES.info))?.cwd;
     const cwds = [...this.#running.values()].map(cwdOf);
     return cwds.some((cwd) => !cwd || `${cwd}${sep}`.startsWith(folder + sep));
+  }
+
+  /** Its run is over, also when no program started. */
+  forget(jobId: JobId) {
+    this.#early.delete(jobId);
   }
 
   #newFolder(jobId: JobId): string {
@@ -381,7 +390,8 @@ export class Jobs {
     sink?: JobSink,
     ear?: JobEar,
   ): Promise<JobHandle> {
-    const spec: ShimSpec = { jobId, ...process };
+    const early = this.#early.get(jobId);
+    const spec: ShimSpec = { jobId, ...process, ...(early !== undefined && { early }) };
     const shim = Bun.spawn([...(await this.options.shimCommand()), "job-shim", folder], {
       stdin: "pipe",
       stdout: "pipe",
@@ -541,8 +551,10 @@ export class Jobs {
     await handle.signal(signal);
   }
 
-  /** Adds a line of kitshn to the output of a program that ended. */
+  /** Adds a line of kitshn to the output, before the program starts or after it ended. */
   note(jobId: JobId, line: string) {
+    if (!existsSync(this.folder(jobId)))
+      return void this.#early.set(jobId, `${this.#early.get(jobId) ?? ""}${line}\n`.slice(0, EARLY_MAX));
     const file = join(this.folder(jobId), JOB_FILES.out);
     const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
     const open = size > 0 && readSpool(file, size - 1, 1)[0] !== 10;
@@ -560,6 +572,12 @@ export class Jobs {
     goesOn = false,
   ): JobOutput {
     const folder = this.folder(jobId);
+    if (goesOn && !existsSync(folder)) {
+      const early = Buffer.from(this.#early.get(jobId) ?? "").subarray(from.out, from.out + maxBytes);
+      const end = utf8Prefix(early);
+      const next = { out: from.out + end, err: from.err };
+      return { out: early.toString("utf8", 0, end), err: "", next, done: false };
+    }
     if (!goesOn && !existsSync(join(folder, JOB_FILES.info)) && !existsSync(join(folder, JOB_FILES.out)))
       throw new Error(
         `the Job ${jobId} has no output on this machine (it keeps none, or its folder expired)`,
