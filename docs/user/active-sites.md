@@ -344,7 +344,7 @@ export default defineApp(
     card: "todo",
     live: true,
     collections: {
-      todos: { rules: { read: "author | control", update: "author", delete: "author | control" }, indexes: ["done"] },
+      todos: { rules: { read: "author | control", update: "author", delete: "author | control" }, compoundIndexes: [{ where: ["done"], sort: "createdAt" }] },
     },
     hooks: {
       agent: { target: { kind: "card", cardId: "laptop-agent", path: "/todo" }, delivery: "queue", maxAttempts: 20 },
@@ -505,6 +505,15 @@ Keep the same reader, filters and sort while paging. Each page sees current data
 
 #### Index a filtered list
 
+`indexes: ["status"]` makes sorting by `data.status` cheap. It helps neither a filter nor the grouped query of the tracker example below. A list with a filter, newest first, needs `compoundIndexes`. Rows that a page reads, measured with 5,000 rows, 100 matches and a page of 100:
+
+| List | Without an index | With `indexes` | With `compoundIndexes` |
+| --- | --- | --- | --- |
+| Filter by a field, newest first | 5,000 | 5,000 | 136 |
+| All rows, sorted by a field | 10,001 | 102 | not for this |
+
+The Durable Objects free plan allows 5 million rows read per day, for all Sites and kitshn together. A page that lists 5,000 rows on each visit reaches that after 1,000 visits. A list for a reader who may see only their own rows (an `author` rule) has no index of its own and reads the collection until its page is full. A filter with a compound index helps there too. **Health → Cloudflare free plan → Where the rows went today** counts the rows of all Sites together as **Data of your Sites**.
+
 Add `compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }]` to the collection recipe. Use `list({ where: { status: "open", priority: 1 }, sort: "createdAt", dir: "desc" })`. The index supports both directions. Each index covers one collection, one to three distinct equality fields and either `createdAt` or `updatedAt`. A Site may declare up to four. Each text key keeps its first 64 characters, at most 256 bytes. The query still compares full values, including empty strings. Installing an index writes one index entry per row of its collection. In the worst case that is about 10,001 row writes for a full collection of 10,000 rows, and about 40,000 for four indexes. The Durable Objects free plan allows 100,000 rows written per day, so install indexes on large collections one at a time or on a quiet day. Each later row write also updates every index of its collection.
 
 Kitshn applies indexes after approved configuration changes, when a machine opens or updates its Site database and when local preview starts. If installation fails, the same query still works and can scan more rows. A local Worker measured 1,001 writes to index 1,000 rows. With one index, a subsequent insert used five writes instead of four in Site storage, excluding the submission event.
@@ -643,7 +652,7 @@ export default defineApp(
     card: "tracker",
     kv: true,
     live: true,
-    collections: { events: { rules: { create: "none" }, indexes: ["repo"] } },
+    collections: { events: { rules: { create: "none" } } },
     queries: {
       pushes: {
         sql: "SELECT json_extract(data_json, '$.repo') AS repo, COUNT(*) AS pushes FROM rows WHERE collection = 'events' AND created_at > :since GROUP BY repo ORDER BY pushes DESC",
