@@ -99,11 +99,16 @@ function world(
         secrets,
         secretKeys: Object.keys(secrets),
         repo: type.startsWith("github.")
-          ? { fullName: "acme/shop", token: "t0k", expiresAt: "x", defaultBranch }
+          ? { fullName: "acme/shop", token: "fake-token-that-reads-the-shop", expiresAt: "x", defaultBranch }
           : null,
         ...(typeof command === "object" &&
           command.repo !== undefined && {
-            code: { fullName: "acme/tools", token: "t0k2", expiresAt: "x", defaultBranch: "main" },
+            code: {
+              fullName: "acme/tools",
+              token: "fake-token-that-reads-the-tools",
+              expiresAt: "x",
+              defaultBranch: "main",
+            },
           }),
       },
       file: null,
@@ -113,7 +118,7 @@ function world(
       gettingCode: (is: boolean) => void steps.push(is ? "gets the code" : "has the code"),
       releaseToken: async () => {
         steps.push("token");
-        return { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
+        return { fullName: "acme/shop", token: "fake-token-that-writes-the-release", expiresAt: "x" };
       },
     } as unknown as HandlerRun);
     return { id, end, printed: () => printed, log: () => jobs.output(id, { out: 0, err: 0 }, 10_000).out };
@@ -157,8 +162,8 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       // The token is only for the fetch.
       const env = start("github.pushed", pushed(repo.main, "main"), "env; git config --list");
       await env.end;
-      expect(env.log()).not.toContain("t0k");
-      expect(env.log()).not.toContain(btoa("x-access-token:t0k"));
+      expect(env.log()).not.toContain("fake-token-that-reads-the-shop");
+      expect(env.log()).not.toContain(btoa("x-access-token:fake-token-that-reads-the-shop"));
       // Any other event names no commit.
       const other = start("job.ended", {}, 'pwd; echo "sha=$KITSHN_SHA"', {
         secrets: { KITSHN_SHA: "from a card" },
@@ -721,7 +726,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         `publish *.dmg of v1 ${repo.main} dmg `,
         "token",
       ]);
-      expect(run.log()).not.toContain("wr1te");
+      expect(run.log()).not.toContain("fake-token-that-writes-the-release");
       expect(left()).toEqual([]);
       for (const code of [1, 75]) {
         const bad = start("github.tagged", tagged(repo.tag, "v1"), `touch app.dmg; exit ${code}`, options);

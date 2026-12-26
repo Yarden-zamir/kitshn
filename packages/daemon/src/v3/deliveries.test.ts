@@ -285,7 +285,7 @@ describe("delivery worker", () => {
   });
 
   it("stops the time of a command when it ended, and asks for the token of a release only then", async () => {
-    const access = { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
+    const access = { fullName: "acme/shop", token: "fake-token-that-writes-the-release", expiresAt: "x" };
     const { ops, callsOf } = fakeOps([lease("d1", "x", { timeoutMs: 30 })], {
       "deliveries.credentials": () => ({ secrets: {}, secretKeys: [], repo: access }),
     });
