@@ -460,6 +460,35 @@ describe("the site plugin (a site on a machine)", () => {
     expect(siteReleases(data, C("files"))).toEqual([kept!]);
   });
 
+  it("answers the login paths of a private Site that has no feature, and of no public one", async () => {
+    const data = tempFolder();
+    const grants = new GrantTable();
+    const host = new PluginHost([staticSite(data, { grants })]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("docs"), caller: owner, input: {} }));
+    await deploy(host, "docs", { hostnames: ["docs.example.com"] }, await bundle({ "index.html": "home" }));
+    const at = async (path: string) => {
+      const answer = await fetch(`http://site${path}`, {
+        unix: siteSocketOf(data, C("docs")),
+        redirect: "manual",
+        headers: { host: "docs.example.com", "x-forwarded-proto": "https" },
+      } as RequestInit);
+      return [answer.status, answer.headers.get("location")];
+    };
+    for (const open of [false, true]) {
+      grants.replace([{ cardId: C("docs"), public: open, rows: [] }], String(open));
+      const found = async (path: string, location: string) =>
+        expect(await at(path), path).toEqual(open ? [404, null] : [302, location]);
+      await found("/_kitshn/login?next=/a", "/a");
+      await found("/_kitshn/login/passkey?next=/a", "/a");
+      await found("/_kitshn/logout", "/cdn-cgi/access/logout");
+      await found(
+        "/_kitshn/logout?next=/a",
+        `/cdn-cgi/access/logout?returnTo=${encodeURIComponent("https://docs.example.com/a")}`,
+      );
+    }
+    expect((await at("/_kitshn/data/notes"))[0]).toBe(404);
+  });
+
   it("serves the Active Site of a site with data from its site.db: state, kv, live and uploads, under the visitor's level", async () => {
     const data = tempFolder();
     const { privateKey, publicKey } = await generateKeyPair("RS256");

@@ -205,7 +205,7 @@ const ACTIVE = {
 const PAGE = "<!doctype html><title>One</title>";
 
 /** A Site that is live at Cloudflare, with a row, a key and a file. */
-async function live(name: string, active: ActiveConfig | null = ACTIVE) {
+async function live(name: string, active: ActiveConfig | null = ACTIVE, passkeyOnly = false) {
   await dev("/api/state");
   await reconciles();
   const host = `${name}.example.com`;
@@ -220,8 +220,10 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE) {
     "cardId",
   );
   const email = `${name}@example.com`;
-  await wire(cardId, "everyone", "view");
+  if (!passkeyOnly) await wire(cardId, "everyone", "view");
   await wire(cardId, await person(email), "use");
+  if (passkeyOnly)
+    await inKernel((sql) => sql.exec("UPDATE wires SET needs_passkey=1 WHERE target_id=?", cardId));
   const manifestOf = (text: string, runsOn?: string[]) => ({
     key: "app",
     move: false,
@@ -264,8 +266,11 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE) {
     return revision;
   }
   await publish(PAGE);
-  const visit = async (path: string, init: { method?: string; body?: BodyInit; login?: boolean } = {}) => {
-    const { login = true, ...rest } = init;
+  const visit = async (
+    path: string,
+    init: { method?: string; body?: BodyInit; login?: boolean; html?: boolean } = {},
+  ) => {
+    const { login = true, html = false, ...rest } = init;
     const [aud] = await inKernel((sql) =>
       sql
         .exec<{ aud: string }>(
@@ -275,6 +280,7 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE) {
         .toArray(),
     );
     const headers: Record<string, string> = {
+      ...(html ? { accept: "text/html" } : {}),
       origin: `https://${host}`,
       "x-kitshn-requested": "1",
       "content-type": "application/json",
@@ -282,7 +288,12 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE) {
     };
     const answer = await worker.fetch(new Request(`https://${host}/${path}`, { headers, ...rest }), v3Env);
     const text = await answer.text();
-    return { status: answer.status, text, body: text.startsWith("{") ? JSON.parse(text) : null };
+    return {
+      status: answer.status,
+      headers: answer.headers,
+      text,
+      body: text.startsWith("{") ? JSON.parse(text) : null,
+    };
   };
   const note = (text: string) =>
     visit("_kitshn/data/notes", { method: "POST", body: JSON.stringify({ text }) });
@@ -1319,4 +1330,19 @@ it("costs a Site that never moves nothing", async () => {
     expect(storage.kv.get("move")).toBeUndefined();
     expect(await storage.getAlarm()).toBeNull();
   });
+});
+
+it("says that a private Site moves to whom only a passkey lets in, and to nobody else", async () => {
+  const site = await live("rev-passkey", null, true);
+  const box = await home("rev-passkey-box");
+  const page = async (login: boolean) => {
+    const answer = await site.visit("", { login, html: true });
+    return [answer.status, answer.headers.get("x-kitshn-page"), answer.headers.get("location")];
+  };
+  expect(await page(true)).toEqual([302, null, "/_kitshn/login/passkey?next=%2F"]);
+  const rev = await planned(site, box);
+  box.serves("elsewhere.example.com");
+  expect((await site.activate(rev, "Two", [box.id]))["data"].state).toBe("routing");
+  expect(await page(true)).toEqual([403, "closed", null]);
+  expect(await page(false)).toEqual([403, "private", null]);
 });

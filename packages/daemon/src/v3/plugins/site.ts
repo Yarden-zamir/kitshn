@@ -562,12 +562,12 @@ export function sitePlugin({
     // Without a word from kitshn for two minutes this machine cannot know who still has access.
     if (!grants.authority()) return siteAway();
     const config = activeConfigOfGrants(grants, cardId);
+    const visible = visitorRequest(request);
     if (config === null)
       // Whoever reaches a private Site here passed its login at the gate already.
       return grants.get(cardId)?.public
         ? null
-        : readerLoginRoute(request, new URL(request.url), { reads: true, passkeyLogin: false }, null);
-    const visible = visitorRequest(request);
+        : readerLoginRoute(visible, new URL(visible.url), { reads: true, passkeyLogin: false }, null);
     // kitshn reads who calls. This machine neither checks the login nor its level for these.
     if (calls && visitorsReachKitshn(config) && (await atKitshn(visible)))
       return calls.answer(cardId, visible);
