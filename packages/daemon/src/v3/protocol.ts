@@ -1155,6 +1155,11 @@ export const DaemonV3Message = Schema.Union([
      * apps and Jobs of the card are not there. The Worker then ends its running Jobs and marks its apps (`missing`).
      */
     installation: Schema.optionalKey(Text),
+    /**
+     * The numbers of the `job` messages that this daemon still works on, or whose result nobody confirmed. A backup or a
+     * restore that kitshn sent on an earlier connection and that is not here never comes to an end, so kitshn ends it.
+     */
+    jobs: Schema.optionalKey(Schema.Array(Schema.Int)),
     /** Effective loopback mesh state after local `KITSHN_MESH_PORT=off` override. */
     mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
     /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh. */

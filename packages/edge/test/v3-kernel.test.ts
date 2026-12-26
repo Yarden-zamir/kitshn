@@ -9107,13 +9107,18 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     await takePushes(object);
 
     // A job on the place `vps`, as a daemon reports its end.
-    const onPlace = async (id: string, state: Job["state"], cardId = "worker") => {
+    const onPlace = async (
+      id: string,
+      state: Job["state"],
+      cardId = "worker",
+      kind: Job["kind"] = "deploy",
+    ) => {
       await runInDurableObject(stub(object), (instance, durable) => {
         putJob(durable.storage.sql, {
           id,
           placeId: "vps",
           cardId,
-          kind: "deploy",
+          kind,
           caller: "ci",
           state,
           progress: null,
@@ -9127,7 +9132,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
               jobId: id,
               state,
               cardId,
-              kind: "deploy",
+              kind,
               progress: null,
             },
             to: "all",
@@ -9150,6 +9155,12 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     await onPlace("j-app", "failed");
     await until(async () => (await pushes()).length === 1);
     expect(await takePushes(object)).toEqual(["ana-phone deploy of worker failed"]);
+
+    // A lost backup is as bad as a failed one. Any other lost Job tells only whoever asked for it.
+    await onPlace("j-lost", "lost");
+    await onPlace("j-lost-backup", "lost", "worker", "backup");
+    await until(async () => (await pushes()).length === 1);
+    expect(await takePushes(object)).toEqual(["ana-phone backup of worker got lost"]);
 
     // A job that ends well pushes nothing, and a mute holds for an owner too.
     await onPlace("j-fine", "succeeded");
