@@ -4,6 +4,8 @@ import {
   DATA_WORDS,
   lastsAnHour,
   lookMs,
+  programName,
+  scriptLines,
   wantWords,
   wentAhead,
   type RequestAction,
@@ -11,6 +13,7 @@ import {
   type RequestView,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -86,12 +89,6 @@ const actions: Record<RequestView["rows"][number]["kind"], readonly RequestActio
   "signed-check": ["attest"],
 };
 
-// Keep direction changes and invisible controls out of identifiers and caller-supplied copy.
-const plain = (value: string) => value.replace(/[\p{Bidi_Control}\p{Cc}]/gu, (c) => (c === "\n" ? c : "�"));
-export function RequestText({ value }: { readonly value: string }) {
-  return <bdi>{plain(value)}</bdi>;
-}
-
 export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
 }
@@ -136,7 +133,7 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
 
 /** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
 function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
-  const { argv, http, facts } = props.command;
+  const { argv, script, http, facts } = props.command;
   const on = <RequestText value={props.on} />;
   const action = http && facts.find(({ label }) => label === "Action")?.value;
   // A name takes the lines that it needs. Only a command is cut.
@@ -146,6 +143,16 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
         Run <bdi>{visibleText(action)}</bdi> for {on}
       </>
     );
+  if (script) {
+    const lines = scriptLines(argv[script.at] ?? "").length;
+    const [program = "", ...rest] = argv.slice(0, script.at);
+    return (
+      <>
+        Run a script of {lines} {lines === 1 ? "line" : "lines"} with{" "}
+        <bdi>{visibleText(programName([program, ...rest]))}</bdi> on {on}
+      </>
+    );
+  }
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>
@@ -536,6 +543,9 @@ function Review(props: RequestPromptProps) {
           }
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
+          ports={request.login?.ports ?? []}
+          sites={request.login?.sites === true}
+          onMap={props.onMap === true}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}

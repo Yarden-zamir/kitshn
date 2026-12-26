@@ -7,6 +7,8 @@ import {
   mayFold,
   isRecord,
   commandLines,
+  programText,
+  scriptLines,
   nextPlainTime,
   visibleText,
   labelOf,
@@ -263,14 +265,14 @@ function nextFor(schedule: string, now: number): readonly string[] {
 
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
 export function commandMusts(
-  { argv, facts, variables, input, http, query, service, schedule }: Command,
+  { argv, script, facts, variables, input, http, query, service, schedule }: Command,
   caller: string,
   now = Date.now(),
 ): readonly Must[] {
   // A query has no arguments to keep apart, so it needs no quotes around it.
-  const lines = query
-    ? argv.join(" ").replaceAll("↵", "\\u21b5").replaceAll("\t", "  ").split("\n").map(visibleText)
-    : commandLines(argv);
+  // A script stands alone, as its file has it. The command that starts it follows.
+  const code = script ? scriptLines(argv[script.at] ?? "").join("\n") : query ? argv.join(" ") : null;
+  const lines = code === null ? commandLines(argv) : programText(code).split("\n");
   const many = lines.length > 1 ? `, ${lines.length} lines` : "";
   const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
   const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables.map(visibleText));
@@ -296,10 +298,19 @@ export function commandMusts(
       ],
     },
     {
-      title: http ? "The call" : (query ? "The query" : "The command") + many,
+      title: http ? "The call" : (script ? "The script" : query ? "The query" : "The command") + many,
       icon: "command",
       tone: "warning",
-      lines: [lines.join(query ? "↵\n" : "\n")],
+      lines: [lines.join("\n")],
+      mono: true,
+    },
+    {
+      title: "How the script starts",
+      icon: "command",
+      tone: "plain",
+      lines: script
+        ? [commandLines(argv.map((word, at) => (at === script.at ? script.name : word))).join("\n")]
+        : [],
       mono: true,
     },
     {

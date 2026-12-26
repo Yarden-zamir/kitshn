@@ -210,6 +210,11 @@ pub struct Grant {
     /// It uses the same Cloudflare sign-in as this login. Missing from an older installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<bool>,
+    /// What stays open when this one ends, for the question before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ports: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sites: Option<bool>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

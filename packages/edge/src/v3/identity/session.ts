@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Refusal } from "@kitshn/core";
+import type { SignedOut } from "../kernel/openers.ts";
+import type { StartedBy } from "../requests/authority.ts";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { isTokenError } from "../access-token.ts";
 
@@ -306,6 +308,26 @@ export class Sessions {
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
   }
+  /**
+   * The login that a call comes from, for a call that does not count on one: the one that it names, or else the only one
+   * on its sign-in. One whose sign-in ran out still counts, because it renews.
+   */
+  sender(member: string, handle: string | undefined, signIn: string): StartedBy | undefined {
+    const by = (column: "digest" | "handle_hash", value: string) =>
+      this.sql
+        .exec<Login>(`SELECT * FROM auth_sessions WHERE ${column}=? AND active=1`, value)
+        .toArray()
+        .filter((row) => row.member === member && !this.signedOut(row.digest));
+    const named = handle === undefined ? [] : by("handle_hash", digest(handle));
+    // A handle that kitshn does not know says nothing. No index for the sign-in: it would write one more row each time
+    // that a login renews, and a call without a handle is rare.
+    const [row, another] = named.length > 0 ? named : by("digest", signIn);
+    return row && !another ? { login: row.handle_hash, name: row.name, since: row.issued } : undefined;
+  }
+  /** Whether this person signed in with a client that has logins, also one that ended lately. */
+  hasLogins(member: string): boolean {
+    return this.sql.exec("SELECT 1 FROM auth_sessions WHERE member=? LIMIT 1", member).toArray().length > 0;
+  }
   /** Every sign-in at Cloudflare that a login used and that still works. A renewed one leaves the older one valid. */
   signIns(login: string): readonly Login[] {
     return this.sql
@@ -342,6 +364,25 @@ export class Sessions {
       )
       .toArray();
     return [login, ...others.map((each) => each.login)];
+  }
+  /** What ends when somebody signs these logins out. `own`: the login that says it, which ends only with a shared sign-in. */
+  ending(signedOut: readonly string[], member: string, own: string): SignedOut {
+    const logins = [...new Set(signedOut.flatMap((login) => this.endsWith(login)))].filter(
+      (each) => each !== own,
+    );
+    const over = new Set(signedOut.flatMap((login) => this.signIns(login).map((each) => each.digest)));
+    const others = this.sql
+      .exec<{ login: string }>(
+        "SELECT handle_hash AS login FROM auth_sessions WHERE member=? AND active=1 AND expires>?",
+        member,
+        this.now(),
+      )
+      .toArray()
+      .filter((each) => !logins.includes(each.login) && !signedOut.includes(each.login));
+    const stays = others
+      .flatMap((each) => this.signIns(each.login).map((row) => row.digest))
+      .filter((each) => !over.has(each));
+    return { member, logins, stays };
   }
   /**
    * Ends sign-ins, and keeps their Access assertions from starting a new login. `logins` never renew with another

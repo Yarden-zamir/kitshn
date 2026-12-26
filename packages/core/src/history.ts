@@ -103,7 +103,6 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "proxy.configure": "Configured proxy",
   "proxy.issue_token": "Issued proxy token",
   "proxy.revoke_token": "Revoked proxy token",
-  "accounts.configure": "Configured accounts",
   "actions.configure": "Configured actions",
   "device.revoke": "Revoked device",
   "machine.join": "Joined machine",

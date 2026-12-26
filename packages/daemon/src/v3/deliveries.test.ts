@@ -7,13 +7,27 @@ import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.t
 import { commandHandler } from "./event-command.ts";
 import { type Checkouts, NoCode } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
-import { type MachineOps, OpRefused } from "./machine-ops.ts";
+import { type MachineOps, OpRefused, machineOps } from "./machine-ops.ts";
 import { SHIM, holdTimers, tempFolder, testJobs, noFunctions, noPublish } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
     deliveryId,
-    execution: { id: `${deliveryId}_1`, target: "machine", attempt: 1, log: "jobs.output" },
+    execution: {
+      id: `${deliveryId}_1`,
+      target: "machine",
+      attempt: 1,
+      log: "jobs.output",
+      owner: "mac",
+      authority: "owner",
+      revision: null,
+      commandId: null,
+      parentExecutionId: null,
+      origin: "event",
+      state: "running",
+      startedAt: 1,
+      endedAt: null,
+    },
     attempt: 1,
     leaseUntil: Date.now() + 120_000,
     event: {
@@ -476,6 +490,50 @@ describe("delivery worker", () => {
     await eventually(() => callsOf("deliveries.complete").length === 1);
     await worker.idle();
     expect(callsOf("deliveries.complete")[0]!.input).toMatchObject({ deliveryId: "d1" });
+  });
+
+  it("gives back a run of an event that it does not know, before it asks for anything, and goes on with the rest", async () => {
+    const strange = (id: string, handler?: object) => {
+      const { event } = lease(id, "x");
+      return lease(id, "x", {
+        credentials: true,
+        event: { ...event, type: "github.starred" } as never,
+        ...(handler && { handler: handler as never }),
+      });
+    };
+    const recipe = { kind: "recipe", repo: "shop", export: "x", revision: "a".repeat(40) };
+    const { ops, calls, callsOf } = fakeOps([strange("d1"), strange("d2", recipe), lease("d3", "x")]);
+    // Over the real client, because it reads each answer by the contract.
+    const fetcher = (async (url: URL, init: RequestInit) => {
+      const data: unknown = await ops(
+        url.pathname.slice("/op/".length) as never,
+        JSON.parse(init.body as string) as never,
+      );
+      return Response.json({ ok: true, data });
+    }) as unknown as typeof fetch;
+    const logs: string[] = [];
+    const ran: string[] = [];
+    const run: DeliveryHandler = async ({ lease: { deliveryId } }) => (ran.push(deliveryId), { _tag: "ack" });
+    const worker = new DeliveryWorker({
+      ops: machineOps({ server: "https://kit.example", clientId: "c", clientSecret: "s" }, fetcher),
+      files: noFiles,
+      handlers: { command: run, recipe: run },
+      log: (text) => logs.push(text),
+    });
+    worker.wake();
+    await worker.idle();
+    expect(logs).toEqual([]);
+    expect(ran).toEqual(["d3"]);
+    const why = "this kitshn is too old for github.starred";
+    const outcome = { _tag: "exited", code: 75, signal: null, why };
+    expect(callsOf("deliveries.complete").map((call) => call.input)).toEqual(
+      expect.arrayContaining([
+        { deliveryId: "d1", attempt: 1, outcome },
+        { deliveryId: "d2", attempt: 1, outcome },
+        { deliveryId: "d3", attempt: 1, outcome: { _tag: "ack" } },
+      ]),
+    );
+    expect(calls.map((call) => call.op)).not.toContain("deliveries.credentials");
   });
 
   it("claims with pinnedRecipes matching whether this machine has a recipe runtime", async () => {

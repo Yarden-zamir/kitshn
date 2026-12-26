@@ -60,7 +60,7 @@ import {
 // `Pick` draws with `.as-pick`.
 import "./active-site.css";
 import "./endpoint.css";
-import "./accounts.css";
+import "./endpoint-tokens.css";
 import { useHold } from "../lib/reload.ts";
 
 export interface EndpointEditorProps {

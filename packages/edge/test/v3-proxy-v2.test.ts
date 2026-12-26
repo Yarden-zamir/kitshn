@@ -1,3 +1,4 @@
+import { audienceToken } from "../../core/src/testkit.ts";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { signAttestation, signCardCall } from "@kitshn/core/attest";
@@ -688,7 +689,7 @@ describe("signed card delegation and attested callers on /proxy", () => {
     const { cardId, emails } = await setup("attest");
     const { key, placeId, clientId } = await machine("at");
     const seen = upstream(() => new Response("ok"));
-    const attest = async (claim: { subject?: string; group?: string; aud?: string; placeId?: string } = {}) =>
+    const attest = async (claim: { subject?: string; group?: string; placeId?: string } = {}) =>
       (
         await signAttestation(
           key,
@@ -697,7 +698,6 @@ describe("signed card delegation and attested callers on /proxy", () => {
             plugin: "t3",
             subject: claim.subject ?? "thread-1",
             group: claim.group ?? "agents",
-            ...(claim.aud === undefined ? {} : { aud: claim.aud }),
           },
           Date.now(),
         )
@@ -721,7 +721,8 @@ describe("signed card delegation and attested callers on /proxy", () => {
     expect(await inDurable((sql) => loadGraph(sql).members.size)).toBe(membersBefore);
     // Another group, an audience-scoped token, another machine's claim, or a person's login get nothing.
     expect(await send(await attest({ group: "other" }))).toBe(403);
-    expect(await send(await attest({ aud: `accounts:${cardId}` }))).toBe(403);
+    const agent = { placeId, plugin: "t3", subject: "thread-1", group: "agents" };
+    expect(await send(await audienceToken(key, agent, Date.now()))).toBe(403);
     expect(await send(await attest({ placeId: "mac-cc" }))).toBe(403);
     expect(await send(await attest(), { email: emails.bob })).toBe(403);
     // The machine's own Wire never leaks into its attested subjects.
@@ -988,12 +989,8 @@ describe("proxy grants in the kernel", () => {
     expect(badEnv.ok).toBe(false);
     expect(badEnv.error?.message).toMatch(/DOCKER_HOST|env/);
 
-    // R2-3: /op refuses any attestation carrying an `aud` claim (e.g. `accounts:<cardId>`).
-    const { token } = await signAttestation(
-      key,
-      { placeId, plugin: "t3", subject: "thread-1", aud: `accounts:${appId}` },
-      Date.now(),
-    );
+    // R2-3: /op refuses any attestation carrying an `aud` claim.
+    const token = await audienceToken(key, { placeId, plugin: "t3", subject: "thread-1" }, Date.now());
     const attestedResp = await worker.fetch(
       new Request("https://kit.example.com/op/state.read", {
         method: "POST",

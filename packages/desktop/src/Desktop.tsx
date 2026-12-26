@@ -326,9 +326,13 @@ function Connection({
                         question={
                           kind === "sessions"
                             ? `Sign out ${entry.label}?`
-                            : "Stop trusting this device, and sign out the login that it is linked to?"
+                            : entry.id === snapshot.bound
+                              ? "Stop trusting this device? You are signed in with it, so you are signed out here."
+                              : "Stop trusting this device, and sign out the login that it is linked to?"
                         }
-                        running
+                        running={false}
+                        ports={entry.ports ?? []}
+                        sites={entry.sites === true}
                         shared={entry.shared === true}
                         confirm={kind === "sessions" ? "Sign it out" : "Remove it"}
                         act={async () => {

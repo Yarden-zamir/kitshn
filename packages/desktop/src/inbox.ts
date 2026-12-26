@@ -11,7 +11,10 @@ export interface Account {
   expiresAt: number;
 }
 /** `shared`: it uses the same Cloudflare sign-in as this login, so both end together. */
-type Entry = { id: string; label: string; expiresAt: number | null; shared?: boolean };
+type Entry = { id: string; label: string; expiresAt: number | null; shared?: boolean } & Pick<
+  NonNullable<RequestView["login"]>,
+  "ports" | "sites"
+>;
 export interface Snapshot {
   account: Account;
   requests: RequestView[];

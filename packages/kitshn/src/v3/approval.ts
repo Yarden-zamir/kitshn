@@ -12,7 +12,7 @@ import {
 import { NotApproved } from "../cli-error.ts";
 import { withoutStdin, type CallOptions, type OpAnswer, type OpClient } from "./client.ts";
 import { APPROVAL_MAX_S, WAIT_ENV, WAIT_FLAG } from "./commands.ts";
-import { NO_INPUT, askStaysOpen, askUrlOf, safeText, usage } from "./common.ts";
+import { NO_INPUT, askLine, askStaysOpen, askUrlOf, safeText, usage } from "./common.ts";
 import { pollAsk, type Remote } from "./remote.ts";
 
 /** Why a call that waits for its approval does not go out. `problem`: why the CLI could not read the request any more. */
@@ -234,7 +234,7 @@ export async function afterApproval<T>(
     },
     open: ({ approverName: who, text }) => {
       if (typeof who === "string" && who && typeof text === "string")
-        say(`Waiting for ${who} to approve: ${text}`);
+        say(`Waiting for ${who} to approve: ${askLine(text)}`);
     },
   });
   if (result.stopped === null) return result.answer;

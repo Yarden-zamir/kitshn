@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
@@ -139,7 +140,7 @@ import {
   deployExtras,
   hostAccessIn,
   settledAppLines,
-  suggestShows,
+  previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
@@ -159,6 +160,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, nameOf, proxyLinks } from "./graph.ts";
+import { approvedNote, deployWireId, previewWires } from "./preview-access.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -237,12 +239,6 @@ export function previewCardId(parentCardId: CardId, pr: number): CardId {
       `Preview card id ${candidate} exceeds 63 characters or has invalid chars.`,
     );
   return candidate as CardId;
-}
-
-/** Safe wire id for a deployer grant on a preview or new app card (fits kernel WireId rules). */
-function previewWireId(previewId: CardId, memberId: MemberId): string {
-  const safeMember = memberId.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, 60);
-  return `w:${previewId}:deploy:${safeMember}`;
 }
 
 /**
@@ -765,7 +761,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       if (asks?.readers(memberId, requirements)) return;
     }
     const reserved = config.reservedTargets();
-    checkActions(graph, { memberId, passkey, preview }, found.card, input.actions!, Date.now(), reserved);
+    checkActions(graph, { ...caller, passkey }, found.card, input.actions!, Date.now(), reserved);
   }
 
   function ready(input: StartInput, memberId: MemberId, asks: boolean) {
@@ -1506,7 +1502,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The deployer controls its new card, so later deploys pass the one rule with no Ask. Several people who
             // approve one request do not lift that rule for all later ones: there the shares of the Room cover the card.
             if (!combined) {
-              const deployerWire = previewWireId(cardId, caller.memberId);
+              const deployerWire = deployWireId(cardId, caller.memberId);
               writer.wire(deployerWire, {
                 id: deployerWire,
                 targetKind: "card",
@@ -1804,7 +1800,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           pr: decides("Pull request"),
           hostname: addresses,
           suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
-            inside(null, suggestShows, suggest ?? {}, names),
+            inside(null, previewShows, suggest ?? {}, names),
           ),
         },
         after: BY_CALL,
@@ -1917,6 +1913,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
             // The app config of the preview stays apart from its app: release state and drift are its own.
             const { deploy: _deploy, configDrift: _drift, ...fresh } = config;
+            const note = approvedNote(graph, context.caller, input.cardId, context.now);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,
@@ -1932,6 +1929,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   config: {
                     pr: input.pr,
                     ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
+                    ...note,
                   },
                 },
               ],
@@ -1946,28 +1944,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
             });
             if (driver === "site" && existing === null) reserveSite(sql, previewId);
-            // The caller controls the preview card, so later deploy and teardown ops pass the one rule.
-            const after = loadGraph(sql);
-            const audience = effectiveAudience(after, cardTarget(previewId), context.now);
-            const alreadyControls = audience.grants.some(
-              (grant) =>
-                callerLeaves(graph, context.caller.memberId).has(grant.leafId) &&
-                hasFullControl(grant) &&
-                grant.asks === null,
-            );
-            if (!alreadyControls) {
-              store.putWire(sql, {
-                id: previewWireId(previewId, context.caller.memberId),
-                targetKind: "card",
-                targetId: previewId,
-                who: context.caller.memberId,
-                level: "control",
-                ops: null,
-                needsPasskey: false,
-                asks: null,
-                endsAt: null,
-              });
-            }
+            // The deploy and the removal of the preview pass the one rule with these.
+            for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
+              store.putWire(sql, wire);
             if (existing !== null || suggestion === null) return;
             // The Wires of a new preview: only for Members that exist, and to everyone (or a set that holds everyone)
             // only within the preview guard.
@@ -1978,6 +1957,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 continue;
               }
               for (const wire of defaultWires([view])) {
+                const who = "memberId" in wire.who ? [...leavesOf(graph, wire.who.memberId)] : [];
+                const own = who.some((leaf) => {
+                  const member = graph.members.get(leaf);
+                  return (
+                    leaf === context.caller.memberId ||
+                    (member?.kind === "leaf" && member.verifier === "repo")
+                  );
+                });
+                if (Object.hasOwn(note, "approvedRun") && (own || wire.level === "control")) {
+                  skipped.push(
+                    `the Wire for ${view.label}: the preview is for one run, and this lasts longer`,
+                  );
+                  continue;
+                }
                 const reachesEveryone =
                   "memberId" in wire.who && leavesOf(graph, wire.who.memberId).has(EVERYONE_MEMBER_ID);
                 if (reachesEveryone && !withinApp(wireGrant(cardTarget(input.cardId), wire, context.now))) {
@@ -2052,6 +2045,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       start: callOp({
+        opens: true,
         description:
           'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',
         input: StartInput,
@@ -2176,7 +2170,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             {
               memberId: caller.memberId,
               machineClient: caller.machineClient,
-              login: caller.login?.login,
+              opener: openerOf(caller),
               preview: caller.preview,
               passkey: caller.passkey ?? false,
               approved: start.approved,

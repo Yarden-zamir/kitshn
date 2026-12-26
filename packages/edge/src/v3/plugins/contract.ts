@@ -51,6 +51,13 @@ export class PluginError extends Error {
   }
 }
 
+/** The machine may have done it already, so nothing sends the call again by itself (`OpError.unconfirmed`). */
+export class UnconfirmedCall extends PluginError {
+  constructor(message: string) {
+    super("internal", message);
+  }
+}
+
 // ── Identity verifier ─────────────────────────────────────────────────────
 
 /** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */
@@ -162,6 +169,10 @@ export interface PluginCaller {
   readonly machineClient?: string;
   /** `Caller.login` */
   readonly login?: import("../requests/authority.ts").StartedBy;
+  /** `Caller.signIn` */
+  readonly signIn?: string;
+  /** `Caller.unnamed` */
+  readonly unnamed?: string;
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;
@@ -323,6 +334,8 @@ interface OpBase<I extends Schema.Top> {
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
   readonly job?: JobKind;
+  /** It answers something that stays open after the call, such as a Session, which ends with the login of its caller. */
+  readonly opens?: true;
   /**
    * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
    * plan again goes on with the deploy that started, and needs no second approval. It refuses what no approval can

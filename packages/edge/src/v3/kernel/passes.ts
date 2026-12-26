@@ -21,11 +21,13 @@ import {
   actionEnvProblem,
   speaksBundleFiles,
   speaksExactInput,
+  speaksScripts,
   type JobSpec,
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import { lookStops, openLooks } from "./looks.ts";
+import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
 import {
   PASS_TTL_MS,
@@ -62,8 +64,9 @@ const SessionGate = Schema.Struct({
    * nothing that a computer opened stays open after another one takes its place, or after it was cut off (`machines/one-computer`).
    */
   machineClient: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  /** The login of the person that opened it. */
+  /** Who opened it (`Opener`). */
   login: Schema.optionalKey(Schema.String),
+  signIn: Schema.optionalKey(Schema.String),
   /** Somebody signed that login out (`endAccess`). */
   ended: Schema.optionalKey(Schema.Literal(true)),
   /** The request of combined approvals that this Session runs on. It answers for the rule, as long as it holds. */
@@ -209,8 +212,8 @@ export function storePass(
     readonly keyThumbprint: string;
     /** The client id with which the machine of the caller signed in this request, undefined for kitshn's own calls. */
     readonly machineClient: string | undefined;
-    readonly login: string | undefined;
-    readonly context: Omit<PassContext, "login" | "ended" | "request" | "approval">;
+    readonly opener: Opener;
+    readonly context: Omit<PassContext, keyof Opener | "ended" | "request" | "approval">;
     readonly basis: Basis;
   },
   urls: { readonly direct: string; readonly relay: string },
@@ -224,7 +227,7 @@ export function storePass(
   let context: PassContext = {
     ...claims.context,
     ...(machineClient === undefined ? {} : { machineClient }),
-    ...(claims.login === undefined ? {} : { login: claims.login }),
+    ...claims.opener,
     ...(basis.kind === "request" ? { request: basis.id } : {}),
     ...(basis.kind === "request" && basis.part !== undefined ? { part: basis.part } : {}),
   };
@@ -280,6 +283,8 @@ export const BUNDLE_FILES_UPDATE =
 
 export const EXACT_INPUT_UPDATE =
   "This machine cannot check yet that exactly this input arrives. Update kitshn on it, or run the command without the file.";
+
+export const SCRIPT_UPDATE = "This machine cannot take a script yet. Update kitshn on it.";
 
 /** A used request. `part`: the Action or subscription that runs on it, which only needs its own shares (standing.ts). */
 export interface RunsOn {
@@ -362,6 +367,7 @@ export async function redeemPass(
     return refuse(BUNDLE_FILES_UPDATE);
   if ((spec.kind === "run" || spec.kind === "action") && spec.input && !speaksExactInput(protocol))
     return refuse(EXACT_INPUT_UPDATE);
+  if (spec.kind === "run" && spec.script && !speaksScripts(protocol)) return refuse(SCRIPT_UPDATE);
   const { start, passkey } = context;
   const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });
@@ -401,6 +407,8 @@ export async function redeemPass(
   if (typeof job === "string") return refuse(job);
   if (pass.expiresAt <= Date.now()) return refuse("The Pass expired.");
   const used = storage.transactionSync(() => {
+    // The checks above waited, and somebody can have signed its login out meanwhile, also after its first use.
+    if (store.getPass(sql, hash) === null) return false;
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
     // All of the Pass that says who may, so a new part of it cannot get lost here.
     const { stores: _stores, preview: _preview, ...gate } = context;
@@ -416,7 +424,7 @@ export async function redeemPass(
       });
     return true;
   });
-  if (!used) return refuse("The Pass was used.");
+  if (!used) return refuse("The Pass was used, or its login has ended.");
   return {
     ok: true,
     job: {
@@ -486,18 +494,19 @@ export interface EndedAccess {
   readonly closes: readonly string[];
   /** The requests whose hour is over: a look, a port or a key. */
   readonly looks: readonly string[];
+  /** Tails that Cloudflare still has to end, and doors that stay open until their time. */
+  readonly outside: ReturnType<typeof outsideOf>;
 }
-export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [] };
+export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], outside: [] };
 /**
  * Ends what these logins have open, in the transaction that signs them out: every Pass, so nothing starts any more, each
  * Session, and each hour inside. What runs without a client goes on, and so does a deploy that started, because a stop
  * could leave the app half replaced.
  */
-export function endAccess(sql: SqlStorage, logins: readonly string[], now: number): EndedAccess {
-  if (logins.length === 0) return NOTHING_ENDED;
-  const list = JSON.stringify(logins);
+export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAccess {
+  const list = JSON.stringify(who.logins);
   const requests = new Map<string, boolean>();
-  /** Whether one of them sent this request, or used its approvals. */
+  /** Whether one of them sent this request, or used its approvals. One that names no login can be theirs. */
   const theirs = (id: string) => {
     const known = requests.get(id);
     if (known !== undefined) return known;
@@ -506,24 +515,25 @@ export function endAccess(sql: SqlStorage, logins: readonly string[], now: numbe
         .exec(
           `SELECT 1 FROM request_parents p LEFT JOIN request_operation_refs r ON r.parent=p.id
             WHERE p.id=? AND EXISTS(SELECT 1 FROM json_each(?)
-              WHERE value IN (json_extract(p.frozen,'$.startedBy.login'),json_extract(r.projection,'$.usedBy')))`,
+              WHERE value IN (json_extract(p.frozen,'$.startedBy.login'),json_extract(r.projection,'$.usedBy'))
+                OR json_type(p.frozen,'$.startedBy') IS NULL AND p.caller=?)`,
           id,
           list,
+          who.member,
         )
         .toArray().length > 0;
     requests.set(id, found);
     return found;
   };
-  const opened = (gate: Pick<SessionGate, "login" | "request">) =>
-    (gate.login !== undefined && logins.includes(gate.login)) ||
-    (gate.request !== undefined && theirs(gate.request));
+  const ends = (gate: Pick<SessionGate, keyof Opener | "caller" | "request">) =>
+    opened(gate as Opener, gate.caller, who) || (gate.request !== undefined && theirs(gate.request));
 
   const jobs = sql
     .exec<{ hash: string; job: string; used: string | null; context: string }>(
       "SELECT hash, job_id AS job, used_nonce AS used, context FROM passes",
     )
     .toArray()
-    .filter(({ context }) => opened(JSON.parse(context) as PassContext))
+    .filter(({ context }) => ends(JSON.parse(context) as PassContext))
     .flatMap(({ hash, job: id, used }) => {
       sql.exec("DELETE FROM passes WHERE hash=?", hash);
       const job = store.getJob(sql, id);
@@ -538,22 +548,22 @@ export function endAccess(sql: SqlStorage, logins: readonly string[], now: numbe
   for (const { id } of jobsWithSessions(sql)) {
     const job = store.getJob(sql, id)!;
     const sessions = sessionsOf(job.progress);
-    const ends = sessions.filter((gate) => gate.start === undefined && !gate.ended && opened(gate));
-    if (ends.length === 0) continue;
+    const over = sessions.filter((gate) => gate.start === undefined && !gate.ended && ends(gate));
+    if (over.length === 0) continue;
     closes.push(id);
     store.putJob(sql, {
       ...job,
       progress: {
         ...(isRecord(job.progress) ? job.progress : {}),
         sessions: sessions.map((gate) =>
-          ends.includes(gate) ? { ...gate, ended: true } : gate,
+          over.includes(gate) ? { ...gate, ended: true } : gate,
         ) as store.Json,
       },
     });
   }
   const looks = openLooks(sql, now).flatMap(({ id }) => (theirs(id) ? [id] : []));
   for (const id of looks) lookStops(sql, id, now);
-  return { jobs, closes, looks };
+  return { jobs, closes, looks, outside: outsideOf(sql, who, now) };
 }
 
 const jobsWithSessions = (sql: SqlStorage) =>

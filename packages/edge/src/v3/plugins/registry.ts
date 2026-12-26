@@ -28,6 +28,7 @@ import {
 
 const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
 const WORKER = "Update kitshn on this computer, then deploy again.";
+const ACCOUNTS = "kitshn keeps no accounts any more. Sign in and out on the machine itself.";
 const RETIRED = new Map([
   ["files.publish", `files.publish is gone. ${PUBLISH}`],
   ["compose.deploy", `compose.deploy is gone. ${WORKER}`],
@@ -35,6 +36,9 @@ const RETIRED = new Map([
   ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
   ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
   ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
+  ...["configure", "login", "logout"].map(
+    (op) => [`accounts.${op}`, `accounts.${op} is gone. ${ACCOUNTS}`] as const,
+  ),
 ]);
 /** What an older client reads of an op that is gone, or null. */
 export const retiredOp = (name: string) => RETIRED.get(name) ?? null;
@@ -138,12 +142,6 @@ export function readinessProblem(input: Schema.Top, raw: unknown): string {
 /** Looks of cards whose capability the kernel owns. */
 const KERNEL_LOOKS: ReadonlySet<CardLook> = new Set(["place", "zone"]);
 
-/**
- * Op names that only a Wire names, never a handler: `accounts.use.<slotId>` is checked by the daemon from its lease
- * (`clientGrants`), so no plugin may serve an op of that name and turn the Wire into a call.
- */
-const WIRE_ONLY_OPS: ReadonlySet<string> = new Set(["accounts.use"]);
-
 export class RegistryError extends Error {
   override readonly name = "RegistryError";
 }
@@ -225,7 +223,6 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       if (driver !== undefined && (checksCallerItself(op) || op.ownSlotOnly !== undefined))
         throw new RegistryError(`Workload op ${plugin.kind}.${short} must go through the rule.`);
       const name = `${plugin.kind}.${short}`;
-      if (WIRE_ONLY_OPS.has(name)) throw new RegistryError(`The op name ${name} belongs to Wires only.`);
       if (op.oneTimeReview && (op.read || op.gate || op.ownSlotOnly || op.unbound || op.body))
         throw new RegistryError(
           `One-time review requires a rule-gated write with fully bound input: ${name}.`,

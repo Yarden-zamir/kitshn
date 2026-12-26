@@ -52,6 +52,8 @@ export interface LocalEventsOptions {
   readonly log: (text: string) => void;
   /** Missing: the command line through the shell (`runCommandLine`), with no secret and no delivery. */
   readonly runTrigger?: TriggerRunner;
+  /** What such a command line starts with, besides the event. */
+  readonly env?: () => Record<string, string>;
   readonly graceMs?: number;
   readonly retryMs?: (attempt: number) => number;
   readonly now?: () => number;
@@ -66,7 +68,7 @@ interface Kept {
 export class LocalEvents {
   readonly #source: string;
   /** The types that some subscription takes, from the `events` message of this connection; null while offline. */
-  #subscribed: ReadonlySet<EventType> | null = null;
+  #subscribed: ReadonlySet<string> | null = null;
   #kept: Kept[] = [];
   #syncing: Promise<void> | null = null;
   #again = false;
@@ -100,7 +102,7 @@ export class LocalEvents {
   }
 
   /** The `events` message of this connection: report the outbox, then publish what is kept. */
-  online(subscribed: readonly EventType[]) {
+  online(subscribed: readonly string[]) {
     this.#subscribed = new Set(subscribed);
     this.#sync();
   }
@@ -223,6 +225,8 @@ export class LocalEvents {
             { event: envelopeOf(which, this.#source), deliveryId: "", attempt, checkpoint: null },
           ),
           abort,
+          undefined,
+          this.options.env,
         ));
     let error = "";
     let attempts = 0;

@@ -74,8 +74,8 @@ export interface KernelState {
   /** The cards with expiring or expired keys or failing checks; a missing card has none. */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
-   * The active issues that a card's manager or external plugin reported (`card-issue`, protocol 4.6): `accounts.*`
-   * and `<plugin>.<kind>`. A missing card has none. Optional: a Worker before 4.6 does not send it.
+   * The active issues that the external plugin of a card reported (`card-issue`, protocol 4.6): `<plugin>.<kind>`.
+   * A missing card has none. Optional: a Worker before 4.6 does not send it.
    */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
   /**

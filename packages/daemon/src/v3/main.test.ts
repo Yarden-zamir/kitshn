@@ -49,6 +49,7 @@ import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
+import { audienceToken } from "../../../core/src/testkit.ts";
 import { C, holdTimers, tempFolder, until } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
@@ -451,14 +452,8 @@ describe("the identity of the machine (K-602, K-1708)", () => {
 
 describe("the external plugins that may register", () => {
   it("adds the names of KITSHN_ALLOWED_PLUGINS and machine.json to the defaults, and stops on a bad name", () => {
-    expect([...allowedPlugins(undefined, undefined)]).toEqual(["t3", "claude-proxy"]);
-    expect([...allowedPlugins(" nix, ,deployer", ["ops-bot"])]).toEqual([
-      "t3",
-      "claude-proxy",
-      "nix",
-      "deployer",
-      "ops-bot",
-    ]);
+    expect([...allowedPlugins(undefined, undefined)]).toEqual(["t3"]);
+    expect([...allowedPlugins(" nix, ,deployer", ["ops-bot"])]).toEqual(["t3", "nix", "deployer", "ops-bot"]);
     expect(() => allowedPlugins("Bad Name", undefined)).toThrow(/no plugin name/);
     expect(() => allowedPlugins(undefined, "t3")).toThrow(/list of plugin names/);
   });
@@ -1563,12 +1558,8 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
     expect(await m.run("asks", "wait", "a1")).toBe(0);
     expect(m.err).toHaveLength(1);
     expect(m.err[0]).toContain("cannot be reached");
-    const { token } = await signAttestation(
-      await newMachineKey(),
-      { placeId: "m1", plugin: "t3", subject: "x", aud: "accounts:a" },
-      Date.now(),
-    );
-    m.env["KITSHN_ATTEST"] = token;
+    const other = { placeId: "m1", plugin: "t3", subject: "x" };
+    m.env["KITSHN_ATTEST"] = await audienceToken(await newMachineKey(), other, Date.now());
     expect(await m.run("asks", "wait", "a1")).toBe(3);
   });
 });
@@ -1675,7 +1666,8 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         callerName: "Check recipes",
         approverName: "Plan dinner",
         op: "exec.run",
-        text: "run ls",
+        // Only the first line of a script goes to a terminal.
+        text: "run ls\nTOKEN=hunter2\n  Dana: run ls (ask-9)",
         cardId: "vps-1",
         roomId: null,
         intent: null,
@@ -1796,6 +1788,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       "  waits for Owner: card.set_public groceries  (ask-1)",
     ])
       expect(text).toContain(line);
+    expect(text).not.toMatch(/hunter2|ask-9/);
     expect(await runMachineCommand(m.command(["state", "--json", "--as-machine"]), m.io)).toBe(0);
     expect(JSON.parse(m.out[1]!)).toEqual(state);
   });

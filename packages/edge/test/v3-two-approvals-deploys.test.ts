@@ -7,10 +7,7 @@ import {
   type Verifier,
   approvalDecision,
   execOps,
-  exportSessionJwk,
   isTerminal,
-  jwkThumbprint,
-  newSessionKey,
   notAsked,
 } from "@kitshn/core";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
@@ -440,7 +437,8 @@ byRun("the last of two approvals starts the workflow run again, and that attempt
 byRun("the run starts at once, without an alarm", async (f) => {
   const { askId } = await f.run("1");
   await both(f, askId);
-  await expect.poll(() => f.github.started).toEqual(["1"]);
+  await f.done();
+  expect(f.github.started).toEqual(["1"]);
 });
 
 byRun("a run that still goes on starts again as soon as it ended", async (f) => {
@@ -986,7 +984,7 @@ describe("a Compose app under a share that needs two approvals", () => {
       expect(await f.opens(data)).toMatchObject({ ok: true });
       f.report(data.jobId, { kind: "start" });
       f.report(data.jobId, live);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await f.done();
     };
     const send = (f: Fixture, actions: object, digest = "a") => f.deployApp(digest, {}, { actions });
     const deployed = async (f: Fixture, actions: object, digest?: string) => {
@@ -1516,9 +1514,20 @@ describe("a Compose app under a share that needs two approvals", () => {
             wake("f" + i, A, { handler: { kind: "command", run: `echo ${i} ` + "x".repeat(4000) } }),
           );
           const { data } = await deployed(f, big);
+          // The request has all the commands, so reading it again for each of them takes longer than all the rest.
+          let whole = 0;
+          const real = JSON.parse;
+          const parse = vi.spyOn(JSON, "parse");
+          parse.mockImplementation((text, ...rest) => {
+            if (text?.length > 400_000) whole += 1;
+            parse.mockClear();
+            return real(text, ...rest);
+          });
           await lands(f, data);
           expect(await all(f)).toHaveLength(100);
           expect(await compares(f, big)).toMatchObject({ ok: true, data: { changed: 0 } });
+          parse.mockRestore();
+          expect(whole).toBeLessThan(100);
         });
         for (const [what, change] of Object.entries({
           "the share of the caller goes": (f: Fixture) => f.unshare(),
@@ -1548,7 +1557,7 @@ describe("a Compose app under a share that needs two approvals", () => {
             await change(f);
             f.changed();
             f.report(data.jobId, live);
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await f.done();
             const rows = f.events().allSubscriptions();
             const { approvalStands } = await import("../src/v3/kernel/standing.ts");
             const stands = rows.map((sub) => approvalStands(f.sql, sub.request, "event:" + sub.id));
@@ -1587,7 +1596,7 @@ describe("a Compose app under a share that needs two approvals", () => {
           f.restart();
           f.changed();
           f.report(data.jobId, live);
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await f.done();
           expect(await seen(f)).toEqual({ welcome: ["a", request, null] });
         });
         scenario("of two deploys only the newer one lands", async (f) => {
@@ -1596,7 +1605,7 @@ describe("a Compose app under a share that needs two approvals", () => {
           const second = await deployed(f, [fn("welcome", B)], {}, "b");
           await lands(f, second.data);
           f.report(first.data.jobId, live);
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await f.done();
           expect(await seen(f)).toEqual({ welcome: ["b", second.request, null] });
         });
         scenario("a function that moves, and another recipe with the same name", async (f) => {
@@ -1885,7 +1894,7 @@ describe("a Compose app under a share that needs two approvals", () => {
                 expect(await f.opens(done.data)).toMatchObject({ ok: true });
                 f.report(done.data.jobId, { kind: "start" });
                 f.report(done.data.jobId, way === "compose" ? live : { kind: "exit", code: 0, signal: null });
-                await new Promise((resolve) => setTimeout(resolve, 20));
+                await f.done();
               }
               log.push("stands " + stored());
               const expected = f
@@ -2059,9 +2068,7 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(await f.opens(data)).toMatchObject({ ok: true });
     f.report(data.jobId, { kind: "start" });
     f.report(data.jobId, live);
-    await vi.waitUntil(
-      () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='deploy-says'").toArray().length > 0,
-    );
+    await f.done();
 
     const page = async (who: string) => {
       const { askId } = await f.deployApp("a", {}, { hostAccess: ["docker-socket"] });
@@ -2397,7 +2404,8 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
     if (who.endsWith("off")) expect(combined).toBe(false);
     if (mode === "started") {
       // Nobody waits for a detached command, so the last approval starts it.
-      await expect.poll(starts).toBe(1);
+      await f.done();
+      expect(starts()).toBe(1);
       expect((await call()).askId).not.toBe(asked.askId);
       expect(starts()).toBe(1);
       return;
@@ -2440,7 +2448,8 @@ scenario("a detached command starts by itself once, and checks everything again"
     nextAction: { kind: "wait", onApproval: "startJob" },
   });
   await f.approve("owner", first.askId);
-  await expect.poll(started).toBe(1);
+  await f.done();
+  expect(started()).toBe(1);
   expect(await read()).toMatchObject({ state: "approved", nextAction: { kind: "followJob", cardId: "box" } });
 
   // kitshn keeps no value of a variable, so the caller sends this one again.
@@ -2459,14 +2468,18 @@ scenario("a detached command starts by itself once, and checks everything again"
   f.sites.offline = true;
   await both(f, waits);
   await both(f, late);
-  await expect
-    .poll(() => f.view("owner", waits))
-    .toMatchObject({ state: "ready", ran: "starts", why: expect.stringMatching("offline") });
+  await f.done();
+  expect(await f.view("owner", waits)).toMatchObject({
+    state: "ready",
+    ran: "starts",
+    why: expect.stringMatching("offline"),
+  });
   expect(started()).toBe(2);
   f.sites.offline = false;
   f.advance(60_000);
   await f.settle();
-  await expect.poll(started).toBe(4);
+  await f.done();
+  expect(started()).toBe(4);
   // Nothing is due any more.
   f.advance(HOUR / 4);
   await f.settle();
@@ -2501,7 +2514,8 @@ for (const [kind, caller] of Object.entries(CALLERS))
     }
     expect(asked).toMatchObject({ ok: false, startsItself: true });
     await both(f, asked.askId);
-    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    await f.done();
+    expect(sent.mock.calls.length).toBe(1);
     expect(f.requests()).toEqual(["consumed"]);
     expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: caller.who }]);
   });
@@ -2536,7 +2550,8 @@ describe("a detached command that waits for its machine", () => {
     f.sites.offline = true;
     await both(f, askId);
     const page = () => f.view("owner", askId!);
-    await expect.poll(page).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    await f.done();
+    expect(await page()).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
     /** The machine is back, and kitshn tries again. */
     const back = async (after = 60_000) => {
       f.sites.offline = false;
@@ -2551,7 +2566,8 @@ describe("a detached command that waits for its machine", () => {
     scenario(`starts on exactly the approvals of its request: ${who}`, async (f) => {
       const { page, back, open, started } = await waiting(f, who);
       await back();
-      await expect.poll(started).toBe(1);
+      await f.done();
+      expect(started()).toBe(1);
       expect(await page()).toMatchObject({ state: "consumed", ran: "runs" });
       expect([f.requests(), open()]).toEqual([["consumed"], 0]);
       expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
@@ -2566,7 +2582,8 @@ describe("a detached command that waits for its machine", () => {
     f.cameOnline("box");
     f.cameOnline("box");
     await alarm;
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
     f.advance(5 * 60_000);
     await f.settle();
     expect([started(), open()]).toEqual([1, 0]);
@@ -2591,7 +2608,8 @@ describe("a detached command that waits for its machine", () => {
       return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     });
     await back();
-    await expect.poll(() => started() > 0 || !f.requests().includes(null)).toBe(true);
+    await f.done();
+    expect(started() > 0 || !f.requests().includes(null)).toBe(true);
     f.cameOnline("box");
     f.advance(1000);
     await f.settle();
@@ -2637,7 +2655,8 @@ describe("a detached command that waits for its machine", () => {
       return orig.call(this);
     });
     await back(HOUR - 1000);
-    await expect.poll(() => check.mock.calls.length).toBeGreaterThan(0);
+    await f.done();
+    expect(check.mock.calls.length).toBeGreaterThan(0);
     await back(60000);
     expect(started()).toBe(0);
   });
@@ -2649,7 +2668,8 @@ describe("a detached command that waits for its machine", () => {
     const retries = Promise.all([call(), call()]);
     f.cameOnline("box");
     await retries;
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
     f.advance(60_000);
     await f.settle();
     expect(started()).toBe(1);
@@ -2660,7 +2680,8 @@ describe("a detached command that waits for its machine", () => {
     const { askId, started, back, page } = await waiting(f, "bot");
     vi.mocked(ConnectBridge.prototype.startJob).mockRejectedValue(new UnconfirmedJobRequest("lost reply"));
     await back();
-    await expect.poll(page).toMatchObject({ ran: "unsure" });
+    await f.done();
+    expect(await page()).toMatchObject({ ran: "unsure" });
     f.restart();
     await back(10 * 60_000);
     expect(started()).toBe(1);
@@ -2728,7 +2749,8 @@ describe("a detached command that waits for its machine", () => {
     expect(asked).toMatchObject({ startsItself: true });
     await both(f, asked.askId);
     await f.settle();
-    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    await f.done();
+    expect(sent.mock.calls.length).toBe(1);
     expect(f.requests()).toEqual(["consumed"]);
   });
 
@@ -2751,7 +2773,8 @@ describe("a detached command that waits for its machine", () => {
     const { started } = await waiting(f);
     f.sites.offline = false;
     f.cameOnline("box");
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
   });
 
   const ends: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
@@ -2831,7 +2854,8 @@ describe("a detached command that waits for its machine", () => {
     expect(started()).toBe(0);
     f.pause(false);
     await back(HOUR / 4);
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
   });
   scenario("tries for an hour, also when nobody looked in the meantime", async (f) => {
     const { askId, back, started } = await waiting(f, "bot");
@@ -3025,351 +3049,6 @@ for (const what of ["pause", "unshare"] as const)
     ).toBeUndefined();
     expect(result.ok).toBe(false);
   });
-
-describe("the accounts of an app under a share that needs two approvals", () => {
-  const cardId = "seats";
-  const accounts = {
-    slots: [{ id: "max", provider: "anthropic", label: "Claude Max", required: true }],
-    loginOp: "claude-accounts.login",
-    authOrigins: ["https://claude.ai"],
-  };
-  const withSeats = (f: Fixture) => {
-    f.sites.plugins = [
-      {
-        plugin: "claude-accounts",
-        version: "1.0.0",
-        external: true,
-        capability: {},
-        authOrigins: ["https://claude.ai"],
-        ops: [
-          { name: "claude-accounts.login", mode: "session", level: "control" },
-          { name: "claude-accounts.logout", mode: "call", level: "control" },
-        ],
-      },
-    ];
-    f.restart();
-    const capabilities = { accounts, "external:claude-accounts": {} };
-    putCard(f.sql, card(cardId, { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
-    f.share(TWO, { who: "kim" });
-  };
-  const login = (f: Fixture, passkey: boolean) =>
-    f.as({ memberId: "kim", passkey }, "accounts.login", { cardId, slotId: "max", key: f.thumbprint });
-
-  const signIn = (f: Fixture, key: string, input: object = {}, memberId = "kim") =>
-    f.as({ memberId, passkey: true }, "accounts.login", { cardId, slotId: "max", key, ...input });
-  const seat = (f: Fixture, changes: object = {}, id = cardId) => {
-    const capabilities = { accounts: { ...accounts, ...changes }, "external:claude-accounts": {} };
-    putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
-  };
-
-  scenario("concurrent windows get just one Session", async (f) => {
-    withSeats(f);
-    const key = await jwkThumbprint(await exportSessionJwk((await newSessionKey()).publicKey));
-    const a = await signIn(f, key);
-    const b = await login(f, true);
-    expect(b.askId).toBe(a.askId);
-    await both(f, a.askId);
-    // Both windows go on by themselves.
-    const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false, repeats: true };
-    const goesOn = (each: string) =>
-      f.as({ memberId: "kim", passkey: true, ask }, "accounts.login", { cardId, slotId: "max", key: each });
-    const answers = await Promise.all([goesOn(f.thumbprint), goesOn(key)]);
-    expect(answers.filter((each) => each.ok)).toHaveLength(1);
-    expect(f.requests().filter((state) => state === "consumed")).toHaveLength(1);
-    expect(f.requests()).toEqual(["consumed"]);
-  });
-
-  scenario("a newly opened window of the same caller may use the approved login", async (f) => {
-    withSeats(f);
-    const key = await jwkThumbprint(await exportSessionJwk((await newSessionKey()).publicKey));
-    const a = await signIn(f, key);
-    await both(f, a.askId);
-    const b = await login(f, true);
-    expect(b.ok).toBe(true);
-    expect(await f.opens(b.data)).toMatchObject({ ok: true });
-    expect(f.requests()).toEqual(["consumed"]);
-  });
-
-  scenario("a different app, slot or caller cannot use the approvals", async (f) => {
-    withSeats(f);
-    const slots = [...accounts.slots, { ...accounts.slots[0]!, id: "other" }];
-    seat(f, { slots });
-    seat(f, { slots }, "second");
-    f.shareAll([
-      { id: "share", who: "kim", targetId: "garden", requirements: TWO },
-      { id: "another", who: "bot", targetId: "garden", requirements: TWO },
-    ]);
-    const asked = await login(f, true);
-    await both(f, asked.askId);
-    for (const answer of [
-      await signIn(f, f.thumbprint, { slotId: "other" }),
-      await signIn(f, f.thumbprint, { cardId: "second" }),
-      await signIn(f, f.thumbprint, {}, "bot"),
-    ]) {
-      expect(answer.ok).toBe(false);
-      expect(answer.askId).not.toBe(asked.askId);
-    }
-    expect((await login(f, true)).ok).toBe(true);
-  });
-
-  for (const change of ["label", "provider", "loginOp", "machine"])
-    scenario("approval ends on change of " + change, async (f) => {
-      withSeats(f);
-      const box = (key: string) =>
-        putCard(
-          f.sql,
-          card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
-        );
-      box("first");
-      const asked = await login(f, true);
-      await both(f, asked.askId);
-      if (change === "machine") box("second");
-      else if (change === "loginOp") {
-        const loginOp = "claude-accounts.other";
-        const plugin = f.sites.plugins![0] as { ops: object[] };
-        plugin.ops.push({ name: loginOp, mode: "session", level: "control" });
-        seat(f, { loginOp });
-      } else seat(f, { slots: [{ ...accounts.slots[0]!, [change]: "changed" }] });
-      const result = await login(f, true);
-      expect(result.ok).toBe(false);
-      expect(result.askId).not.toBe(asked.askId);
-      expect(f.requests()).not.toContain("consumed");
-    });
-
-  scenario("no request when the manager has login but lacks logout", async (f) => {
-    withSeats(f);
-    (f.sites.plugins![0] as { ops: object[] }).ops.pop();
-    const result = await f.as({ memberId: "kim" }, "accounts.logout", { cardId, slotId: "max" });
-    expect(result.askId).toBeUndefined();
-    expect(f.requests()).toEqual([]);
-  });
-
-  scenario("no request when the login op no longer serves Sessions", async (f) => {
-    withSeats(f);
-    (f.sites.plugins![0] as { ops: { mode: string }[] }).ops[0]!.mode = "call";
-    const result = await login(f, true);
-    expect(result.askId).toBeUndefined();
-    expect(f.requests()).toEqual([]);
-  });
-
-  scenario("replacing all slots names the removed account", async (f) => {
-    withSeats(f);
-    const requested = await f.as({ memberId: "kim" }, "accounts.configure", {
-      cardId,
-      accounts: { slots: [] },
-    });
-    expect(requested.askId).toBeDefined();
-    const decision = (await f.view("jo", requested.askId!))?.decision;
-    expect(JSON.stringify(decision)).toContain("Claude Max");
-  });
-
-  scenario("ordinary and owner, identity turned off", async (f) => {
-    withSeats(f);
-    f.unshare();
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.grant("garden", "kim", { asks: "owner" });
-    f.restart();
-    const input = { cardId, slotId: "max", key: f.thumbprint };
-    expect((await f.op("kim", "accounts.login", input)).error?.code).toBe("passkey");
-    expect(f.asks()).toEqual([]);
-    expect((await f.op("owner", "accounts.login", input)).error?.code).toBe("passkey");
-    expect((await signIn(f, f.thumbprint, {}, "owner")).ok).toBe(true);
-    const asked = await login(f, true);
-    expect(asked.askId).toBeDefined();
-    expect(asked.identityRequest).toBeUndefined();
-    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect((await f.op("owner", "ask.answer", { askId: asked.askId, ...once })).ok).toBe(true);
-    expect((await login(f, false)).error?.code).toBe("passkey");
-    expect((await login(f, true)).ok).toBe(true);
-    expect((await login(f, true)).ok).toBe(false);
-  });
-
-  for (const change of ["label", "provider", "loginOp", "machine"])
-    scenario("Pass checks " + change + " at Session open", async (f) => {
-      withSeats(f);
-      const box = (key: string) =>
-        putCard(
-          f.sql,
-          card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
-        );
-      box("first");
-      const asked = await login(f, true);
-      await both(f, asked.askId);
-      const grant = await login(f, true);
-      expect(grant.ok).toBe(true);
-      if (change === "machine") box("second");
-      else if (change === "loginOp") seat(f, { loginOp: "claude-accounts.other" });
-      else seat(f, { slots: [{ ...accounts.slots[0]!, [change]: "changed" }] });
-      expect((await f.opens(grant.data)).ok).toBe(false);
-    });
-
-  scenario("direct map dispatch fresh passkey with a request id", async (f) => {
-    withSeats(f);
-    const send = () =>
-      f.as(
-        {
-          verifier: "person",
-          externalId: "kim@example.com",
-          passkey: true,
-          issuedAt: Math.floor(Date.now() / 1000),
-        },
-        "accounts.login",
-        { cardId, slotId: "max", key: f.thumbprint },
-      );
-    const asked = await send();
-    expect(asked).toMatchObject({ ok: false, identityRequest: true });
-    await both(f, asked.askId);
-    const grant = await send();
-    expect(grant).toMatchObject({ ok: true });
-    expect(await f.opens(grant.data)).toMatchObject({ ok: true });
-  });
-
-  scenario("an expired passkey after both approvals leaves them for a fresh retry", async (f) => {
-    withSeats(f);
-    const now = () => Math.floor(Date.now() / 1000);
-    const send = (issuedAt: number) =>
-      f.as({ verifier: "person", externalId: "kim@example.com", passkey: true, issuedAt }, "accounts.login", {
-        cardId,
-        slotId: "max",
-        key: f.thumbprint,
-      });
-    const then = now();
-    const asked = await send(then);
-    await both(f, asked.askId);
-    f.advance(11 * 60_000);
-    expect((await send(then)).error?.code).toBe("passkey");
-    expect(f.requests()).toEqual([null]);
-    expect((await send(now())).ok).toBe(true);
-    expect(f.requests()).toEqual(["consumed"]);
-  });
-
-  scenario("no slot details without a share, card errors as on the base", async (f) => {
-    withSeats(f);
-    f.unshare();
-    for (const passkey of [true, false]) {
-      const send = (target: string, slotId: string) =>
-        f.as({ memberId: "kim", passkey }, "accounts.login", { cardId: target, slotId, key: f.thumbprint });
-      const result = await send(cardId, "max");
-      expect(result.ok).toBe(false);
-      expect(await send(cardId, "none")).toEqual(result);
-      expect(result.error?.code).toBe("refused");
-      expect((await send("absent", "none")).error?.code).toBe("not-found");
-    }
-    expect(f.requests()).toEqual([]);
-  });
-
-  scenario("an external machine plugin cannot add another accounts operation", async (f) => {
-    withSeats(f);
-    f.sites.plugins = [
-      {
-        plugin: "accounts",
-        version: "1.0.0",
-        external: true,
-        ops: [{ name: "accounts.check", mode: "call", level: "use" }],
-      },
-    ];
-    putCard(
-      f.sql,
-      card(cardId, { roomId: "garden", placeId: "box", capabilities: { "external:accounts": {} } }),
-    );
-    f.restart();
-    for (const op of ["accounts.check", "accounts.use.max"]) {
-      const result = await f.op("kim", op, { cardId });
-      expect(result.ok).toBe(false);
-      expect(result.askId).toBeUndefined();
-    }
-    expect(f.requests()).toEqual([]);
-  });
-
-  scenario("an ordinary token caller cannot use accounts.login without a passkey", async (f) => {
-    withSeats(f);
-    f.unshare();
-    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
-    f.flags.enabled = false;
-    f.grant("garden", "bot", { asks: "owner" });
-    f.restart();
-    const result = await f.op("bot", "accounts.login", { cardId, slotId: "max", key: f.thumbprint });
-    expect(result.error?.code).toBe("passkey");
-    expect(f.asks()).toEqual([]);
-  });
-
-  scenario("asks for the passkey first, then the others, and signs in in the same attempt", async (f) => {
-    withSeats(f);
-    // Without a fresh passkey nobody is asked.
-    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
-    expect(f.requests()).toEqual([]);
-    const { askId } = await login(f, true);
-    const seen = await f.view("jo", askId!);
-    const lines = seen!.decision!.lines.map((line) => line.text).join("\n");
-    expect(lines).toContain('The account "Claude Max" of anthropic');
-    expect(lines).toContain("kitshn does not know which one it is, and not whether the old login stays.");
-    expect(seen!.decision!.undo).toEqual({ lost: "If the old login goes, kitshn cannot bring it back." });
-    await both(f, askId);
-    // The passkey is too old by now: it is asked for again, and the approvals still count.
-    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
-    expect(f.requests()).toEqual([null]);
-    const opened = await login(f, true);
-    expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
-    expect(await f.opens(opened.data)).toMatchObject({ ok: true });
-    expect(f.requests()).toEqual(["consumed"]);
-    // Each sign-in needs its own approvals.
-    expect((await login(f, true)).askId).not.toBe(askId);
-  });
-
-  scenario("spends no ordinary approval on a sign-in without a fresh passkey", async (f) => {
-    withSeats(f);
-    f.unshare();
-    f.grant("garden", "kim", { asks: "owner" });
-    const used = () =>
-      f.sql.exec("SELECT count(*) AS n FROM asks WHERE json_extract(spec,'$.usedAt') IS NOT NULL").one()["n"];
-    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
-    const { askId } = await login(f, true);
-    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", { askId, ...once })).toMatchObject({ ok: true });
-    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
-    expect(used()).toBe(0);
-    expect(await login(f, true)).toMatchObject({ ok: true, data: { kind: "session" } });
-    expect(used()).toBe(1);
-  });
-
-  scenario("closes a sign-in whose share is gone before the window opens", async (f) => {
-    withSeats(f);
-    await both(f, (await login(f, true)).askId);
-    const { data } = await login(f, true);
-    f.unshare();
-    expect(await f.opens(data)).toMatchObject({ ok: false });
-  });
-
-  scenario("signs out and configures once each", async (f) => {
-    withSeats(f);
-    f.share(TWO);
-    await once(f, "accounts.logout", { cardId, slotId: "max" }, /The account "Claude Max" of anthropic/);
-    expect(f.sites.calls).toEqual(["claude-accounts.logout"]);
-    const slots = [{ ...accounts.slots[0]!, label: "Claude Pro" }];
-    await once(f, "accounts.configure", { cardId, accounts: { ...accounts, slots } }, /Claude Pro/);
-  });
-
-  scenario("asks nobody for what cannot work", async (f) => {
-    withSeats(f);
-    f.share(TWO);
-    const refused = async (op: string, input: object, says: string) => {
-      const { error, askId } = await f.op("bot", op, { cardId, ...input });
-      expect(askId, op).toBeUndefined();
-      expect(error?.message, op).toContain(says);
-    };
-    await refused("accounts.logout", { slotId: "none" }, "has no account slot none");
-    await refused(
-      "accounts.configure",
-      { accounts: { ...accounts, authOrigins: ["https://evil.example"] } },
-      "declares no login origin",
-    );
-    f.sites.plugins = [];
-    f.restart();
-    await refused("accounts.logout", { slotId: "max" }, "reports no claude-accounts");
-    expect(f.requests()).toEqual([]);
-  });
-});
 
 describe("a look inside for an hour", () => {
   const LOOK_LINES = [
@@ -4577,4 +4256,75 @@ describe("the recipe of a deploy that people approved", () => {
       expect((await save(f, "1")).error).toBeUndefined();
       expect(stored(f)).toBe(true);
     });
+});
+
+describe("the preview of a pull request, whose app asks one person", () => {
+  /** Each push is a run of its own. */
+  const push = (oidcRunId: string) => ({
+    ...REPO,
+    preview: true,
+    oidcPr: 12,
+    oidcHeadRef: "fix/cart",
+    oidcRunId,
+    oidcRunAttempt: "1",
+    oidcEvent: "pull_request",
+    oidcRef: "refs/pull/12/merge",
+  });
+  const hostname = "pr-12.example.com";
+  const NOBODY = "Nobody approved this run for the preview";
+  /** The preview of this app that the owner approved for run 1. */
+  const approved = async (f: Fixture, cardId: string) => {
+    f.unshare();
+    f.grant("garden", "shop", { asks: "owner" });
+    f.shareWith("shop", { targetId: "zone-example_com" });
+    f.changed();
+    const ensure = () => f.as(push("1"), "deploy.preview_ensure", { cardId, pr: 12, hostname });
+    const { askId } = await ensure();
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await ensure()).toMatchObject({ ok: true });
+  };
+
+  scenario("a Compose app starts on its machine in that run only", async (f) => {
+    machineOf(f);
+    const workload = { driver: "compose", hostnames: ["shop.example.com"], status: "online" };
+    putCard(f.sql, card("shopapp", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    await approved(f, "shopapp");
+    const start = (run: string) =>
+      f.as(push(run), "deploy.start", {
+        cardId: "shopapp-pr-12",
+        key: f.thumbprint,
+        hostnames: [hostname],
+        bundle: {
+          file: "compose.yaml",
+          port: null,
+          environment: "pr-12",
+          recipeKey: "app",
+          dump: null,
+          files: { count: 1, digest: "a".repeat(64) },
+          envNames: [],
+        },
+      });
+    expect((await start("2")).error?.message).toContain(NOBODY);
+    const { data } = await start("1");
+    f.changed();
+    expect(await f.opens(data)).toMatchObject({ ok: true, job: { spec: { cardId: "shopapp-pr-12" } } });
+  });
+
+  scenario(
+    "a Worker uploads its files in that run only, and goes when the pull request closes",
+    async (f) => {
+      await approved(f, "api");
+      const plan = { ...(await f.workerPlan(FILES)), cardId: "api-pr-12", hostnames: [hostname] };
+      const send = (run: string) => f.as(push(run), "cf-app.deploy", plan);
+      expect((await send("2")).error?.message).toContain(NOBODY);
+      expect(await send("1")).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+      const closed = { ...push("3"), oidcPr: null, oidcRef: "refs/heads/main" };
+      expect(await f.as(closed, "cf-app.teardown", { cardId: "api-pr-12" })).toMatchObject({ ok: true });
+      expect(await f.as(closed, "deploy.preview_remove", { cardId: "api", pr: 12 })).toMatchObject({
+        ok: true,
+        data: { removed: true },
+      });
+    },
+  );
 });

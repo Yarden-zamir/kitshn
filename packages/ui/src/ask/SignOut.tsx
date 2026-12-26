@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { RequestView } from "@kitshn/core/client";
+import { RequestText } from "./RequestText.tsx";
+import "./request.css";
 import { Button } from "../primitives/Button.tsx";
 
 /** Asks once before it signs another login out, and says what ends with it and what goes on. */
@@ -7,6 +10,9 @@ export function SignOut({
   question,
   ahead = false,
   running,
+  ports,
+  sites,
+  onMap = false,
   shared,
   confirm = "Sign it out",
   act,
@@ -17,8 +23,14 @@ export function SignOut({
   readonly question: ReactNode;
   /** The request that it is about did something, which stays. */
   readonly ahead?: boolean;
-  /** A command of that login did not end yet, or nobody knows. */
+  /** The command that it is about did not end yet. */
   readonly running: boolean;
+  /** What stays open, because no message closes it. */
+  readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
+  /** A Site asks this person to sign in. kitshn does not know whether that login did. */
+  readonly sites: boolean;
+  /** Whether the map is at the address of this page. */
+  readonly onMap?: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly confirm?: string;
@@ -33,13 +45,37 @@ export function SignOut({
   }, []);
   return (
     <div role="group" aria-label={label} ref={group}>
-      <p>
-        {question}
-        {" This also closes what it has open, such as a terminal."}
-        {ahead && " It does not take back what the request did."}
-        {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
-        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
-      </p>
+      <p>{question}</p>
+      <ul className="request-ends">
+        <li>
+          This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
+        </li>
+        <li>
+          A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
+          that this login sent.
+        </li>
+        <li>
+          A command that runs by itself goes on.
+          {running && " You can stop this one in the Jobs of its card."}
+        </li>
+        {ports.map(({ name, card, ip, until }) => (
+          <li key={card + ip}>
+            {onMap ? (
+              <a href={"/#card/" + encodeURIComponent(card)}>
+                <RequestText value={name} />
+              </a>
+            ) : (
+              <RequestText value={name} />
+            )}
+            {until === null
+              ? " stays open at its address until somebody stops it."
+              : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
+          </li>
+        ))}
+        {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
+        {ahead && <li>This does not take back what the request did.</li>}
+        {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
+      </ul>
       <div className="request-actions">
         <Button size="sm" disabled={busy} onClick={onKeep}>
           Keep it

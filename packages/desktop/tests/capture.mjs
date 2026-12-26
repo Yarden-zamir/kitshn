@@ -250,7 +250,7 @@ try {
     const acted = () => page.evaluate(() => window.acts?.includes("revoke") ?? false);
     await first.getByRole("button", { name: "Revoke Phone" }).click();
     const question = first.getByRole("group", { name: "Revoke Phone" });
-    await question.getByText(/^Sign out Phone\? This also closes what it has open/).waitFor();
+    await question.getByText(/^This also closes what it has open/).waitFor();
     await question.getByText(/This signs you out here too/).waitFor();
     assert.equal(await acted(), false);
     await page.screenshot({ path: out + "/revoke-" + colorScheme + ".png" });

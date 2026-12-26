@@ -6,7 +6,7 @@ import { LocalEvents } from "./events.ts";
 import { machineOps } from "./machine-ops.ts";
 import { refusedUpgrade } from "./connect.ts";
 import { MAX_OUTBOX_AGE_MS, MAX_OUTBOX_ENTRIES, OUTBOX_FILE, Outbox, type LocalEvent } from "./outbox.ts";
-import { C, tempFolder } from "./testkit.ts";
+import { C, tempFolder, until } from "./testkit.ts";
 import { TRIGGERS_FILE, Triggers } from "./triggers.ts";
 
 const placeId = C("mac");
@@ -82,6 +82,27 @@ const settle = async (events: LocalEvents, ms = 30) => {
   await new Promise((resolve) => setTimeout(resolve, ms));
   await events.idle();
 };
+
+it.skipIf(process.platform === "win32")("gives an offline command the PATH of a command", async () => {
+  const data = tempFolder();
+  const out = join(data, "path");
+  const offline = table(data);
+  offline.replace([trigger("s1", { run: `echo "$PATH" > "${out}"` })]);
+  const events = new LocalEvents({
+    placeId,
+    outbox: new Outbox(data, () => {}),
+    triggers: offline,
+    ops: fakeKitshn(() => null).ops,
+    log: () => {},
+    graceMs: 5,
+    env: () => ({ PATH: "/usr/bin:/bin:/of/the/person" }),
+  });
+  // kitshn never came, so its offline trigger runs.
+  events.emit(wake("wake-1"));
+  await until(() => existsSync(out) && readFileSync(out, "utf8") !== "", "the command");
+  expect(readFileSync(out, "utf8")).toBe("/usr/bin:/bin:/of/the/person\n");
+  await events.idle();
+});
 
 describe("triggers.json", () => {
   it("is written 0600 through a rename, read again at the start, and loses a trigger that kitshn drops", () => {
@@ -185,6 +206,23 @@ describe("local events", () => {
     await settle(events);
     expect(kitshn.calls.map((call) => call.op)).toEqual(["events.publish"]);
     expect(ran).toEqual([]);
+  });
+
+  it("works beside a type that this machine does not know, online and offline, also after a restart", async () => {
+    const strange = trigger("strange", { on: "place.moon_landing" });
+    const { events, kitshn, ran, data } = setup(
+      () => ({ id: "wake-1", deliveries: 1, skipped: 0 }),
+      [strange, trigger("s1")],
+    );
+    expect(table(data).list.map((each) => each.subscriptionId)).toEqual(["strange", "s1"]);
+    events.online(["accounts.logged_out", "place.moon_landing", "place.wake"]);
+    events.emit(wake("wake-1"));
+    await settle(events);
+    expect(kitshn.calls.map((call) => call.op)).toEqual(["events.publish"]);
+    events.offline();
+    events.emit(wake("wake-2"));
+    await settle(events);
+    expect(ran).toEqual(["s1:wake-2:1"]);
   });
 
   it("runs the offline triggers while kitshn is unreachable, then reports the runs before it publishes", async () => {

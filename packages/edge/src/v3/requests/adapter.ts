@@ -1,3 +1,4 @@
+import type { SignedOut } from "../kernel/openers.ts";
 import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
@@ -616,8 +617,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     disown: (id: string) =>
       s.store.transactionSync(() => {
         const own = login && s.starter(login.sessionRef).login;
-        /** All that this signs out, except the login that says it: it can go on with its own requests. */
-        let logins: readonly string[] = [];
+        let ends: SignedOut = { member: identity.memberId, logins: [], stays: [] };
         const result = requests.disown(
           id,
           context().actor,
@@ -625,19 +625,19 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           (review) => {
             if (current(review)) return { reason: "this-login" };
             const sender = review.startedBy?.login;
-            logins = sender === undefined ? [] : s.endsWith(sender).filter((each) => each !== own);
+            if (sender !== undefined) ends = s.ending([sender], identity.memberId, own ?? "");
             return null;
           },
-          () => logins,
+          () => ends.logins,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
         const { startedBy, ...rest } = result.value;
         const signIns = startedBy ? s.signIns(startedBy.login) : [];
         const here = login !== null && s.shares(login.sessionRef, signIns);
         const ended = startedBy !== null && s.lives(startedBy.login);
-        s.end(signIns, logins);
+        s.end(signIns, ends.logins);
         const name = startedBy?.name ?? "The other login";
-        return { name, ended, here, logins, ...rest };
+        return { name, ended, here, ends, ...rest };
       }),
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),
