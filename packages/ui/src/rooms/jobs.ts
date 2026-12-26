@@ -4,6 +4,7 @@
 // The caller of a Job may attach and stop it with no Wire; anyone else needs `control` on the card.
 import {
   ACTIVE_JOB_STATES,
+  READ_AGAIN,
   PLACE_EDGE_ID,
   type Card,
   type CardId,
@@ -14,7 +15,7 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import type { CallOpOptions } from "../lib/op.ts";
+import { OpTransportError, type CallOpOptions } from "../lib/op.ts";
 import { getJson } from "../lib/kernel.ts";
 import { BACKGROUND, callExecOp, type ExecOpResult, type ReadCall } from "../lib/plugin-op.ts";
 import {
@@ -129,6 +130,8 @@ export const outputOp = (job: Pick<JobView, "state" | "kind" | "placeId" | "exec
   isActiveJob(job) && !onGitHub(job) && job.execution.origin !== "event" ? "jobs.attach" : "jobs.output";
 /** The wait between two reads of a run that goes on. */
 const FOLLOW_MS = 3000;
+/** After a failure it waits longer each time, up to this. */
+const FOLLOW_MOST_MS = 12_000;
 
 /**
  * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
@@ -160,14 +163,21 @@ export const attachStream = (
     transport: source.sessions,
   });
 
-/** The output of a Job from its spool, page by page, then how it ended. It follows a run that goes on. */
+/** The refusals that another read can get past, as for `kitshn jobs logs --follow`. */
+const PASSING: ReadonlySet<string> = new Set(["internal", "offline", "paused"]);
+
+/**
+ * The output of a Job from its spool, page by page, then how it ended. It follows a run that goes on, also over a machine
+ * or a connection that is away: it reads again from the same place, and says that once.
+ */
 export function spoolStream(
   source: JobsSource,
   cardId: CardId,
   given: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "summary" | "kind" | "placeId">,
   opts: Options = {},
   now: () => number = Date.now,
-  pause: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, FOLLOW_MS)),
+  pause: (ms?: number) => Promise<void> = (ms = FOLLOW_MS) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
 ): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
     let stopped = false;
@@ -178,12 +188,53 @@ export function spoolStream(
       let from = { out: 0, err: 0 };
       let call = opts;
       let quiet = 0;
+      let failures = 0;
       const follows = isActiveJob(job) && !onGitHub(job);
+      const note = (text: string) => onLine({ at: now(), channel: "note", text });
+      /** A read, or why another one can get past what stopped it. Any other error ends the stream. */
+      const attempt = async <T extends { readonly ok: boolean }>(read: () => Promise<T>) => {
+        try {
+          const result = await read();
+          const error = "error" in result ? (result.error as { code: string; message: string }) : null;
+          return follows && error !== null && PASSING.has(error.code) ? error.message : result;
+        } catch (error) {
+          const status = error instanceof OpTransportError ? error.status : 0;
+          if (!follows || status === 401 || status === 403) throw error;
+          return message(error);
+        }
+      };
+      const waits = async (why: string) => {
+        const [silent, late] = why.split(` ${READ_AGAIN}`);
+        failures += 1;
+        if (failures === 1)
+          note(
+            late === undefined ? `${why.replace(/\.?$/, ".")} Trying again.` : `${silent} Waiting for it.`,
+          );
+        // The machine can be away for good, and only kitshn knows then how the Job ended.
+        if (failures % 5 === 1) {
+          const read = await attempt(() => source.get(cardId, job.jobId));
+          if (typeof read !== "string" && read.ok) job = read.data;
+          if (!isActiveJob(job)) return;
+        }
+        await pause(Math.min(FOLLOW_MS * failures, FOLLOW_MOST_MS));
+      };
       try {
         for (;;) {
-          const page = await source.output(cardId, job.jobId, from, call);
+          const over = !isActiveJob(job);
+          const page = await attempt(() => source.output(cardId, job.jobId, from, call));
           if (stopped) return;
+          if (typeof page === "string") {
+            if (over) {
+              note(`The last output is missing. ${page}`);
+              break;
+            }
+            await waits(page);
+            if (stopped) return;
+            call = { ...opts, interactive: false };
+            continue;
+          }
           if (!page.ok) return onEnd(refusalEnd(page, "The output"));
+          failures = 0;
           if (from.out === 0 && from.err === 0) onLive();
           out.push(page.data.out);
           err.push(page.data.err);
@@ -198,13 +249,18 @@ export function spoolStream(
           if (stopped) return;
           // A machine that lost the run never says that the output is complete.
           if (++quiet % 5 !== 0) continue;
-          const read = await source.get(cardId, job.jobId);
+          const read = await attempt(() => source.get(cardId, job.jobId));
           if (stopped) return;
-          if (read.ok) job = read.data;
+          if (typeof read !== "string" && read.ok) job = read.data;
         }
         while (follows && isActiveJob(job)) {
-          const read = await source.get(cardId, job.jobId);
+          const read = await attempt(() => source.get(cardId, job.jobId));
           if (stopped) return;
+          if (typeof read === "string") {
+            await waits(read);
+            if (stopped) return;
+            continue;
+          }
           if (!read.ok) return onEnd(refusalEnd(read, "The end of the Job"));
           job = read.data;
           if (isActiveJob(job)) await pause();

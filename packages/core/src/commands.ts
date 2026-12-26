@@ -41,6 +41,9 @@ export const hasCommandReceipt = (name: string) => name.startsWith("action.") ||
 export const answersOnce = (name: string) =>
   ["proxy.issue_token", "github.mint_token", "accounts.login"].includes(name);
 
+/** What ends the message of a machine that did not answer a read. Whoever follows a log does it by itself. */
+export const READ_AGAIN = "You can try the same again.";
+
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
