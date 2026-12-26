@@ -484,6 +484,8 @@ inside("each request that the login of a person starts names that login", async 
     "card.remove_capability",
     "room.delete",
     "change.undo",
+    // Here it would resume, and nobody is asked for that.
+    "pause.set",
     // It reads names, and asks only with a real store.
     "secrets.list",
     // It asks for a look.

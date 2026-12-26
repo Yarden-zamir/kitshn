@@ -163,7 +163,7 @@ export function PauseDialog({
     if ("askId" in result) {
       setSent({
         status: "failed",
-        message: "This waits for an approval. It runs once someone approves.",
+        message: "This waits for approvals. After them, select it here again.",
       });
       return;
     }

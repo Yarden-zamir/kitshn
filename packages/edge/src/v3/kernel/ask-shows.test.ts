@@ -11,6 +11,7 @@ import {
 } from "@kitshn/core";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
+import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { contracts } from "../../../scripts/operations.ts";
 
 interface Contract {
@@ -383,14 +384,8 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "github.set_check_run.title",
     "routes.configure.serveOffline",
   ],
-  "It counts only together with another input, which brings the line: wait, stdin, paused, a switch between two copies.":
-    [
-      "action.run.input",
-      "action.run.timeoutMs",
-      "exec.run.input",
-      "exec.run.timeoutMs",
-      "pause.set.lockdown",
-    ],
+  "It counts only together with another input, which brings the line: wait, stdin, a switch between two copies.":
+    ["action.run.input", "action.run.timeoutMs", "exec.run.input", "exec.run.timeoutMs"],
   "Only a preview has these limits, and the machine sets them for each preview alike.": [
     "deploy.start.previewLimits",
   ],
@@ -574,7 +569,6 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     ],
   ],
   ["machine.join", {}, ["Room: private"]],
-  ["pause.set", { paused: true }, ["Every app that Everyone may view stays open without a login."]],
   ["deploy.preview_ensure", { pr: 7, hostname: "pr.example.com" }, ["Room of a new preview: private"]],
   [
     "site.configure",
@@ -662,6 +656,27 @@ it.each(ROWS)("says on the first screen what %s does (%j)", (name, input, says) 
   const first = lines.filter(({ kind }) => kind === "decides").map(({ text }) => text);
   expect(first).toEqual(expect.arrayContaining([...says]));
   expect(JSON.stringify(lines)).not.toContain("s3cret");
+});
+
+// Its lines do not come from `shows`, because they say what a Pause does, and not what the call sends.
+it.each([
+  [{ paused: true }, "Pause kitshn", "Public sites stay up."],
+  [{ paused: true, lockdown: true }, "Put kitshn in lockdown", "Public sites need a login too."],
+])("says on the first screen what a Pause does (%j)", (input, title, sites) => {
+  const { shows } = all["pause.set"]!;
+  expect(Object.keys(shows!).sort()).toEqual(["lockdown", "paused", "restartPages"]);
+  expect(pauseHeadline(input)).toBe(title);
+  const [final, ...changes] = pauseLines(input);
+  // The first screen has room for three changes. The others wait in its details.
+  expect(changes.every(({ kind }) => kind === "change")).toBe(true);
+  const first = [final!, ...changes.slice(0, 3)];
+  expect(first.map(({ text }) => text)).toEqual([
+    expect.stringMatching(/^What rests on approvals ends: /),
+    "Changes and new requests wait.",
+    sites,
+    expect.stringContaining("Nobody can ask to resume."),
+  ]);
+  expect(first[0]!.kind).toBe("final");
 });
 
 it.each([

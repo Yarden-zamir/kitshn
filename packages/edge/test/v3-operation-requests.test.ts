@@ -653,10 +653,12 @@ const changes: Record<(typeof mapOperations)[number], object> = {
     cards: [{ cardId: "apple", fromRoomId: "garden" }],
   },
   "change.undo": {},
+  "pause.set": { paused: true },
 };
-// `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts).
+// `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts), and a Pause
+// stops what this test does next (v3-pause-approved.test.ts).
 for (const [op, named] of mapOperations
-  .filter((op) => op !== "card.look_end")
+  .filter((op) => op !== "card.look_end" && op !== "pause.set")
   .flatMap((op) => [[op, true] as const, [op, false] as const]))
   test(`${op} asks both people, and runs once after both${named ? ", by its request ID" : ""}`, async (f) => {
     const { call, yes } = await twoPeople(f);

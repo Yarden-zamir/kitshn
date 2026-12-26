@@ -19,7 +19,7 @@ import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
-  aboutPeople,
+  aboutAll,
   accessText,
   exactEnd,
   capital,
@@ -256,7 +256,7 @@ function Review(props: RequestPromptProps) {
       : {}),
   };
   const access = accessText(decision.access, request.op);
-  const people = aboutPeople(request.op, request.target.replace(/^room:/, ""));
+  const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
     ...row,
     expired: row.validUntil !== null && row.validUntil <= now,
@@ -333,7 +333,7 @@ function Review(props: RequestPromptProps) {
       why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
-          {!people && (
+          {!whole && (
             <Pill icon="card">
               <RequestText value={namesOf(request).target} />
             </Pill>
@@ -348,7 +348,7 @@ function Review(props: RequestPromptProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && !people && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !whole && <Pill icon="undo">Undo by hand</Pill>}
           {!ended && request.expiresAt - now < 10 * 60_000 && (
             <Pill icon="clock" tone="warning">
               {countdown(request.expiresAt - now)} left to decide
