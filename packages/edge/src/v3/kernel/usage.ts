@@ -20,6 +20,7 @@ import {
   type UsageMetric,
   type UsageQuotaView,
   type UsageRow,
+  type UsageSpace,
   type UsageSummary,
   type UsageTier,
   type UsageTotals,
@@ -39,6 +40,15 @@ export const HISTORY_DAYS = 7;
 export const STORED_SAMPLES = 6;
 /** The distinct keys that the memory keeps between ticks; the rest add up under `other`. */
 const MEMORY_KEYS = 500;
+/**
+ * The object sleeps seconds after a request and forgets the counters of the memory. So a request also writes itself down
+ * now and then: with the chance that its rows have in one of these amounts, and then it stands for that many times
+ * itself. The estimate is fair whatever the memory loses, and costs about one written row for each amount.
+ */
+export const SAMPLE_READ = 50_000;
+export const SAMPLE_WRITTEN = 1_000;
+/** Fewer samples than this say too little to be shown. */
+export const SAMPLES_SHOWN = 4;
 const OTHER = "other";
 
 /** `[hits, rowsRead, rowsWritten, httpRequests]`: compact, as the row holds many. */
@@ -128,6 +138,12 @@ export class UsageMeter {
   /** Something was counted since the last `take`. */
   dirty = false;
   interval = IDLE_USAGE_MS;
+  /** The tests turn the chance off. */
+  static random = Math.random;
+  /** Writes down one request that stands for `counts` (`SAMPLE_READ`). */
+  sample: ((cause: string, counts: Tally) => void) | null = null;
+  /** The statements that run in no request, such as those of a timer. */
+  readonly outside = this.lateScope({ op: "alarm.other", caller: "alarm", card: null, host: null });
 
   /**
    * Runs `fn` as one request of `op` (`weight` of a request: a WebSocket message counts 1/20, as Cloudflare bills it).
@@ -170,6 +186,20 @@ export class UsageMeter {
     return result;
   }
 
+  /** A scope without an end: its rows count for `tag` right after the step that read them. */
+  private lateScope(tag: UsageTag, scope: SqlScope = { cursors: [] }): SqlScope {
+    let planned = false;
+    scope.late = () => {
+      if (planned) return;
+      planned = true;
+      queueMicrotask(() => {
+        planned = false;
+        this.settle(tag, scope, 0);
+      });
+    };
+    return scope;
+  }
+
   /** Counts a request with known rows (tests, and work that ran outside `run`). */
   count(tag: UsageTag, rowsRead: number, rowsWritten: number, weight = 1): void {
     this.roll(Date.now());
@@ -200,6 +230,15 @@ export class UsageMeter {
     }
     scope.cursors.length = 0;
     this.count(tag, read, written, weight);
+    // Work can go on after the answer, and its rows count for this request too.
+    if (scope.late === undefined) this.lateScope(tag, scope);
+    const chance = Math.min(1, read / SAMPLE_READ + written / SAMPLE_WRITTEN);
+    if (this.sample === null || UsageMeter.random() >= chance) return;
+    try {
+      this.sample(tag.caller + ":" + tag.op, [weight / chance, read / chance, written / chance, 1]);
+    } catch {
+      // At the daily limit nothing can be written, and the count of the memory goes on.
+    }
   }
 
   // A tick can straddle midnight. Keep today's calls visible before the first tick of
@@ -287,6 +326,12 @@ export interface UsageState {
   readonly cards: Readonly<Record<string, Tally>>;
   readonly ops: Readonly<Record<string, Tally>>;
   readonly causes: Readonly<Record<string, Tally>>;
+  /** Today's estimate for each cause, from the requests that wrote themselves down. Its last number counts them. */
+  readonly sampled: Readonly<Record<string, Tally>>;
+  /** Today's rows of each kind of Durable Object of the account. null: Cloudflare did not say. */
+  readonly spaces: readonly UsageSpace[] | null;
+  /** What Cloudflare calls its namespaces, so a poll asks for the names only when it finds a new one. */
+  readonly names: Readonly<Record<string, SpaceName>>;
   /** Today's account totals from the last poll that answered. */
   readonly cloud: UsageTotals | null;
   readonly analytics: AnalyticsState;
@@ -302,6 +347,9 @@ export interface UsageState {
   readonly cooldowns: Readonly<Record<string, number>>;
 }
 
+/** The Worker and the class behind a namespace. */
+export type SpaceName = readonly [script: string, kind: string];
+
 export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigured"): UsageState => ({
   v: 1,
   day: utcDay(now),
@@ -310,6 +358,9 @@ export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigur
   cards: {},
   ops: {},
   causes: {},
+  sampled: {},
+  spaces: null,
+  names: {},
   cloud: null,
   analytics: {
     status: analytics,
@@ -334,6 +385,21 @@ const isTotals = (value: unknown): value is UsageTotals =>
 const tallies = (value: unknown): Record<string, Tally> =>
   isRecord(value)
     ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Tally] => isTally(entry[1])))
+    : {};
+const isSpace = (value: unknown): value is UsageSpace =>
+  isRecord(value) &&
+  typeof value["kind"] === "string" &&
+  typeof value["name"] === "string" &&
+  typeof value["rowsRead"] === "number" &&
+  typeof value["rowsWritten"] === "number";
+const namesOf = (value: unknown): Record<string, SpaceName> =>
+  isRecord(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(
+          (entry): entry is [string, SpaceName] =>
+            Array.isArray(entry[1]) && entry[1].length === 2 && entry[1].every((n) => typeof n === "string"),
+        ),
+      )
     : {};
 const mask = (value: unknown): SourceMask =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
@@ -366,6 +432,9 @@ export function decodeUsage(raw: string | null): UsageState | null {
     cards: tallies(row["cards"]),
     ops: tallies(row["ops"]),
     causes: tallies(row["causes"]),
+    sampled: tallies(row["sampled"]),
+    spaces: Array.isArray(row["spaces"]) ? row["spaces"].filter(isSpace) : null,
+    names: namesOf(row["names"]),
     cloud: isTotals(row["cloud"]) ? row["cloud"] : null,
     analytics: {
       status: status(a["status"]),
@@ -412,6 +481,7 @@ export function rollDay(state: UsageState, now: number, r2Bytes: number | null =
     ...emptyUsage(now, state.analytics.status),
     analytics: state.analytics,
     flushedAt: state.flushedAt,
+    names: state.names,
     cloud: Object.keys(held).length === 0 ? null : held,
     tiers: levels,
     history: [
@@ -479,7 +549,7 @@ export function mergePending(
  * analytics arrive minutes late. R2 falls back to the size that the daily backup run measured.
  *
  * The local count is a lower bound for a second reason: it lives in memory until a tick, so an eviction or hibernation of
- * the object drops what it counted since the last tick. With analytics configured, the
+ * the object drops what it counted since the last tick (`SAMPLE_READ`). With analytics configured, the
  * Cloudflare totals are the authority and the local count only fills in while they lag.
  */
 export function totalsOf(
@@ -523,6 +593,53 @@ const rowsOf = (map: Readonly<Record<string, Tally>>, limit: number): UsageRow[]
     rowsWritten: t[2],
     httpRequests: t[3],
   }));
+
+/** Adds one request that wrote itself down (`UsageMeter.sample`). */
+export function addSample(stored: UsageState, now: number, cause: string, counts: Tally): UsageState {
+  const state = rollDay(stored, now);
+  const sum: Tally = [...(state.sampled[cause] ?? zero())];
+  add(sum, counts);
+  return { ...state, sampled: top(Object.entries({ ...state.sampled, [cause]: sum }), STORED_OPS) };
+}
+
+/** What each cause used: what the memory kept, or the estimate where that shows that more got lost. */
+function causesOf(state: UsageState): UsageRow[] {
+  const found = new Map<string, UsageRow>(
+    rowsOf(state.causes, STORED_OPS).map((row) => [row.id, row] as const),
+  );
+  for (const [id, estimate] of Object.entries(state.sampled)) {
+    if (estimate[3] < SAMPLES_SHOWN) continue;
+    const known = found.get(id);
+    if (
+      known &&
+      weight([known.hits, known.rowsRead, known.rowsWritten, 0]) >=
+        weight([...estimate.slice(0, 3), 0] as Tally)
+    )
+      continue;
+    const [hits, rowsRead, rowsWritten] = estimate.map(Math.round) as unknown as Tally;
+    found.set(id, { id, hits, rowsRead, rowsWritten, httpRequests: 0, estimated: true });
+  }
+  const share = (row: UsageRow) => weight([row.hits, row.rowsRead, row.rowsWritten, 0]);
+  return [...found.values()].sort((a, b) => share(b) - share(a) || (a.id < b.id ? -1 : 1));
+}
+
+/** The rows of the control plane at Cloudflare that no cause explains, or null while Cloudflare did not say. */
+function unexplainedOf(
+  state: UsageState,
+  causes: readonly UsageRow[],
+): { rowsRead: number; rowsWritten: number } | null {
+  const own = state.spaces?.find((space) => space.kind === "kitshn");
+  if (own === undefined) return null;
+  const known = (key: "rowsRead" | "rowsWritten", local: number) =>
+    Math.max(
+      local,
+      causes.reduce((sum, row) => sum + row[key], 0),
+    );
+  return {
+    rowsRead: Math.max(0, own.rowsRead - known("rowsRead", state.local[1])),
+    rowsWritten: Math.max(0, own.rowsWritten - known("rowsWritten", state.local[2])),
+  };
+}
 
 /** The anomalies of the state now (pure, so a read and the tick agree). */
 export function anomaliesOf(
@@ -570,6 +687,7 @@ export function usageSummary(
   });
   const cards = rowsOf(merged.cards, STORED_CARDS);
   const ops = rowsOf(merged.ops, STORED_OPS);
+  const causes = causesOf(merged);
   const analytics = analyticsConfigured
     ? merged.analytics
     : { ...merged.analytics, status: "unconfigured" as const, zones: "unconfigured" as const };
@@ -585,7 +703,9 @@ export function usageSummary(
       zones: analytics.zones,
     },
     quotas,
-    causes: rowsOf(merged.causes, 5),
+    causes: causes.slice(0, 5),
+    spaces: merged.spaces,
+    unexplained: unexplainedOf(merged, causes),
     anomalies: anomaliesOf(merged, plainTotals(totals), cards, ops),
     cards,
     ops,
@@ -662,6 +782,8 @@ export interface UsageAnalyticsConfig {
   readonly token: string;
   /** The zones whose HTTP requests map to cards by hostname. */
   readonly zoneIds: readonly string[];
+  /** The Worker of this kitshn, whose Durable Objects are its control plane and its Sites. */
+  readonly script: string;
 }
 
 export interface AnalyticsResult {
@@ -673,6 +795,9 @@ export interface AnalyticsResult {
   readonly zonesMessage: string | null;
   /** Today's HTTP requests of each hostname. */
   readonly hosts: ReadonlyMap<string, number>;
+  /** null: this poll did not learn them, so the last ones of today stand. */
+  readonly spaces?: readonly UsageSpace[] | null;
+  readonly names?: Readonly<Record<string, SpaceName>>;
 }
 
 /** Applies a poll: account totals replace today's, and each card's HTTP requests become those of its hostnames. */
@@ -702,6 +827,8 @@ export function applyAnalytics(
     ...state,
     cloud,
     cards,
+    spaces: result.spaces ?? state.spaces,
+    names: result.names ?? state.names,
     analytics: {
       status: result.status,
       message: result.message,
@@ -757,6 +884,15 @@ export const ACCOUNT_QUERY = `query KitshnUsage($account: String!, $start: Time!
 const ROWS_QUERY = `query KitshnUsageRows($account: String!, $start: Time!, $end: Time!) {
   viewer { accounts(filter: { accountTag: $account }) {
     periodic: durableObjectsPeriodicGroups(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { rowsRead rowsWritten } }
+  } }
+}`;
+
+/** Separate too: Cloudflare does not document the grouping, so it may go away. */
+const SPACES_QUERY = `query KitshnUsageSpaces($account: String!, $start: Time!, $end: Time!) {
+  viewer { accounts(filter: { accountTag: $account }) {
+    spaces: durableObjectsPeriodicGroups(limit: 1000, filter: { datetime_geq: $start, datetime_lt: $end }) {
+      sum { rowsRead rowsWritten } dimensions { namespaceId }
+    }
   } }
 }`;
 
@@ -831,26 +967,104 @@ const num = (value: unknown) => (typeof value === "number" && Number.isFinite(va
 /** Cloudflare bills a Durable Object at 128 MB while it is active; `activeTime` is in microseconds. */
 export const gbSeconds = (activeMicros: number) => (activeMicros / 1_000_000) * 0.125;
 
+/** The Worker and the class of each namespace, or null when Cloudflare did not say. */
+async function spaceNames(
+  { accountId, token }: UsageAnalyticsConfig,
+  fetcher: typeof fetch,
+): Promise<Record<string, SpaceName> | null> {
+  try {
+    const response = await fetcher(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/durable_objects/namespaces?per_page=1000`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    if (!response.ok) return null;
+    const list = dig(await response.json(), "result");
+    if (!Array.isArray(list)) return null;
+    return Object.fromEntries(
+      list.map((each) => [
+        str(dig(each, "id")),
+        [str(dig(each, "script")), str(dig(each, "class"))] as const,
+      ]),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The most rows first. Those past `STORED_SPACES` add up in one entry. */
+const STORED_SPACES = 8;
+async function pollSpaces(
+  config: UsageAnalyticsConfig,
+  groups: Gql,
+  known: Readonly<Record<string, SpaceName>>,
+  fetcher: typeof fetch,
+): Promise<Required<Pick<AnalyticsResult, "spaces" | "names">>> {
+  const found = groups.ok ? dig(groups.data, "viewer", "accounts", 0, "spaces") : null;
+  if (!Array.isArray(found)) return { spaces: null, names: known };
+  const rows = found.map((group) => ({
+    id: str(dig(group, "dimensions", "namespaceId")),
+    rowsRead: num(dig(group, "sum", "rowsRead")),
+    rowsWritten: num(dig(group, "sum", "rowsWritten")),
+  }));
+  let all = known;
+  if (rows.some(({ id }) => known[id] === undefined)) all = (await spaceNames(config, fetcher)) ?? known;
+  // Only the ones in use, so the row stays small.
+  const names = Object.fromEntries(rows.flatMap(({ id }) => (all[id] ? [[id, all[id]] as const] : [])));
+  const byName = new Map<string, UsageSpace>();
+  for (const { id, rowsRead, rowsWritten } of rows) {
+    const [script, type] = names[id] ?? ["", ""];
+    const own = script === config.script;
+    const kind = own && type === "Kitshn" ? "kitshn" : own && type === "SiteDO" ? "sites" : "other";
+    // Without a name nobody can say that it is not the one of kitshn.
+    const name = script === "" ? "" : `${script} · ${type}`;
+    const before = byName.get(name);
+    byName.set(name, {
+      kind,
+      name,
+      rowsRead: (before?.rowsRead ?? 0) + rowsRead,
+      rowsWritten: (before?.rowsWritten ?? 0) + rowsWritten,
+    });
+  }
+  const share = (space: UsageSpace) => weight([0, space.rowsRead, space.rowsWritten, 0]);
+  const sorted = [...byName.values()].sort((a, b) => share(b) - share(a));
+  // The ones of kitshn always stay, because the rest is measured against them.
+  const kept = sorted.filter((space, at) => at < STORED_SPACES || space.kind !== "other");
+  const rest = sorted.filter((space) => !kept.includes(space));
+  if (rest.length > 0)
+    kept.push({
+      kind: "rest",
+      name: "",
+      rowsRead: rest.reduce((sum, { rowsRead }) => sum + rowsRead, 0),
+      rowsWritten: rest.reduce((sum, { rowsWritten }) => sum + rowsWritten, 0),
+    });
+  return { spaces: kept, names };
+}
+
 /**
- * One poll of today's account totals and the HTTP requests of each hostname: three small queries, each of which may
+ * One poll of today's account totals and the HTTP requests of each hostname: four small queries, each of which may
  * fail alone. A token without `Account Analytics: Read` (or `Zone Analytics: Read`) reports `missing-permission`.
  */
 export async function pollAnalytics(
   config: UsageAnalyticsConfig,
   now: number,
   fetcher: typeof fetch = fetch,
-  options: { readonly zones: boolean } = { zones: true },
+  options: { readonly zones: boolean; readonly names?: Readonly<Record<string, SpaceName>> } = {
+    zones: true,
+  },
 ): Promise<AnalyticsResult> {
   const day = utcDay(now);
   const start = `${day}T00:00:00Z`;
   const end = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
   const r2start = new Date(now - R2_WINDOW_MS).toISOString().replace(/\.\d+Z$/, "Z");
-  const [account, rows, zones] = await Promise.all([
+  const [account, rows, zones, spaces] = await Promise.all([
     graphql(fetcher, config.token, ACCOUNT_QUERY, { account: config.accountId, start, end, r2start }),
     graphql(fetcher, config.token, ROWS_QUERY, { account: config.accountId, start, end }),
     config.zoneIds.length === 0 || !options.zones
       ? Promise.resolve(null)
       : graphql(fetcher, config.token, ZONES_QUERY, { zones: config.zoneIds, start, end }),
+    graphql(fetcher, config.token, SPACES_QUERY, { account: config.accountId, start, end }).then((groups) =>
+      pollSpaces(config, groups, options.names ?? {}, fetcher),
+    ),
   ]);
   const totals: UsageTotals = {};
   let status: AnalyticsStatus = "ok";
@@ -912,7 +1126,7 @@ export async function pollAnalytics(
         : `Zone analytics failed: ${zones.message}`;
     }
   }
-  return { status, message, totals, zones: zoneStatus, zonesMessage, hosts };
+  return { status, message, totals, zones: zoneStatus, zonesMessage, hosts, ...spaces };
 }
 
 // ── Pushes ──────────────────────────────────────────────────────────────────

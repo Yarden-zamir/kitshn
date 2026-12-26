@@ -1,7 +1,7 @@
 // The Cloudflare free plan of this kitshn in the Health view: one bar per quota, the anomalies with their culprit, and
 // the busiest cards and operations of today. The Worker measures it (`GET /api/usage`); the view only shows it.
 import type { CardId, Graph } from "@kitshn/core/client";
-import { causeLabel } from "@kitshn/core/usage";
+import { causeLabel, estimateNote, spaceLabel, unexplainedRows } from "@kitshn/core/usage";
 import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSummary } from "@kitshn/core/usage";
 import { useId, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -48,6 +48,8 @@ export function UsageSection(props: {
   const topsId = useId();
   const headId = useId();
   const note = analyticsNote(usage);
+  const unexplained = unexplainedRows(usage);
+  const estimates = usage.causes ? estimateNote(usage) : null;
   const measured = usage.analytics.status === "ok";
   return (
     <section className="usage-card" aria-labelledby={headId}>
@@ -83,7 +85,10 @@ export function UsageSection(props: {
               <li key={row.id} className="usage-top-row usage-cause">
                 <strong className="usage-top-name">{causeLabel(row.id)}</strong>
                 <span className="usage-top-stats mono">
-                  <span>{count(row.rowsRead)} rows read</span>
+                  <span>
+                    {row.estimated && "about "}
+                    {count(row.rowsRead)} rows read
+                  </span>
                   <span>{count(row.rowsWritten)} written</span>
                   <span>{count(row.hits)} requests</span>
                 </span>
@@ -93,7 +98,25 @@ export function UsageSection(props: {
         ) : (
           <p className="muted usage-top-empty">Nothing counted yet today.</p>
         )}
+        {estimates !== null && <span className="muted usage-source">{estimates}</span>}
+        {unexplained !== null && <p className="usage-note">{unexplained}</p>}
       </section>
+      {!!usage.spaces?.length && (
+        <section className="usage-top" aria-label="Rows by Durable Object today">
+          <h4 className="label">Where the rows went today</h4>
+          <ul className="usage-top-rows">
+            {usage.spaces.map((space) => (
+              <li key={space.kind + space.name} className="usage-top-row usage-cause">
+                <strong className="usage-top-name">{spaceLabel(space)}</strong>
+                <span className="usage-top-stats mono">
+                  <span>{count(space.rowsRead)} rows read</span>
+                  <span>{count(space.rowsWritten)} written</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <div className="usage-tops-bar">
         <Button size="sm" aria-expanded={open} aria-controls={topsId} onClick={() => setOpen((was) => !was)}>
           {open ? "Hide top cards & operations" : "Top cards & operations today"}

@@ -66,6 +66,18 @@ export interface UsageRow {
   readonly rowsWritten: number;
   /** HTTP requests on the card's hostnames (Cloudflare zone analytics). 0 for an operation. */
   readonly httpRequests: number;
+  /** Counted from samples, because the counters of the memory lost a part. Absent: counted one by one. */
+  readonly estimated?: true;
+}
+
+/** Today's rows of one kind of Durable Object of the account, as Cloudflare counts them. */
+export interface UsageSpace {
+  /** `kitshn`: its control plane. `sites`: the data of its Sites. `other`: another Worker. `rest`: the small ones together. */
+  readonly kind: "kitshn" | "sites" | "other" | "rest";
+  /** The Worker and the class, or empty when Cloudflare gave no name. */
+  readonly name: string;
+  readonly rowsRead: number;
+  readonly rowsWritten: number;
 }
 
 export type UsageCulprit = { readonly kind: "card" | "op"; readonly id: string };
@@ -127,6 +139,12 @@ const activities: Readonly<Record<string, string>> = {
   alarm: "run maintenance",
   "alarm.usage": "check usage",
   "alarm.start": "start the control plane",
+  "alarm.other": "work between requests",
+  "op.unknown": "call an operation that does not exist",
+  "github.webhook": "receive messages of GitHub",
+  relay: "connect to a machine",
+  "exec.run": "run a command on a machine",
+  action: "run an Action",
   "usage.read": "check usage",
   "installation.read": "open Settings",
   "diagnostics.read": "inspect health",
@@ -138,6 +156,32 @@ export function causeLabel(id: string): string {
   if (!caller || !op || !Object.hasOwn(USAGE_CALLERS, caller)) return "Other activity";
   const activity = Object.hasOwn(activities, op) ? activities[op] : op.replace(/[._-]/g, " ");
   return USAGE_CALLERS[caller as UsageCaller] + ": " + activity;
+}
+
+/** A Durable Object in the words of a person. */
+export function spaceLabel({ kind, name }: UsageSpace): string {
+  if (kind === "kitshn") return "Control plane of kitshn";
+  if (kind === "sites") return "Data of your Sites";
+  if (kind === "rest") return "All others together";
+  return name === "" ? "Cloudflare gave no name" : `Another Worker: ${name}`;
+}
+
+/** Why some amounts say "about", or null when kitshn counted all of them one by one. */
+export const estimateNote = ({ causes }: Pick<UsageSummary, "causes">): string | null =>
+  causes.some((row) => row.estimated)
+    ? "A line with “about” is an estimate. kitshn counts only some of these requests and works out the rest from them."
+    : null;
+
+/** What kitshn cannot explain, once it matters: 1% of a daily limit. Cloudflare counts some minutes late. */
+export function unexplainedRows({ unexplained }: Pick<UsageSummary, "unexplained">): string | null {
+  if (!unexplained) return null;
+  const { rowsRead, rowsWritten } = unexplained;
+  const parts = [
+    ...(rowsRead >= quotaOf("sqlRowsRead").limit / 100 ? [`${fmt(rowsRead)} rows read`] : []),
+    ...(rowsWritten >= quotaOf("sqlRowsWritten").limit / 100 ? [`${fmt(rowsWritten)} rows written`] : []),
+  ];
+  if (parts.length === 0) return null;
+  return `kitshn cannot explain ${parts.join(" and ")}. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.`;
 }
 
 /** What fills R2, as the last daily run measured it. `cards`: the largest ones first, with their backups. */
@@ -186,6 +230,10 @@ export interface UsageSummary {
   };
   /** Top five caller and operation pairs by largest share of a daily quota, counted locally. */
   readonly causes: readonly UsageRow[];
+  /** The rows of the account by Durable Object, most first. null: Cloudflare did not say. Absent in an older Worker. */
+  readonly spaces?: readonly UsageSpace[] | null;
+  /** The rows of the control plane that Cloudflare counted and no cause explains. */
+  readonly unexplained?: { readonly rowsRead: number; readonly rowsWritten: number } | null;
 }
 
 export type UsageTotals = Partial<Record<UsageMetric, number>>;

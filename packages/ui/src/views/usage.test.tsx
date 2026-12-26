@@ -90,7 +90,30 @@ describe("UsageSection", () => {
     const causes = within(screen.getByRole("region", { name: "Top causes today" }));
     expect(causes.getAllByRole("listitem")).toHaveLength(5);
     expect(causes.getByText("CLI and agents: check environments")).toBeTruthy();
-    expect(causes.getByText("1,020,000 rows read")).toBeTruthy();
+    expect(causes.getByText("about 1,020,000 rows read")).toBeTruthy();
+    // Counted one by one, so without the word.
+    expect(causes.getByText("610,000 rows read")).toBeTruthy();
+    expect(causes.getByText(/^A line with “about” is an estimate\./)).toBeTruthy();
+  });
+
+  it("says where the rows of the account went, and what kitshn cannot explain once it matters", () => {
+    const { rerender } = render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    const spaces = within(screen.getByRole("region", { name: "Rows by Durable Object today" }));
+    expect(spaces.getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([
+      expect.stringContaining("Control plane of kitshn"),
+      expect.stringContaining("Data of your Sites"),
+      expect.stringContaining("Another Worker: feed · Store"),
+    ]);
+    expect(screen.getByText(/cannot explain 212,000 rows read\./)).toBeTruthy();
+    const usage = { ...demoUsage(NOW), unexplained: { rowsRead: 49_999, rowsWritten: 999 } };
+    rerender(<UsageSection usage={usage} graph={graph} nav={{}} />);
+    expect(screen.queryByText(/cannot explain/)).toBeNull();
+    const exact = usage.causes.filter((row) => !row.estimated);
+    rerender(<UsageSection usage={{ ...usage, causes: exact }} graph={graph} nav={{}} />);
+    expect(screen.queryByText(/is an estimate/)).toBeNull();
+    // An older Worker, and a poll without the grouping.
+    rerender(<UsageSection usage={{ ...usage, spaces: null, unexplained: null }} graph={graph} nav={{}} />);
+    expect(screen.queryByRole("region", { name: "Rows by Durable Object today" })).toBeNull();
   });
 
   it("opens the top cards and operations of today, and a card opens on the map", () => {

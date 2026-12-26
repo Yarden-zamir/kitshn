@@ -824,33 +824,39 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** The failed or waiting objects, worst first, so the cap never drops the worst. `more`: how many it dropped. */
-function cfProblems(sql: SqlStorage, limit: number) {
+/**
+ * How many objects of each kind there are, and the failed or waiting ones, worst first, so the cap never drops the worst.
+ * `more`: how many it dropped. One scan answers both, because a scan of this table reads several hundred rows.
+ */
+function cfObjects(sql: SqlStorage, limit: number) {
   const effect = "CASE WHEN json_valid(error) THEN json_extract(error, '$.effect') END";
   const rank = [
-    "CASE",
+    "CASE WHEN error IS NULL AND retry_at IS NULL THEN NULL",
     ...PROBLEM_EFFECTS.map((each, index) => `WHEN ${effect} = '${each}' THEN ${index}`),
     `WHEN error IS NULL THEN ${PROBLEM_EFFECTS.length}`,
     `WHEN kind LIKE '%access%' THEN ${PROBLEM_EFFECTS.indexOf(unknownEffect("access_app"))}`,
     `ELSE ${PROBLEM_EFFECTS.indexOf(unknownEffect("dns"))} END`,
   ].join(" ");
-  const rows = sql
-    .exec<{ kind: string; key: string; total: number }>(
-      `SELECT kind, key, COUNT(*) OVER () AS total FROM cf_objects
-        WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY ${rank}, kind, key LIMIT ?`,
-      limit,
-    )
-    .toArray();
+  const counts: Record<string, number> = {};
+  const problems: { kind: string; key: string; rank: number }[] = [];
+  for (const { kind, key, rank: found } of sql.exec<{ kind: string; key: string; rank: number | null }>(
+    `SELECT kind, key, ${rank} AS rank FROM cf_objects ORDER BY kind, key`,
+  )) {
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    if (found !== null) problems.push({ kind, key, rank: found });
+  }
+  // The sort is stable, so equal ones keep their order by kind and key.
+  const shown = problems.sort((a, b) => a.rank - b.rank).slice(0, limit);
   return {
-    rows: rows.flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? []),
-    more: (rows[0]?.total ?? 0) - rows.length,
+    counts,
+    rows: shown.flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? []),
+    more: problems.length - shown.length,
   };
 }
 
 /** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
-  const counts: Record<string, number> = {};
   let hosts: ReadonlyMap<string, CardId> | undefined;
   /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
   const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
@@ -861,11 +867,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     if (card === undefined) return null;
     return kind === "tunnel_ingress" ? (graph.cards.get(card)?.placeId ?? null) : card;
   };
-  for (const row of sql.exec<{ kind: string; n: number }>(
-    "SELECT kind, count(*) AS n FROM cf_objects GROUP BY kind",
-  ))
-    counts[row.kind] = row.n;
-  const failed = cfProblems(sql, DIAGNOSTIC_ROWS * 5);
+  const { counts, ...failed } = cfObjects(sql, DIAGNOSTIC_ROWS * 5);
   return {
     scope: "system" as const,
     plugins: listPlugins(source, graph, viewer, now),

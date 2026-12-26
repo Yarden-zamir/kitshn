@@ -86,6 +86,31 @@ it("shows usage by caller to owners", async () => {
     "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
   ]);
 });
+it("shows where the rows went, and says when an amount is an estimate or has no cause", async () => {
+  const causes = [
+    { id: "cli:ask.read", hits: 20000, rowsRead: 3000000, rowsWritten: 0, httpRequests: 0, estimated: true },
+  ];
+  const spaces = [
+    { kind: "kitshn", name: "kitshn · Kitshn", rowsRead: 4000000, rowsWritten: 100 },
+    { kind: "other", name: "feed · Store", rowsRead: 50, rowsWritten: 0 },
+  ];
+  const json = {
+    day: "2026-12-21",
+    causes,
+    quotas: [],
+    spaces,
+    unexplained: { rowsRead: 1000000, rowsWritten: 100 },
+  };
+  expect(await cli(["usage"], () => ({ json }))).toBe(EXIT.ok);
+  expect(out.slice(2)).toEqual([
+    "CLI and agents: read an approval request · about 3,000,000 rows read · 0 written · 20,000 requests",
+    "A line with “about” is an estimate. kitshn counts only some of these requests and works out the rest from them.",
+    "kitshn cannot explain 1,000,000 rows read. Cloudflare counted them for the control plane of kitshn, and its own counters missed them.",
+    "Rows by Durable Object, counted by Cloudflare",
+    "Control plane of kitshn · 4,000,000 rows read · 100 written",
+    "Another Worker: feed · Store · 50 rows read · 0 written",
+  ]);
+});
 it("passes operation history through in usage JSON", async () => {
   const operationUsage = { since: "2026-12-20", lastUsed: { "state.read": { map: "2026-12-21" } } };
   const json = { day: "2026-12-21", causes: [], quotas: [], operationUsage };

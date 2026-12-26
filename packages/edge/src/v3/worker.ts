@@ -608,6 +608,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       accountId: env.CLOUDFLARE_ACCOUNT_ID,
       token: env.CLOUDFLARE_API_TOKEN,
       zoneIds: [...new Set(zoneIds)],
+      script: EDGE_SCRIPT,
     };
   }
 
