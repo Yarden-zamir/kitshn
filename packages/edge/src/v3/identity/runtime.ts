@@ -220,6 +220,10 @@ export function runtimeRequests(
           : [];
       });
     },
+    opens: (actor, id) =>
+      kernel.enabled() &&
+      s.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length > 0 &&
+      actions(actor).read(id) !== null,
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {
       if (!kernel.enabled()) return null;
