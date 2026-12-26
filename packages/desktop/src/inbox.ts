@@ -37,7 +37,7 @@ export type Action =
   | { type: "bind" | "enroll"; fingerprint: string }
   | { type: "disown"; request: string }
   | { type: "revoking"; kind: Kind; target: string }
-  | { type: "revoke"; kind: Kind; target: string; seen?: string }
+  | { type: "revoke"; kind: Kind; target: string; seen?: string; again?: true }
   | { type: "respond"; reviewed: RequestView; response: RequestResponse };
 
 export function visible(snapshot: Snapshot, now: number) {

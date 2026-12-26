@@ -57,6 +57,9 @@ export function otherSessions(s: Sessions, actor: Session) {
     .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
 }
 
+/** The end of `seen`, if the question said that this login ends too. */
+const SHARED = ".shared";
+
 /** The one calculation behind the question and the action. It writes nothing. */
 function chosen({ sessions: s, bindings }: Transport, actor: Session, body: Record<string, unknown>) {
   const { kind, target } = body;
@@ -86,14 +89,15 @@ function chosen({ sessions: s, bindings }: Transport, actor: Session, body: Reco
     target,
     who,
     here: shared || who.logins.includes(own),
-    question: { ...question, seen: digest(JSON.stringify([who.logins, question])) },
+    question: { ...question, seen: digest(JSON.stringify([who.logins, question])) + (shared ? SHARED : "") },
   };
 }
 export const signOutQuestion = (...args: Parameters<typeof chosen>) => chosen(...args).question;
 
 /**
  * Signs them out. With `seen`, which a question had, it does nothing if another question is the right one by now, and
- * answers with that one.
+ * answers with that one. After `again` it goes on for everything but one: nobody is signed out here without a warning. An
+ * older Kitshn Desktop sends no `seen`.
  */
 export function signOut(
   runtime: Transport,
@@ -102,16 +106,19 @@ export function signOut(
   changed: (ended: EndedAccess) => void,
 ) {
   const { sessions: s, requests } = runtime;
-  let ended = NOTHING_ENDED;
+  let ended: EndedAccess | undefined;
   const reply = s.store.transactionSync(() => {
     const { kind, target, who, here, question } = chosen(runtime, actor, body);
-    if (body.seen !== undefined && body.seen !== question.seen) return { accepted: false, question };
+    const { seen, again } = body;
+    if (seen !== undefined && seen !== question.seen) {
+      wellFormed(typeof seen === "string" && (again === undefined || again === true));
+      if (!again || (question.shared && !seen.endsWith(SHARED))) return { accepted: false, question };
+    }
     const closed = who.logins.length === 0 ? 0 : (requests?.actions(actor).endRequests(who.logins) ?? 0);
     if (kind === "devices") s.revokeKey(actor.id, target);
-    if (who.logins.length > 0) {
-      s.end(who);
-      ended = endAccess(s.sql, who, s.now());
-    }
+    if (who.logins.length > 0) s.end(who);
+    const access = who.logins.length === 0 ? NOTHING_ENDED : endAccess(s.sql, who, s.now());
+    ended = access;
     // Every owner reads History, and only this person may read the name of their login.
     addChange(s.sql, {
       at: s.now(),
@@ -130,10 +137,11 @@ export function signOut(
       ...(question.logins.length > 0
         ? [`${names} ${question.logins.length === 1 ? "is" : "are"} signed out.`]
         : []),
-      ...afterwards(s.sql, ended, closed, "", here),
+      ...afterwards(s.sql, access, closed, "", here),
     ].join(" ");
     return { accepted: true, message };
   });
-  changed(ended);
+  // It closes the open maps of this person, so not for an answer that only asks again.
+  if (ended) changed(ended);
   return reply;
 }

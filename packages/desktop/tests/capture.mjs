@@ -98,7 +98,7 @@ try {
             if (args.action.type === "revoking" && !window.older) question = questions[args.action.target];
             if (args.action.type === "revoke") {
               window.revoked = args.action;
-              if (window.moved && args.action.seen !== undefined)
+              if (window.moved && !args.action.again)
                 question = { ...questions[args.action.target], ports: [game], seen: "s2" };
               else if (args.action.target === "s") {
                 window.mode = "out";
@@ -334,7 +334,7 @@ try {
     // It worked and ended this login too. The refreshes after it fail, and must not hide that.
     const done = first.getByText("Phone is signed out. You are signed out here too.");
     await done.waitFor();
-    assert.equal((await revoked()).seen, undefined);
+    assert.deepEqual([(await revoked()).seen, (await revoked()).again], ["s2", true]);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.waitForTimeout(200);
     assert.ok(await done.isVisible());

@@ -355,13 +355,14 @@ function Connection({
                           question={revoking.question}
                           again={revoking.again}
                           act={async () => {
-                            // It asks again only once. Whoever keeps opening things must not keep the person from this.
-                            const seen = revoking.again ? undefined : revoking.question?.seen;
+                            const { question: read, again } = revoking;
                             const result = await run({
                               type: "revoke",
                               kind,
                               target: entry.id,
-                              ...(seen !== undefined && { seen }),
+                              ...(read && { seen: read.seen }),
+                              // It asks again only once, so whoever keeps opening things cannot hold this up.
+                              ...(again && { again }),
                             });
                             const question = result?.question;
                             setRevoking(question ? { id: entry.id, question, again: true } : null);

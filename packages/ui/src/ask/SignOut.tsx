@@ -69,7 +69,7 @@ export function SignOut({
             A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
             that this login sent.
           </li>
-          <li>The open requests of that login close too.</li>
+          <li>The open requests of that login close too, and those that kitshn cannot match to a login.</li>
           <li>
             A command that runs by itself goes on.
             {running && " You can stop this one in the Jobs of its card."}

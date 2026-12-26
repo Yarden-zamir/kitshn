@@ -830,6 +830,13 @@ function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: str
     );
 }
 
+/** Whether this call closes kitshn. An ordinary Pause gives access back when it replaces a lockdown. */
+const pausesNow = (sql: SqlStorage, op: string, input: unknown) =>
+  op === "pause.set" &&
+  isJsonObject(input) &&
+  input["paused"] === true &&
+  (input["lockdown"] === true || pauseModeOf(sql) !== "lockdown");
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
@@ -2503,14 +2510,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     if (!store.identityEnabled(sql)) return null;
-    // An ordinary Pause gives access back when it replaces a lockdown.
-    const pauses = isJsonObject(input) && input["paused"] === true;
-    const loosens = pauses && input["lockdown"] !== true && pauseModeOf(sql) === "lockdown";
     const recovers =
       op === "identity.status" ||
-      (isJsonObject(input) &&
-        ((op === "pause.set" && pauses && !loosens) ||
-          (op === "identity.set" && input["enabled"] === false)));
+      pausesNow(sql, op, input) ||
+      (op === "identity.set" && isJsonObject(input) && input["enabled"] === false);
     if (recovers) return "unchecked";
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
     // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
@@ -5721,19 +5724,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.identityEnabled(sql) &&
       sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
     if (signedOut()) return error(401, "refused", "Sign in again.");
-    const olderPasskey = () => {
-      if (jwt === null || !forwarded.value.passkey || !store.identityEnabled(sql)) return false;
-      const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
-      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
-      const handle = namedLogin(request.headers);
-      return member !== null && passkeyEnded(sql, { member, issued, handle }, Date.now());
-    };
-    if (olderPasskey())
-      return error(
-        403,
-        "passkey",
-        "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
-      );
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);
@@ -5773,6 +5763,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
+    const olderPasskey = () => {
+      if (jwt === null || !forwarded.value.passkey) return false;
+      // Without combined approvals no login of kitshn is left to come with it.
+      if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
+      if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
+      const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
+      const handle = namedLogin(request.headers);
+      return member !== null && passkeyEnded(sql, { member, issued, handle }, Date.now());
+    };
+    if (olderPasskey())
+      return error(
+        403,
+        "passkey",
+        "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
+      );
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
       this.recordOperation(tool.name, "mcp");

@@ -94,7 +94,7 @@ export function passkeyEnded(
       now,
     )
     .toArray();
-  // Cloudflare says it in whole seconds.
+  // Cloudflare says it in whole seconds, by a clock that can be a second ahead.
   if (ended === undefined || issued > ended.expires - accessWindow) return false;
   return (
     handle === undefined ||
@@ -430,17 +430,23 @@ export class Sessions {
    * either, also one whose last assertion ran out. The passkey sign-ins of this person end too (`passkeyEnded`).
    */
   end({ member, logins, signIns }: Pick<Ending, "member" | "logins" | "signIns">) {
-    for (const { digest, expires } of signIns)
-      this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
-    this.sql.exec(
-      "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
-      passkeysOf(member),
-      this.now() + accessWindow,
-    );
-    this.sql.exec(
+    let ended = this.sql.exec(
       "UPDATE auth_sessions SET active=0 WHERE active=1 AND handle_hash IN (SELECT value FROM json_each(?))",
       JSON.stringify(logins),
-    );
+    ).rowsWritten;
+    for (const { digest, expires } of signIns)
+      ended += this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
+        digest,
+        expires,
+      ).rowsWritten;
+    // A sign-out that ends nothing more leaves the passkey sign-ins from after the first one.
+    if (ended > 0)
+      this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
+        passkeysOf(member),
+        this.now() + accessWindow,
+      );
   }
   /** What these logins call themselves, in this order. */
   namesOf(logins: readonly string[]): readonly string[] {

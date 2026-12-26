@@ -165,6 +165,7 @@ enum Action {
         kind: String,
         target: String,
         seen: Option<String>,
+        again: Option<bool>,
     },
     Disown {
         request: String,
@@ -404,7 +405,12 @@ async fn act(
                 question,
             }));
         }
-        Action::Revoke { kind, target, seen } => {
+        Action::Revoke {
+            kind,
+            target,
+            seen,
+            again,
+        } => {
             inbox.lists(&kind, &target)?;
             #[derive(Deserialize)]
             struct Done {
@@ -415,6 +421,9 @@ async fn act(
             let mut body = json!({"kind":kind,"target":target});
             if let Some(seen) = seen {
                 body["seen"] = seen.into();
+            }
+            if let Some(again) = again {
+                body["again"] = again.into();
             }
             let done: Done = l.call("revoke", body).await?;
             if !done.accepted && done.question.is_none() {

@@ -13,8 +13,8 @@ const box = async (who: Login) =>
   (await who.post("inbox")).json<{ sessions: Entry[]; devices: Entry[]; bound: string | null }>();
 const ask = async (who: Login, target: string, kind: Kind = "sessions") =>
   (await who.post("revoking", { kind, target })).json<Question>();
-const revoke = async (who: Login, target: string, kind: Kind = "sessions", seen?: string) => {
-  const reply = await who.post("revoke", { kind, target, seen });
+const revoke = async (who: Login, target: string, kind: Kind = "sessions", seen?: string, again?: true) => {
+  const reply = await who.post("revoke", { kind, target, seen, again });
   return [reply.status, await reply.json()] as const;
 };
 const said = (message: string) => [200, { accepted: true, message }];
@@ -139,8 +139,39 @@ describe("the question", () => {
     expect(now).toMatchObject({ ports: [{ ip: "203.0.113.7" }] });
     expect((await other.state(false)).status).toBe(200);
     expect(history(f)).toEqual([]);
-    expect((await revoke(sam, id, "sessions", now.seen))[1]).toMatchObject({ accepted: true });
+    // Only once: whoever opens one thing after the other cannot hold it up.
+    port(f, logins(f)[0]!.login, "203.0.113.8");
+    expect((await revoke(sam, id, "sessions", now.seen, true))[1]).toMatchObject({ accepted: true });
     expect(await reaches(other)).toEqual([401, 403]);
+  });
+
+  scenario("that comes again closes no open map", async (f) => {
+    const { sam } = await two(f);
+    const map = await sam.listen("/ws");
+    let closed = 0;
+    map.addEventListener("close", () => void closed++);
+    const answer = await revoke(sam, (await box(sam)).sessions[0]!.id, "sessions", "old");
+    expect(answer).toEqual([200, expect.objectContaining({ accepted: false })]);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(closed).toBe(0);
+  });
+
+  scenario("comes a second time before the own login ends without a warning", async (f) => {
+    const { sam } = await two(f);
+    const [{ id }] = (await box(sam)).sessions as [Entry];
+    const { seen } = await ask(sam, id);
+    // The other one gets the sign-in of this one, as Kitshn Desktop has that of the browser on its computer.
+    const [other, own] = logins(f);
+    f.sql.exec(
+      "UPDATE auth_sessions SET digest=(SELECT digest FROM auth_sessions WHERE id=?) WHERE id=?",
+      own!.id,
+      other!.id,
+    );
+    const [, warned] = await revoke(sam, id, "sessions", seen, true);
+    expect(warned).toMatchObject({ accepted: false, question: { shared: true } });
+    const { question } = warned as { question: Question };
+    port(f, other!.login, "203.0.113.7");
+    expect((await revoke(sam, id, "sessions", question.seen, true))[1]).toMatchObject({ accepted: true });
   });
 
   scenario("writes nothing, and the Inbox does not read more with more logins", async (f) => {
@@ -284,6 +315,39 @@ describe("a passkey sign-in from before", () => {
       expect((await mine.clone().text()).includes("signed a login out")).toBe(false);
       if (ordinary) expect(f.room()).toBe("Mine");
     });
+
+  scenario("goes on after a second This wasn't me, if it is from after the first one", async (f) => {
+    const { other, sam } = await two(f);
+    const { askId } = await (await other.op("room.rename", input)).json<{ askId: string }>();
+    const mark = () =>
+      f.sql.exec("SELECT expires FROM auth_signouts WHERE digest=?", digest("passkeys:sam")).toArray();
+    await disown(sam, askId);
+    const first = mark();
+    expect(first).toHaveLength(1);
+    await new Promise((done) => setTimeout(done, 5));
+    await disown(sam, askId);
+    expect(mark()).toEqual(first);
+  });
+
+  scenario("still pauses kitshn, and turns nothing else off", async (f) => {
+    const owner = await f.login("owner", true, 9, Date.now() - 60_000);
+    await revoke(owner, (await box(owner)).sessions[0]!.id);
+    const send = async (op: string, body: object) =>
+      (await owner.post("/op/passkey/" + op, body, {}, false)).status;
+    expect(await send("identity.set", { enabled: false })).toBe(403);
+    expect(await send("pause.set", { paused: false })).toBe(403);
+    expect(await send("pause.set", { paused: true })).toBe(200);
+  });
+
+  scenario("counts again while combined approvals are off, which have no logins", async (f) => {
+    const owner = await f.login("owner", true, 9, Date.now() - 60_000);
+    await revoke(owner, (await box(owner)).sessions[0]!.id);
+    const name = async (name: string) =>
+      (await owner.post("/op/passkey/room.rename", { roomId: "garden", name }, {}, false)).status;
+    expect(await name("On")).toBe(403);
+    f.flags.enabled = false;
+    expect(await name("Off")).toBe(200);
+  });
 
   scenario("counts for everybody else, and again once it is a new one", async (f) => {
     const { sam } = await two(f, []);
