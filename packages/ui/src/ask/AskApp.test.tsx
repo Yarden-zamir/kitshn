@@ -1,4 +1,4 @@
-import { line, type AskId } from "@kitshn/core/client";
+import { NO_REQUEST, line, type AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { httpSource } from "./source.ts";
@@ -205,11 +205,15 @@ describe("AskApp", () => {
     expect(screen.getByRole("button", { name: /^Approve/ })).toHaveProperty("disabled", false);
   });
 
-  it("says that a linked Ask is closed instead of opening another one", async () => {
+  it("says of a link without a request how long kitshn keeps one, instead of opening another one", async () => {
     const { source } = fakeSource([makeAsk({ id: "ask-2" as AskId })]);
+    const { unmount } = render(<AskApp askId={"ask-1" as AskId} source={fakeSource([]).source} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toBe(NO_REQUEST);
+    unmount();
     render(<AskApp askId={"ask-1" as AskId} source={source} />);
     await act(async () => {});
-    expect(screen.getByRole("status").textContent).toContain("This request is closed");
+    expect(screen.getByRole("status").textContent).toBe(NO_REQUEST);
     expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Next (1)" })).toBeTruthy();
   });

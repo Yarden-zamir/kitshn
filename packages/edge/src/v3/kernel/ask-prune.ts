@@ -1,0 +1,116 @@
+// Requests go after 90 days, as changes do. One that something still reads stays: `stillNeeded` names each such reader.
+// A deleted request does not come back, so a new reader of an old request belongs in there first.
+import { NEWEST_FIRST } from "../db/schema.ts";
+import * as store from "../db/store.ts";
+import { answeredByChange } from "./history.ts";
+import { isEmptySite } from "./release-store.ts";
+
+/**
+ * SQLite counts one written row for each delete. A request has up to eight index entries too, so even if Cloudflare counts
+ * each of them, the four runs of a day stay below 4,000.
+ */
+export const ASKS_PER_RUN = 100;
+/** The kept ones cost a look too, so a run ends here and the next one goes on. */
+const LOOKS = 500;
+/** Where a run ended early: the time and the ID of the last request that it looked at. */
+const CURSOR = "asks_pruned_to";
+
+type Old = {
+  id: string;
+  created_at: number;
+  shape: string;
+  state: string;
+  ends: number;
+  /** Somebody answered the first deploy of an app. */
+  first: number;
+  page: string | null;
+  grants: string | null;
+};
+
+/** What the small tables name, read once for each run and only if a request needs it. */
+function lazily<T>(read: () => T): () => T {
+  let value: { readonly is: T } | undefined;
+  return () => (value ??= { is: read() }).is;
+}
+const ids = (sql: SqlStorage, query: string): ReadonlySet<string> =>
+  new Set(
+    sql
+      .exec<{ id: string }>(query)
+      .toArray()
+      .map(({ id }) => id),
+  );
+
+function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
+  // A release that is not done goes on with its approval, and a move needs it until the workload from before is gone
+  // (release.ts). The start of a deploy names its approval too (starts.ts).
+  const named = lazily(() =>
+    ids(
+      sql,
+      `SELECT coalesce(json_extract(plan,'$.approvalId'), json_extract(plan,'$.consentId')) AS id FROM site_releases
+         WHERE (state<>'confirmed' OR json_extract(plan,'$.retire') IS NOT NULL) AND id IS NOT NULL
+       UNION SELECT approval FROM deploy_starts WHERE approval IS NOT NULL`,
+    ),
+  );
+  // Undo of a change can bring a share back.
+  const undoable = lazily(() =>
+    ids(
+      sql,
+      `SELECT DISTINCT json_extract(e.value,'$.id') AS id FROM changes c, json_each(c.patch) e
+       WHERE json_extract(e.value,'$.table')='wires' AND json_type(e.value,'$.before')='object'`,
+    ),
+  );
+  return (ask) => {
+    // It waits for an answer, or its approval of new versions of a page goes on.
+    if (ask.state === "pending" || ask.ends >= cutoff) return true;
+    // The next first deploy of the app goes by what its approver changed or refused (first-deploy.ts).
+    if (ask.first === 1) return true;
+    // Whoever approved a share that still stands takes all of it back on the page of the request.
+    const shares = ask.grants === null ? [] : (JSON.parse(ask.grants) as { readonly id: string }[]);
+    if (shares.some(({ id }) => store.getWire(sql, id) !== null || undoable().has(id))) return true;
+    if (named().has(ask.id)) return true;
+    // A page that waits for its first files goes once all of its approvals ended (site-prune.ts).
+    if (
+      ask.shape === "card.create" &&
+      ask.page !== null &&
+      store.getCard(sql, ask.page) !== null &&
+      isEmptySite(sql, ask.page)
+    )
+      return true;
+    // The change of its answer can be younger, and shows it in History.
+    return answeredByChange(sql, ask.id);
+  };
+}
+
+/** Runs in the daily clean-up of History, oldest first. true: there is more to look at. */
+export function pruneAsks(sql: SqlStorage, now: number): boolean {
+  const cutoff = now - store.CHANGES_KEPT_DAYS * 24 * 60 * 60_000;
+  const [at, id] = JSON.parse(store.getMeta(sql, CURSOR) ?? '[0,""]') as [number, string];
+  const old = sql
+    .exec<Old>(
+      `SELECT id, created_at, shape, state, max(expires_at, coalesce(json_extract(spec,'$.answer.until'), 0)) AS ends,
+         coalesce(json_type(spec,'$.answer')='object', 0)
+           AND (json_type(spec,'$.app') IS NOT NULL OR json_type(spec,'$.deploy') IS NOT NULL) AS first,
+         json_extract(spec,'$.publish.cardId') AS page, json_extract(spec,'$.answer.grants') AS grants
+       FROM asks WHERE ${NEWEST_FIRST} AND created_at < ? AND (created_at, id) > (?, ?)
+       ORDER BY created_at, id LIMIT ?`,
+      cutoff,
+      at,
+      id,
+      LOOKS,
+    )
+    .toArray();
+  const needed = stillNeeded(sql, cutoff);
+  let gone = 0;
+  let last: Old | undefined;
+  for (const ask of old) {
+    if (gone === ASKS_PER_RUN) break;
+    last = ask;
+    if (needed(ask)) continue;
+    sql.exec("DELETE FROM asks WHERE id=?", ask.id);
+    gone += 1;
+  }
+  const more = last !== undefined && (gone === ASKS_PER_RUN || old.length === LOOKS);
+  if (more) store.putMeta(sql, CURSOR, JSON.stringify([last!.created_at, last!.id]));
+  else if (id !== "") store.deleteMeta(sql, CURSOR);
+  return more;
+}

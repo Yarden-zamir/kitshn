@@ -129,6 +129,7 @@ export const META_FATES = {
   stores_revision: "again",
   alarm_settings: "again",
   history_retention_due: "again",
+  asks_pruned_to: "again",
   operation_usage: "again",
   usage_state: "again",
   access_seats: "again",

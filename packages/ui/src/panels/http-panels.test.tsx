@@ -250,7 +250,9 @@ describe("over the Worker", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
-    expect(screen.getByText("End of history (30d jobs · 90d changes)")).toBeTruthy();
+    expect(
+      screen.getByText("End of history. Jobs are kept for 30 days, changes and requests for 90."),
+    ).toBeTruthy();
 
     await userEvent.click(within(moved).getByRole("button", { name: "Undo this change" }));
     await userEvent.click(within(moved).getByRole("button", { name: "Confirm Undo" }));

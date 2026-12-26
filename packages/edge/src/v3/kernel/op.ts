@@ -3,7 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { openerOf } from "./openers.ts";
-import { lastsAnHour } from "@kitshn/core";
+import { lastsAnHour, NO_REQUEST } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
@@ -4209,15 +4209,18 @@ function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   return refused({ reason: "request-closed", state: how[state] }, "invalid");
 }
 
+/** One that never was, one that the caller does not see and one that went after 90 days all read the same. */
+const noAsk = (askId: AskId) => new OpFailure("not-found", `No Ask ${askId}. ${NO_REQUEST}`);
+
 /** As for an ordinary request: a hidden one reads as missing, and one that ended says how. */
 const takeBackRefused = (refusal: Refusal, askId: AskId) =>
   refusal.reason === "request-gone"
-    ? new OpFailure("not-found", `No Ask ${askId}.`)
+    ? noAsk(askId)
     : refused(refusal, refusal.reason === "request-closed" ? "invalid" : "refused");
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
-  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask === null) throw noAsk(askId);
   if (ask.state !== "pending" || ask.expiresAt <= now) throw closed(ask);
   return ask;
 }
@@ -4825,7 +4828,7 @@ async function answer(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
-  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${input.askId}.`);
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw noAsk(input.askId);
   const sql = storage.sql;
   if (input.answer === "revoke")
     return storage.transactionSync(() => {
@@ -5232,7 +5235,7 @@ const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
-  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask === null) throw noAsk(askId);
   // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
   if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
     throw refused({ reason: "not-your-request" });
@@ -5442,7 +5445,7 @@ function readAsk(
     (ask.caller === caller.memberId ||
       readsAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
-  if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (!reads) throw noAsk(askId);
   const spec = decodeSpec(ask.spec);
   const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const own = ownRequest(ask, spec, caller.memberId);

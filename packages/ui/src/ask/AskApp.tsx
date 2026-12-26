@@ -1,4 +1,4 @@
-import type { AskId, OpOutput, OpResult } from "@kitshn/core/client";
+import { NO_REQUEST, type AskId, type OpOutput, type OpResult } from "@kitshn/core/client";
 import { startTransition, useEffect, useReducer, useRef, useState } from "react";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
@@ -93,6 +93,9 @@ export interface AskAppProps {
   /** Where the Inbox can take the approver from the caller or target. */
   readonly nav?: ApprovalCardProps["nav"];
 }
+
+const CLOSED =
+  "This request is closed. It was decided, the caller canceled it, or something that it decides on changed.";
 
 export function AskApp({ askId, source, embedded, arriving = false, deployOf, nav }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
@@ -388,11 +391,12 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
       </div>
     );
   if (!ask)
-    return asks.length === 0 ? (
+    return asks.length === 0 && embedded ? (
       <p className="ask-note">No requests wait for you.</p>
     ) : (
       <Gone
-        text="This request is closed. It was decided, the caller canceled it, or something that it decides on changed."
+        // A link opens its request also after its end, so kitshn has none for it.
+        text={embedded ? CLOSED : NO_REQUEST}
         actions={
           next && (
             <Button variant="primary" onClick={next.go}>

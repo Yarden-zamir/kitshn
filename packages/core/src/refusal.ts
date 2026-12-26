@@ -52,6 +52,10 @@ const CLOSED: Record<Closed, string> = {
   consumed: "This request already ran.",
 };
 
+/** One that never was, one that the reader does not see and one that kitshn deleted all read the same. */
+export const NO_REQUEST =
+  "kitshn knows no such request, or you can't see it. It keeps requests for 90 days, so an older one is gone.";
+
 const REASONS = {
   hidden: says("This depends on access that you can't see.", "Ask an owner of this kitshn."),
   malformed: says(
@@ -94,7 +98,7 @@ const REASONS = {
   "this-login": says("This request comes from the login that you use now.", "Sign out here instead."),
   "session-gone": says("That login has ended already.", null),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
-  "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),
+  "request-gone": says(NO_REQUEST, "Go back to the Inbox."),
   "request-changed": says("This request changed.", "Look at it again before you answer."),
   "request-closed": own<{ readonly state: Closed }>(({ state }) => ({
     message: CLOSED[state],

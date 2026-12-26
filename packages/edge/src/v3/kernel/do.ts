@@ -4,6 +4,7 @@ import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
+import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -8373,7 +8374,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         this.ctx.storage.transactionSync(() => {
           endOldStarts(this.ctx.storage.sql, now);
-          store.pruneHistory(this.ctx.storage.sql, now, () => prunePresses(this.ctx.storage.sql, now));
+          store.pruneHistory(this.ctx.storage.sql, now, () => {
+            prunePresses(this.ctx.storage.sql, now);
+            return pruneAsks(this.ctx.storage.sql, now);
+          });
         });
       } catch (error) {
         console.error("v3 History retention failed", error);
