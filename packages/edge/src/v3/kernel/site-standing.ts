@@ -1,8 +1,8 @@
 // The hooks, webhooks and buttons of a Site that rest on the approvals of several people (`approval`), as Actions do
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
-  actionOp,
   addressText,
+  CARD_OPERATIONS,
   OPERATION_LEVELS,
   canonicalJson,
   capabilityConfig,
@@ -32,8 +32,8 @@ import {
   type OpButtonConfig,
   type SecretRef,
 } from "@kitshn/core/active-site";
-import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { httpActionGrants } from "./http-action.ts";
+import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { actionRunNeeds } from "./action-needs.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
 
 type Config = HookConfig | InboundConfig | OpButtonConfig;
@@ -76,35 +76,25 @@ function actionIn({ op, fixedInput }: OpButtonConfig): string | null | undefined
   const named = fixedInput?.["action"];
   return typeof named === "string" ? named : undefined;
 }
-/** They need no right on the card alone: they work on a repository, the whole map or a connection of the caller. */
-const NOT_THE_CARD: ReadonlySet<string> = new Set([
-  "github",
-  "client",
-  "command",
-  "identity",
-  "organize",
-  "routes",
-  "state",
-]);
-/** The operation on its one card, and nothing else. A press that needs more is refused (`siteButtonRefusal`). */
+/**
+ * What each press needs, if that is only its one card. null: it needs something else too, or only the call says it. Then
+ * nobody approves it, and it works while whoever set it up holds all of it (`siteButtonRefusal`).
+ */
 function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement[] | null {
-  const target = cardTarget(button.cardId as CardId);
+  const { cardId, op, fixedInput = {}, allowInputKeys = [] } = button;
+  const target = cardTarget(cardId as CardId);
   const name = actionIn(button);
-  if (name === null) {
-    const level = OPERATION_LEVELS[button.op];
-    return level === undefined || NOT_THE_CARD.has(button.op.split(".")[0]!)
-      ? null
-      : [{ ...target, level, op: button.op }];
-  }
-  const card = graph.cards.get(button.cardId as CardId);
+  if (name === null)
+    return CARD_OPERATIONS.has(op) ? [{ ...target, level: OPERATION_LEVELS[op]!, op }] : null;
+  // Keys that the call itself names come on top.
+  if (allowInputKeys.includes("secrets") || Object.hasOwn(fixedInput, "secrets")) return null;
+  const card = graph.cards.get(cardId as CardId);
   // `actionsOf` of exec.ts would close a circle of imports.
   const all = ((card && capabilityConfig(card, "actions")) ?? {}) as Readonly<Record<string, RecipeAction>>;
-  const action = name !== undefined && Object.hasOwn(all, name) ? all[name] : undefined;
-  if (action === undefined) return null;
-  return [
-    { ...target, level: action.level, op: actionOp(name!) },
-    ...(isHttpAction(action) ? httpActionGrants(card!.id, action) : []),
-  ];
+  if (card === undefined || name === undefined || !Object.hasOwn(all, name)) return null;
+  const { secrets = [] } = all[name]!;
+  if (secrets.some((id) => id !== cardId)) return null;
+  return actionRunNeeds(graph, card, name, all[name]!);
 }
 const cronsOf = (active: ActiveConfig, hook: string) =>
   Object.values(active.crons ?? {}).filter((cron) => cron.hook === hook);
@@ -149,8 +139,8 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
   ]);
 }
 
-/** The config as a kitshn from before knows it. */
-export function withoutApprovals(active: ActiveConfig): ActiveConfig {
+/** The config as an older daemon reads it: one knows no approval of a button, and one before it none at all. */
+export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
   const strip = <E extends Config>(all: Readonly<Record<string, E>>) =>
     Object.fromEntries(
       Object.entries(all).map(([name, entry]) => {
@@ -158,12 +148,15 @@ export function withoutApprovals(active: ActiveConfig): ActiveConfig {
         return [name, { ...ownPart(entry), ...(grantedBy === undefined ? {} : { grantedBy }) }];
       }),
     ) as unknown as Record<string, E>;
-  return {
-    ...active,
-    ...(active.hooks && { hooks: strip(active.hooks) }),
-    ...(active.inbound && { inbound: strip(active.inbound) }),
-    ...(active.ops && { ops: strip(active.ops) }),
-  };
+  const plainButtons = { ...active, ...(active.ops && { ops: strip(active.ops) }) };
+  return [
+    plainButtons,
+    {
+      ...plainButtons,
+      ...(active.hooks && { hooks: strip(active.hooks) }),
+      ...(active.inbound && { inbound: strip(active.inbound) }),
+    },
+  ];
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -339,7 +332,7 @@ function buttonLines(
     ...(action
       ? [
           line.differs(
-            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again.`
+            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again. If it gets other keys, the button stops.`
               .text,
           ),
         ]

@@ -340,7 +340,8 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { OWN_SHARES, type Basis } from "./passes.ts";
-import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { actionRunNeeds } from "./action-needs.ts";
+import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";

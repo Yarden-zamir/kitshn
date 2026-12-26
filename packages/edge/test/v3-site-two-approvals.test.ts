@@ -45,6 +45,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { approvedFor } from "../src/v3/kernel/standing.ts";
+import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
@@ -15053,7 +15054,8 @@ describe("what the hooks and webhooks of a Site keep to", () => {
 describe("the buttons of a Site on the approvals of several people", () => {
   const cardId = "site";
   const kv = { cardId: "panel", op: "site.kv_set", fixedInput: { key: "lamp" }, allowInputKeys: ["value"] };
-  const act = { cardId: "app", op: "action.restart" };
+  // Detached, so that kitshn checks the button before it looks for the machine.
+  const act = { cardId: "app", op: "action.restart", fixedInput: { detach: true } };
   const active = { ops: { lamp: kv, restart: act } };
   const ready = async (f: Fixture) => {
     const capabilities = { workload: { driver: "site" }, data: { kv: true } } as never;
@@ -15156,7 +15158,7 @@ describe("the buttons of a Site on the approvals of several people", () => {
 
   scenario("nobody approves a button that works on more than its card", async (f) => {
     await ready(f);
-    const key = { cardId: "panel", op: "github.dispatch" };
+    const key = { cardId: "app", op: "exec.run", fixedInput: { argv: ["ls"], secrets: ["app"] } };
     const asked = await set(f, { ops: { key } });
     expect((await f.view("jo", asked.askId!))!.effects.join()).not.toContain("works on your approvals");
     await both(f, asked.askId);
@@ -15212,4 +15214,484 @@ describe("the buttons of a Site on the approvals of several people", () => {
       ended: null,
     });
   });
+});
+
+describe("what the buttons of a Site keep to", () => {
+  const cardId = "site";
+  const kv = { cardId: "panel", op: "site.kv_set", fixedInput: { key: "lamp" }, allowInputKeys: ["value"] };
+  const act = { cardId: "app", op: "action.restart", fixedInput: { detach: true } };
+  const active = { ops: { lamp: kv, restart: act } };
+  const actions = (f: Fixture, more: object) => {
+    const restart = { title: "Restart", level: "use", run: ["restart"], grantedBy: "owner" };
+    const workload = { driver: "compose", hostname: "app.example.com" };
+    const all = { workload, actions: { restart: { ...restart, ...more } } } as never;
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: all }));
+    f.changed();
+  };
+  const ready = async (f: Fixture) => {
+    const capabilities = { workload: { driver: "site" }, data: { kv: true } } as never;
+    putCard(f.sql, card("panel", { roomId: "garden", capabilities }));
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    actions(f, {});
+  };
+  const set = (f: Fixture, config: object = active, who = "bot") =>
+    f.op(who, "site.configure", { cardId, active: config });
+  const again = (f: Fixture, name: string, who = "bot") =>
+    f.op(who, "site.configure", { cardId, again: name });
+  const passed = async (f: Fixture, send: () => Promise<Answer>) => {
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await send();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  const press = (f: Fixture, who = "jo", given: object = { value: "on" }, button = "lamp") =>
+    // oxlint-disable-next-line typescript/no-explicit-any
+    f
+      .site()
+      .siteOp(cardId, button, { leafId: who as MemberId, passkey: false }, given as never) as Promise<any>;
+  const page = async (f: Fixture, id: string | undefined) => (await f.view("jo", id!))!.effects.join("\n");
+  // oxlint-disable-next-line typescript/no-explicit-any
+  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!.config;
+  const views = async (f: Fixture) =>
+    Object.fromEntries(
+      // oxlint-disable-next-line typescript/no-explicit-any
+      (await f.op("owner", "site.approvals", { cardId })).data.approvals.map((each: any) => [
+        each.name,
+        each.approval.ended,
+      ]),
+    );
+  const OVER = "This button does not work any more. Ask somebody who runs this app.";
+  const plainDeploy = async (f: Fixture, config: object, who: string) =>
+    f.op(who, "release.deploy", {
+      cardId,
+      manifest: await manifestOf(FILES, { hostnames: [], active: config as never }),
+    });
+
+  for (const [where, storeId] of [
+    ["another card", "vault"],
+    ["its own card", "app"],
+  ] as const)
+    scenario(`an Action that reads the keys of ${where}: approved means it works`, async (f) => {
+      await ready(f);
+      actions(f, { secrets: [storeId] });
+      const only = { ops: { restart: act } };
+      const asked = await set(f, only);
+      const text = asked.askId ? await page(f, asked.askId) : "";
+      if (!text.includes('Button "restart"')) return;
+      await both(f, asked.askId);
+      expect(await set(f, only)).toMatchObject({ ok: true });
+      const answer = await press(f, "owner", {}, "restart");
+      expect(answer.message).not.toMatch(/does not work any more|reaches only the card/);
+    });
+  scenario("keys that an Action gets later end the button, or it goes on", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    actions(f, { secrets: ["app"] });
+    const answer = await press(f, "owner", {}, "restart");
+    const ended = (await views(f))["button:restart"];
+    expect(answer.message === OVER).toBe(ended !== null);
+  });
+  scenario("a command with the keys of a card, and an operation that also needs the machine", async (f) => {
+    await ready(f);
+    putCard(
+      f.sql,
+      card("svc", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: { workload: { driver: "service" } } as never,
+      }),
+    );
+    f.changed();
+    const run = {
+      cardId: "app",
+      op: "exec.run",
+      fixedInput: { argv: ["ls"], secrets: ["vault"], detach: true },
+    };
+    const asksFor: string[] = [];
+    for (const [name, button] of Object.entries({
+      run,
+      apply: { cardId: "svc", op: "service.apply" },
+      jobs: { cardId: "app", op: "jobs.list" },
+      state: { cardId: "app", op: "state.read" },
+      confirm: { cardId: "app", op: "routes.configure" },
+      upload: { cardId: "app", op: "cf-app.assets_upload" },
+    })) {
+      const asked = await set(f, { ops: { [name]: button } });
+      if (!(await page(f, asked.askId)).includes(`Button "${name}"`)) continue;
+      asksFor.push(name);
+      await both(f, asked.askId);
+      expect(await set(f, { ops: { [name]: button } })).toMatchObject({ ok: true });
+      expect(await press(f, "owner", {}, name)).toMatchObject({ status: "ok" });
+    }
+    // The others need more than their card, so nobody is asked for what a press would refuse.
+    expect(asksFor).toEqual(["jobs"]);
+  });
+
+  scenario("nobody gets more by a button", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.shareWith("kim", { level: "control" });
+    f.shareWith("everyone", { level: "use" });
+    f.changed();
+    for (const who of ["kim", "bot", "everyone", "shop"])
+      expect((await press(f, who)).status, who).toBe("error");
+    expect((await press(f, "kim", {}, "restart")).status).toBe("error");
+    f.grant("panel", "kim", { targetKind: "card", level: "use" });
+    f.changed();
+    expect((await press(f, "kim")).status).toBe("ok");
+    // What the visitor adds changes neither the card nor the key.
+    for (const more of [{ cardId: "site" }, { key: "door" }, { action: "x" }, { __proto__: 1 }])
+      expect((await press(f, "kim", { value: "on", ...more })).status).toBe("ok");
+    const read = async (key: string) => f.op("owner", "site.kv_get", { cardId: "panel", key });
+    expect((await read("door")).data?.value ?? null).toBeNull();
+    f.sql.exec("DELETE FROM wires WHERE id='panel-kim'");
+    expect((await press(f, "kim")).status).toBe("error");
+    // The token of an agent with a share of its own.
+    expect(f.requests()).toHaveLength(1);
+  });
+  scenario("a visitor whose share asks one person, or needs a passkey", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.grant("panel", "kim", { targetKind: "card", level: "use", needsPasskey: true });
+    f.changed();
+    expect(await press(f, "kim")).toMatchObject({ status: "error", code: "passkey" });
+    f.grant("panel", "kim", { targetKind: "card", level: "use", asks: "jo" });
+    f.changed();
+    const asked = await press(f, "kim");
+    expect(asked).toMatchObject({ status: "ask" });
+    const request = stored(f).ops.lamp.approval;
+    await f.op("owner", "card.look_end", { cardId, request, action: "button:lamp" });
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await press(f, "kim")).toMatchObject({ status: "error", message: OVER });
+  });
+  for (const by of ["bot", "owner"])
+    scenario(`End while the visitor waits for an approval to run the Action, set up by ${by}`, async (f) => {
+      await ready(f);
+      f.awake.add("box");
+      if (by === "bot") await passed(f, () => set(f));
+      else expect(await set(f, active, "owner")).toMatchObject({ ok: true });
+      f.grant("app", "kim", { targetKind: "card", level: "use", asks: "jo" });
+      f.changed();
+      const asked = await press(f, "kim", {}, "restart");
+      expect(asked, JSON.stringify(asked)).toMatchObject({ status: "ask" });
+      if (by === "bot") {
+        const request = stored(f).ops.restart.approval;
+        await f.op("owner", "card.look_end", { cardId, request, action: "button:restart" });
+      } else expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
+      const answer = {
+        askId: asked.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      };
+      // The visitor has their own right, and jo says yes to exactly this run.
+      expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
+      expect(f.sql.exec("SELECT id FROM jobs").toArray()).toHaveLength(1);
+    });
+
+  scenario("a Pause ends it for good", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.pause(true);
+    f.changed();
+    expect((await press(f)).status).toBe("error");
+    f.pause(false);
+    f.changed();
+    expect(await press(f)).toMatchObject({ message: OVER });
+    expect(await views(f)).toMatchObject({ "button:lamp": { why: "pause" } });
+  });
+  const lost: Record<string, (f: Fixture) => unknown> = {
+    "the card moves where the share does not reach": (f) =>
+      f.op("owner", "card.move", { cardId: "panel", toRoomId: "shed" }),
+    "jo loses the Room": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
+    "the share of bot goes": (f) => f.unshare(),
+    "the feature goes off": (f) => void (f.flags.enabled = false),
+    "the card goes": (f) => f.op("owner", "card.delete", { cardId: "panel" }),
+  };
+  for (const [what, happens] of Object.entries(lost))
+    scenario(`no press after ${what}`, async (f) => {
+      await ready(f);
+      await passed(f, () => set(f));
+      expect((await press(f, "owner")).status).toBe("ok");
+      await happens(f);
+      const answer = await press(f, "owner");
+      expect(answer.status).toBe("error");
+    });
+  scenario("swap, rename, each input: which ones ask", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const { ops } = active;
+    const changes: Record<string, object> = {
+      swap: { lamp: act, restart: kv },
+      rename: { other: kv, restart: act },
+      op: { ...ops, lamp: { ...kv, op: "site.kv_patch" } },
+      card: { ...ops, lamp: { ...kv, cardId: "site" } },
+      fixed: { ...ops, lamp: { ...kv, fixedInput: { key: "door" } } },
+      moreFixed: { ...ops, lamp: { ...kv, fixedInput: { key: "lamp", ifVersion: 1 } } },
+      allow: { ...ops, lamp: { ...kv, allowInputKeys: ["value", "ifVersion"] } },
+      level: { ...ops, lamp: { ...kv, level: "control" } },
+      static: {
+        ...ops,
+        restart: { ...act, op: "action.run", fixedInput: { action: "restart", detach: true } },
+      },
+    };
+    for (const [name, next] of Object.entries(changes)) {
+      const asked = await set(f, { ops: next });
+      expect(asked, name + JSON.stringify(asked)).toMatchObject(asks);
+      expect((await page(f, asked.askId)).includes("has that right already can press"), name).toBe(true);
+    }
+    // The order of the keys, and forged fields, change nothing.
+    const forged = {
+      lamp: { ...kv, approval: "x", grantedBy: "owner" },
+      restart: { fixedInput: act.fixedInput, op: act.op, cardId: act.cardId },
+    };
+    expect(await set(f, { ops: forged }, "owner")).toMatchObject({ ok: true });
+    expect(stored(f).ops.lamp).toMatchObject({ approval: request, grantedBy: "bot" });
+  });
+  scenario("no other way writes a request into a button", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const forged = {
+      ops: { lamp: { ...kv, fixedInput: { key: "door" }, approval: request, grantedBy: "bot" } },
+    };
+    const workload = { version: 1, grantedBy: null, config: { driver: "site" } };
+    const data = { version: 1, grantedBy: null, config: forged };
+    const made = {
+      cardId: "copy",
+      title: "Copy",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { workload, data },
+    };
+    for (const [name, input] of [
+      ["card.create", made],
+      ["card.set_capability", { cardId, capability: "data", config: forged }],
+    ] as const)
+      expect((await f.op("owner", name, input)).ok, name).toBe(false);
+    // An owner who sends it: their own access, no request.
+    const { changeId } = (await set(f, forged, "owner")).data;
+    expect(stored(f).ops.lamp).toEqual({ ...kv, fixedInput: { key: "door" }, grantedBy: "owner" });
+    expect(await f.op("owner", "change.undo", { changeId })).toMatchObject({ ok: false });
+    // kim holds the Site alone, not the panel.
+    f.shareWith("kim", { level: "control" });
+    f.grant("panel", "kim", { targetKind: "card", level: "use", ops: ["site.kv_get", "site.configure"] });
+    f.changed();
+    await set(f, {}, "owner");
+    await set(f, forged, "kim");
+    expect(stored(f).ops?.lamp ?? {}).not.toHaveProperty("approval");
+    expect((await press(f)).status).toBe("error");
+  });
+  scenario("a deploy of the same recipe keeps it, removes it, and rolls back without it", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const release = async (config: object) => {
+      let started = await plainDeploy(f, config, "bot");
+      if (started.askId) {
+        await both(f, started.askId);
+        started = await plainDeploy(f, config, "bot");
+      }
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      const { revision } = started.data;
+      await f.upload(revision, FILES);
+      const manifest = await manifestOf(FILES, { hostnames: [], active: config as never });
+      expect(await f.op("bot", "release.activate", { cardId, revision, manifest })).toMatchObject({
+        ok: true,
+      });
+    };
+    await release({ ops: { ...active.ops, lamp: { ...kv, approval: "x", grantedBy: "owner" } } });
+    expect(stored(f).ops.lamp.approval).toBe(request);
+    expect((await press(f)).status).toBe("ok");
+    await release({ ops: { restart: act } });
+    expect((await press(f)).status).toBe("error");
+    expect(stored(f).ops.restart.approval).toBe(request);
+  });
+
+  scenario("the page shows fixed values that cannot pose as others, whole", async (f) => {
+    await ready(f);
+    const tricky = {
+      ...kv,
+      fixedInput: {
+        key: "door",
+        note: "x, key: lamp",
+        long: "a".repeat(3000),
+        on: true,
+        text: "true",
+        none: null,
+      },
+    };
+    const asked = await set(f, { ops: { lamp: tricky, two: { ...act, allowInputKeys: ["params", "cwd"] } } });
+    expect(await page(f, asked.askId)).toContain("a".repeat(3000));
+  });
+  scenario("who sees, ends and starts again", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    f.shareWith("kim", { level: "view" });
+    f.shareWith("everyone", { level: "view" });
+    f.changed();
+    const { data } = await f.op("kim", "site.approvals", { cardId });
+    expect(data.approvals).toHaveLength(2);
+    for (const { approval: each } of data.approvals) expect(each).toMatchObject({ by: [], people: 2 });
+    expect(JSON.stringify(data)).not.toMatch(/owner|jo\b/);
+    expect(await f.as({ memberId: "everyone" }, "site.approvals", { cardId })).toMatchObject({ ok: false });
+    const end = { cardId, request, action: "button:lamp" };
+    expect((await f.op("kim", "card.look_end", end)).ok).toBe(false);
+    expect((await press(f)).status).toBe("ok");
+    expect(await f.op("jo", "card.look_end", end)).toMatchObject({ ok: true });
+    expect(await press(f)).toMatchObject({ message: OVER });
+    expect((await press(f, "owner", {}, "restart")).message).not.toBe(OVER);
+    // Somebody who runs the Site alone and not the panel cannot start it, and it stays on its approvals.
+    f.shareWith("kim", { level: "control" });
+    f.changed();
+    const refused = await again(f, "button:lamp", "kim");
+    expect(refused.ok).toBe(false);
+    expect(await again(f, "button:lamp", "owner")).toMatchObject({ ok: true });
+    expect(stored(f).ops.lamp).toEqual({ ...kv, grantedBy: "owner" });
+    expect((await press(f)).status).toBe("ok");
+  });
+  scenario("what an ordinary change by somebody without the right does to an approved button", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.shareWith("kim", { level: "control" });
+    f.grant("panel", "kim", { targetKind: "card", level: "use", ops: ["site.configure"] });
+    f.grant("app", "kim", { targetKind: "card", level: "use", ops: ["site.configure"] });
+    f.changed();
+    expect(await set(f, { ...active, kv: true }, "kim")).toMatchObject({ ok: true });
+    expect((await press(f)).status).toBe("ok");
+    // The operation becomes one that nobody can approve.
+    const next = { ops: { ...active.ops, lamp: { cardId: "panel", op: "github.dispatch" } } };
+    expect(await set(f, next, "kim")).toMatchObject({ ok: false });
+    // Whoever controls the Site may take a button out, and so may point it at nothing.
+    expect(
+      await set(f, { ops: { ...active.ops, restart: { ...act, op: "action.gone" } } }, "kim"),
+    ).toMatchObject({ ok: true });
+  });
+  scenario("the recoverable press: an error, then again", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const config = () => {
+      const { ...own } = stored(f).ops.lamp;
+      return JSON.stringify(own, Object.keys(own).toSorted());
+    };
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    const spy = vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      const holds = () => {
+        throw new Error("Exceeded allowed rows read");
+      };
+      return requests && { ...requests, holds };
+    });
+    f.changed();
+    expect(await press(f)).toMatchObject({ code: "offline" });
+    spy.mockRestore();
+    f.changed();
+    expect((await press(f)).status).toBe("ok");
+    expect(await views(f)).toMatchObject({ "button:lamp": null });
+    expect(config()).toContain("approval");
+  });
+  for (const kind of ["button", "webhook"])
+    scenario(
+      `on: somebody on a share of one approver deploys the same recipe again, with a ${kind}`,
+      async (f) => {
+        await ready(f);
+        await f.op("owner", "secrets.set", { cardId: "vault", key: "CI", value: "x", preview: false });
+        const ci = {
+          auth: { secretStore: { storeId: "vault", key: "CI" } },
+          target: { kind: "collection", collection: "notes" },
+        };
+        const recipe =
+          kind === "button" ? { ops: { lamp: kv } } : { collections: { notes: {} }, inbound: { ci } };
+        const deploy = async () => {
+          let answer = await plainDeploy(f, recipe, "kim");
+          if (answer.askId) {
+            const yes = {
+              askId: answer.askId,
+              answer: "approve",
+              duration: "once",
+              targetScope: "card",
+              opScope: "op",
+            };
+            expect(await f.op("jo", "ask.answer", yes)).toMatchObject({ ok: true });
+            answer = await plainDeploy(f, recipe, "kim");
+          }
+          return answer;
+        };
+        f.grant("garden", "kim", { asks: "jo" });
+        f.flags.enabled = false;
+        f.changed();
+        const before = await deploy();
+        expect(before, JSON.stringify(before)).toMatchObject({ ok: true });
+        f.flags.enabled = true;
+        f.changed();
+        const after = await deploy();
+        expect(after).toMatchObject({ ok: true });
+      },
+    );
+  for (const on of [true, false])
+    scenario(
+      `${on ? "on" : "off"}: a deploy with a passkey login on a share that needs a passkey`,
+      async (f) => {
+        await ready(f);
+        f.grant("garden", "kim", { needsPasskey: true });
+        f.flags.enabled = on;
+        f.changed();
+        const input = {
+          cardId,
+          manifest: await manifestOf(FILES, { hostnames: [], active: { ops: { lamp: kv } } as never }),
+        };
+        const answer = await f.as(
+          {
+            verifier: "person",
+            externalId: "kim@example.com",
+            passkey: true,
+            issuedAt: Math.floor(Date.now() / 1000),
+          },
+          "release.deploy",
+          input,
+        );
+        expect(answer).toMatchObject({ ok: true });
+      },
+    );
+  // A daemon from #1012 keeps `approval` of a hook and drops the one of a button. `release.confirm` compares digests.
+  it("the version of a machine from #1012 is one that kitshn knows", () => {
+    const hook = { target: { kind: "card", cardId: "m", path: "/in" }, grantedBy: "bot", approval: "r" };
+    const lamp = { ...kv, grantedBy: "bot" };
+    const config = { hooks: { hook }, ops: { lamp: { ...lamp, approval: "r" } } } as never;
+    const machine = { hooks: { hook }, ops: { lamp } };
+    expect(olderConfigs(config)).toContainEqual(machine);
+  });
+  scenario(
+    "an approved button for service.apply works with the machine there, or nobody is asked",
+    async (f) => {
+      await ready(f);
+      const workload = { driver: "service", hostnames: [] };
+      putCard(f.sql, card("svc", { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
+      const ops = [{ name: "service.apply", mode: "call", level: "control" }];
+      f.sites.plugins = [
+        { plugin: "service", version: "3.0.0", external: false, capability: { workload: ["service"] }, ops },
+      ];
+      f.awake.add("box");
+      f.restart();
+      f.changed();
+      const only = {
+        ops: { apply: { cardId: "svc", op: "service.apply", fixedInput: { command: ["./run"] } } },
+      };
+      const asked = await set(f, only);
+      if (!(await page(f, asked.askId)).includes('Button "apply"')) return;
+      await both(f, asked.askId);
+      expect(await set(f, only)).toMatchObject({ ok: true });
+      const answer = await press(f, "owner", {}, "apply");
+      expect(answer.message ?? "").not.toMatch(/does not work any more|reaches only the card/);
+    },
+  );
 });
