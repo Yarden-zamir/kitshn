@@ -416,7 +416,7 @@ it("says who took the request back", () => {
   // An older kitshn does not say who.
   expect(shown({})).toContain("It was taken back, so nothing happened.");
   expect(shown({ state: "stale", endedByPause: true })).toContain(
-    "kitshn was paused, which ended it, so nothing happened. It can be asked again.",
+    "It ended with a Pause, so nothing happened. It can be asked again.",
   );
 });
 

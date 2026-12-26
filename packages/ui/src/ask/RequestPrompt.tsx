@@ -216,7 +216,7 @@ function Review(props: RequestPromptProps) {
             : request.disowned && request.state === "cancelled"
               ? `${NOT_THEIRS}, so nothing happened.`
               : request.endedByPause
-                ? "kitshn was paused, which ended it, so nothing happened. It can be asked again."
+                ? "It ended with a Pause, so nothing happened. It can be asked again."
                 : request.code
                   ? codeText(request.op, request.code)
                   : outcomes[request.state]

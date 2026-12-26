@@ -305,10 +305,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
                             ? stamp("expired", "ENDED", [
                                 state.by === null
                                   ? state.byPause
-                                    ? "kitshn was paused, which ended this request."
+                                    ? "This request ended with a Pause."
                                     : refusalText({ reason: "request-closed", state: "stale" }, () => null)
                                         .message
-                                  : `${state.by} approved it. ${state.byPause ? "kitshn was paused" : "Something that it decides on changed"} before the call ran.`,
+                                  : `${state.by} approved it. ${state.byPause ? "It ended with a Pause" : "Something that it decides on changed"} before the call ran.`,
                                 newer
                                   ? "Nothing ran. A new request took its place."
                                   : `Nothing ran.${run ? "" : " The caller can send the call again."}`,

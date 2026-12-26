@@ -267,8 +267,8 @@ describe("ApprovalCard", () => {
       "ENDEDSomething that this request decides on changed, so nobody can approve it any more.Nothing ran. The caller can send the call again.",
     );
     expect(outdated({ by: "Ana" })).toContain("Ana approved it. Something that it decides on changed before");
-    expect(outdated({ byPause: true })).toContain("ENDEDkitshn was paused, which ended this request.");
-    expect(outdated({ by: "Ana", byPause: true })).toContain("Ana approved it. kitshn was paused before");
+    expect(outdated({ byPause: true })).toContain("ENDEDThis request ended with a Pause.");
+    expect(outdated({ by: "Ana", byPause: true })).toContain("Ana approved it. It ended with a Pause before");
     const url = "https://github.com/example/shop/actions/runs/1";
     const run = { state: "byHand", why: null, url } as const;
     expect(outdated({ run })).toContain("Start its run on GitHub again. It then makes a new request.");
