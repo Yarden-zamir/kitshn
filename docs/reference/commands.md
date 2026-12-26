@@ -8,8 +8,8 @@ The table describes possible effects. Access depends on the caller and target. S
 
 | Command, inputs and examples | Binary | Effect | Verification | Exclusions and limits |
 | --- | --- | --- | --- | --- |
-| [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
-| [`show`](#show-npm-and-daemon) | npm and daemon | Describes one visible selection. | Check the target ID and available Action inputs. | No diagnostics or command execution. Ambiguous matches require a selection. |
+| [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. A machine says whether it is online. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
+| [`show`](#show-npm-and-daemon) | npm and daemon | Answers what a card or machine does now, without a request. | Check the target ID, the status, and hidden for what you may not see. | No diagnostics or command execution. Ambiguous matches require a selection. |
 | [`ready`](#ready-npm-and-daemon) | npm and daemon | Checks a proposed operation without starting it. | Read the decision, missing requirements and unconfirmed effects. | No permission reservation, approval, upload or route probe. Unknown means stop and verify. |
 | [`usage`](#usage-npm-and-daemon) | npm and daemon | Reads today's free-plan usage and the top five causes. | Check the UTC day, caller groups and operation counts. | Requires control of the top Room. Local counts can miss work before hibernation. |
 | [`whoami`](#whoami-npm-and-daemon) | npm and daemon | Reads the current caller and server. | Check the returned server and Member ID. | Needs an existing identity. No automatic machine fallback. |
@@ -52,7 +52,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`state`](#state-daemon) | daemon | Reads the caller's view of the graph. | Check the viewer and exact resource IDs in the result. | Missing entries can be outside the caller's view. |
 | [`inspect`](#inspect-daemon) | daemon | Reads diagnostics for one card or the installation. | Check the target ID and reported health or failures. | No automatic repair. |
 | [`plugins`](#plugins-daemon) | daemon | Lists edge and machine plugins and their operations. | Match the plugin and operation names to the intended place. | A listing grants no execution rights. |
-| [`ops`](#ops-daemon) | daemon | Reads the server's MCP tool catalog. | Check the exact tool name and input schema in JSON output. | Excludes operations unavailable through remote MCP. |
+| [`ops`](#ops-daemon) | daemon | Reads the server's MCP tool catalog. | Check the exact name, then the input and the example of kitshn ops <name>. | Excludes operations unavailable through remote MCP. |
 | [`status`](#status-daemon) | daemon | Reads local machine and daemon status. | Check registration, key and connection status. | A connection alone cannot prove the remote Session route works. |
 | [`mesh`](#mesh-daemon) | daemon | Lists local mesh addresses. | Check the expected card and loopback address. | A listed URL cannot prove application health. |
 | [`join`](#join-daemon) | daemon | Registers this machine and saves its identity locally. | Check local status and the registered machine in the intended Room. | Registration alone installs no services. |
@@ -87,7 +87,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 ~~~text
 kitshn ls groceries
 kitshn ls --kind machine
-kitshn ls --kind action --json
+kitshn ls --kind page
 ~~~
 
 ### `show` (npm and daemon)
@@ -105,6 +105,7 @@ kitshn show <card> <action> [--json]
 
 ~~~text
 kitshn show groceries
+kitshn show my-box
 kitshn show groceries search
 ~~~
 
@@ -169,7 +170,7 @@ kitshn whoami
 kitshn check [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -184,7 +185,7 @@ kitshn check --dir apps/web --server https://kitshn.example.com
 kitshn types [--sites] [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--sites`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--sites`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -199,7 +200,7 @@ kitshn types --server https://kitshn.example.com
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--upstream <url>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--upstream <url>`, `--no-build`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--upstream <url>`, `--no-build`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -212,10 +213,10 @@ kitshn try --check
 ### `deploy` (npm and daemon)
 
 ~~~text
-kitshn deploy [--dir <app>] [--app <key>] [--wait-for-approval <s>]
+kitshn deploy [--dir <app>] [--app <key>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--wait-for-approval <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -233,7 +234,7 @@ kitshn deploy --app api --wait-for-approval 120
 kitshn apply [--dir <dir>] [--app <key>] [--machine <name>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--machine <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--machine <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -250,7 +251,7 @@ kitshn apply --app sync
 kitshn redeploy <card> [--rebuild]
 ~~~
 
-**Flags**  `--rebuild`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--rebuild`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -267,7 +268,7 @@ kitshn redeploy my-app-prod --rebuild
 kitshn rollback <card> [--release <tag>] [--dir <app>]
 ~~~
 
-**Flags**  `--release <tag>`, `--dir <app>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--release <tag>`, `--dir <app>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -284,7 +285,7 @@ kitshn rollback my-app-prod --release r-41
 kitshn restart <card> [--service <name>]
 ~~~
 
-**Flags**  `--service <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--service <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -301,7 +302,7 @@ kitshn restart my-app-prod --service worker
 kitshn logs <card> [--plugin <kind>] [--live | --tail <n>] [--dir <app>]
 ~~~
 
-**Flags**  `--plugin <kind>`, `--live`, `--tail <n>`, `--dir <app>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--plugin <kind>`, `--live`, `--tail <n>`, `--dir <app>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -334,7 +335,7 @@ kitshn connection my-box
 kitshn stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]
 ~~~
 
-**Flags**  `--window <1h|6h|24h>`, `--kind <place|compose>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--window <1h|6h|24h>`, `--kind <place|compose>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -354,7 +355,7 @@ kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval <s>` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval [s]` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -375,11 +376,11 @@ kitshn access revoke wire-1 --preview
 ### `publish` (npm and daemon)
 
 ~~~text
-kitshn publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--wait-for-approval <s>] [--json]
+kitshn publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]
 kitshn publish <file|folder> --to <page|address>
 ~~~
 
-**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--wait-for-approval <s>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -394,10 +395,10 @@ kitshn publish ./dist --to report.example.com
 ### `address` (npm and daemon)
 
 ~~~text
-kitshn address <page|address> <hostname> [--wait-for-approval <s>] [--json]
+kitshn address <page|address> <hostname> [--json]
 ~~~
 
-**Flags**  `--wait-for-approval <s>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -411,11 +412,11 @@ kitshn address old.example.com new.example.com
 ### `share` (npm and daemon)
 
 ~~~text
-kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]
+kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]
 kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~
 
-**Flags**  `--wait-for-approval <s>`, `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -433,7 +434,7 @@ kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [-
 kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `--sh <line>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--sh <line>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -466,7 +467,7 @@ kitshn draft groceries search area=dairy --detach
 kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]
 ~~~
 
-**Flags**  `--secrets <store>...`, `--stdin`, `--stdin-file <path>`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--secrets <store>...`, `--stdin`, `--stdin-file <path>`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -483,7 +484,7 @@ kitshn do my-app-prod backup target=s3 --detach
 kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]
 ~~~
 
-**Flags**  `--user <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--user <name>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -500,7 +501,7 @@ kitshn ssh my-box -- whoami
 kitshn forward <machine> <port>[:<local>]
 ~~~
 
-**Flags**  `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -517,7 +518,7 @@ kitshn forward my-box 8080:9090
 kitshn connect <port card> [--port <local>]
 ~~~
 
-**Flags**  `--port <local>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--port <local>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -534,7 +535,7 @@ kitshn connect postgres --port 15432
 kitshn cp <from> <to>
 ~~~
 
-**Flags**  `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -551,7 +552,7 @@ kitshn cp my-box:/var/log/app.log .
 kitshn send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]
 ~~~
 
-**Flags**  `--name <file>`, `--offline`, `--ttl <dur>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--name <file>`, `--offline`, `--ttl <dur>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -571,7 +572,7 @@ kitshn jobs attach <card> <jobId> [--stdin]
 kitshn jobs stop <card> <jobId>
 ~~~
 
-**Flags**  `--json` (main form only), `--follow` (logs only), `--stdin` (attach only), `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--json` (main form only), `--follow` (logs only), `--stdin` (attach only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -596,7 +597,7 @@ kitshn vault set <store> <KEY> [--raw]   (the value comes from stdin)
 kitshn vault delete <store> <KEY>
 ~~~
 
-**Flags**  `--raw` (set only), `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--raw` (set only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -621,7 +622,7 @@ kitshn clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]
 kitshn clip --clear
 ~~~
 
-**Flags**  `--ttl <dur>`, `--once`, `--to <machine>`, `--card <id>`, `--clear`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--ttl <dur>`, `--once`, `--to <machine>`, `--card <id>`, `--clear`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -639,7 +640,7 @@ kitshn clip --clear
 kitshn paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]
 ~~~
 
-**Flags**  `--from <machine>`, `--card <id>`, `--clear`, `-c, --copy`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--from <machine>`, `--card <id>`, `--clear`, `-c, --copy`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -659,7 +660,7 @@ kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
 kitshn ssh-agent list [--target <machine> | --data <dir>] [--json]
 ~~~
 
-**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--for <login|sign>` (main form only), `--key <fingerprint>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
+**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--for <login|sign>` (main form only), `--key <fingerprint>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `--wait-for-approval [s]` (with --target only), `-h, --help`
 
 **Daemon only**  `--as-machine` (with --target only)
 
@@ -681,7 +682,7 @@ kitshn git-cred [--write] get
 kitshn git-cred store|erase
 ~~~
 
-**Flags**  `--write`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--write`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -734,7 +735,7 @@ kitshn export > kitshn.json
 kitshn op <name> [<json input> | --input <file|->] [--body <file>] [--json]
 ~~~
 
-**Flags**  `--input <file|->`, `--json`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--input <file|->`, `--json`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -753,7 +754,7 @@ kitshn tool list [--json]
 kitshn tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--json]
 ~~~
 
-**Flags**  `--json`, `--intent <text>` (call only), `--input <file|->` (call only), `--arg <key=value>...` (call only), `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--intent <text>` (call only), `--wait-for-approval [s]` (call only), `--input <file|->` (call only), `--arg <key=value>...` (call only), `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -814,19 +815,24 @@ kitshn requests answer request-123 row-1 approve
 
 ~~~text
 kitshn asks [--json]
+kitshn asks show <askId|link> [--json]
 kitshn asks wait <askId|link> [--timeout <s>] [--json]
+kitshn asks cancel <askId|link> [--json]
 ~~~
 
 **Flags**  `--json`, `--timeout <s>` (wait only), `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
+- `show` — what it is about, its state and what to do next
 - `wait` — wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting
+- `cancel` — take back a request of yours
 
 **Examples**
 
 ~~~text
 kitshn asks
+kitshn asks show ask-123
 kitshn asks wait ask-123 --timeout 300
 ~~~
 
@@ -836,7 +842,7 @@ kitshn asks wait ask-123 --timeout 300
 kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -851,7 +857,7 @@ kitshn state --as-machine --json
 kitshn inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -866,7 +872,7 @@ kitshn inspect my-app-prod --json
 kitshn plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
-**Flags**  `--json`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--wait-for-approval [s]`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -877,7 +883,7 @@ kitshn plugins
 ### `ops` (daemon)
 
 ~~~text
-kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
+kitshn ops [<name>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
 **Flags**  `--json`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
@@ -886,6 +892,7 @@ kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 
 ~~~text
 kitshn ops
+kitshn ops card.move
 kitshn ops --json
 ~~~
 

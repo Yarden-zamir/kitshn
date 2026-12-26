@@ -7,7 +7,7 @@
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import { NO_ASK_HEADER, isRecord } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
-import type { CliIo, Credentials, Fetch, OpClient } from "kitshn/v3";
+import type { CliIo, Credentials, Fetch, OpAnswer, OpClient } from "kitshn/v3";
 import { attestOf, type AttestSource } from "kitshn/attest-source";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
@@ -593,6 +593,39 @@ async function callKitshn(
   );
 }
 
+/** A read that needs an approval follows the one rule of every command (`withApprovals` of `kitshn/v3`). */
+async function approvedRead(command: ReadCall, io: MachineIo, name: string, input: object): Promise<unknown> {
+  const { OpFailedError, afterApproval, approvalWait, askedError } = await import("kitshn/v3");
+  const approvalMs = approvalWait(command.wait, io.env);
+  let heard = io;
+  const send = async (op: string, body: unknown) => {
+    const answer = await callKitshn(command, heard, `/op/${op}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    // The first call said already who it acts as.
+    heard = { ...io, err: () => {} };
+    return answer as OpAnswer;
+  };
+  const first = await send(name, input);
+  if (!isRecord(first) || first.ok !== false || !("askId" in first)) return first;
+  const { config, asMachine, argv } = command;
+  // A user that cannot read machine.json learns the server from the daemon.
+  const route = await routeOf(config.server, config, asMachine ? AS_MACHINE : null, heard, "live", argv);
+  const server = config.server ?? route.env["KITSHN_SERVER"] ?? "";
+  // A wait reads the request, and an error there is no answer to it.
+  const call = (op: string, body: unknown) =>
+    send(op, body).catch((error: unknown) => {
+      if (error instanceof OpFailedError) return { ok: false, error: error.error } as const;
+      throw error;
+    });
+  const client = { server, call } as unknown as OpClient;
+  const remote = { client, io, approvalMs } as unknown as Parameters<typeof afterApproval>[0];
+  const answer = await afterApproval(remote, name, first, () => send(name, input));
+  if (!answer.ok && "askId" in answer) throw askedError(server, name, answer);
+  return answer;
+}
+
 /**
  * The data of a read op, decoded with the schema of its answer. An Ask or an answer of another shape throws, so an
  * old CLI never prints half of a newer answer.
@@ -604,20 +637,7 @@ async function readOp<T>(
   input: object,
   schema: Schema.Decoder<T>,
 ): Promise<T> {
-  const body = await callKitshn(command, io, `/op/${name}`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-  if (isRecord(body) && typeof body["askId"] === "string") {
-    const { askLink } = await import("kitshn/v3");
-    const server =
-      command.config.server ?? (io.env["KITSHN_SERVER"] || readMachineServer(command.config.machineFile));
-    const link = server === null ? `the Ask ${body["askId"]} on the map` : askLink(server, body["askId"]);
-    throw new CliError(
-      `${name} waits for the Ask ${body["askId"]}. Approve it here: ${link}\n` +
-        `Then run the same command again. To wait for the answer first:\n  kitshn asks wait ${body["askId"]}`,
-    );
-  }
+  const body = await approvedRead(command, io, name, input);
   const data = isRecord(body) && body["ok"] === true ? body["data"] : undefined;
   const { Option, Schema } = await import("effect");
   const decoded = Schema.decodeUnknownOption(schema)(data);
@@ -631,25 +651,27 @@ async function readOp<T>(
 /** A read command: `kitshn state`, `plugins`, `inspect` or `ops`. */
 type ReadCall = Extract<Command, { cardId: string | null }>;
 
-/** The server of machine.json, or null when this user cannot read it. */
-function readMachineServer(file: string): string | null {
-  try {
-    const read = readMachine(file);
-    return read.ok ? read.machine.server : null;
-  } catch {
-    return null;
-  }
-}
-
 /** `kitshn state`, `kitshn plugins`, `kitshn inspect` and `kitshn ops`: a read, as text or as its JSON answer. */
 async function read(command: ReadCall, io: MachineIo): Promise<number> {
+  const { AskedError, EXIT, waitsText } = await import("kitshn/v3");
+  return readText(command, io).catch((error: unknown) => {
+    if (!(error instanceof AskedError)) throw error;
+    if (command.json) io.out(JSON.stringify(error.json));
+    io.err(`kitshn: ${error.message}`);
+    io.err(waitsText(error.later));
+    return EXIT.asked;
+  });
+}
+
+async function readText(command: ReadCall, io: MachineIo): Promise<number> {
   const { json } = command;
-  if (command.kind === "ops") return ops(command, io);
   const { Diagnostics, PluginsList, StateSummary } = await import("@kitshn/edge/reads");
   const text = await import("./reads-text.ts");
   const print = <T>(data: T, render: (value: T) => string) =>
     io.out(json ? JSON.stringify(data) : render(data));
   switch (command.kind) {
+    case "ops":
+      return ops(command, io);
     case "state":
       print(await readOp(command, io, "state.read", {}, StateSummary), text.stateText);
       return 0;
@@ -679,15 +701,29 @@ async function read(command: ReadCall, io: MachineIo): Promise<number> {
   }
 }
 
-/** `kitshn ops`: every op that `kitshn op` can call, which are the MCP tools of kitshn and the ops that take a file. */
+/** `kitshn ops [<name>]`: the input of one op, or every op that `kitshn op` can call, which are the MCP tools of kitshn and the ops that take a file. */
 async function ops(command: ReadCall, io: MachineIo): Promise<number> {
   const { json } = command;
-  const { OPS_REQUEST, opLine } = await import("kitshn/v3");
+  const { OPS_REQUEST, opLine, operationText, takesFile } = await import("kitshn/v3");
   const body = await callKitshn(command, io, "/mcp", { method: "POST", body: JSON.stringify(OPS_REQUEST) });
   const result = isRecord(body) ? body["result"] : undefined;
   const tools = isRecord(result) ? result["tools"] : undefined;
   if (!Array.isArray(tools) || !tools.every((tool) => isRecord(tool) && typeof tool["name"] === "string"))
     throw new CliError("/mcp answered tools/list with no tool list.");
+  if (command.op !== undefined) {
+    const found = (tools as Array<{ name: string; _meta?: unknown }>).find(({ name }) => name === command.op);
+    if (!found) {
+      const { unknownOp } = await import("kitshn/help");
+      throw new CliError(
+        unknownOp(
+          command.op,
+          tools.map(({ name }: { name: string }) => name),
+        ),
+      );
+    }
+    io.out(json ? JSON.stringify(found) : operationText(found, takesFile(found)));
+    return 0;
+  }
   if (json) io.out(JSON.stringify(tools));
   else for (const tool of tools as Array<{ name: string }>) io.out(opLine(tool));
   return 0;

@@ -8,8 +8,8 @@ import {
   type StatsOpOutput,
   type StatsWindow,
 } from "@kitshn/core/client";
-import { EXIT, nameWithId, usage } from "./common.ts";
-import { readApproved, type Remote } from "./remote.ts";
+import { EXIT, callData, nameWithId, usage } from "./common.ts";
+import type { Remote } from "./remote.ts";
 
 const BARS = "▁▂▃▄▅▆▇█";
 
@@ -93,7 +93,7 @@ export async function stats(
 ): Promise<number> {
   const op = target.kind === "place" ? "place.stats" : "compose.stats";
   const { io } = remote;
-  const data = (await readApproved(remote, op, { cardId: target.cardId, window })) as
+  const data = (await callData(remote.client, op, { cardId: target.cardId, window })) as
     StatsOpOutput<"place.stats"> | StatsOpOutput<"compose.stats">;
   if (json) io.out(JSON.stringify(data));
   else for (const line of statsLines(data, target.kind, target.name)) io.out(line);

@@ -61,7 +61,14 @@ import {
   canonicalJson,
 } from "@kitshn/core";
 import { approvedFor, countDropped, holdsNeed, type Approved } from "./standing.ts";
-import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
+import {
+  deliveryCause,
+  deliveryExecutionId,
+  jobCause,
+  notStarted,
+  runOfJob,
+  type ExecutionCause,
+} from "./events.ts";
 import {
   concurrencyOf,
   deliveryTarget,
@@ -800,12 +807,14 @@ type Attempt = Pick<
   readonly log?: "jobs.output";
   /** Set for a run with `files`: its exit is not its end. */
   readonly publishes?: true;
-  /** What the build said when it gave this machine up, or failed. */
+  /** What the build said when it gave this machine up, or failed, or why the machine had no code for it. */
   readonly why?: string;
+  /** The machine still gets the code, and that takes long. */
+  readonly gettingCode?: true;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
 const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
-  const { publishes: _publishes, why: _why, ...shown } = attempt;
+  const { publishes: _publishes, why: _why, gettingCode: _code, ...shown } = attempt;
   return {
     id: deliveryExecutionId(row.id, attempt.attempt),
     origin: "event",
@@ -865,12 +874,6 @@ const STARTED_AND_WAITS = `state = 'pending' AND target IN ('machine', 'edge-fal
 /** Marks a Job as `requestJobStop` does, until its machine says that the process is gone. */
 const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
 
-/**
- * What a Job says of a run that never started. Whoever sees the card reads its Jobs, and the reason can name a machine or
- * a vault, so it stays with the delivery.
- */
-const NOT_STARTED = "it did not start. The Events of the card say why.";
-
 /** The machines that had this run since it was published or started again. Each lease is in the log of attempts. */
 const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
   new Set(attemptsOf(row).flatMap(({ attempt, owner }) => (attempt > row.attempt_base ? [owner] : [])));
@@ -908,7 +911,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
   if (end._tag === "ack" || (end._tag === "exited" && end.code === 0))
     return { state: "succeeded", execution: "succeeded", error: null };
   if (end._tag === "term")
-    return { state: "dead", execution: "failed", error: end.reason, reason: NOT_STARTED };
+    return { state: "dead", execution: "failed", error: end.reason, reason: notStarted() };
   if (end._tag === "snooze")
     return row.snoozes >= MAX_SNOOZES
       ? {
@@ -950,7 +953,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
       error: givenBack(row, said.replace(/\.$/, "")),
       nextAt: FIRST_IN_LINE,
       givenBack: true,
-      ...(notHere ? {} : { reason: NOT_STARTED }),
+      ...(notHere ? {} : { reason: notStarted(end._tag === "not-started" ? end.shown : undefined) }),
     };
   }
   const spent = row.attempt - row.attempt_base - row.snoozes;
@@ -2045,7 +2048,12 @@ export class EventEngine {
   heartbeat(
     graph: Graph,
     placeId: CardId,
-    lease: { readonly deliveryId: string; readonly attempt: number; readonly checkpoint?: unknown },
+    lease: {
+      readonly deliveryId: string;
+      readonly attempt: number;
+      readonly checkpoint?: unknown;
+      readonly gettingCode?: boolean;
+    },
     now: number,
   ): "ok" | "fenced" | "canceled" {
     const row = this.#row(lease.deliveryId);
@@ -2058,7 +2066,16 @@ export class EventEngine {
         ? "The subscription is gone."
         : this.problemOf(graph, sub, row, now, placeId);
     if (problem !== null) return this.#end(row, "dead", problem, now) ? "canceled" : "fenced";
+    const attempts = attemptsOf(row);
+    const last = attempts.at(-1);
+    const { gettingCode = last?.gettingCode === true } = lease;
+    const step = last !== undefined && gettingCode !== (last.gettingCode === true);
+    if (step) {
+      const { gettingCode: _before, ...rest } = last;
+      attempts[attempts.length - 1] = { ...rest, ...(gettingCode && { gettingCode }) };
+    }
     if (
+      !step &&
       lease.checkpoint === undefined &&
       row.lease_until !== null &&
       row.lease_until - now > leaseMs(row.target) / 2
@@ -2068,15 +2085,18 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET lease_until = ?, checkpoint = COALESCE(?, checkpoint), updated_at = ?
+          `UPDATE deliveries SET lease_until = ?, checkpoint = COALESCE(?, checkpoint), attempts = COALESCE(?, attempts),
+             updated_at = ?
            WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
           now + leaseMs(row.target),
           lease.checkpoint === undefined ? null : JSON.stringify(lease.checkpoint),
+          step ? JSON.stringify(attempts) : null,
           now,
           row.id,
           lease.attempt,
           placeId,
         ).rows.length > 0;
+      if (changed && step) exec("UPDATE commit_checks SET due = 0 WHERE run = ?", row.id);
     });
     return changed ? "ok" : "fenced";
   }
@@ -2100,7 +2120,10 @@ export class EventEngine {
     )
       return "ok";
     if (row === null || row.attempt !== lease.attempt || row.place_id !== placeId) return "fenced";
-    const how: JobEnd = end._tag === "exited" ? { code: end.code, signal: end.signal, why: end.why } : {};
+    const how: JobEnd =
+      end._tag === "exited"
+        ? { code: end.code, signal: end.signal, why: end.why }
+        : { why: end._tag === "not-started" ? end.shown : undefined };
     if (row.state !== "leased") {
       // A stop may have raced an ordinary exit, including an edge op that cannot be interrupted.
       // Record what the owner observed without accepting a checkpoint, scheduling a retry or changing the delivery.

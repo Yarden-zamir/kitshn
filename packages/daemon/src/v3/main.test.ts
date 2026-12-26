@@ -1199,6 +1199,16 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.calls[0]).toMatchObject({ url: "https://kit.example/mcp", headers: token });
   });
 
+  it("kitshn ops <name> shows the input of one operation, or names a close one", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.command(["ops", "card.move", "--as-machine"]), m.io)).toBe(0);
+    expect(m.out[0]).toContain("Example:\n  kitshn op card.move");
+    expect(await runMachineCommand(m.command(["ops", "card.move", "--json", "--as-machine"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out[1]!)).toEqual({ name: "card.move" });
+    expect(await runMachineCommand(m.command(["ops", "card.mve", "--as-machine"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("kitshn op card.move");
+  });
+
   it("keeps a credential of the environment, and never sends the machine token to another server", async () => {
     const quiet = () => {};
     expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine, null, quiet).env).toMatchObject({
@@ -1780,7 +1790,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       "  folder Photos (photos)",
       "    card Groceries (groceries)  compose  on Kitchen  online",
       "      wire Partner view asks Ana (owner)",
-      "  Kitchen (vps-1)  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
+      "  Kitchen (vps-1)  online  kitshn 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
       "asks       1 to answer, 1 of mine",
       "  Check recipes: run ls  (ask-2)",
       "  waits for Owner: card.set_public groceries  (ask-1)",
@@ -1825,6 +1835,26 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
           body: "{}",
         },
       ]);
+    },
+  );
+
+  it.skipIf(isRoot).each([{ flag: [] as string[] }, { flag: ["--wait-for-approval", "1"] }])(
+    "shows the link of a read that asks, for a user that cannot read machine.json (%j)",
+    async ({ flag }) => {
+      const m = await agentUser("unreadable", {
+        "/op/plugins.list": () => Response.json({ ok: false, askId: "ask-9" }, { status: 202 }),
+        "/op/ask.read": () =>
+          Response.json({
+            ok: true,
+            data: { askId: "ask-9", op: "plugins.list", state: "denied", job: null, used: false },
+          }),
+      });
+      const code = await runMachineCommand(
+        m.command(["plugins", "--json", ...flag, "--data", m.folder]),
+        m.io,
+      );
+      expect(m.err.join("\n")).toContain("https://kit.example/ask/ask-9");
+      expect(code).toBe(flag.length === 0 ? 3 : 1);
     },
   );
 
@@ -1878,9 +1908,25 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     );
 
     const asked = joined({ KITSHN_TOKEN: "a:b" }, { "/op/diagnostics.read": { ok: false, askId: "ask-9" } });
-    expect(await runMachineCommand(asked.command(["inspect"]), asked.io)).toBe(1);
-    expect(asked.calls[0]?.body).toBe("{}");
-    expect(asked.err.at(-1)).toContain("waits for the Ask ask-9");
+    expect(await runMachineCommand(asked.command(["inspect", "--json"]), asked.io)).toBe(3);
+    expect(asked.calls.map(({ body }) => body)).toEqual(["{}"]);
+    expect(asked.err.at(-2)).toContain("/ask/ask-9");
+    expect(asked.err.at(-1)).toBe("Waits for approval. Nothing ran yet.");
+    expect(JSON.parse(asked.out[0]!)).toMatchObject({ state: "waiting", askId: "ask-9" });
+    const waited = joined(
+      { KITSHN_TOKEN: "a:b", KITSHN_WAIT_FOR_APPROVAL: "60" },
+      {
+        ...answers,
+        "/op/plugins.list": { ok: false, askId: "ask-9" },
+        "/op/ask.read": {
+          ok: true,
+          data: { askId: "ask-9", op: "plugins.list", state: "denied", job: null, used: false },
+        },
+      },
+    );
+    expect(await runMachineCommand(waited.command(["plugins"]), waited.io)).toBe(1);
+    expect(waited.err.join("\n")).toContain("plugins.list waits for approval: ");
+    expect(waited.err.at(-1)).toContain("denied");
 
     const old = joined(
       { KITSHN_TOKEN: "a:b" },

@@ -356,7 +356,7 @@ describe("an SSH key that several people approve", () => {
   });
 
   it("asks before it starts, then offers only this key and never asks for a list", async () => {
-    const { path, exit } = await agent(waiting, ["--for", "login"]);
+    const { path, exit } = await agent(waiting, ["--for", "login", "--wait-for-approval"]);
     expect(paths().filter((path) => path !== "ask.read")).toEqual([
       "exec.ssh_key",
       "exec.ssh_key",
@@ -402,7 +402,7 @@ describe("an SSH key that several people approve", () => {
     expect(existsSync(ran())).toBe(false);
   });
 
-  it("waits before the start no longer than --ask-timeout says", async () => {
+  it("waits before the start no longer than --wait-for-approval says", async () => {
     server = await fakeKitshn((call) =>
       call.path === "/op/ask.read"
         ? run({
@@ -416,7 +416,7 @@ describe("an SSH key that several people approve", () => {
         : waiting(call),
     );
     const began = Date.now();
-    expect(await start("--ask-timeout", "0.3")).not.toBe(EXIT.ok);
+    expect(await start("--wait-for-approval", "0.3")).not.toBe(EXIT.ok);
     expect(Date.now() - began).toBeLessThan(5000);
     expect(existsSync(ran())).toBe(false);
   });

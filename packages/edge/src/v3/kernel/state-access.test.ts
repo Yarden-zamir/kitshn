@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildGraph, type Graph, type Wire } from "@kitshn/core";
-import { M, card, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
+import { KERNEL_SETS, buildGraph, type Graph, type Wire } from "@kitshn/core";
+import { M, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { encodeSpec } from "./asks.ts";
 import * as graph from "./graph.ts";
@@ -154,6 +154,21 @@ describe("passive state.access", () => {
     expect(partial).toMatchObject({ partial: true, site: null });
     expect(JSON.stringify(partial)).not.toContain("privatecount");
   });
+  it("names whoever signs in only in the Wires, where kitshn show looks for it", async () => {
+    const { run } = fixture();
+    const site = card("site", "work", {
+      capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
+    });
+    const open = wire("logins", onCard("site"), KERNEL_SETS.signedIn.id);
+    graphIs(
+      buildGraph(world([owner, inherited, open], { cards: [site], members: [set(KERNEL_SETS.signedIn.id)] })),
+    );
+    const full = (await run({ cardId: "site" })) as { wires: Wire[]; grants: object[]; partial: boolean };
+    expect(full.partial).toBe(false);
+    expect(full.wires.map(({ who }) => who)).toEqual([KERNEL_SETS.signedIn.id]);
+    expect(JSON.stringify(full.grants)).not.toContain(KERNEL_SETS.signedIn.id);
+  });
+
   it("requires an explicit passive marker and decodes only Wire calls", () => {
     const { registry } = fixture();
     for (const input of [
