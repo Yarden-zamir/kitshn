@@ -114,7 +114,7 @@ The first example gives one person edit access. The second gives public read acc
 
 | One person | A set that includes Everyone |
 | --- | --- |
-| ![Robin gains full use on Journal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/individual-wire.png) | ![The Open to the internet warning on the Crew grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/public-wire.png) |
+| ![Robin can use Journal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/individual-wire.png) | ![The Open to the internet warning on the Crew grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/images/public-wire.png) |
 
 ## The card panel
 

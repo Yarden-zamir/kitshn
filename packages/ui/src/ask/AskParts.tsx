@@ -35,8 +35,9 @@ export function AskDoes({ ask, children }: { readonly ask: AskView; readonly chi
 export const AccessEnds = ({ at }: { readonly at: string | null }) =>
   at && (
     <section className="ask-part" aria-label="Access ends">
-      <span className="label">Access ends</span>
-      <p>{at}</p>
+      <div className="ask-op-line">
+        <span className="label">Access ends</span> {at}
+      </div>
     </section>
   );
 
