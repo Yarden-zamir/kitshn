@@ -15,7 +15,7 @@ const graph = buildGraph(demoGraph(NOW));
 const card = (id: string) => graph.cards.get(id as CardId)!;
 const noWait = () => Promise.resolve();
 
-function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW)) {
+function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW), looks = false) {
   const spied = {
     list: vi.fn(source.list),
     deleteSubscription: vi.fn(source.deleteSubscription),
@@ -32,6 +32,7 @@ function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW)) {
       now={Date.now()}
       source={spied}
       refreshKey=""
+      looks={looks}
     />,
   );
   return spied;
@@ -41,6 +42,14 @@ const deliveryRows = async () =>
   within(await screen.findByRole("list", { name: "Deliveries" })).getAllByRole("listitem");
 
 describe("the events of a card", () => {
+  it("asks for the events of the card only while a look is open", async () => {
+    for (const looks of [false, true]) {
+      const { list } = setup("riffle-gh", undefined, looks);
+      await waitFor(() => expect(list).toHaveBeenCalled());
+      expect(list.mock.calls[0]![1]).toBe(looks ? "riffle-gh" : undefined);
+    }
+  });
+
   it("names a badge for every delivery state, and cancels exactly the open ones", () => {
     expect(Object.keys(DELIVERY_BADGE).toSorted()).toEqual([...DELIVERY_STATES].toSorted());
     for (const state of DELIVERY_STATES)

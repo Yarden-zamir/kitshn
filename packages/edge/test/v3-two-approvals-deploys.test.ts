@@ -3097,10 +3097,9 @@ for (const what of ["pause", "unshare"] as const)
 
 describe("a look inside for an hour", () => {
   const LOOK_LINES = [
-    "Shows its Jobs, of everybody: what ran, who started it, and how it ended.",
-    "Reads what its Jobs wrote, also those of other people.",
-    "Shows its settings, its addresses, and its last changes and Jobs. For a machine, those of all its apps.",
-    "Shows the memory and processor time that it uses, and its deploys.",
+    "Jobs and their output, of everybody",
+    "Settings, addresses and last changes",
+    "Memory, processor and deploys",
   ];
   const cardId = "app";
   const all = ["jobs.list", "jobs.output", "diagnostics.read", "compose.stats"] as const;
@@ -4279,7 +4278,12 @@ describe("the recipe of a deploy that people approved", () => {
       share();
       const asked = await f.run("1");
       expect(asked).toMatchObject(asks);
-      expect((await save(f, "1")).ok).toBe(false);
+      // Several people are never asked for a recipe alone. One person is, as for any other change.
+      const several = people.length === 2;
+      const notStored = several
+        ? { ok: true, data: { repoId: "777", replaced: false, kept: ["app"] } }
+        : asks;
+      expect(await save(f, "1")).toMatchObject(notStored);
       if (people.length === 2) await both(f, asked.askId);
       else
         await f.op("owner", "ask.answer", {
@@ -4290,17 +4294,54 @@ describe("the recipe of a deploy that people approved", () => {
           opScope: "op",
         });
       // They said yes, but nothing used it yet.
-      expect((await save(f, "1")).ok).toBe(false);
+      expect(await save(f, "1")).toMatchObject(notStored);
       expect(await f.run("1")).toMatchObject({ ok: true });
-      expect((await save(f, "2")).ok, "another run").toBe(false);
-      expect((await save(f, "1", { app: "site", other: "api" })).ok, "another app").toBe(false);
+      expect(await save(f, "2"), "another run").toMatchObject(notStored);
       f.share(people, { who: "kim" });
       expect((await save(f, "1")).ok, "no share any more").toBe(false);
       expect(stored(f)).toBe(false);
       share();
       expect((await save(f, "1")).error).toBeUndefined();
       expect(stored(f)).toBe(true);
+      // An app that nobody approved in this run stays as it was, and the others are stored.
+      const partly = await save(f, "1", { app: "site", other: "api" });
+      expect(partly, "another app").toMatchObject(several ? { ok: true, data: { kept: ["other"] } } : asks);
+      expect(recipeByRepoId(f.sql, "777")!.current.cards).toEqual({ app: "site" });
     });
+
+  byRun("is stored with the Actions that people approved, in a run that deployed nothing", async (f) => {
+    const apps = { app: { compose: { file: "compose.yml", hostname: "app.example.com" } } };
+    const recipe = { ...RECIPE, apps, cards: { app: "tool" } };
+    const set = { cardId: "tool", actions: { x: { ...command, title: "Other" } } };
+    machineOf(f);
+    const asked = await f.run("1", FILES, { name: "actions.configure", input: set });
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await f.run("1", FILES, { name: "actions.configure", input: set })).toMatchObject({ ok: true });
+    expect(await f.run("1", FILES, { name: "deploy.recipe_save", input: recipe })).toMatchObject({
+      ok: true,
+      data: { repoId: "777" },
+    });
+    expect(stored(f)).toBe(true);
+  });
+
+  scenario("says to an agent why it asks nobody, also where a share wants a passkey", async (f) => {
+    const input = { ...RECIPE, apps: {}, cards: { app: "site" } };
+    expect((await f.op("bot", "deploy.recipe_save", input)).error?.message).toContain(
+      "Only a GitHub Actions",
+    );
+    expect(f.requests()).toEqual([]);
+    f.unshare();
+    f.grant("garden", "bot", { needsPasskey: true });
+    f.changed();
+    const { error } = await f.op("bot", "values.set", {
+      cardId: "app",
+      key: "K",
+      value: "v",
+      preview: false,
+    });
+    expect(error?.message).toContain("Your share here asks for a passkey, which only a person can give.");
+  });
 });
 
 describe("the preview of a pull request, whose app asks one person", () => {

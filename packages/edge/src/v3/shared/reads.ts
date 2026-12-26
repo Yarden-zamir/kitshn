@@ -501,6 +501,8 @@ export const StoreConsumers = Schema.Struct({
       constraint: Schema.String,
     }),
   ),
+  /** In a look on approvals: how many apps that the caller does not see take a key from this card. Absent: none. */
+  outside: Schema.optionalKey(Schema.Number),
 });
 export type StoreConsumers = typeof StoreConsumers.Type;
 

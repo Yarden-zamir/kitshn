@@ -742,8 +742,8 @@ it("says what a share allows before anyone saves requirements that only combined
   await approver("team");
   expect(limit()).toBeUndefined();
   await approver("alice");
-  // The share of bob gives no control, which going back in time needs.
-  expect(limit()).not.toMatch(/going back in time/);
+  // The share of bob gives no control, and everything below that works.
+  expect(limit()).toBeUndefined();
   await click("CTRL");
   expect(limit()).toMatch(/going back in time/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();

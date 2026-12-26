@@ -1,7 +1,7 @@
 // A look inside an app or a machine: its logs, its Jobs and how it is doing, for an hour. Whoever may read these only
 // with several approvals asks once (`card.look`), and the request covers them until its end. The data of a Site has a
 // look of its own, because it holds what other people wrote.
-import { said } from "./ask-inputs.ts";
+import { said, type Said } from "./ask-inputs.ts";
 import { hasCapability, workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
 import { cardTarget } from "./model.ts";
@@ -14,6 +14,7 @@ export const LOOK_MS = 60 * 60 * 1000;
 
 const LINES = said`Reads its logs, the old lines.`;
 const JOBS = said`Shows its Jobs, of everybody: what ran, who started it, and how it ended.`;
+const EVENTS = said`Shows which events start something here, with their commands, and how those runs went. A command stays hidden from whoever may not run commands on its machine.`;
 /**
  * What one look can open, and what its page says about it. Each is a read, and none opens a connection to a process.
  * `cf-app.logs_live` is not here: Cloudflare keeps its address open for hours, and nobody can close it.
@@ -27,6 +28,10 @@ export const LOOKS = {
   "jobs.get": ["jobs", JOBS],
   "jobs.output": ["jobs", said`Reads what its Jobs wrote, also those of other people.`],
   "actions.schedules": ["jobs", said`Shows when its Actions run next, and how they ran last.`],
+  "stores.consumers": ["problems", said`Shows which apps use its keys: the names, never a value.`],
+  "stores.check": ["problems", said`Shows whether it has the keys that it needs, never a value.`],
+  "subscriptions.list": ["jobs", EVENTS],
+  "deliveries.list": ["jobs", EVENTS],
   "compose.stats": ["use", said`Shows the memory and processor time that it uses, and its deploys.`],
   "service.status": ["use", said`Shows whether it runs.`],
   "place.stats": [
@@ -109,9 +114,52 @@ export function lookOps(card: Card, data = false): readonly LookOp[] {
     "jobs.get",
     "jobs.output",
     "actions.schedules",
+    "subscriptions.list",
+    "deliveries.list",
+    ...(hasCapability(card, "values_meta") ? (["stores.consumers"] as const) : []),
+    ...(workloadDriver(card) === null || driver === "site" ? [] : (["stores.check"] as const)),
   ];
 }
-/** What the page of a look says that it opens. */
+/** One short row for each thing that a look opens. It says whose things they are, and what stays closed. */
+export function lookRows(ops: readonly LookOp[], level?: Level): readonly Said[] {
+  const has = (...some: readonly LookOp[]) => some.some((op) => ops.includes(op));
+  const lists = has("jobs.list", "jobs.get");
+  const machine = has("place.stats");
+  const app = has("compose.stats", "service.status", "compose.logs", "service.logs", "cf-app.logs");
+  const rows: readonly (readonly [boolean, Said])[] = [
+    [has("compose.logs", "compose.logs_live", "service.logs"), said`Its logs`],
+    [has("cf-app.logs"), said`Its logs, without the live ones`],
+    [lists && has("jobs.output"), said`Jobs and their output, of everybody`],
+    [lists && !has("jobs.output"), said`Jobs of everybody, not their output`],
+    [!lists && has("jobs.output"), said`Output of its Jobs, of everybody`],
+    [has("actions.schedules"), said`Actions: last and next run`],
+    [has("subscriptions.list", "deliveries.list"), said`Events and the commands they start`],
+    [has("diagnostics.read") && (app || machine), said`Settings, addresses and last changes`],
+    [
+      has("diagnostics.read") && !app && !machine,
+      said`Settings, addresses and last changes, on a machine of all its apps`,
+    ],
+    [has("compose.stats"), said`Memory, processor and deploys`],
+    [has("service.status"), said`Whether it runs`],
+    [machine, said`Memory, processor and disk`],
+    [has("stores.consumers", "stores.check"), said`Names of keys, never a value`],
+    [machine && has("diagnostics.read"), said`Settings and use of all its apps too`],
+    [machine && !has("diagnostics.read"), said`Use and deploys of all its apps too`],
+    [
+      has("site.rows_list"),
+      level === "control"
+        ? said`Entries of everybody, with authors`
+        : said`Entries that ${level ?? "view"} shows, with authors`,
+    ],
+    [has("site.kv_get"), said`Shared state and its keys`],
+    [has("site.uploads_stats"), said`How many files people uploaded`],
+    [has("site.visitors"), said`Visitors by ID, not email address`],
+    [has("site.deliveries"), said`Calls of its hooks, with errors`],
+    [has("site.time"), said`How far back its data goes`],
+  ];
+  return rows.flatMap(([shows, row]) => (shows ? [row] : []));
+}
+/** The same in full, for the details. */
 export const lookSays = (ops: readonly LookOp[], level?: Level) => [
   ...new Set(
     ops.map((op) =>

@@ -2,7 +2,7 @@ import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kits
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
-import { digest } from "../identity/session.ts";
+import { digest, passkeyEnded } from "../identity/session.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
@@ -829,6 +829,13 @@ function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: str
       `The proxy reads ${key} of ${vaultId} as you on each call: you need control with ${op} there with no Ask or passkey. Ask for that Wire first.`,
     );
 }
+
+/** Whether this call closes kitshn. An ordinary Pause gives access back when it replaces a lockdown. */
+const pausesNow = (sql: SqlStorage, op: string, input: unknown) =>
+  op === "pause.set" &&
+  isJsonObject(input) &&
+  input["paused"] === true &&
+  (input["lockdown"] === true || pauseModeOf(sql) !== "lockdown");
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -1845,6 +1852,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       cards: sqlCards(sql),
       rows: sqlValues(sql),
       graph: () => loadGraph(sql),
+      sees: (memberId) => {
+        const { cards } = policyMap(identitySnapshot(sql), memberId, Date.now()).visible;
+        const seen = new Set<string>(cards.map(({ id }) => id));
+        return (cardId) => seen.has(cardId);
+      },
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
       onKeyWritten: (change) => this.keyWritten(change),
@@ -2503,14 +2515,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     if (!store.identityEnabled(sql)) return null;
-    // An ordinary Pause gives access back when it replaces a lockdown.
-    const pauses = isJsonObject(input) && input["paused"] === true;
-    const loosens = pauses && input["lockdown"] !== true && pauseModeOf(sql) === "lockdown";
     const recovers =
       op === "identity.status" ||
-      (isJsonObject(input) &&
-        ((op === "pause.set" && pauses && !loosens) ||
-          (op === "identity.set" && input["enabled"] === false)));
+      pausesNow(sql, op, input) ||
+      (op === "identity.set" && isJsonObject(input) && input["enabled"] === false);
     if (recovers) return "unchecked";
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
     // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
@@ -5760,6 +5768,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
+    const olderPasskey = () => {
+      if (jwt === null || !forwarded.value.passkey) return false;
+      // Without combined approvals no login of kitshn is left to come with it.
+      if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
+      if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
+      const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
+      const handle = namedLogin(request.headers);
+      return member !== null && passkeyEnded(sql, { member, issued, handle }, Date.now());
+    };
+    if (olderPasskey())
+      return error(
+        403,
+        "passkey",
+        "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
+      );
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
       this.recordOperation(tool.name, "mcp");
@@ -6081,6 +6105,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId,
       current: () =>
         !signedOut() &&
+        !olderPasskey() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),

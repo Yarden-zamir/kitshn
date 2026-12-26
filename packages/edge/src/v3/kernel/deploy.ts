@@ -624,6 +624,8 @@ const EnvSummary = Schema.Array(
   }),
 ).check(Schema.isMaxLength(100));
 
+const ONLY_A_RUN = "Only a GitHub Actions deploy of a repo stores its recipe.";
+
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
 
@@ -2350,9 +2352,34 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ),
           ),
         }),
-        output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
+        output: Schema.Struct({
+          repoId: Schema.String,
+          replaced: Schema.Boolean,
+          /** The apps that the approvals of this run do not cover. Their recipe from before stays, if they had one. */
+          kept: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
         level: "control",
-        withDeploy: true,
+        withDeploy(input, approved, repoId) {
+          const all = Object.entries(input.cards);
+          const cards = Object.fromEntries(all.filter(([, id]) => approved(id)));
+          const kept = all.flatMap(([key]) => (Object.hasOwn(cards, key) ? [] : [key]));
+          if (Object.keys(cards).length === 0) return { input: null, kept };
+          // `saveRecipe` keeps the recipe from before. An app that has none is not stored at all.
+          const before = recipeByRepoId(sql, repoId)?.current;
+          const had = (key: string) => {
+            const card = before?.cards[key];
+            return (
+              card !== undefined &&
+              Object.hasOwn(before!.apps, key) &&
+              recipeByCard(sql, card as CardId)?.repoId === repoId
+            );
+          };
+          const apps = Object.entries(input.apps).filter(([key]) => !kept.includes(key) || had(key));
+          return { input: { ...input, cards, apps: Object.fromEntries(apps) }, kept };
+        },
+        beforeAsk(_input, memberId) {
+          if (callerRepo(loadGraph(sql), memberId) === null) throw new PluginError("invalid", ONLY_A_RUN);
+        },
         requires: (input) => {
           checkRecipeSize(input);
           return [...new Set(Object.values(input.cards))].map((cardId) => ({
@@ -2387,8 +2414,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "A pull request preview does not store its recipe.");
           const repoId = context.caller.oidcRepoId ?? null;
           const repo = callerRepo(loadGraph(sql), context.caller.memberId);
-          if (repoId === null || repo === null)
-            throw new PluginError("invalid", "Only a GitHub Actions deploy of a repo stores its recipe.");
+          if (repoId === null || repo === null) throw new PluginError("invalid", ONLY_A_RUN);
           const issues = validateRecipe(input.apps);
           if (issues.length > 0)
             throw new PluginError(

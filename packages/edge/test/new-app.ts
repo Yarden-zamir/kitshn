@@ -72,6 +72,7 @@ export interface View {
   state: string;
   text: string;
   effects: string[];
+  decision?: { lines: { text: string; kind: string }[] };
   approver: string;
   oneUse: boolean;
   review: string;
@@ -85,6 +86,9 @@ export const view = async (object: string, askId: string, who: object = ana) => 
   const response = await send(object, who, `/api/asks/${askId}`);
   return response.ok ? ((await response.json()) as View) : null;
 };
+/** What the page shows before somebody opens its details. */
+export const shown = ({ decision }: View) =>
+  decision!.lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text);
 export const refused = (part: string) => ({
   ok: false,
   error: { code: "refused", message: expect.stringContaining(part) },
