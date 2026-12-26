@@ -53,7 +53,7 @@ import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
-import { endCode } from "./join.ts";
+import { codeOf, endCode } from "./join.ts";
 import { recipeLine } from "./run-approvals.ts";
 import type { Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
@@ -965,11 +965,19 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
   }
 }
 
+const consumed = (sql: SqlStorage, id: string) =>
+  sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='consumed'", id).toArray().length > 0;
+/** When somebody asked, or null for a request that is not one of several people. */
+export const requestedAt = (sql: SqlStorage, id: string): number | null => {
+  const [row] = sql.exec<{ end: number }>("SELECT expires_at AS end FROM request_parents WHERE id=?", id);
+  return row === undefined ? null : row.end - ASK_TTL_MS;
+};
+
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
 export function requestCommand(
   sql: SqlStorage,
   id: string,
-): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
   // One that somebody took back, or that its person did not send, never tried to start.
@@ -987,6 +995,7 @@ export function requestCommand(
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(restart?.why ? { why: restart.why } : {}),
+    ...(stored?.review.spec.op === "machine.join" && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
 
@@ -1013,6 +1022,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const { code } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1043,7 +1053,9 @@ export async function requestStatus(
                 "The person whose name this request has did not send it, so nothing ran.",
                 STATUS.cancelled[2],
               ]
-            : STATUS[view.state];
+            : code
+              ? [STATUS.consumed[0], CODE[code], STATUS.consumed[2]]
+              : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -1068,6 +1080,11 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
+const CODE: Record<NonNullable<RequestView["code"]>, string> = {
+  open: "It gave a code for a machine. No computer has used the code yet.",
+  used: "It gave a code for a machine, and a computer used it.",
+  ended: "It gave a code for a machine, which ended before a computer used it. The next call asks again.",
+};
 const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. The one who asked has not started it yet.",
   starts: "Everybody approved. kitshn starts it now.",

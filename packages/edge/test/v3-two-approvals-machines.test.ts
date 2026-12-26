@@ -6414,7 +6414,7 @@ describe("a join code that people approved", () => {
     expect(added.join()).toMatch(/Like every machine, it gets access to: .*Garden/i);
     const again = await page(KINDS["another computer"]);
     expect(again).toContain("The other computer gets everything that this machine may do.");
-    expect(again.join()).toMatch(/app stays down until somebody deploys it again/);
+    expect(again.join()).toMatch(/Its 2 apps stay down until somebody deploys them again/);
     expect(again.join()).not.toContain("Like every machine");
   });
 
@@ -6432,6 +6432,78 @@ describe("a join code that people approved", () => {
     expect(clientOf(f)).toBe(before);
   });
 
+  /** What the page and `ask.read` say about the code. */
+  const said = async (f: Fixture, askId: string) => [
+    (await f.view("jo", askId))!.code,
+    ((await f.op("bot", "ask.read", { askId })).data as { next: string }).next,
+  ];
+  scenario("says whether a computer used the code", async (f) => {
+    const { askId, token } = await start(f, KINDS["another computer"]);
+    expect(await said(f, askId)).toEqual([
+      "open",
+      expect.stringContaining("No computer has used the code yet"),
+    ]);
+    expect((await trade(f, token)).status).toBe(200);
+    expect(await said(f, askId)).toEqual(["used", expect.stringContaining("a computer used it")]);
+  });
+
+  scenario("a later request for the same machine ends the unused code", async (f) => {
+    const { askId, token, send } = await start(f, KINDS["another computer"]);
+    f.advance(1000);
+    const { askId: next } = await send();
+    expect(next).not.toBe(askId);
+    expect(await said(f, askId)).toEqual(["ended", expect.stringContaining("The next call asks again")]);
+    expect((await trade(f, token)).status).toBe(404);
+  });
+
+  scenario("an older request that somebody sends again ends no code", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    f.shareAll([
+      { id: "share", targetId: "garden", who: "bot", requirements: TWO },
+      { id: "kims", targetId: "garden", who: "kim", requirements: TWO },
+    ]);
+    const older = () => f.own("kim", "machine.join", KINDS["another computer"]);
+    const { askId } = await older();
+    expect(askId).toBeDefined();
+    f.advance(1000);
+    const send = () => f.op("bot", "machine.join", KINDS["another computer"]);
+    await both(f, (await send()).askId);
+    const { token } = (await send()).data as { token: string };
+    f.advance(1000);
+    expect((await older()).askId).toBe(askId);
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  for (const approvals of [true, false])
+    scenario(
+      `"This wasn't me" ends a code ${approvals ? "that people approved" : "on an own share"}`,
+      async (f) => {
+        machineOf(f);
+        cloudflare(f);
+        f.changed();
+        f.shareAll([
+          { id: "share", targetId: "garden", who: "bot", requirements: TWO },
+          { id: "kims", targetId: "garden", who: "kim", requirements: approvals ? TWO : [] },
+        ]);
+        const send = () => f.own("kim", "machine.join", KINDS["another computer"]);
+        const asked = await send();
+        if (approvals) await both(f, asked.askId);
+        const { token } = (approvals ? await send() : asked).data as { token: string };
+        // Another request of that login, for the case that asked nobody.
+        f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: TWO }]);
+        const other = approvals ? asked : await f.own("kim", "machine.join", KINDS["a new machine"]);
+        f.newLogin("kim");
+        f.advance(2000);
+        const { message } = await f.identity<{ message: string }>("kim", "disown", {
+          requestId: other.askId,
+        });
+        expect(message).toContain("The code that it got for a machine does not work any more.");
+        expect((await trade(f, token)).status).toBe(404);
+      },
+    );
+
   scenario("a stolen computer is cut off by somebody who needs nobody", async (f) => {
     machineOf(f);
     cloudflare(f);
@@ -6440,5 +6512,62 @@ describe("a join code that people approved", () => {
     expect(cut.askId).toBeUndefined();
     expect(cut.ok).toBe(false);
     expect(f.requests()).toEqual([]);
+  });
+});
+
+describe("an update that waits for what is open", () => {
+  const open = (f: Fixture, id: string, caller = "jo") =>
+    putJob(f.sql, {
+      id,
+      kind: "exec.ssh",
+      cardId: "box",
+      placeId: "box",
+      caller,
+      state: "running",
+      progress: null,
+      summary: null,
+      createdAt: 1,
+    });
+  const closed = (f: Fixture) => f.sites.calls.filter((name) => name.startsWith("closes "));
+
+  scenario("asks once, and closes only what the page counted", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    open(f, "two");
+    f.sites.updateWaits = ["one", "two"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const page = (await f.view("jo", asked.askId!))!;
+    expect(page.text).toBe("close 2 open things on box, so that its update starts now");
+    await both(f, asked.askId);
+    // One ended by itself, and another one opened that nobody approved.
+    open(f, "three");
+    f.sites.updateWaits = ["two", "three"];
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
+    expect(closed(f)).toEqual(["closes two"]);
+    expect(await send()).toMatchObject(asks);
+  });
+
+  scenario("asks nobody when no update waits", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    f.changed();
+    const answer = await f.op("bot", "place.update", { cardId: "box", jobIds: ["one"] });
+    expect(answer).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("closes nothing after somebody took the share away", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    f.sites.updateWaits = ["one"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one"] });
+    await both(f, (await send()).askId);
+    f.unshare();
+    expect((await send()).ok).toBe(false);
+    expect(closed(f)).toEqual([]);
   });
 });

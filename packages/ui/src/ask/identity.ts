@@ -75,6 +75,7 @@ function request(value: unknown, installation: string): value is RequestView {
         typeof value.names.caller === "string" &&
         typeof value.names.target === "string")) &&
     (value.takenBackBy === undefined || typeof value.takenBackBy === "string") &&
+    (value.code === undefined || ["open", "used", "ended"].includes(String(value.code))) &&
     typeof value.text === "string" &&
     Array.isArray(value.effects) &&
     value.effects.every((effect) => typeof effect === "string") &&

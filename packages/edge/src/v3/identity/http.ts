@@ -191,7 +191,7 @@ function disowned(
   sql: SqlStorage,
   id: string,
   { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
-  { jobs, closes, looks, outside }: EndedAccess,
+  { jobs, closes, looks, codes, outside }: EndedAccess,
 ) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
   const undone =
@@ -210,7 +210,7 @@ function disowned(
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);
   const did =
-    before !== "consumed" || opens
+    before !== "consumed" || opens || codes.includes(id)
       ? ""
       : jobs.some((each) => each.id === job)
         ? "What it asked for did not start, and cannot start any more."
@@ -231,6 +231,7 @@ function disowned(
         : `The request is closed. ${login}.`,
     ...(did ? [did] : []),
     ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
+    ...(codes.length > 0 ? ["The code that it got for a machine does not work any more."] : []),
     ...openPorts(sql, outside).map((port) =>
       port.until === null
         ? `${port.name} stays open at its address until somebody stops it.`
@@ -458,6 +459,7 @@ export async function identityHttp(
             access.jobs.length +
             access.closes.length +
             access.looks.length +
+            access.codes.length +
             access.outside.length >
           0;
         // Every owner reads History, and only this person may read the name of their login.

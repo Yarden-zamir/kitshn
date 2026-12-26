@@ -35,6 +35,7 @@ import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
 import { commit, pauseModeOf } from "./op.ts";
+import { changeReference, operationReference } from "./operation-references.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
@@ -95,6 +96,9 @@ const JoinRecord = Schema.Struct({
   approved: Schema.optionalKey(Schema.Boolean),
   /** The request of several people that made this code. The code works only while all of it still holds. */
   request: Schema.optionalKey(Schema.String),
+  /** The login that got the code (`Opener`), so the code ends when somebody signs that login out. */
+  login: Schema.optionalKey(Schema.String),
+  signIn: Schema.optionalKey(Schema.String),
   /**
    * The code connects the machine `placeId` again. It names the client id that the machine had when the code was made
    * (null: cut off), so a code never replaces a computer that joined after it.
@@ -192,6 +196,8 @@ export function storeJoin(
     readonly createdPasskey: boolean;
     readonly approved: boolean;
     readonly request?: string | undefined;
+    readonly login?: string | undefined;
+    readonly signIn?: string | undefined;
     readonly again?: { readonly clientId: string | null };
   },
   now: number,
@@ -205,6 +211,8 @@ export function storeJoin(
     createdPasskey: join.createdPasskey,
     approved: join.approved,
     ...(join.request === undefined ? {} : { request: join.request }),
+    ...(join.login === undefined ? {} : { login: join.login }),
+    ...(join.signIn === undefined ? {} : { signIn: join.signIn }),
     ...(join.again === undefined ? {} : { again: join.again }),
     createdAt: now,
     expiresAt,
@@ -238,12 +246,23 @@ function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type,
 /** The requests of several people whose codes nobody used yet. */
 export const codeRequests = (sql: SqlStorage): readonly string[] =>
   joinRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
-/** Ends the unused code of this request for good. Whether there was one. */
-export function endCode(sql: SqlStorage, request: string, now: number): boolean {
-  const mine = joinRows(sql).filter(({ record }) => record.request === request);
-  for (const { hash, record } of mine) dropJoin(sql, hash, record, now);
-  return mine.length > 0;
+/** Ends the unused codes that `ends` names, for good, and returns them. */
+export function endCodes(sql: SqlStorage, now: number, ends: (record: Unused) => boolean): readonly Unused[] {
+  const over = joinRows(sql).filter(({ record }) => ends(record));
+  for (const { hash, record } of over) dropJoin(sql, hash, record, now);
+  return over.map(({ record }) => record);
 }
+type Unused = typeof JoinRecord.Type;
+/** Ends the unused code of this request. Whether there was one. */
+export const endCode = (sql: SqlStorage, request: string, now: number): boolean =>
+  endCodes(sql, now, (record) => record.request === request).length > 0;
+/** What became of the code that this request gave, for its page. */
+export const codeOf = (sql: SqlStorage, request: string): "open" | "used" | "ended" =>
+  operationReference(sql, request)?.codeUsed
+    ? "used"
+    : codeRequests(sql).includes(request)
+      ? "open"
+      : "ended";
 
 const joinRows = (sql: SqlStorage) =>
   sql
@@ -567,6 +586,8 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
             )
           : current;
       store.deletePluginKv(sql, JOIN_KIND, hash);
+      if (current.request !== undefined)
+        changeReference(sql, current.request, "json_set(projection,'$.codeUsed',json('true'))");
       // `prewarmJoin` can finish while this trade runs, and then nobody uses its token.
       if (current.token !== undefined && current.token.id !== token.id) orphan(sql, current.token.id, now);
       const credentials = {

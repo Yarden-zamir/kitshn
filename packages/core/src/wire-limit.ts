@@ -32,7 +32,7 @@ export const NOT_ASKED: readonly {
   {
     what: "new people, and Pause",
     why: "only an owner decides that",
-    ops: ops("member.* device.* identity.set copies.* pause.set routes.configure place.update"),
+    ops: ops("member.* device.* identity.set copies.* pause.set routes.configure"),
   },
   {
     what: "going back in time with the data of a Site",

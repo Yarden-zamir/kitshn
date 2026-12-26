@@ -24,6 +24,7 @@ import {
   tryOut,
   type OperationRequest,
   type SeveralCall,
+  requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
@@ -399,7 +400,7 @@ import {
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
-import { joinLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
+import { joinLines, codeRequests, cutOffComputer, endCodes, newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -1801,7 +1802,18 @@ async function run(
           plugins.command,
           asks ? severalOf(sql, call.op, graph, caller, plugins) : null,
         );
-  if (gated.kind === "ask") return gated.outcome;
+  if (gated.kind === "ask") {
+    // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
+    const { result } = gated.outcome;
+    if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
+      const { placeId } = call.input;
+      const asked = requestedAt(sql, result.askId);
+      const earlier = (code: Parameters<Parameters<typeof endCodes>[2]>[0]) =>
+        code.request !== undefined && code.placeId === placeId && asked !== null && code.createdAt <= asked;
+      storage.transactionSync(() => endCodes(sql, now, earlier));
+    }
+    return gated.outcome;
+  }
   check(gated.id !== null);
   const used = gated.approval;
   if (restart && call.op === "pause.set") {
@@ -1858,7 +1870,12 @@ async function run(
         caller,
         call.input,
         joinCode,
-        { approved: used !== null, ...(used === null && gated.id !== null ? { request: gated.id } : {}) },
+        {
+          approved: used !== null,
+          request: used === null ? (gated.id ?? undefined) : undefined,
+          login: caller.login?.login,
+          signIn: caller.signIn,
+        },
         now,
       );
       plugins.command?.confirm(result.data, gated.id ?? undefined);
@@ -5421,8 +5438,8 @@ function joinMachine(
   caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
-  /** What let it run: an approval of one person, or the request of several. */
-  by: { readonly approved: boolean; readonly request?: string },
+  /** What let it run, an approval of one person or the request of several, and the login that gets the code. */
+  by: Pick<Parameters<typeof storeJoin>[3], "approved" | "request" | "login" | "signIn">,
   now: number,
 ): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
