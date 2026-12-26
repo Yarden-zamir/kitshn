@@ -129,6 +129,11 @@ const status = (object: string) =>
 const inside = <R>(object: string, body: (sql: SqlStorage, state: DurableObjectState) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql, state)) as Promise<R>;
 const quiet = (object: string) => runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+/** Whether somebody set an alarm that `alarm` stands in for. One that is due already fires, and is not set any more. */
+const wasSet = async (
+  alarm: { readonly mock: { readonly calls: unknown[] } },
+  storage: DurableObjectStorage,
+) => alarm.mock.calls.length > 0 || (await storage.getAlarm()) !== null;
 const kinds = (sql: SqlStorage) =>
   sql
     .exec<{ kind: string }>("SELECT DISTINCT plugin_kind AS kind FROM plugin_kv")
@@ -625,13 +630,13 @@ describe("a copy that does not come back into an empty kitshn", () => {
     await runInDurableObject(stub(object), (instance) => instance.alarm());
     expect(await inside(object, tablesOf)).toEqual([]);
     await install(bytes);
+    const alarm = vi.spyOn(TestKitshnV3.prototype, "alarm").mockResolvedValue();
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
     // The alarm that fired while kitshn was shut is used up, and the start after it sets the next one.
-    await runInDurableObject(stub(object), async (instance, { storage }) => {
-      Object.assign(instance, { alarm: async () => {} });
-      expect(await storage.getAlarm()).not.toBeNull();
-    });
+    await runInDurableObject(stub(object), async (_, { storage }) =>
+      expect(await wasSet(alarm, storage)).toBe(true),
+    );
     await quiet(object);
     await resume(object);
     expect(await inside(object, (sql) => rights(sql))).toEqual(before);
@@ -669,8 +674,12 @@ describe("a copy that does not come back into an empty kitshn", () => {
     await quiet(object);
     expect((await resume(object)).ok).toBe(true);
     await runInDurableObject(stub(object), async (instance, { storage }) => {
-      await instance.alarm();
-      expect(await storage.getAlarm()).not.toBeNull();
+      const run = instance.alarm.bind(instance);
+      await storage.deleteAlarm();
+      const alarm = vi.fn(async () => {});
+      Object.assign(instance, { alarm });
+      await run();
+      expect(await wasSet(alarm, storage)).toBe(true);
       const blob = store.getPluginKv(storage.sql, "moved-sites", "site")!;
       expect(new TextDecoder().decode(blob)).toBe(note);
     });

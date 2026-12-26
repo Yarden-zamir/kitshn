@@ -84,7 +84,7 @@ export type ContentAnswer =
     }
   /**
    * A card owns the address, but nobody may read it without a login. `passkeyLogin`: the caller's passkey login on the
-   * Active Site's passkey path would open it (K-415). `unprovenLogin`: the caller has that login, but no observation
+   * Site's passkey path would open it (K-415). `unprovenLogin`: the caller has that login, but no observation
    * of its Access app covers it. Another redirect would return the same login.
    */
   | { readonly kind: "private"; readonly passkeyLogin?: boolean; readonly unprovenLogin?: boolean }
@@ -219,7 +219,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
 }
 
 /**
- * Whether a signed-in caller without a passkey would read a private Active Site after a passkey login, through the
+ * Whether a signed-in caller without a passkey would read a private Site after a passkey login, through the
  * site's passkey login app (`siteLogins`).
  */
 function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): boolean {
@@ -571,7 +571,7 @@ export function resolveContent(
  * H1: the AUD tags of the Access apps whose tokens prove a visitor of a card host: only the apps whose domain is on
  * this very host, so a token of another host's app (or of the admin app) never replays here. `readable` then decides by
  * the proven email, and a passkey Wire counts only for a token of a `passkey` app. That is the passkey login app of this
- * very host's Active Site (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact
+ * very host's Site (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact
  * key. An AUD that any other row also holds stays plain.
  */
 export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudiences {
@@ -585,13 +585,7 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
     .toArray();
   if (!rows.length) return { login: [], passkey: [] };
   const card = cardOfHost(sql, hostname);
-  const site =
-    card !== null &&
-    !("broken" in card) &&
-    workloadDriver(card) === "site" &&
-    hasActiveFeatures(activeConfigOf(card))
-      ? card
-      : null;
+  const site = card !== null && !("broken" in card) && workloadDriver(card) === "site" ? card : null;
   const passkeyKey = site === null ? null : appKey(site.id as CardId, `${host}${LOGIN_PASSKEY_PATH}`);
   const isPasskey = (row: { kind: string; key: string }) =>
     row.kind === "access_app" && row.key === passkeyKey;
@@ -609,7 +603,7 @@ function observedViewer(sql: SqlStorage, card: Card, hostname: string, viewer: C
     return { ...viewer, login: null };
   if (!login.passkey) return viewer;
   const plain = { ...viewer, login: { ...login, passkey: false } };
-  if (!proofs || workloadDriver(card) !== "site" || !hasActiveFeatures(activeConfigOf(card))) return plain;
+  if (!proofs || workloadDriver(card) !== "site") return plain;
   const domain = hostname.toLowerCase() + LOGIN_PASSKEY_PATH;
   const [app] = sql
     .exec<{ id: string; aud: string; policies: string; keys: string }>(

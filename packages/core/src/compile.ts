@@ -21,6 +21,7 @@ import {
 import { permissionChanges, effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
   EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
   atLeast,
   cardTarget,
   getLeaf,
@@ -153,6 +154,25 @@ export function compileAccess(
     allow: [...entries.values()].sort(byLeafThenPasskey),
     ...(anyLogin ? { anyLogin: true as const } : {}),
   };
+}
+
+/**
+ * K-415: the people of the passkey login of a private Site that turns on no Active Site feature, or null for none. Only
+ * whoever reads the Site through a passkey alone needs it. A token of the host does not say which policy let its person
+ * in, so it proves no passkey. A Pause or a Lockdown changes nothing here: the login would have to be made again after it.
+ * A Site on a machine needs none, because its daemon reads the proof from the application of the host.
+ */
+export function readerLogin(graph: Graph, cardId: CardId, now: number): AccessPolicy | null {
+  const card = graph.cards.get(cardId);
+  if (card === undefined || workloadDriver(card) !== "site") return null;
+  if ((card.placeId ?? PLACE_EDGE_ID) !== PLACE_EDGE_ID) return null;
+  const { bypass, anyLogin, allow } = compileAccess(graph, cardId, now);
+  if (bypass || anyLogin) return null;
+  const ordinary = new Set(allow.flatMap((entry) => (entry.needsPasskey ? [] : [entry.leafId])));
+  const people = allow.filter(
+    (entry) => entry.needsPasskey && entry.verifier === "person" && !ordinary.has(entry.leafId),
+  );
+  return people.length === 0 ? null : { cardId, bypass: false, allow: people };
 }
 
 export interface GrantRow {
@@ -486,14 +506,14 @@ export function externalProjection(
     return best;
   }
 
-  // None without an active feature. On public hosts login apps identify writers. On private
+  // Without an active feature only `readerLogin`. On public hosts login apps identify writers. On private
   // hosts the ordinary host app already identifies visitors. Only the MFA app proves MFA.
   function siteLogins(id: CardId, now: number, mode: PauseMode) {
     const host = access(id, now, mode);
     const table = daemon(id, now, mode);
     const everyone = table.activeSite?.everyoneLevel;
     if (!hasActiveFeatures(table.activeSite?.config as ActiveConfig | undefined))
-      return { plain: null, passkey: null };
+      return { plain: null, passkey: readerLogin(graph, id, now) };
     if (everyone && atLeast(everyone, "use")) return { plain: null, passkey: null };
     const writers = host.allow.filter(
       (entry) =>

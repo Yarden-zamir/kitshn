@@ -342,104 +342,111 @@ it("requires a complete unprotected Wire for a named door", async () => {
 });
 
 // Regression: with identity on, the site sent a person with a passkey login to sign in with a passkey, forever.
-it("opens a passkey site on the first visit after sign-in, and never redirects an unproven login", async () => {
-  await runInDurableObject(db(), async (_, ctx) => {
-    const { storage } = ctx;
-    const { sql } = storage;
-    seed(storage);
-    putWire(sql, { ...plainWire, needsPasskey: true });
-    migrateV3(storage, "activate-identity");
-    const domain = host + LOGIN_PASSKEY_PATH;
-    const role = "login-passkey-people-passkey";
-    const updated_at = new Date(Date.now() - ACCESS_WINDOW_MS).toISOString();
-    putCfObject(sql, {
-      kind: "access_app",
-      key: appKey(id, domain),
-      error: null,
-      retryAt: null,
-      desired: { domain, policyKeys: [id + ":" + role] },
-      applied: {
+it.each([
+  ["with visitor data", true],
+  ["without a feature of its own", false],
+])(
+  "opens a passkey site %s on the first visit, and never redirects an unproven login",
+  async (_name, data) => {
+    await runInDurableObject(db(), async (_, ctx) => {
+      const { storage } = ctx;
+      const { sql } = storage;
+      seed(storage);
+      if (!data) putCard(sql, card(id, { capabilities: { workload: { driver: "site", hostname: host } } }));
+      putWire(sql, { ...plainWire, needsPasskey: true });
+      migrateV3(storage, "activate-identity");
+      const domain = host + LOGIN_PASSKEY_PATH;
+      const role = "login-passkey-people-passkey";
+      const updated_at = new Date(Date.now() - ACCESS_WINDOW_MS).toISOString();
+      putCfObject(sql, {
+        kind: "access_app",
+        key: appKey(id, domain),
+        error: null,
+        retryAt: null,
+        desired: { domain, policyKeys: [id + ":" + role] },
+        applied: {
+          id: "a",
+          aud: "aud",
+          revoke: false,
+          body: { domain, policies: [{ id: "p", precedence: 1 }] },
+        },
+      });
+      let reads = 0;
+      const app = {
+        domain,
         id: "a",
         aud: "aud",
-        revoke: false,
-        body: { domain, policies: [{ id: "p", precedence: 1 }] },
-      },
-    });
-    let reads = 0;
-    const app = {
-      domain,
-      id: "a",
-      aud: "aud",
-      updated_at,
-      name: "kitshn " + domain,
-      session_duration: "24h",
-      policies: [
-        {
-          id: "p",
-          name: "kitshn site " + role,
-          updated_at,
-          decision: "allow",
-          mfa_config: {
-            session_duration: "24h",
-            mfa_disabled: false,
-            allowed_authenticators: ["security_key"],
+        updated_at,
+        name: "kitshn " + domain,
+        session_duration: "24h",
+        policies: [
+          {
+            id: "p",
+            name: "kitshn site " + role,
+            updated_at,
+            decision: "allow",
+            mfa_config: {
+              session_duration: "24h",
+              mfa_disabled: false,
+              allowed_authenticators: ["security_key"],
+            },
           },
-        },
-      ],
-    };
-    class Observed extends ProductionKitshnV3 {
-      protected override createCloudflare() {
-        return { client: { listAccessApps: async () => (reads++, [app]) } } as unknown as ReturnType<
-          ProductionKitshnV3["createCloudflare"]
-        >;
+        ],
+      };
+      class Observed extends ProductionKitshnV3 {
+        protected override createCloudflare() {
+          return { client: { listAccessApps: async () => (reads++, [app]) } } as unknown as ReturnType<
+            ProductionKitshnV3["createCloudflare"]
+          >;
+        }
       }
-    }
-    const map = new Observed(ctx, env as unknown as V3Env);
-    const token = "e30." + btoa(JSON.stringify({ aud: "aud" })) + ".x";
-    const login = (issuedAt: number) => ({
-      email,
-      issuedAt,
-      expiresAt: issuedAt + 86_400,
-      token,
-      passkey: true,
-    });
-    const open = (at: number) =>
-      map.content({ kind: "host", hostname: host, pathname: "/" }, login(Math.floor(at / 1000)));
-    expect(await open(Date.now())).toMatchObject({ kind: "objects", public: false });
-    expect(await map.activeSite(host, login(Math.floor(Date.now() / 1000)))).toMatchObject({
-      caller: { passkey: true, level: "use" },
-    });
-    // Older than the current rules of the app: a further redirect would bring the same login back.
-    expect(await open(Date.parse(updated_at) - 1000)).toEqual({ kind: "private", unprovenLogin: true });
-    const before = reads;
-    for (let i = 0; i < 5; i++) await open(Date.parse(updated_at) - 1000);
-    expect(reads - before).toBeLessThanOrEqual(2);
-    // The same for a Site on a machine, which passes the login on (`/connect/site`).
-    putCard(
-      sql,
-      card(place, {
-        capabilities: {
-          place: {
-            machine: { clientId: "box.access", key: { kind: "public", publicKey: "k", fingerprint: "f" } },
+      const map = new Observed(ctx, env as unknown as V3Env);
+      const token = "e30." + btoa(JSON.stringify({ aud: "aud" })) + ".x";
+      const login = (issuedAt: number) => ({
+        email,
+        issuedAt,
+        expiresAt: issuedAt + 86_400,
+        token,
+        passkey: true,
+      });
+      const open = (at: number) =>
+        map.content({ kind: "host", hostname: host, pathname: "/" }, login(Math.floor(at / 1000)));
+      expect(await open(Date.now())).toMatchObject({ kind: "objects", public: false });
+      expect(await map.activeSite(host, login(Math.floor(Date.now() / 1000)))).toMatchObject(
+        data ? { caller: { passkey: true, level: "use" } } : { kind: "none" },
+      );
+      // Older than the current rules of the app: a further redirect would bring the same login back.
+      expect(await open(Date.parse(updated_at) - 1000)).toEqual({ kind: "private", unprovenLogin: true });
+      const before = reads;
+      for (let i = 0; i < 5; i++) await open(Date.parse(updated_at) - 1000);
+      expect(reads - before).toBeLessThanOrEqual(2);
+      // The same for a Site on a machine, which passes the login on (`/connect/site`).
+      putCard(
+        sql,
+        card(place, {
+          capabilities: {
+            place: {
+              machine: { clientId: "box.access", key: { kind: "public", publicKey: "k", fingerprint: "f" } },
+            },
           },
-        },
-      }),
-    );
-    putCard(
-      sql,
-      card(id, {
-        placeId: place,
-        capabilities: { workload: { driver: "site", hostname: host }, data: { state: true } },
-      }),
-    );
-    // Another object, so no earlier observation of the application helps.
-    const cold = new Observed(ctx, env as unknown as V3Env);
-    const passed = (hostname: string) =>
-      cold.machineSite("box.access", id, hostname, login(Math.floor(Date.now() / 1000)));
-    expect(await passed(host)).toMatchObject({ caller: { passkey: true, level: "use" } });
-    expect(await passed("other.example.com")).toMatchObject({ caller: { signedIn: false } });
-  });
-});
+        }),
+      );
+      putCard(
+        sql,
+        card(id, {
+          placeId: place,
+          capabilities: { workload: { driver: "site", hostname: host }, data: { state: true } },
+        }),
+      );
+      // Another object, so no earlier observation of the application helps.
+      const cold = new Observed(ctx, env as unknown as V3Env);
+      const passed = (hostname: string) =>
+        cold.machineSite("box.access", id, hostname, login(Math.floor(Date.now() / 1000)));
+      expect(await passed(host)).toMatchObject({ caller: { passkey: true, level: "use" } });
+      expect(await passed("other.example.com")).toMatchObject({ caller: { signedIn: false } });
+    });
+  },
+);
 
 it("opens a Site to a machine only through a share that asks for nothing", async () => {
   await runInDurableObject(db(), async (_, { storage }) => {

@@ -302,7 +302,10 @@ describe("ConnectBridge requests", () => {
       }) as unknown as WebSocket;
     const old = socket("old", WebSocket.CLOSED),
       current = socket("new", WebSocket.OPEN);
-    const ctx = { getWebSockets: () => [old, current] } as unknown as DurableObjectState;
+    const ctx = {
+      getWebSockets: () => [old, current],
+      getWebSocketAutoResponseTimestamp: () => new Date(),
+    } as unknown as DurableObjectState;
     const publish = vi.fn();
     const bridge = new ConnectBridge(ctx, { hosts: [], release: "test" }, publish);
     bridge.closed(old);
@@ -355,7 +358,11 @@ describe("ConnectBridge requests", () => {
           throw new Error("Can't call WebSocket send() after close().");
         },
       };
-      const ctx = { storage: { sql }, getWebSockets: () => [socket] } as unknown as DurableObjectState;
+      const ctx = {
+        storage: { sql },
+        getWebSockets: () => [socket],
+        getWebSocketAutoResponseTimestamp: () => new Date(),
+      } as unknown as DurableObjectState;
       const bridge = new ConnectBridge(ctx, { hosts: [] } as unknown as ConnectConfig, () => {});
       await expect(bridge.stopJob(id("vps"), "job-1" as JobId)).rejects.toThrow("not connected");
       expect(vi.getTimerCount()).toBe(0);

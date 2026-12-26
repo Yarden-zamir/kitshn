@@ -1,3 +1,4 @@
+import { dailyLimit } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
@@ -191,8 +192,18 @@ export function runtimeRequests(
           opened ?? null,
         )
         .toArray();
+      const read = (id: string) => {
+        try {
+          return api.read(id);
+        } catch (error) {
+          if (dailyLimit(error)) throw error;
+          // One that does not read must not hide the others.
+          console.error(`The Inbox skips the request ${id}`, error);
+          return null;
+        }
+      };
       return parents.flatMap(({ id }) => {
-        const view = api.read(id);
+        const view = read(id);
         return view && (id === opened || view.state === "pending" || view.state === "ready")
           ? [
               {
