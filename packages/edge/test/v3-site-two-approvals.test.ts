@@ -15191,7 +15191,9 @@ describe("the buttons of a Site on the approvals of several people", () => {
     const asked = await set(f);
     const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
     expect(page).toContain("Button lamp · Only for somebody who may do that without the button too.");
-    expect(page).toContain("Button lamp · Signed-in visitors with that right can change the data of panel.");
+    expect(page).toContain(
+      'Button lamp · Signed-in visitors with that right can change the data of panel, and choose "value".',
+    );
     expect(page).toContain("Always sends: key: lamp");
     expect(page).toContain(
       "Button restart · Signed-in visitors with that right can run the Action restart of app.",
@@ -17615,7 +17617,7 @@ describe("what the page of a request shows without a tap", () => {
       expect(seen).toContain(
         'Whoever can change URL, TURN or CI in vault decides where the data of "contact" goes, how the visitors of "contact" are checked and who on the internet can call "ci".',
       );
-      expect(seen).toContain("can change the data of panel, and choose value");
+      expect(seen).toContain('can change the data of panel, and choose "value"');
       // The hook has the name of a button, so no word stands for all of them.
       expect(seen).toContain('can also press "contact" and "lamp" for such a visitor');
     },

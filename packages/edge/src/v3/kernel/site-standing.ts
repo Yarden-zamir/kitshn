@@ -46,6 +46,7 @@ import {
   onApprovals,
   opensLater,
   pagePresses,
+  quoted,
   readsAnswer,
   staysDone,
   valuesText,
@@ -401,7 +402,7 @@ function buttonLines(
       {
         ...entryThing(
           entry,
-          `${who} can ${does}${allowInputKeys.length > 0 ? said`, and choose ${allowInputKeys}`.text : ""}`,
+          `${who} can ${does}${allowInputKeys.length > 0 ? `, and choose ${listed(allowInputKeys.map(quoted))}` : ""}`,
         ),
         // What each press sends can be the whole point of it.
         ...(Object.keys(fixedInput).length > 0 ? { command: valuesText(fixedInput).text } : {}),
