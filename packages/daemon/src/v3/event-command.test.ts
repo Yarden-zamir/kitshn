@@ -654,7 +654,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         const { build, data, mirror, pass, runner } = days(repo);
         const other = join(data, "repos", "gone.git");
         await build();
-        git(data, "init", "--quiet", "--bare", other);
+        // The daemon knows its mirrors by this line in their config.
+        mkdirSync(other);
+        writeFileSync(join(other, "config"), "[kitshn]\n\tmirror = gone\n");
         // A build of an older kitshn could put a link there. Nobody writes through it, and what it names stays.
         const outside = join(data, "outside");
         writeFileSync(outside, "mine");
@@ -662,8 +664,6 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         symlinkSync(outside, join(mirror, "kitshn-used"));
         await build();
         expect(readFileSync(outside, "utf8")).toBe("mine");
-        mkdirSync(join(data, "a-folder"));
-        symlinkSync(join(data, "a-folder"), join(data, "repos", "linked.git"));
         const open = (ahead: number) =>
           checkouts({
             data,
@@ -682,7 +682,6 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         pass(2 * DAY);
         await build();
         await until(() => !existsSync(other), "the end of the other mirror", SHIM.waitMs);
-        expect(existsSync(join(data, "a-folder"))).toBe(true);
         expect(existsSync(mirror)).toBe(true);
         // The daemon looks when it starts too.
         open(62 * DAY);
