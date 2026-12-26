@@ -21,6 +21,7 @@ import {
   actionEnvProblem,
   speaksBundleFiles,
   speaksExactInput,
+  speaksScripts,
   type JobSpec,
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
@@ -275,6 +276,8 @@ export const BUNDLE_FILES_UPDATE =
 export const EXACT_INPUT_UPDATE =
   "This machine cannot check yet that exactly this input arrives. Update kitshn on it, or run the command without the file.";
 
+export const SCRIPT_UPDATE = "This machine cannot take a script yet. Update kitshn on it.";
+
 /** A used request. `part`: the Action or subscription that runs on it, which only needs its own shares (standing.ts). */
 export interface RunsOn {
   readonly request: string;
@@ -356,6 +359,7 @@ export async function redeemPass(
     return refuse(BUNDLE_FILES_UPDATE);
   if ((spec.kind === "run" || spec.kind === "action") && spec.input && !speaksExactInput(protocol))
     return refuse(EXACT_INPUT_UPDATE);
+  if (spec.kind === "run" && spec.script && !speaksScripts(protocol)) return refuse(SCRIPT_UPDATE);
   const { start, passkey } = context;
   const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });

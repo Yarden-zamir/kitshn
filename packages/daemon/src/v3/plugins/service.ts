@@ -129,7 +129,7 @@ export interface ServicePluginOptions {
   readonly data: string;
   readonly access?: AccessTable;
   readonly log?: (text: string) => void;
-  /** What a service starts with besides its own variables (the PATH of the daemon). */
+  /** What a service starts with besides its own variables. Read at each start, so it can be a getter. */
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
   /** Tests make time and the wait short. */
   readonly now?: () => number;

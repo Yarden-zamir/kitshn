@@ -2,7 +2,7 @@
 // person scans without the JSON. `--json` prints the op answer instead.
 import type { Diagnostics, PluginsList, StateSummary } from "@kitshn/edge/reads";
 import { approverText } from "@kitshn/core/client";
-import { machineFacts, machineText as stateOf, nameWithId, safeText } from "kitshn/v3";
+import { askLine, machineFacts, machineText as stateOf, nameWithId, safeText } from "kitshn/v3";
 
 type Wire = StateSummary["rooms"][number]["wires"][number];
 type Card = StateSummary["cards"][number];
@@ -86,9 +86,10 @@ export function stateText(state: StateSummary): string {
     for (const place of state.places) lines.push(`  ${machineText(place)}`);
   }
   lines.push(`${label("asks")}${state.asksToAnswer.length} to answer, ${state.myAsks.length} of mine`);
-  for (const ask of state.asksToAnswer) lines.push(`  ${safeText(ask.callerName)}: ${ask.text}  (${ask.id})`);
+  for (const ask of state.asksToAnswer)
+    lines.push(`  ${safeText(ask.callerName)}: ${askLine(ask.text)}  (${ask.id})`);
   for (const ask of state.myAsks)
-    lines.push(`  waits for ${safeText(ask.approverName)}: ${ask.text}  (${ask.id})`);
+    lines.push(`  waits for ${safeText(ask.approverName)}: ${askLine(ask.text)}  (${ask.id})`);
   return lines.join("\n");
 }
 

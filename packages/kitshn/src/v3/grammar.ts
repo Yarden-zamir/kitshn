@@ -273,6 +273,10 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
   if (name === "run" || label === "vault run") {
     if (has("sh") && (operands.length !== 1 || at >= 0))
       return "Use kitshn run <machine> --sh '<line>' alone or pass a command after --.";
+    if (has("script") && (has("sh") || has("sync")))
+      return "run --script sends one script. Omit --sh and --sync.";
+    if (v.script === "-" && (has("stdin") || has("stdin-file")))
+      return "--script - reads the script from stdin, so it gets no other input. Name a file instead of -.";
     // `run` names the machines itself (`run` of remote.ts): `kitshn run ls` forgot one, not the command.
     if (name !== "run" && operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
     if (has("sync") && (has("json") || has("detach")))
