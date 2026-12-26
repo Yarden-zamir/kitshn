@@ -28,11 +28,18 @@ const removes = (op: string) => PREVIEW_REMOVALS.some((each) => each === op);
 
 type Asking = {
   readonly memberId: MemberId;
+  readonly preview?: boolean | undefined;
   readonly passkey?: boolean | undefined;
   readonly oidcRepoId?: string | null | undefined;
   readonly oidcRunId?: string | null | undefined;
+  /** An event started the call. Nobody approved a preview for that. */
+  readonly cause?: unknown;
+  readonly subscriber?: true | undefined;
 };
-const runOf = ({ oidcRepoId, oidcRunId }: Asking) => (oidcRunId ? `${oidcRepoId ?? ""}/${oidcRunId}` : null);
+const byEvent = ({ cause, subscriber }: Asking) => cause !== undefined || subscriber === true;
+/** The approval of a preview is bound to it. null: the caller is no workflow run. */
+export const runOf = ({ oidcRepoId, oidcRunId }: Asking) =>
+  oidcRunId ? `${oidcRepoId ?? ""}/${oidcRunId}` : null;
 
 const safe = (memberId: MemberId) => memberId.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, 60);
 /** Safe wire id for a deployer grant on a preview or new app card (fits kernel WireId rules). */
@@ -47,30 +54,52 @@ function ruleOf(graph: Graph, { memberId, passkey = false }: Asking, app: CardId
     : null;
 }
 
-/** Whether another share than the one of `previewWires` gives the caller the whole preview card. */
-function holdsOtherwise(graph: Graph, memberId: MemberId, id: CardId, now: number) {
+type Grant = ReturnType<typeof effectiveAudience>["grants"][number];
+/** Whether a share gives the caller all of this card without a question. */
+const holdsAll = (
+  graph: Graph,
+  { memberId, passkey }: Asking,
+  id: CardId,
+  now: number,
+  counts: (grant: Grant) => boolean,
+) => {
   const leaves = callerLeaves(graph, memberId);
   return effectiveAudience(graph, cardTarget(id), now).grants.some(
     (grant) =>
       leaves.has(grant.leafId) &&
       hasFullControl(grant) &&
       grant.asks === null &&
-      grant.source.wireId !== deployWireId(id, memberId),
+      (!grant.needsPasskey || passkey === true) &&
+      counts(grant),
   );
-}
+};
+/** Whether previews of this app are free: all of it, without an end. A share for a day can come from an approval. */
+const isFree = (graph: Graph, caller: Asking, app: CardId, now: number) =>
+  graph.cards.has(app) && holdsAll(graph, caller, app, now, ({ endsAt }) => endsAt === null);
+/** Whether another share than the one of `previewWires` gives the caller the whole preview card. */
+const holdsOtherwise = (graph: Graph, caller: Asking, id: CardId, now: number) =>
+  holdsAll(graph, caller, id, now, ({ source }) => source.wireId !== deployWireId(id, caller.memberId));
 
-/** What the link of a preview notes when somebody approved it: for which run. {}: nobody has to. */
+const madeBy = (graph: Graph, { memberId }: Asking, id: CardId) =>
+  [deployWireId(id, memberId), removeWireId(id, memberId)].some(
+    (wireId) => graph.wires.get(wireId as never)?.who === memberId,
+  );
+/** A run of the pull request, whose number or branch the gate checks, or a caller that is no run at all. */
+const mayRemove = (caller: Asking) => !byEvent(caller) && (runOf(caller) === null || caller.preview === true);
+
+/** What the link of a preview notes unless its app is free: for which run and which Member it is. */
 export const approvedNote = (graph: Graph, caller: Asking, app: CardId, now: number) =>
-  ruleOf(graph, caller, app, now)?.verdict === "run" ? {} : { approvedRun: runOf(caller) };
+  isFree(graph, caller, app, now) ? {} : { approvedRun: runOf(caller), approvedFor: caller.memberId };
 
 /** What the caller gets on the preview card that it just made or updated. */
 export function previewWires(
   graph: Graph,
-  { memberId }: Asking,
+  caller: Asking,
   id: CardId,
   note: ReturnType<typeof approvedNote>,
   now: number,
 ): readonly Wire[] {
+  const { memberId } = caller;
   const share = (wireId: string, more: Pick<Wire, "ops" | "endsAt">): Wire => ({
     id: wireId,
     targetKind: "card",
@@ -87,7 +116,7 @@ export function previewWires(
       share(deploy, { ops: null, endsAt: now + APPROVED_MS }),
       share(removeWireId(id, memberId), { ops: [...PREVIEW_REMOVALS], endsAt: null }),
     ];
-  return graph.wires.get(deploy as never)?.endsAt === null || holdsOtherwise(graph, memberId, id, now)
+  return graph.wires.get(deploy as never)?.endsAt === null || holdsOtherwise(graph, caller, id, now)
     ? []
     : [share(deploy, { ops: null, endsAt: null })];
 }
@@ -114,9 +143,10 @@ const DEPLOYS: ReadonlySet<string> = new Set([
   "cf-app.logs",
 ]);
 
+const refuse = (message: string) => new PluginError("refused", message);
 /**
- * Why this caller may not do `op` with the preview card `id`, or null. The share of `previewWires` counts for the run
- * that its link notes, and while the share of the app asks nobody, for every run.
+ * Why this caller may not do `op` with the preview card `id`, or null. The shares of `previewWires` count for the run and
+ * the Member that its link notes, and for everybody who has them while the app is free.
  */
 export function previewProblem(
   graph: Graph,
@@ -127,31 +157,39 @@ export function previewProblem(
 ): PluginError | null {
   const card = graph.cards.get(id);
   const app = card && (previewOf(card) as CardId | null);
-  const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
-  if (!app || wire?.who !== caller.memberId || removes(op)) return null;
+  if (!app || !madeBy(graph, caller, id)) return null;
+  if (isFree(graph, caller, app, now) || holdsOtherwise(graph, caller, id, now)) return null;
+  if (removes(op))
+    return mayRemove(caller)
+      ? null
+      : refuse(`Only its pull request removes the preview ${id} like this. deploy.preview_remove asks.`);
   const rule = ruleOf(graph, caller, app, now);
-  if (rule?.verdict === "run" || holdsOtherwise(graph, caller.memberId, id, now)) return null;
   if (rule?.verdict === "refuse" && rule.reason === "missing" && rule.passkeyHelps)
     return new PluginError("passkey", "Confirm with your passkey.");
-  const note = previewLink(card)?.config ?? {};
+  const { approvedRun, approvedFor } = previewLink(card)?.config ?? {};
+  const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
   const approved =
-    Object.hasOwn(note, "approvedRun") && note["approvedRun"] === runOf(caller) && isActive(wire, now);
+    approvedFor === caller.memberId &&
+    approvedRun === runOf(caller) &&
+    !byEvent(caller) &&
+    wire !== undefined &&
+    isActive(wire, now);
   if (!approved)
-    return new PluginError(
-      "refused",
-      `Nobody approved this run for the preview ${id}. Run ${PREVIEW_OP} first: it asks.`,
-    );
+    return refuse(`Nobody approved this run for the preview ${id}. Run ${PREVIEW_OP} first: it asks.`);
   return DEPLOYS.has(op)
     ? null
-    : new PluginError("refused", `The approval for the preview ${id} covers its deploy, and not ${op}.`);
+    : refuse(`The approval for the preview ${id} covers its deploy, and not ${op}.`);
 }
 
-/** The previews that an input can name, wherever it does. The id of each ends as `previewCardId` makes it. */
-function* named(value: unknown): Generator<CardId> {
+/** The fields that name a card. A text or a value can hold the ID of a preview by chance. */
+const NAMES_CARD = /^(subject|runOn|cards?|places?|stores)$|Ids?$/;
+/** The previews that an input names. The id of each ends as `previewCardId` makes it. */
+function* named(value: unknown, names = false): Generator<CardId> {
   if (typeof value === "string") {
-    if (value.length <= 63 && /-pr-\d+$/.test(value)) yield value as CardId;
-  } else if (Array.isArray(value)) for (const each of value) yield* named(each);
-  else if (isRecord(value)) for (const each of Object.values(value)) yield* named(each);
+    if (names && value.length <= 63 && /-pr-\d+$/.test(value)) yield value as CardId;
+  } else if (Array.isArray(value)) for (const each of value) yield* named(each, names);
+  else if (isRecord(value))
+    for (const [key, each] of Object.entries(value)) yield* named(each, names || NAMES_CARD.test(key));
 }
 
 /** `previewProblem` for each preview that a call names, also for an operation that checks its card itself. */
@@ -166,14 +204,10 @@ export function checkPreviews(sql: SqlStorage, caller: Asking, op: string, input
   }
 }
 
-/** Whether nobody has to be asked to remove this preview: the caller made it, or it was never made. */
+/** Whether nobody has to be asked to remove this preview: it is of this pull request, or was never made. */
 export function removesOwnPreview(graph: Graph, caller: Asking, app: CardId, id: CardId, now: number) {
+  if (!mayRemove(caller)) return false;
   const card = graph.cards.get(id);
   if (!card) return (ruleOf(graph, caller, app, now)?.verdict ?? "refuse") !== "refuse";
-  return (
-    previewOf(card) === app &&
-    [deployWireId(id, caller.memberId), removeWireId(id, caller.memberId)].some(
-      (wireId) => graph.wires.get(wireId as never)?.who === caller.memberId,
-    )
-  );
+  return previewOf(card) === app && madeBy(graph, caller, id);
 }

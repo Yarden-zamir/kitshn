@@ -139,7 +139,7 @@ import {
   deployExtras,
   hostAccessIn,
   settledAppLines,
-  suggestShows,
+  previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
@@ -1799,7 +1799,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           pr: decides("Pull request"),
           hostname: addresses,
           suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
-            inside(null, suggestShows, suggest ?? {}, names),
+            inside(null, previewShows, suggest ?? {}, names),
           ),
         },
         after: BY_CALL,
@@ -1956,6 +1956,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 continue;
               }
               for (const wire of defaultWires([view])) {
+                const who = "memberId" in wire.who ? [...leavesOf(graph, wire.who.memberId)] : [];
+                const own = who.some((leaf) => {
+                  const member = graph.members.get(leaf);
+                  return (
+                    leaf === context.caller.memberId ||
+                    (member?.kind === "leaf" && member.verifier === "repo")
+                  );
+                });
+                if (Object.hasOwn(note, "approvedRun") && (own || wire.level === "control")) {
+                  skipped.push(
+                    `the Wire for ${view.label}: the preview is for one run, and this lasts longer`,
+                  );
+                  continue;
+                }
                 const reachesEveryone =
                   "memberId" in wire.who && leavesOf(graph, wire.who.memberId).has(EVERYONE_MEMBER_ID);
                 if (reachesEveryone && !withinApp(wireGrant(cardTarget(input.cardId), wire, context.now))) {

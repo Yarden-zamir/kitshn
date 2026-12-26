@@ -25,7 +25,14 @@ import {
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
-import { PREVIEW_REMOVALS, checkPreviews, previewProblem, removesOwnPreview } from "./preview-access.ts";
+import {
+  PREVIEW_OP,
+  PREVIEW_REMOVALS,
+  checkPreviews,
+  previewProblem,
+  removesOwnPreview,
+  runOf,
+} from "./preview-access.ts";
 import {
   SERVICE_STARTS,
   teardownProblem,
@@ -2784,11 +2791,17 @@ async function runPrepared(
     text,
     deploy?.plan
       ? { plan: deploy.plan, live: deploy.live }
-      : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
+      : name === PREVIEW_OP
+        ? // Each push sends the same input.
+          { input: rawInput, run: runOf(caller) }
+        : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
+  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
-    : undefined;
+    : name === PREVIEW_OP
+      ? await askBinding(plugins.askKey, name + ".same", { app, pr })
+      : undefined;
   const sql = storage.sql;
   let verifyPreview: (() => string | null) | undefined;
   if (name === "deploy.preview_ensure" && isRecord(call.input)) {
@@ -3712,7 +3725,9 @@ export function createAsk(
       ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
           (each) =>
             each.id !== prior?.id &&
-            endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed",
+            // The code of an older push is out of date.
+            (op === PREVIEW_OP ||
+              endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
         )
       : [];
     const gone = [...(changed ? [prior] : []), ...others];

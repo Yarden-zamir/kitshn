@@ -36,6 +36,7 @@ import {
   type Run,
   type Refuse,
   type AskLine,
+  previewOf,
   type CardId,
   type Graph,
   type MemberId,
@@ -52,6 +53,7 @@ import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { canAnswer, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
+import { deployWireId } from "./preview-access.ts";
 
 /** A share after `normalShare`, which every rule, text and binding reads. */
 export type Share = typeof NamedShareSchema.Type;
@@ -293,9 +295,17 @@ function sameWires(graph: Graph, grant: WireGrant, who: MemberId): Wire[] {
   return wires.filter((wire) => wire.who === who && shape(wire) === wanted);
 }
 
+const isPreview = (graph: Graph, id: CardId) => {
+  const card = graph.cards.get(id);
+  return card !== undefined && previewOf(card) !== null;
+};
 /** A second Wire would outlive the Undo of the first. */
 const sameWire = (graph: Graph, share: Share, who: MemberId): WireId | null =>
-  sameWires(graph, shareGrant(share), who)[0]?.id ?? null;
+  // The share of a preview's deploy counts for one run only.
+  sameWires(graph, shareGrant(share), who).find(
+    ({ id, targetId }) =>
+      id !== deployWireId(targetId as CardId, who) || !isPreview(graph, targetId as CardId),
+  )?.id ?? null;
 
 /** The Wire that `grant` repeats without its rule that nobody approves their own request, or null. */
 export const stricterTwin = (graph: Graph, grant: WireGrant, who: MemberId): WireId | null =>

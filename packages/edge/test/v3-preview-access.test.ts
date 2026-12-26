@@ -40,6 +40,13 @@ async function seed(share: Partial<Wire> = { asks: "ana" }) {
     putMember(sql, { id: "ana", kind: "leaf", ...ana, body: {} });
     putMember(sql, { id: "shop", kind: "leaf", verifier: "repo", externalId: "acme/shop", body: {} });
     putMember(sql, { id: "agent", kind: "leaf", ...agent, body: {} });
+    putMember(sql, {
+      id: "dana",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "dana@example.com",
+      body: {},
+    });
     putWire(sql, wire("admin", { targetId: KITSHN_ROOM_ID }));
     const workload = { driver: "site", hostnames: ["app.example.com"], status: "online" };
     putCard(sql, card("app", { roomId: "team", placeId: "place-edge", capabilities: { workload } }));
@@ -185,17 +192,118 @@ describe("the preview of a pull request whose app needs an approval", () => {
 
   it("does not count for what an event starts", async () => {
     const object = await seed();
+    await approved(object, agent as never);
     await approved(object);
-    const problem = await inDb(object, (sql) =>
-      previewProblem(
-        loadGraph(sql),
-        { memberId: "shop" as MemberId },
-        "deploy.start",
-        id as CardId,
-        Date.now(),
-      ),
-    );
-    expect(problem?.message).toContain(NOBODY);
+    await approved(object, agent as never);
+    const event = { cause: { deliveryId: "d", depth: 1 } };
+    for (const caller of [
+      { memberId: "shop" },
+      { memberId: "agent", ...event },
+      { memberId: "agent", subscriber: true },
+    ])
+      for (const [name, says] of [
+        ["deploy.start", NOBODY],
+        ["compose.remove", "deploy.preview_remove asks"],
+      ] as const) {
+        const problem = await inDb(object, (sql) =>
+          previewProblem(loadGraph(sql), caller as never, name, id as CardId, Date.now()),
+        );
+        // The repository made it before, and removes it in a run only.
+        if (name === "compose.remove" && caller.memberId === "shop") continue;
+        expect(problem?.message, JSON.stringify([caller, name])).toContain(says);
+      }
+  });
+
+  it("asks for each push by itself, and only for the newest", async () => {
+    const object = await seed();
+    const ask = async (run: string) => op(object, push(run), "deploy.preview_ensure", ensure);
+    const first = await ask("1");
+    const second = await ask("2");
+    expect(second.askId).toEqual(expect.any(String));
+    expect(second.askId).not.toBe(first.askId);
+    const answer = {
+      askId: first.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect((await op(object, ana, "ask.answer", answer)).ok).toBe(false);
+    await approve(object, second.askId);
+    expect(text(await ask("3"))).toBe("asked");
+    expect(text(await deploy(object, push("3")))).not.toBe("ran");
+    // Another pull request keeps its request.
+    const other = { ...ensure, pr: 6, hostname: "app-pr-6.example.com" };
+    const sixth = await op(object, push("4", 6), "deploy.preview_ensure", other);
+    await ask("5");
+    await approve(object, sixth.askId);
+  });
+
+  it("gives nobody a share that outlives the run", async () => {
+    for (const [who, level] of [
+      [{ kind: "repo", repo: "acme/shop" }, "control"],
+      [{ kind: "repo", repo: "acme/shop" }, "view"],
+      [{ kind: "member", name: "agent" }, "control"],
+    ] as const) {
+      const object = await seed();
+      const input = {
+        ...ensure,
+        suggest: {
+          wires: [
+            { who, level },
+            { who: { kind: "member", name: "dana" }, level: "view" },
+          ],
+        },
+      };
+      const asked = await op(object, push("1"), "deploy.preview_ensure", input);
+      const page = await op(object, ana, "ask.read", { askId: asked.askId });
+      expect(JSON.stringify(page)).toContain("because it would outlive this run");
+      await approve(object, asked.askId);
+      const made = await op(object, push("1"), "deploy.preview_ensure", input);
+      expect(JSON.stringify(made)).toContain("the preview is for one run, and this lasts longer");
+      const shared = (await wiresOf(object)).filter(({ id: wireId }) => !wireId.startsWith("w:"));
+      expect(shared).toMatchObject([{ who: "dana", level: "view" }]);
+    }
+  });
+
+  it("leaves nothing of an approval for a day once the day is over", async () => {
+    const object = await seed();
+    const asked = await op(object, push("1"), "deploy.preview_ensure", ensure);
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "24h",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await op(object, ana, "ask.answer", answer)).toMatchObject({ ok: true });
+    for (const run of ["1", "2"]) {
+      expect(text(await op(object, push(run), "deploy.preview_ensure", ensure))).toBe("ran");
+      expect(text(await deploy(object, push(run)))).toBe("ran");
+    }
+    await inDb(object, (sql) => {
+      for (const each of loadGraph(sql).wires.values())
+        if (each.targetId === "app" && each.who === "shop" && each.asks === null)
+          putWire(sql, { ...each, endsAt: 1 } as never);
+    });
+    expect(text(await deploy(object, push("3")))).toContain(NOBODY);
+    expect(text(await op(object, push("3"), "deploy.preview_ensure", ensure))).toBe("asked");
+  });
+
+  it("asks before a run of the main branch removes it", async () => {
+    const object = await seed();
+    await approved(object);
+    expect(text(await op(object, main, "deploy.preview_remove", { cardId: "app", pr: 5 }))).toBe("asked");
+    for (const name of ["compose.remove", "cf-app.teardown", "site.remove"])
+      expect(text(await op(object, main, name, { cardId: id }))).toContain("deploy.preview_remove asks");
+  });
+
+  it("does not stop a call that only mentions a preview", async () => {
+    const object = await seed();
+    await approved(object);
+    const note = async (notes: string) =>
+      text(await op(object, main, "card.set_data", { cardId: "app", notes }));
+    expect(await note(id)).toBe(await note("see the preview"));
   });
 
   it("asks once more after an update of kitshn", async () => {
@@ -269,6 +377,34 @@ describe("the preview of a pull request whose app needs no approval", () => {
       putWire(sql, wire("app-shop", { targetKind: "card", targetId: "app", who: "shop", asks: "ana" })),
     );
     expect(text(await deploy(object, push("4")))).toContain(NOBODY);
+  });
+
+  it("notes each run where the share of the app has an end or names operations", async () => {
+    for (const share of [{ endsAt: Date.now() + HOUR }, { ops: ["deploy.*"] }]) {
+      const object = await seed(share);
+      expect(text(await op(object, push("1"), "deploy.preview_ensure", ensure))).toBe("ran");
+      expect(text(await deploy(object, push("1")))).toBe("ran");
+      expect(text(await deploy(object, push("2")))).toContain(NOBODY);
+    }
+  });
+
+  it("takes a share by hand, also beside the one of an older kitshn", async () => {
+    const object = await seed();
+    await approved(object);
+    await inDb(object, (sql) =>
+      putWire(sql, wire(`w:${id}:deploy:shop`, { targetKind: "card", targetId: id, who: "shop" })),
+    );
+    const share = {
+      targetKind: "card",
+      targetId: id,
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+    };
+    const given = await op(object, ana, "wire.share", { ...share, who: [{ memberId: "shop" }], endsAt: null });
+    expect(given, JSON.stringify(given)).toMatchObject({ ok: true });
+    expect(text(await deploy(object, push("2")))).toBe("ran");
   });
 
   it("keeps a share of the preview that an owner gave", async () => {
