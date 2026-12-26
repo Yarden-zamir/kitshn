@@ -5,7 +5,7 @@
 // one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
-import { APPROVALS_ENDED } from "./pubsub.ts";
+import { APPROVALS_ENDED, EDITED, EDIT_ENDS, SUBSCRIPTION_GONE } from "./pubsub.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
 /** The run of a workflow in place of a machine. */
@@ -33,6 +33,14 @@ interface Kept {
   readonly name: string;
   /** The subscriber may not write a check on this card, so nothing shows on the commit. */
   readonly silent?: true;
+  /** The earlier run whose check this one goes on with, after an edit of the build. GitHub knows the check by that id. */
+  readonly check?: string;
+  /** An edit started it again. */
+  readonly edited?: true;
+  /** How often an edit started it again after a run of it had started. */
+  readonly edits?: number;
+  /** How many of `rounds` were before the last edit. */
+  readonly before?: number;
   /** The id of the check on GitHub. */
   readonly id?: number;
   /** A call went out, and its answer did not come yet. */
@@ -44,6 +52,8 @@ interface Kept {
   /** The workflows of the earlier rounds, which got no machine of GitHub, each with the attempt of the run that it was. */
   readonly rounds?: readonly { readonly attempt: number; readonly url?: string }[];
 }
+/** Which round it is in, since the last edit. */
+const roundOf = ({ rounds = [], before = 0 }: Kept) => rounds.length - before + 1;
 type Row = { run: string; record: string; due: number | null };
 type Delivery = {
   state: string;
@@ -101,6 +111,43 @@ export function oweCheck(
   };
   exec("INSERT INTO commit_checks (run, record, due) VALUES (?, ?, ?)", run, JSON.stringify(kept), now);
 }
+
+/**
+ * Runs in the transaction that starts a build again after an edit stopped its run: `to` goes on with the check of `from`.
+ * The record of `from` stays, because its workflow can still need a stop. It tells GitHub nothing more.
+ */
+export function takeCheck(sql: SqlStorage, exec: Exec, from: string, to: string) {
+  const [old, fresh] = [from, to].map((run) => {
+    const row = rowOf(sql, run);
+    return row === null ? null : (JSON.parse(row.record) as Kept);
+  });
+  if (!old || !fresh) return;
+  const keep = (run: string, kept: Kept) =>
+    exec("UPDATE commit_checks SET record = ? WHERE run = ?", JSON.stringify(kept), run);
+  const next: Kept = { ...fresh, edited: true, edits: (old.edits ?? 0) + 1 };
+  // A check that this run may not write, or one of another name, ends with the old run.
+  if (old.silent || fresh.silent || old.name !== fresh.name) return keep(to, next);
+  const { id, sent, said, check = from, ...rest } = old;
+  const told = {
+    ...(id !== undefined && { id }),
+    ...(sent && { sent }),
+    ...(said !== undefined && { said }),
+  };
+  keep(to, { ...next, ...told, check });
+  keep(from, { ...rest, silent: true });
+}
+export const editsOf = (sql: SqlStorage, run: string): number => {
+  const row = rowOf(sql, run);
+  return row === null ? 0 : ((JSON.parse(row.record) as Kept).edits ?? 0);
+};
+/** Runs in the transaction that moves a build that waits to new settings. Its rounds start anew. */
+export const oweEdit = (exec: Exec, run: string, now: number) =>
+  exec(
+    `UPDATE commit_checks SET due = ?, record = json_set(record, '$.edited', json('true'),
+       '$.before', COALESCE(json_array_length(record, '$.rounds'), 0)) WHERE run = ?`,
+    now,
+    run,
+  );
 
 /** Runs in the transaction that gives the delivery to GitHub Actions. */
 export function oweWorkflow(exec: Exec, run: string, event: EventEnvelope, file: string, now: number) {
@@ -172,7 +219,7 @@ const toldEnd = (said: string | undefined) =>
   said !== undefined && (JSON.parse(said) as unknown[])[0] === "completed";
 
 /**
- * The runs that "Re-run" on GitHub means: the one behind this check (its `external_id`), or without one the newest run of
+ * The runs that "Re-run" on GitHub means: the one behind this check (its `external_id`, `Kept.check`), or without one the newest run of
  * each check of this commit. A run without a check there never counts.
  */
 export const runsOfChecks = (sql: SqlStorage, repoId: string, sha: string, check: string | null): string[] =>
@@ -180,7 +227,7 @@ export const runsOfChecks = (sql: SqlStorage, repoId: string, sha: string, check
     .exec<{ run: string }>(
       `SELECT c.run, max(d.created_at) FROM commit_checks c JOIN deliveries d ON d.id = c.run
        WHERE json_extract(c.record, '$.sha') = ?1 AND json_extract(c.record, '$.repoId') = ?2
-         AND json_type(c.record, '$.id') IS NOT NULL AND (?3 IS NULL OR c.run = ?3)
+         AND json_type(c.record, '$.id') IS NOT NULL AND (?3 IS NULL OR COALESCE(json_extract(c.record, '$.check'), c.run) = ?3)
        GROUP BY json_extract(c.record, '$.name'), d.subscription_id`,
       sha,
       repoId,
@@ -257,15 +304,21 @@ function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
 }
 
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
-function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Words {
+function wordsOf(delivery: Delivery | null, kept: Kept): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
+  const { workflow, edited } = kept;
   const { state, target, attempt } = delivery;
   const attempts = JSON.parse(delivery.attempts) as Tried[];
-  const round = rounds.length + 1;
+  const round = roundOf(kept);
   const which = round > 1 ? ` (${round} of ${ROUNDS})` : "";
-  const before = round > 1 ? "GitHub had no machine free, so kitshn tries again." : "";
+  const before =
+    round > 1
+      ? "GitHub had no machine free, so kitshn tries again."
+      : edited
+        ? `${EDITED}, so it started again.`
+        : "";
   const now = attempts.filter((each) => each.attempt > delivery.attempt_base);
-  const nobody = gaveBack(now, "No machine could run it.");
+  const nobody = [edited ? before : "", gaveBack(now, "No machine could run it.")].filter(Boolean).join(" ");
   const onGitHub = target === "edge-fallback";
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
@@ -273,11 +326,13 @@ function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Wo
     case "pending":
       return onGitHub
         ? goesOn(`GitHub Actions takes over${which}`, nobody)
-        : attempt === 0
-          ? waits("Waits for a machine")
-          : round > 1 && attempt === delivery.attempt_base
-            ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
-            : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
+        : edited && round === 1 && attempt === delivery.attempt_base
+          ? goesOn(`${EDITED}, so it starts again`, "It waits for a machine.")
+          : attempt === 0
+            ? waits("Waits for a machine")
+            : round > 1 && attempt === delivery.attempt_base
+              ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
+              : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
     case "leased":
       if (onGitHub)
         return goesOn(
@@ -304,6 +359,17 @@ function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Wo
           "Its approvals ended",
           "Nothing builds this commit. Whoever set it up can ask again on kitshn.",
         );
+      if (delivery.error?.startsWith(EDITED))
+        return ended(
+          "cancelled",
+          EDITED,
+          // Any other reason can name a machine or a Member.
+          EDIT_ENDS.includes(delivery.error)
+            ? delivery.error
+            : "It did not start again. Whoever controls the app on kitshn reads the reason there.",
+        );
+      if (delivery.error === SUBSCRIPTION_GONE)
+        return ended("cancelled", "Cancelled", "Somebody took this build off kitshn.");
       return ended("cancelled", "Cancelled", "Somebody stopped it, or a newer run took its place.");
   }
   // kitshn gave it up before the workflow ended, so a workflow that passed later is no success.
@@ -497,7 +563,7 @@ class Turn {
         if (!refuses(error)) throw error;
         // Somebody merged it, for example. In the first round it is as wrong as any other start.
         if (
-          this.kept.rounds !== undefined &&
+          roundOf(this.kept) > 1 &&
           error instanceof GitHubError &&
           /no ref found/i.test(error.said ?? "")
         ) {
@@ -515,7 +581,17 @@ class Turn {
         this.#note({ conclusion: "unnamed" });
         return this.#ended();
       }
-      this.#note({ id: started.id, url: started.url });
+      // An edit can take the check over during the call (`takeCheck`), and somebody still has to stop this workflow.
+      this.write(
+        `UPDATE commit_checks SET record = json_set(record, '$.workflow.id', json(?), '$.workflow.url', ?)
+         WHERE run = ? AND json_type(record, '$.workflow') = 'object' AND json_type(record, '$.workflow.id') IS NULL`,
+        JSON.stringify(started.id),
+        started.url,
+        this.run,
+      );
+      const row = rowOf(this.ports.sql, this.run);
+      if (row === null) throw new Overtaken();
+      this.kept = JSON.parse(row.record) as Kept;
       return FIRST_WAIT_MS;
     }
     const state = await this.#read(workflow.id);
@@ -545,7 +621,7 @@ class Turn {
 
   #ended(): null {
     const workflow = this.kept.workflow!;
-    const round = (this.kept.rounds?.length ?? 0) + 1;
+    const round = roundOf(this.kept);
     const nowhere = workflow.conclusion === "no-machine";
     // It changes the record together with the run, so another turn tells GitHub.
     if (nowhere && round < ROUNDS && this.ports.deliveries.nextRound(this.run)) throw new Overtaken();
@@ -621,7 +697,7 @@ class Turn {
     const printed = status === "completed" && workflow === undefined ? logs.get(this.run) : undefined;
     try {
       if (this.kept.sent) {
-        const there = await calls.findCheck(repoId, sha, name, this.run);
+        const there = await calls.findCheck(repoId, sha, name, this.kept.check ?? this.run);
         if (there !== null) {
           this.put({ id: there.id, sent: undefined });
           // A second end would repeat its notes on the lines.
@@ -641,7 +717,7 @@ class Turn {
         checkRunId: this.kept.id ?? null,
         name,
         headSha: sha,
-        externalId: this.run,
+        externalId: this.kept.check ?? this.run,
         status,
         ...(conclusion === undefined ? {} : { conclusion }),
         detailsUrl: url,

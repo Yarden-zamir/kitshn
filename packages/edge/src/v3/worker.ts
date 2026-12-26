@@ -1,3 +1,4 @@
+import { noteOutside, TAIL_MS } from "./kernel/openers.ts";
 import { seenMembers } from "./kernel/state.ts";
 import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
@@ -485,6 +486,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             accountId: env.CLOUDFLARE_ACCOUNT_ID,
             api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
             askKey: () => this.askKey(),
+            noteTail: (caller, tail) => noteOutside(sql, caller, { tail }, Date.now() + TAIL_MS, Date.now()),
             cards,
             kv: sqlCfKv(sql),
             scriptOwners: sqlWorkerScriptOwners(sql),
