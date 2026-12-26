@@ -117,6 +117,30 @@ describe("pages", () => {
     });
 });
 
+scenario("the page to delete somebody says what else ends, and what goes on", async (f) => {
+  people(f);
+  addMemberEdge(f.sql, "robin", "tablet");
+  f.sql.exec(
+    `INSERT INTO event_subscriptions(id,owner,event_type,subject_kind,subject_id,spec,created_at,updated_at)
+      VALUES('s1','rob-web','place.wake','card','box','{}',1,1)`,
+  );
+  f.grant("garden", "rob-web", { asks: "jo" });
+  f.changed();
+  const waits = await f.op("bot", "member.delete", { memberId: "rob-web" });
+  expect(waits, JSON.stringify(waits)).toMatchObject(asks);
+  expect(await page(f, "member.delete", { memberId: "rob-web" })).toEqual([
+    'Delete "Robin on the web"',
+    'change: "Robin on the web" loses: Garden (control, with approvals), Yard (control)',
+    "change: What they set up stops: 1 event",
+    "change: Goes on for the same person: Tablet",
+  ]);
+  expect(await page(f, "member.delete", { memberId: "robin" })).toEqual([
+    "Delete Robin",
+    "change: Robin loses: Yard (control)",
+    'change: Go on as Members of their own: "Robin on the web", Tablet',
+  ]);
+});
+
 /** Asks as bot, and gets the approvals of the owner and jo. */
 const done = async (f: Fixture, op: string, input: object) => {
   const send = () => f.op("bot", op, input);
@@ -299,7 +323,7 @@ describe("the invite code of a device", () => {
       "power: Pixel then acts as Robin, also to approve.",
       "change: Pixel gets: Yard (control)",
       "change: bot gets the link and can use it instead. It works once, for 15 minutes.",
-      "change: Its login lasts one year, and what it may do changes with the group or the account.",
+      "change: What it may do changes with Robin.",
     ]);
   });
 });

@@ -212,7 +212,10 @@ function inviteEffects(
       said`${nameOf(plan.graph, inviter)} gets the link and can use it instead. It works once, for 15 minutes.`
         .text,
     ),
-    line.change("Its login lasts one year, and what it may do changes with the group or the account."),
+    line.change(
+      said`What it may do changes with ${[home.identity, home.set].flatMap((each) => (each ? [said`${each.name}`] : []))}.`
+        .text,
+    ),
   ];
 }
 
