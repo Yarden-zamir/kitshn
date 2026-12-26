@@ -126,6 +126,7 @@ const activities: Readonly<Record<string, string>> = {
   activeSite: "use active sites",
   alarm: "run maintenance",
   "alarm.usage": "check usage",
+  "alarm.midnight": "wake after the daily reset",
   "alarm.start": "start the control plane",
   "usage.read": "check usage",
   "installation.read": "open Settings",

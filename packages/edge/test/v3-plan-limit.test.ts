@@ -484,3 +484,27 @@ it("reads one stop decision for a burst and retains it when storage fails", asyn
   expect(await cache.stopped(wrapped)).toBe(false);
   await bucket.delete(controlKey);
 });
+
+it("wakes kitshn once a day, and again in a minute while Cloudflare still refuses", async () => {
+  const wait = vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
+  const daily = (wake: () => Promise<void>) =>
+    worker.scheduled(
+      {} as ScheduledController,
+      {
+        KITSHN: { getByName: () => ({ wakeAfterLimit: wake }) },
+      } as unknown as V3Env,
+    );
+  const refused = new Error("Exceeded allowed rows written in Durable Objects free tier.");
+  const later = vi.fn<() => Promise<void>>().mockRejectedValueOnce(refused).mockResolvedValue(undefined);
+  await daily(later);
+  expect(later).toHaveBeenCalledTimes(2);
+  expect(wait.mock.calls).toEqual([[60_000]]);
+  // It does not go on for the whole day, and another error is no reason to wait.
+  const never = vi.fn(() => Promise.reject(refused));
+  await expect(daily(never)).rejects.toThrow(refused);
+  expect(never).toHaveBeenCalledTimes(5);
+  const broken = vi.fn(() => Promise.reject(new Error("broken")));
+  await expect(daily(broken)).rejects.toThrow("broken");
+  expect(broken).toHaveBeenCalledTimes(1);
+  wait.mockRestore();
+});

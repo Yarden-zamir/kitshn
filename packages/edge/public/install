@@ -1723,6 +1723,21 @@ if [ -n "$backup_key" ]; then
 fi
 # Only a map with hostname-based Access on this exact workers.dev address may enable it.
 api POST "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/subdomain" "{\"enabled\":$workers_dev,\"previews_enabled\":false}" >/dev/null
+# At the daily limit kitshn cannot plan its next alarm, so Cloudflare wakes it after the limit resets at 00:00 UTC. The
+# free plan has five such triggers for the account, so kitshn also works without one.
+WAKE="5 0 * * *"
+if ! try GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/schedules"; then
+  say "  note:    could not read the timed triggers, so kitshn may sleep on after a day at the free-plan limit"
+elif jq -e --arg c "$WAKE" 'any(.result.schedules[]?; .cron == $c)' "$WORK/out" >/dev/null 2>&1; then
+  kept "Cloudflare wakes kitshn each day after the free-plan limit resets"
+else
+  crons=$(jq -c --arg c "$WAKE" '[.result.schedules[]? | {cron}] + [{cron:$c}]' "$WORK/out")
+  if (api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/schedules" "$crons") >/dev/null 2>&1; then
+    changed "Cloudflare wakes kitshn each day after the free-plan limit resets"
+  else
+    say "  note:    could not make the timed trigger, so kitshn may sleep on after a day at the free-plan limit"
+  fi
+fi
 
 say "8. Addresses (K-1208, K-1003, K-1102)"
 NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'

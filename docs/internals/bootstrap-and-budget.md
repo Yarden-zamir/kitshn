@@ -23,6 +23,7 @@ The [bootstrap](../../packages/edge/public/install) sets up the Cloudflare accou
 The [free plan](https://developers.cloudflare.com/durable-objects/platform/pricing/) applies to the account. Compare total daily reads and writes across the control plane and Site databases. Include index writes, command receipts, retries, alarm changes and retention sweeps. Check R2 and Worker usage separately.
 
 - **K-1302** A Durable Object has one alarm, and each `setAlarm` counts as one row written. So kitshn sets it for the next due item, never one per item, and stores no resource samples (K-606).
+- **budget/wake-after-limit** At the daily limit an alarm cannot plan the next one, because `setAlarm` is a written row, and a quiet kitshn would sleep on after the reset. So the bootstrap gives the Worker one timed trigger at 00:05 UTC. It asks the object whether it has an alarm, and only without one the object plans what is due. On a normal day that is one request of the Worker, one of the object and no written row. The free plan has five triggers for the account, so the bootstrap goes on without it and says so. See the [test](../../packages/edge/test/v3-maintenance-cost.test.ts).
 - **K-1303** The Usage view shows the use of the whole account against each free plan limit, with a warning at 80%. Daily values count from 00:00 UTC. R2 storage and sign-in seats are levels and never reset. Durable Object requests count WebSocket messages 20:1, as the bill does. A value that kitshn cannot read shows as unknown, never as 0.
 
 ### Daily regression test

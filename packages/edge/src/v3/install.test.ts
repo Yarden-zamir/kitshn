@@ -537,6 +537,9 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(bodies("POST", "/accounts/acc/workers/scripts/kitshn/subdomain")).toEqual([
       { enabled: true, previews_enabled: false },
     ]);
+    expect(bodies("PUT", "/accounts/acc/workers/scripts/kitshn/schedules")).toEqual([
+      [{ cron: "5 0 * * *" }],
+    ]);
     expect(
       bodies("POST", "/accounts/acc/access/apps").every(
         (app) => (app as { domain: string }).domain.split("/")[0] === accountHost,
@@ -562,6 +565,32 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     const { run, calls } = bootstrap(rerun, {}, freeInput);
     expect(run.stderr).toContain("already uses " + HOST);
     expect(calls.some((c) => c.path.endsWith("/workers/subdomain"))).toBe(false);
+  });
+
+  const schedules = "GET /accounts/acc/workers/scripts/kitshn/schedules";
+  const written = (bodies: ReturnType<typeof bootstrap>["bodies"]) =>
+    bodies("PUT", "/accounts/acc/workers/scripts/kitshn/schedules");
+  it("keeps other timed triggers of the Worker, and its own one", () => {
+    const install = (...crons: string[]) =>
+      bootstrap(
+        { ...freeRoutes, [schedules]: ok({ schedules: crons.map((cron) => ({ cron, created_on: "x" })) }) },
+        {},
+        freeInput,
+      );
+    expect(written(install("0 6 * * *").bodies)).toEqual([[{ cron: "0 6 * * *" }, { cron: "5 0 * * *" }]]);
+    expect(written(install("5 0 * * *").bodies)).toEqual([]);
+  });
+
+  it("installs also when the account has no timed trigger left, and says so", () => {
+    const refused = { success: false, errors: [{ code: 10072, message: "too many" }] };
+    for (const routes of [
+      { [schedules]: refused },
+      { "PUT /accounts/acc/workers/scripts/kitshn/schedules": refused },
+    ]) {
+      const { run } = bootstrap({ ...freeRoutes, ...routes }, {}, freeInput);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("kitshn may sleep on after a day at the free-plan limit");
+    }
   });
 
   it("names the Workers permission if the subdomain recheck is refused", () => {
