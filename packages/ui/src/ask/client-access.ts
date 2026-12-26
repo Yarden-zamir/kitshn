@@ -1,5 +1,6 @@
 import type { OpInput, OpOutput, OpResult } from "@kitshn/core/client";
-import { callOp, OpTransportError, PASSKEY_START_PATH } from "../lib/op.ts";
+import { callOp } from "../lib/op.ts";
+import { sendProved, startProof, takeProof } from "./proof.ts";
 
 export type Selection = Omit<OpInput<"client.preview">, "connectionId">;
 export type Review = OpOutput<"client.review">;
@@ -39,8 +40,6 @@ export async function previewAccess(connectionId: string, selection: Selection, 
 export type Action =
   { kind: "grant"; selection: Selection; preview: Preview } | { kind: "revoke"; cardId: RevokeCard };
 
-const intentKey = "kitshn.client.passkey";
-
 // The return URL can contain private OAuth data. Only store the fields that identify the reviewed effects.
 function context(review: Review) {
   return JSON.stringify([
@@ -60,17 +59,8 @@ function context(review: Review) {
 }
 
 export function takeIntent(review: Review): Action | null {
-  let raw: string | null;
-  try {
-    raw = sessionStorage.getItem(intentKey);
-    if (!raw) return null;
-    sessionStorage.removeItem(intentKey);
-  } catch {
-    return null;
-  }
-  const saved = JSON.parse(raw) as { context: string; action: Action; until: number };
-  if (saved.context !== context(review) || !(saved.until > Date.now())) return null;
-  const action = saved.action;
+  const action = takeProof(context(review)) as Action | null;
+  if (!action) return null;
   if (
     action.kind === "revoke" &&
     (review.state === "approved"
@@ -91,18 +81,6 @@ export function takeIntent(review: Review): Action | null {
   return null;
 }
 
-function startProof(review: Review, action: Action) {
-  try {
-    sessionStorage.setItem(
-      intentKey,
-      JSON.stringify({ context: context(review), action, until: Date.now() + 300_000 }),
-    );
-  } catch {
-    throw new Error("Allow storage in this tab to confirm with a passkey.");
-  }
-  location.assign(PASSKEY_START_PATH + "?client=" + encodeURIComponent(review.connectionId));
-}
-
 export async function changeAccess(review: Review, action: Action, resumed: boolean) {
   const { connectionId } = review;
   if (resumed && action.kind === "grant") {
@@ -115,35 +93,23 @@ export async function changeAccess(review: Review, action: Action, resumed: bool
     )
       throw new Error("The approval rules changed. Review your choices again.");
   }
-  const send = (passkey: boolean) =>
-    action.kind === "grant"
-      ? callOp(
-          "client.grant",
-          { ...action.selection, connectionId, review: action.preview.review ?? "" },
-          { passkey },
-        )
-      : callOp("client.revoke", { connectionId, cardId: action.cardId }, { passkey });
-
-  let passkey = resumed || (action.kind === "grant" && action.preview.needsPasskey);
-  try {
-    let result = await send(passkey);
-    if (!passkey && !result.ok && "error" in result && result.error.code === "passkey") {
-      passkey = true;
-      result = await send(true);
-    }
-    if (!result.ok) {
-      if ("askId" in result && action.kind === "grant") return true;
-      if ("error" in result && result.error.code === "passkey" && !resumed) return startProof(review, action);
-      throw new Error("error" in result ? result.error.message : "Could not confirm revocation.");
-    }
-    if ("decision" in result.data && result.data.decision === "refuse") throw new Error(result.data.reason);
-  } catch (error) {
-    // With no popup listener, callOp reports a redirect to Access as a 401. Never loop on a failed return.
-    if (passkey && error instanceof OpTransportError && error.status === 401) {
-      if (!resumed) return startProof(review, action);
-      throw new Error("Passkey confirmation did not finish. Try again.");
-    }
-    throw error;
+  const result = await sendProved(
+    async (passkey) =>
+      action.kind === "grant"
+        ? callOp(
+            "client.grant",
+            { ...action.selection, connectionId, review: action.preview.review ?? "" },
+            { passkey },
+          )
+        : callOp("client.revoke", { connectionId, cardId: action.cardId }, { passkey }),
+    { passkey: action.kind === "grant" && action.preview.needsPasskey, resumed },
+    () => startProof("client", connectionId, context(review), action),
+  );
+  if (!result) return false;
+  if (!result.ok) {
+    if ("askId" in result && action.kind === "grant") return true;
+    throw new Error("error" in result ? result.error.message : "Could not confirm revocation.");
   }
+  if ("decision" in result.data && result.data.decision === "refuse") throw new Error(result.data.reason);
   return true;
 }

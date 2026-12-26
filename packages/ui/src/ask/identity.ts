@@ -58,6 +58,8 @@ function request(value: unknown, installation: string): value is RequestView {
         typeof value.login.shared === "boolean" &&
         (value.login.ended === undefined || value.login.ended === true) &&
         (value.login.sites === undefined || typeof value.login.sites === "boolean") &&
+        (value.login.apps === undefined ||
+          (Array.isArray(value.login.apps) && value.login.apps.every((name) => typeof name === "string"))) &&
         (value.login.ports === undefined ||
           (Array.isArray(value.login.ports) &&
             value.login.ports.every(

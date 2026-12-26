@@ -2,8 +2,9 @@
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
 import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
 import {
+  type AskingApp,
   LEVELS,
-  STANDARD_VERIFIERS,
+  VERIFIERS,
   type AskDuration,
   type AskId,
   type CardId,
@@ -42,6 +43,8 @@ export interface KernelPlaceChoice {
 export interface KernelAsk {
   /** `wire.share` only. A Worker from before it sends none. */
   readonly share?: SharePart | null;
+  /** The connected app that asks. */
+  readonly app?: AskingApp | null;
   readonly id: AskId;
   readonly caller: MemberId;
   readonly callerName: string;
@@ -145,7 +148,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     ["cardId", "cardName", "roomId", "roomName", "intent", "answeredBy", "answeredByName"].every((key) =>
       stringOrNull(value[key]),
     ) &&
-    (value.callerVerifier === null || STANDARD_VERIFIERS.some((each) => each === value.callerVerifier)) &&
+    (value.callerVerifier === null || VERIFIERS.some((each) => each === value.callerVerifier)) &&
     isDuration(value.requestedDuration) &&
     (value.chosenDuration === null || isDuration(value.chosenDuration)) &&
     typeof value.createdAt === "number" &&

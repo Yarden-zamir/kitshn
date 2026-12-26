@@ -650,6 +650,54 @@ describe("caller and target links", () => {
   });
 });
 
+describe("a request of a connected app", () => {
+  const app = { host: "assistant.example.com", by: "Dana", you: false, ends: true };
+  const caller = {
+    id: "app-member" as AskView["caller"]["id"],
+    name: "Notes assistant",
+    verifier: "oauth",
+  } as const;
+  const denied = { status: "denied", by: "you", byYou: true } as const;
+
+  it("says where the app is, who connected it, and that the words are its own", () => {
+    renderCard(makeAsk({ caller, app, intent: "Dana asked for it" }));
+    expect(screen.getByText(/^App on/).textContent).toBe("App on assistant.example.com · connected by Dana");
+    expect(screen.getByRole("blockquote", { name: "Reason of the caller" }).textContent).toContain(
+      "Notes assistant wrote:",
+    );
+    cleanup();
+    renderCard(makeAsk({ caller, app: { host: null, by: null, you: true, ends: true } }));
+    expect(screen.getByText(/^App on/).textContent).toBe("App on this computer · connected by you");
+    cleanup();
+    renderCard(makeAsk({ intent: "Ship it" }));
+    expect(screen.queryByText(/^App on/)).toBeNull();
+    expect(screen.queryByText(/wrote:/)).toBeNull();
+  });
+
+  it("offers after a no to disconnect it, asks once more, and says what stays", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, data: {} })));
+    vi.stubGlobal("fetch", fetch);
+    renderCard(makeAsk({ caller, app, state: denied }));
+    press("Disconnect it");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.getByText(/Shares that were approved for others stay/)).toBeTruthy();
+    press("Yes, disconnect");
+    expect(await screen.findByText("Notes assistant is disconnected.")).toBeTruthy();
+    const [url, { body }] = fetch.mock.calls[0] as unknown as [string, { body: string }];
+    expect([url, JSON.parse(body)]).toEqual([
+      expect.stringContaining("/op/oauth.disconnect"),
+      { memberId: "app-member" },
+    ]);
+    vi.unstubAllGlobals();
+  });
+
+  it("offers it to nobody who may not, and to nobody before the no", () => {
+    renderCard(makeAsk({ caller, app: { ...app, ends: false }, state: denied }));
+    renderCard(makeAsk({ caller, app }));
+    expect(screen.queryByRole("button", { name: "Disconnect it" })).toBeNull();
+  });
+});
+
 describe("a share with people", () => {
   const typed = "dana@examp1e.com";
   const headline = `${typed} can view Journal.`;

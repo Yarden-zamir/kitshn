@@ -68,6 +68,8 @@ export interface DecisionProps {
     readonly name: ReactNode;
     readonly verifier?: Verifier | null;
     readonly from?: ReactNode;
+    /** One more line under the name, such as where an app is. */
+    readonly about?: ReactNode;
     readonly open?: (() => void) | null;
   };
   /** Goes back to where the person came from, without a decision. */
@@ -77,6 +79,8 @@ export interface DecisionProps {
   readonly lead?: string | null;
   /** Why the caller asks, in its own words. */
   readonly why?: string | null;
+  /** Says who wrote `why`, where that can surprise. */
+  readonly whyFrom?: string | null;
   readonly pills: ReactNode;
   readonly musts?: readonly Must[];
   readonly changes?: readonly string[];
@@ -451,6 +455,7 @@ export function Decision(props: DecisionProps) {
               <strong>{who.name}</strong>
             )}
             <small className="muted">{who.from ?? "asks"}</small>
+            {who.about}
           </div>
           {props.onClose && (
             <button type="button" className="decision-close" aria-label="Close" onClick={props.onClose}>
@@ -464,6 +469,7 @@ export function Decision(props: DecisionProps) {
         {props.lead && <p className="decision-lead">{props.lead}</p>}
         {props.why && (
           <blockquote className="decision-why" aria-label="Reason of the caller">
+            {props.whyFrom && <span className="why-from">{props.whyFrom} wrote:</span>}
             <bdi>{props.why}</bdi>
           </blockquote>
         )}

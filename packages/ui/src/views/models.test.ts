@@ -189,6 +189,21 @@ describe("sentenceOf", () => {
     [ask({ state: "expired" }), "claude-laptop wanted to deploy riffle [No answer]"],
     [change({}), "you moved riffle to Games"],
     [change({ undoneBy: "c2" }), "you moved riffle to Games [Undone]"],
+    [
+      change({ op: "oauth.connect", summary: "oauth.connect gone-id 1 Lunch helper" }),
+      "you connected app Lunch helper with 1 card",
+    ],
+    [
+      change({ op: "oauth.disconnect", summary: "oauth.disconnect gone-id Lunch helper" }),
+      "you disconnected Lunch helper",
+    ],
+    [change({ op: "oauth.set", summary: "oauth.set off" }), "you turned connected apps off"],
+    [change({ op: "wire.share", summary: "wire.share card:riffle 1 dana" }), "you shared riffle with dana"],
+    [
+      change({ op: "wire.share", summary: "wire.share card:riffle 1 somebody-hidden" }),
+      "you shared riffle with 1 person",
+    ],
+    [ask({ op: "wire.set" }), "claude-laptop wants to share riffle"],
     [change({ op: "card.set_data", summary: "card.set_data riffle env,icon" }), "you edited riffle"],
     [
       change({ op: "machine.connect_again", summary: "machine.connect_again My Mac mac" }),

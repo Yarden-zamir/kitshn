@@ -149,6 +149,7 @@ const NO_LINE: Readonly<Record<string, string>> = {
   "panels/ReturnDialog.tsx": "for owners",
   "panels/SettingsPanel.tsx": "/api, for owners",
   "panels/CopiesMachine.tsx": "/api, for owners",
+  "panels/ConnectedApps.tsx": "each person reads their own, with no right",
   "panels/IdentitySwitch.tsx": "for owners",
   "panels/MachinesPanel.tsx": "/api, for owners",
   "rooms/CapabilityPicker.tsx": "/api, for owners",

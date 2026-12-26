@@ -2,11 +2,12 @@ import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
+import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import type { CardId, PauseMode } from "@kitshn/core/client";
+import type { CardId, MemberId, PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -100,6 +101,8 @@ export interface SettingsPanelProps {
   readonly onInspectPlugins: () => void;
   /** How this browser subscribes. Tests pass a fake. */
   readonly subscribeBrowser?: (vapidPublicKey: string) => Promise<NewPushDevice>;
+  /** Opens a Member in Who; null when the viewer does not see it there. */
+  readonly openMember?: ((memberId: MemberId) => (() => void) | null) | undefined;
   readonly onClose: () => void;
 }
 
@@ -137,6 +140,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
         {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
+        <ConnectedApps source={source.apps} openMember={props.openMember} />
         <section className="ops-group" aria-label="Security and sessions">
           <h3>Security & sessions</h3>
           <div className="settings-row">

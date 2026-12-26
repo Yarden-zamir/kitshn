@@ -98,7 +98,7 @@ export function routeOfPath(
   if (url.pathname === "/") return url.search === "" ? routeOfHash(url.hash) : null;
   const name = /^\/ask\/([^/]+)$/.exec(url.pathname)?.[1];
   // The consent of an app has a page of its own.
-  if (name === undefined || name.startsWith("client-") || !["", "?request=1"].includes(url.search))
+  if (name === undefined || /^(client|oauth)-/.test(name) || !["", "?request=1"].includes(url.search))
     return null;
   try {
     return { askId: decodeURIComponent(name) as AskId, account: url.search !== "" };

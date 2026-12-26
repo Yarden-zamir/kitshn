@@ -1,7 +1,7 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
 import { isRecord } from "@kitshn/core/client";
-import type { CardId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
+import type { CardId, ConnectedApps, MemberId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
 import {
   historySearch,
   type ChangeDetail,
@@ -201,6 +201,12 @@ export interface PanelsSource {
     readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
     /** `acceptOffline`: the ids of the machines that may stay offline. */
     readonly set: (enabled: boolean, acceptOffline: readonly string[]) => Promise<void>;
+  };
+  /** The apps that connected with OAuth. */
+  readonly apps: {
+    readonly list: () => Promise<ConnectedApps>;
+    readonly disconnect: (memberId: MemberId) => Promise<void>;
+    readonly set: (enabled: boolean) => Promise<void>;
   };
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
@@ -636,6 +642,20 @@ export const httpPanelsSource: PanelsSource = {
           enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
         ),
       );
+    },
+  },
+  apps: {
+    async list() {
+      const data = pluginData(await callPluginOp("oauth.list", {}, null, BACKGROUND));
+      if (!isRecord(data) || typeof data.enabled !== "boolean") throw new Error("oauth.list: bad answer");
+      listOf(data, "apps", "oauth.list", { memberId: str, name: str, endsAt: num, ended: orNull(str) });
+      return data as unknown as ConnectedApps;
+    },
+    async disconnect(memberId) {
+      pluginData(await callPluginOp("oauth.disconnect", { memberId }));
+    },
+    async set(enabled) {
+      pluginData(await callPluginOp("oauth.set", { enabled }));
     },
   },
   // Known limit: the Worker records no blocked run, so the list is empty and a run id comes from its GitHub page.

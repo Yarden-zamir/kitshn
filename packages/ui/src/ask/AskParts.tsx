@@ -117,7 +117,9 @@ export function AskWho({ ask, now }: { readonly ask: AskView; readonly now: numb
       <div className="ask-op-line">
         <span className="label">Asked by</span>
         <strong>{ask.caller.name}</strong>
-        {ask.caller.verifier !== null && <Tag>{ask.caller.verifier}</Tag>}
+        {ask.caller.verifier !== null && (
+          <Tag>{ask.caller.verifier === "oauth" ? "app" : ask.caller.verifier}</Tag>
+        )}
       </div>
       {ask.card !== null && ask.room !== null && (
         <div className="ask-op-line">
