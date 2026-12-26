@@ -330,6 +330,28 @@ export function joinRows(
   ];
 }
 
+/** Whom the change names, so that the request ends when one of them is another one, and which shares it gives. */
+export function memberReview(sql: SqlStorage, graph: Graph, input: MemberChange, now: number) {
+  const plan = planOf(sql, graph, input);
+  const children = [plan.before, plan.after].flatMap((members) =>
+    childrenOf(members.get(input.memberId ?? NEW) ?? NOBODY),
+  );
+  const { joins } = plan;
+  const auto =
+    "kind" in input && input.kind === "leaf"
+      ? [...holdersOf(plan.after, input.memberId ?? NEW)].filter((id) => id !== NEW)
+      : [];
+  return {
+    subjects: [...new Set([...(input.memberId ? [input.memberId] : []), ...children, ...auto])],
+    gained:
+      joins === null
+        ? []
+        : joins.who.flatMap(
+            (id) => newFor(plan, id, joins.acts !== undefined && joins.acts.login !== "", now).wires,
+          ),
+  };
+}
+
 /** The title of the request: all that the caller chose. */
 export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChange): string {
   const plan = planOf(sql, graph, input);

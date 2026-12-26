@@ -1,5 +1,5 @@
 // The Asks of `?demo=1` that the other demo files leave out: one per kind of effect, with the exact texts of the
-// Worker (proposedEffects, requestedWireEffects and memberReview of packages/edge/src/v3/kernel/asks.ts, and the
+// Worker (proposedEffects and requestedWireEffects of packages/edge/src/v3/kernel/asks.ts, memberLines of member-page.ts, and the
 // `client.grant` text of client-grants.ts) and with the longest texts that a live map has.
 import {
   addressNotes,

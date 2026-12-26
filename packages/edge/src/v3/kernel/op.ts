@@ -30,7 +30,7 @@ import {
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
-import { memberGains, memberHeadline, memberLines } from "./member-page.ts";
+import { memberGains, memberHeadline, memberLines, memberReview } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
@@ -249,7 +249,6 @@ import {
   proposedEffects,
   COMPARES_MAP,
   type Proposal,
-  memberReview,
   fingerprint,
   readsAsk,
   askAudience,
