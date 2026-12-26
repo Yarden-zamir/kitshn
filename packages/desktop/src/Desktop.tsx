@@ -1,3 +1,4 @@
+import { plain, RequestText } from "../../ui/src/ask/RequestText.tsx";
 import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -6,7 +7,8 @@ import type { RequestView } from "@kitshn/core/client";
 import { Button } from "../../ui/src/primitives/Button.tsx";
 import { IllustratedHeader } from "../../ui/src/primitives/IllustratedHeader.tsx";
 import { Icon } from "../../ui/src/primitives/Icons.tsx";
-import { Alerts, visible, type Account, type Snapshot, type Action } from "./inbox.ts";
+import { Alerts, visible, type Account, type Snapshot, type Action, type Question } from "./inbox.ts";
+import { Revoke } from "./Revoke.tsx";
 
 import type { RequestPromptProps } from "../../ui/src/ask/RequestPrompt.tsx";
 type Prompt = ComponentType<RequestPromptProps>;
@@ -14,6 +16,10 @@ const message = (e: unknown) =>
   typeof e === "string" ? e : "Kitshn could not confirm the result. Refresh to check.";
 const ENROLLING =
   "Compare the fingerprint in the browser and confirm with your Access passkey. Return here to check enrollment.";
+/** What a trusted device is called: a login has a name, and a device has only the kind of its key and its fingerprint. */
+const deviceName = ({ id, label }: { id: string; label: string }, bound: string | null) =>
+  (({ native: "Kitshn Desktop", browser: "Browser passkey" })[label] ?? label) +
+  (id === bound ? " on this computer" : " · " + id.slice(0, 8));
 const until = (end: number) =>
   new Date(end).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -55,37 +61,50 @@ function Connection({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [review, setReview] = useState<RequestView | null>(null);
+  /** The device or session that the person is about to sign out. */
+  const [revoking, setRevoking] = useState<{
+    id: string;
+    question: Question | undefined;
+    again: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const settings = useRef<HTMLDialogElement>(null);
   const initialLoad = useRef(true);
   const running = useRef<Promise<void> | null>(null);
+  /** How signing a login out ended. If this one ended with it, every refresh after that fails and must not hide it. */
+  const said = useRef<string | null>(null);
   const queued = useRef(false);
   const removed = useRef(false);
   const account = snapshot?.account ?? current.current;
   const run = useCallback(
-    async function perform(action: Action): Promise<void> {
-      if (removed.current) return;
+    async function perform(action: Action): Promise<Snapshot | undefined> {
+      if (removed.current) return undefined;
       // A tap waits for its turn. The answer of kitshn tells whether what it was about has changed meanwhile.
       while (running.current) {
         if (action.type === "refresh") {
           queued.current = true;
-          return;
+          return undefined;
         }
         await running.current;
       }
       const turn = Promise.withResolvers<void>();
       running.current = turn.promise;
       setBusy(true);
-      setError("");
-      if (action.type !== "refresh") setNotice("");
+      if (action.type !== "refresh") {
+        said.current = null;
+        setError("");
+        setNotice("");
+      }
       try {
         const { id, version } = current.current;
         const result = await invoke<Snapshot | null>("act", { id, version, action });
         if (!result) {
           removed.current = true;
           remove();
-          return;
+          return undefined;
         }
+        said.current = null;
+        setError("");
         setFallback(undefined);
         current.current = result.account;
         setSnapshot(result);
@@ -104,13 +123,16 @@ function Connection({
           void invoke("notify").catch(() =>
             setNotice("System notifications are unavailable. Check this inbox for requests."),
           );
+        return result;
       } catch (e) {
         setReview(null);
         setSnapshot(null);
         settings.current?.close();
         setFallback(action.type === "respond" ? action.reviewed.id : undefined);
-        setError(message(e));
+        if (action.type === "disown" || action.type === "revoke") said.current = message(e);
+        setError(said.current ?? message(e));
         if (action.type === "respond" || action.type === "disown") throw e;
+        return undefined;
       } finally {
         running.current = null;
         turn.resolve();
@@ -301,22 +323,56 @@ function Connection({
               <div key={kind}>
                 <h3>{{ devices: "Trusted devices", sessions: "Other sessions" }[kind]}</h3>
                 {snapshot[kind].length === 0 && <p className="muted">None</p>}
-                {snapshot[kind].map((entry) => (
-                  <div key={entry.id} className="line">
-                    <div>
-                      {entry.label}
-                      {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+                {snapshot[kind].map((entry) => {
+                  const name = kind === "sessions" ? entry.label : deviceName(entry, snapshot.bound);
+                  return (
+                    <div key={entry.id} className="line">
+                      <div>
+                        <RequestText value={name} />
+                        {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+                      </div>
+                      {revoking?.id !== entry.id && (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          aria-label={"Revoke " + plain(name)}
+                          onClick={() =>
+                            void run({ type: "revoking", kind, target: entry.id }).then(
+                              (result) =>
+                                result &&
+                                setRevoking({ id: entry.id, question: result.question, again: false }),
+                            )
+                          }
+                        >
+                          Revoke
+                        </Button>
+                      )}
+                      {revoking?.id === entry.id && (
+                        <Revoke
+                          kind={kind}
+                          name={name}
+                          bound={entry.id === snapshot.bound}
+                          question={revoking.question}
+                          again={revoking.again}
+                          act={async () => {
+                            const { question: read, again } = revoking;
+                            const result = await run({
+                              type: "revoke",
+                              kind,
+                              target: entry.id,
+                              ...(read && { seen: read.seen }),
+                              // It asks again only once, so whoever keeps opening things cannot hold this up.
+                              ...(again && { again }),
+                            });
+                            const question = result?.question;
+                            setRevoking(question ? { id: entry.id, question, again: true } : null);
+                          }}
+                          onKeep={() => setRevoking(null)}
+                        />
+                      )}
                     </div>
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      aria-label={"Revoke " + entry.label}
-                      onClick={() => void run({ type: "revoke", kind, target: entry.id })}
-                    >
-                      Revoke
-                    </Button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ))}
             <p>

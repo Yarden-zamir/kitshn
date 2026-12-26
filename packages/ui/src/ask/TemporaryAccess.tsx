@@ -4,7 +4,8 @@ import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
-import { RequestText, useRequestClock } from "./RequestPrompt.tsx";
+import { useRequestClock } from "./RequestPrompt.tsx";
+import { RequestText } from "./RequestText.tsx";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 
