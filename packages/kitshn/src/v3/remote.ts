@@ -3,7 +3,7 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
-import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
+import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, READ_AGAIN, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -1690,6 +1690,8 @@ const POLL_MS = 2000;
 const POLL_MOST_MS = 10_000;
 /** One of their reads gives up after this long, so a dead connection never holds the wait. */
 const READ_MS = 30_000;
+/** kitshn itself waits 30 seconds for the machine, and says so then. */
+const OUTPUT_READ_MS = 60_000;
 
 /** The op errors that another read can get past. */
 const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
@@ -1828,8 +1830,8 @@ export async function jobs(
       const stderr = stderrOf(io);
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
-      const read = (name: string, input: object) =>
-        callData(remote.client, name, input, flags.follow ? { limitMs: READ_MS } : {});
+      const read = (name: string, input: object, limitMs = READ_MS) =>
+        callData(remote.client, name, input, flags.follow ? { limitMs } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
@@ -1856,7 +1858,13 @@ export async function jobs(
         const { problem, again } = readProblem(io, error);
         if (!again || error instanceof SignedOutError)
           throw error instanceof CliError ? error : new CliError(problem);
-        if (failures++ === 0) io.err(`kitshn: ${couldNotRead(`Job ${jobId}`, problem)} Still trying.`);
+        const [silent, late] = problem.split(` ${READ_AGAIN}`);
+        if (failures++ === 0)
+          io.err(
+            late === undefined
+              ? `kitshn: ${couldNotRead(`Job ${jobId}`, problem)} Still trying.`
+              : `kitshn: ${safeText(silent!)} Waiting for it.`,
+          );
         await sleep(pause);
         pause = Math.min(pause * 2, POLL_MOST_MS);
         return null;
@@ -1864,7 +1872,7 @@ export async function jobs(
       for (;;) {
         let data: unknown;
         try {
-          data = await read("jobs.output", { cardId, jobId, from });
+          data = await read("jobs.output", { cardId, jobId, from }, OUTPUT_READ_MS);
         } catch (error) {
           if (!flags.follow || notApproved(error)) throw error;
           if (over !== null) {
