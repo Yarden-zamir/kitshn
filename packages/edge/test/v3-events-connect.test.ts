@@ -262,6 +262,18 @@ describe("a machine that falls silent with its connection open", () => {
     for (const daemon of daemons) daemon.socket.close(1000);
   });
 
+  it("refuses a script on a silent machine because it is offline, also when it is too old for one", async () => {
+    const box = await machine("old-script");
+    const daemon = await box.daemon("4.23.0");
+    status(daemon);
+    await ping(daemon);
+    const run = () => op("exec.run", { cardId: box.id, script: { text: "ls" }, detach: true });
+    expect(await run()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    ahead = SILENT_MS + 5000;
+    expect(await run()).toMatchObject({ ok: false, error: { code: "offline" } });
+    daemon.socket.close(1000);
+  });
+
   it("waits for the reports of a machine while it knows no ping of it", async () => {
     const box = await machine("no-ping");
     const daemon = await box.daemon(V3_PROTOCOL);
