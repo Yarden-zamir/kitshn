@@ -393,11 +393,11 @@ export const undoable = ({ undo, lines }: AskDecision) =>
   undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
 
 /**
- * People, groups and devices belong to the whole kitshn, and so does the Undo of a change of them. Then neither the Room nor
- * the level says anything. Undo has no button for people and devices either.
+ * People, groups, devices and a Pause belong to the whole kitshn, and so does the Undo of a change of people. Then neither
+ * the Room nor the level says anything. Undo has no button for them either.
  */
-export const aboutPeople = (op: string, room: string | null | undefined) =>
-  /^(member|device)\./.test(op) || (op === "change.undo" && room === KITSHN_ROOM_ID);
+export const aboutAll = (op: string, room: string | null | undefined) =>
+  /^(member|device|pause)\./.test(op) || (op === "change.undo" && room === KITSHN_ROOM_ID);
 
 const HOUR = 3_600_000;
 const span = (ms: number) => {

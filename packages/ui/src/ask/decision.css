@@ -100,6 +100,9 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.decision-pills:empty {
+  display: none;
+}
 .pill,
 .pill.ask-entity-link {
   display: inline-flex;

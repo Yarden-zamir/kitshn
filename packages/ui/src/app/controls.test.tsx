@@ -530,7 +530,7 @@ describe("card menu", () => {
     expect((await editor.findByRole("alert")).textContent).toBe(
       "Upload requested. After approval, save this image again.",
     );
-    expect(screen.queryByText(/It runs once someone approves/)).toBeNull();
+    expect(screen.queryByText(/After them, select it here again/)).toBeNull();
     expect(call.mock.calls).toEqual([stage, [...stage, { passkey: true }]]);
     call.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Invalid image." } });
     await userEvent.click(editor.getByRole("button", { name: "Save icon" }));

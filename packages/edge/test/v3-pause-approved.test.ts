@@ -30,7 +30,7 @@ for (const [way, several] of [
   describe(way, () => {
     for (const [what, input, title] of [
       ["a Pause", { paused: true }, "Pause kitshn"],
-      ["a lockdown", { paused: true, lockdown: true }, "Pause kitshn, and close every public app"],
+      ["a lockdown", { paused: true, lockdown: true }, "Put kitshn in lockdown"],
     ] as const)
       scenario(`${what} starts once, after everybody approved`, async (f) => {
         setUp(f, several);
@@ -39,7 +39,7 @@ for (const [way, several] of [
         const lines = await page(f, askId);
         expect(lines[0]).toBe(title);
         expect(lines).toContain(
-          "Ends for good what rests on approvals: open terminals, ports and looks, unused codes, and what runs by itself. The rest waits.",
+          "Terminals, ports, looks, unused codes and what runs by itself end, where they rest on approvals.",
         );
         expect(lines).toContain(
           "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",

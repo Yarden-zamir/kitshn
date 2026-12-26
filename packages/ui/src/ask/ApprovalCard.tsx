@@ -7,7 +7,7 @@ import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { AccessEnds, Title, AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
 import {
-  aboutPeople,
+  aboutAll,
   accessText,
   exactEnd,
   changesOf,
@@ -387,7 +387,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const { ms } = DURATIONS[choice.duration];
   const lasts = ask.lasting ? (ms === null ? "forever" : { ms }) : decision.access;
   const access = accessText(lasts, ask.op);
-  const people = aboutPeople(ask.op, ask.card === null ? ask.room?.id : null);
+  const whole = aboutAll(ask.op, ask.card === null ? ask.room?.id : null);
   const ends = exactEnd(lasts);
   /** The button says all of it. */
   const nothingToChoose = fixed || ask.oneUse === true || ask.caller.verifier === "everyone";
@@ -402,7 +402,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       pills={
         <>
           {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}
-          {!ask.lasting && !people && (
+          {!ask.lasting && !whole && (
             <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
               {targetName(ask)}
             </Pill>
@@ -414,7 +414,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               {!place.online && " · offline"}
             </Pill>
           )}
-          {!ask.lasting && !people && (
+          {!ask.lasting && !whole && (
             <Pill icon={level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[level]}>
               {ask.share ? `Can ${level}` : level}
             </Pill>
@@ -429,7 +429,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && !people && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !whole && <Pill icon="undo">Undo by hand</Pill>}
         </>
       }
       lead={leadOf(decision)}

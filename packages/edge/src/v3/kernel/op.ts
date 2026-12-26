@@ -1726,7 +1726,7 @@ async function run(
           headline: !call.input.paused
             ? "Resume kitshn"
             : call.input.lockdown
-              ? "Pause kitshn, and close every public app"
+              ? "Put kitshn in lockdown"
               : "Pause kitshn",
           beforeAsk: () => {
             if (!call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
@@ -1734,6 +1734,10 @@ async function run(
           ...(call.input.paused
             ? {
                 lines: [
+                  // What an approver would not expect of a Pause.
+                  line.final(
+                    "Terminals, ports, looks, unused codes and what runs by itself end, where they rest on approvals.",
+                  ),
                   line.change(
                     "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",
                   ),
