@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import type { Readable } from "node:stream";
 import { errorText, fail } from "../cli-error.ts";
 import { EXIT, callData, isRecord, nameWithId, usage } from "./common.ts";
 import { writeTo } from "./process-io.ts";
@@ -193,6 +194,21 @@ function packLocal(dir: string, files: readonly string[]) {
   tar.stdin!.on("error", () => {});
   tar.stdin!.end(files.map((file) => `${file}\0`).join(""));
   return tar;
+}
+
+/** So long after the end of the command the local `tar` may still take for its own. */
+const TAR_END_MS = 5000;
+
+/**
+ * The output of the local `tar`. The machine can be done before the padding at the end arrived. Then the rest is read and
+ * dropped, because `tar` would fail at a broken pipe or wait at a full one, and its exit code would say nothing.
+ */
+async function* wholeOutput(output: Readable): AsyncGenerator<Uint8Array, void> {
+  try {
+    yield* output.iterator({ destroyOnReturn: false }) as AsyncIterableIterator<Uint8Array>;
+  } finally {
+    output.resume();
+  }
 }
 
 /** The deepest folder of `path` that exists, resolved; it must stay inside `root`. */
@@ -402,16 +418,34 @@ export async function syncRun(
     packed.catch(() => {});
     let code: number = EXIT.remote;
     try {
-      const files = tar.stdout! as AsyncIterable<Uint8Array>;
       const job = { cardId, jobId: grant.jobId };
-      code = await runJobSession(io, session, files, flags.timeoutMs, undefined, job, waited);
+      code = await runJobSession(
+        io,
+        session,
+        wholeOutput(tar.stdout!),
+        flags.timeoutMs,
+        undefined,
+        job,
+        waited,
+      );
     } finally {
       // After a success the machine has the whole archive, and this tar can still need a moment to end. Then its own
       // exit code counts, because a kill would look like a failure of tar.
       if (code !== 0 && tar.exitCode === null) tar.kill();
     }
-    const packCode = await packed;
-    if (packCode !== 0 && code === 0) {
+    // A `tar` that never ends had sent everything too, or the machine could not have unpacked it.
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const stopLate = new Promise<number>((resolve) => {
+      late = setTimeout(() => {
+        tar.kill();
+        tar.stdout!.destroy();
+        resolve(0);
+      }, TAR_END_MS);
+    });
+    const packCode = await Promise.race([packed, stopLate]);
+    clearTimeout(late);
+    // After a success, a signal from outside ended it once it had sent everything.
+    if (packCode !== 0 && code === 0 && tar.signalCode === null) {
       io.err(`kitshn: the local tar failed (exit ${packCode}).`);
       code = EXIT.remote;
     }
