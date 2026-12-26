@@ -17,3 +17,4 @@ export * from "./secret-mask.ts";
 export * from "./builtin-client.ts";
 export * from "./drivers.ts";
 export * from "./request-contract.ts";
+export { OPERATION_LEVELS } from "./levels.generated.ts";

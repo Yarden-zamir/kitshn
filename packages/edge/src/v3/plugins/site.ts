@@ -21,16 +21,26 @@ import {
   lost,
   said,
   sizeText,
+  timeText,
   VISITOR_ID,
+  EVERYONE_MEMBER_ID,
+  canonicalJson,
+  workloadDriver,
   type JsonObject,
 } from "@kitshn/core";
+import { inputsOf } from "../kernel/ask-names.ts";
+import { nameOf } from "../kernel/graph.ts";
+import { NO_CHANGE } from "../kernel/op.ts";
+import { entryLines, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
+import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
+import { ApprovalViewSchema } from "./actions.ts";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import type { MachineData } from "../site/machine.ts";
 import type { MovingData } from "../shared/site-data.ts";
 import { Schema } from "effect";
-import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
+import { configureNeeds, refuseBorrowedHookGrants, siteGrants, type OnApprovals } from "./site-config.ts";
 import { BEFORE_MOVE_SHOWN, BeforeMove, Upload, siteFileOps } from "./site-files.ts";
-import { rowFields, siteFeatures, siteValue } from "./site-shows.ts";
+import { hookAgain, rowFields, siteFeatures, siteValue } from "./site-shows.ts";
 import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import { siteVisitorOps, type SiteBlocks } from "./site-visitors.ts";
 import type { UploadBucket } from "../shared/site-router.ts";
@@ -72,6 +82,7 @@ import {
 import {
   CardIdSchema,
   PluginError,
+  Unchanged,
   callOp,
   onCard,
   readWorkload,
@@ -99,6 +110,9 @@ export interface SiteConfig {
   readonly time: SiteTime;
   /** Whom an owner blocked (`kernel/visitors.ts`). */
   readonly blocks: SiteBlocks;
+  readonly sql: SqlStorage;
+  /** Whom this Member sees on the map. */
+  readonly seen: (memberId: MemberId) => ReadonlySet<string>;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (
     cardId: CardId,
@@ -183,6 +197,8 @@ const valuesOf = (params: Values = {}) =>
     value: value === null ? "empty" : value === true ? "yes" : value === false ? "no" : String(value),
   }));
 const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete: said`deleting it` };
+
+const CONFIGURES = { cardId: TARGET, active: siteFeatures, again: hookAgain };
 
 export function sitePlugin(config: SiteConfig): Plugin {
   const withGrants = siteGrants(config);
@@ -338,6 +354,20 @@ export function sitePlugin(config: SiteConfig): Plugin {
     }
   }
 
+  const storedOf = (cardId: CardId): ActiveConfig => {
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    return activeConfigOf(card) ?? {};
+  };
+  /** Whether this hook or webhook still works, so nothing has to start it again. */
+  const runsNow = (cardId: CardId, key: string): boolean => {
+    const entry = siteEntries(storedOf(cardId)).get(key);
+    if (entry === undefined)
+      throw new PluginError(
+        "not-found",
+        `The site ${cardId} has no ${key} (hook:<name>, webhook:<name> or button:<name>).`,
+      );
+    return entryRuns(config.sql, config.graph(), key, entry, Date.now());
+  };
   const keyInput = { cardId: CardIdSchema, key: Key };
   return {
     kind: "site",
@@ -359,31 +389,147 @@ export function sitePlugin(config: SiteConfig): Plugin {
       configure: callOp({
         description:
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",
-        input: Schema.Struct({ cardId: CardIdSchema, active: ActiveConfigSchema }),
-        output: Schema.Struct({ changeId: Schema.String }),
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          active: Schema.optionalKey(ActiveConfigSchema),
+          again: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+        }).check(
+          Schema.makeFilter(({ active, again }) =>
+            (active === undefined) === (again === undefined) ? "Supply one of active and again." : undefined,
+          ),
+        ),
+        output: Schema.Struct({
+          changeId: Schema.String,
+          /** The hooks and webhooks of the call whose approvals ended. `again` starts one. */
+          stopped: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
         level: "control",
-        requires: configureNeeds,
+        requires: ({ cardId, active = {} }) => configureNeeds({ cardId, active }),
         requirementOps: ["secrets.read"],
         ask: { text: "set the Active Site features of {card}" },
         // An approval can let the caller configure the site, never lend the outright grants that unattended hooks
         // borrow, so refuse those before asking anyone.
-        beforeAsk(input, memberId) {
-          refuseBorrowedHookGrants(config.graph(), input.active, memberId, Date.now());
+        beforeAsk({ cardId, active, again }, memberId) {
+          if (active) refuseBorrowedHookGrants(config.graph(), active, memberId, Date.now(), cardId);
+          else if (!runsNow(cardId, again!))
+            withGrants(cardId, storedOf(cardId), memberId, undefined, { again });
         },
-        shows: { cardId: TARGET, active: siteFeatures },
+        several: {
+          find: () => Promise.resolve({}),
+          pageFor({ cardId, active, again }, { memberId }) {
+            const graph = config.graph();
+            const card = graph.cards.get(cardId);
+            if (card === undefined || workloadDriver(card) !== "site") return null;
+            const rests: NonNullable<OnApprovals["rests"]> = new Map();
+            const next = active ?? activeConfigOf(card) ?? {};
+            const check = () => {
+              if (again !== undefined && runsNow(cardId, again)) throw new Unchanged({ changeId: NO_CHANGE });
+              withGrants(cardId, next, memberId, undefined, { rests, again });
+            };
+            try {
+              check();
+            } catch {
+              // `check` says it, before anybody is asked.
+            }
+            if (rests.size === 0) return again === undefined ? null : { needs: [], check };
+            const asked = new Set(
+              configureNeeds({ cardId, active: active ?? {} }).map((need) => canonicalJson(need)),
+            );
+            const needs = new Map(
+              [...rests.values()].flatMap((lacks) =>
+                lacks.map((need) => [canonicalJson(need), need] as const),
+              ),
+            );
+            const entries = [...siteEntries(next)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
+            const lines = inputsOf({ shows: CONFIGURES }, { cardId, active, again });
+            return {
+              needs: [...needs].flatMap(([key, need]) => (asked.has(key) ? [] : [need])),
+              check,
+              // The write itself changes the features, and may not end the approvals of its hooks.
+              fields: [],
+              restartsRun: true,
+              inputs: (names, titled) => [
+                ...entryLines(card, next, entries, nameOf(graph, memberId), names),
+                ...lines(names, titled)
+                  // On approvals it works although whoever set it up may not do it.
+                  .filter(
+                    ({ text }) =>
+                      !entries.some(
+                        ({ kind, name }) =>
+                          kind === "button" && text.startsWith(`Button ${name} · Works only while`),
+                      ),
+                  )
+                  .map((each) =>
+                    entries.some(({ kind, name }) =>
+                      each.text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `),
+                    )
+                      ? line.detail(each.text)
+                      : each,
+                  ),
+              ],
+            };
+          },
+        },
+        shows: CONFIGURES,
         after: BY_CALL,
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
-          const active = withGrants(input.cardId, input.active, context.caller.memberId);
+          const { cardId, again } = input;
+          const { memberId, basis } = context.caller;
+          if (again !== undefined && runsNow(cardId, again)) return { changeId: NO_CHANGE };
+          const request = basis?.kind === "request" ? basis.id : undefined;
+          const granted = () =>
+            withGrants(cardId, input.active ?? storedOf(cardId), memberId, undefined, {
+              request,
+              again,
+              now: context.now,
+            });
+          const active = granted();
+          const changeId = await config.configure(input.cardId, active, context.caller.memberId, (commit) => {
+            if (!context.authorizeSiteCommit) throw new PluginError("refused", "Missing Site authorization.");
+            return context.authorizeSiteCommit(() => {
+              // What stays can have ended or changed since.
+              if (canonicalJson(granted()) !== canonicalJson(active))
+                throw new PluginError("refused", "The Site changed during validation. Review it again.");
+              const stands = request === undefined ? [] : standingEntries(config.graph(), active, request);
+              if (stands.length > 0) standsFor(config.sql, request!, stands);
+              return commit();
+            });
+          });
+          const stopped = [...siteEntries(active)].flatMap(([key, entry]) =>
+            entry.config.approval !== undefined && !runsNow(cardId, key) ? [key] : [],
+          );
+          return { changeId, ...(stopped.length > 0 && { stopped }) };
+        },
+      }),
+      approvals: callOp({
+        description:
+          "The hooks, webhooks and buttons of a Site that rest on the approvals of several people: who approved each (hook:<name>, webhook:<name> or button:<name>), and whether it ended. End one with card.look_end (request and action), start it again with site.configure (again).",
+        input: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({
+          approvals: Schema.Array(Schema.Struct({ name: Schema.String, approval: ApprovalViewSchema })),
+        }),
+        ...onCard("view"),
+        read: "rule",
+        shows: { cardId: TARGET },
+        after: READS,
+        async run(context, { cardId }) {
+          const { memberId } = context.caller;
+          if (memberId === EVERYONE_MEMBER_ID)
+            throw new PluginError("refused", "Sign in to see who approved the hooks of a Site.");
+          const seen = config.seen(memberId);
           return {
-            changeId: await config.configure(input.cardId, active, context.caller.memberId, (commit) => {
-              if (!context.authorizeSiteCommit)
-                throw new PluginError("refused", "Missing Site authorization.");
-              return context.authorizeSiteCommit(() => {
-                withGrants(input.cardId, input.active, context.caller.memberId);
-                return commit();
-              });
-            }),
+            approvals: [...siteEntries(storedOf(cardId))].flatMap(
+              ([
+                name,
+                {
+                  config: { approval },
+                },
+              ]) =>
+                approval === undefined
+                  ? []
+                  : [{ name, approval: approvalSeen(approvalView(config.sql, approval, name), seen) }],
+            ),
           };
         },
       }),
@@ -435,6 +581,32 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "replay the hook call {deliveryId} of {card}" },
         shows: { cardId: TARGET, deliveryId: decides("Hook call") },
         after: lost("The hook runs again. Undo cannot take back what it does."),
+        several: {
+          async find({ cardId, deliveryId }) {
+            const call = await activeBackend(cardId)?.delivery(deliveryId);
+            if (!call || call.status === "queued" || call.status === "retrying")
+              throw new PluginError(
+                "not-found",
+                `${cardId} has no delivered, completed or failed hook call ${deliveryId}.`,
+              );
+            const hook = siteEntries(storedOf(cardId)).get(hookName(call.hook));
+            if (!hook || !runsNow(cardId, hookName(call.hook)))
+              throw new PluginError(
+                "refused",
+                `The hook ${call.hook} does not work now, so it sends nothing.`,
+              );
+            return {
+              says: [
+                line.decides(
+                  said`Sends the call of the hook "${call.hook}" from ${timeText(call.createdAt)} again, to where that hook sends now. You do not see what is in it.`
+                    .text,
+                ),
+              ],
+              // The same call stays one that somebody can send again.
+              version: `${call.hook}.${call.updatedAt}`,
+            };
+          },
+        },
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
           const { card } = readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);

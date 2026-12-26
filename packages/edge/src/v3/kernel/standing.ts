@@ -161,15 +161,17 @@ export function endStanding(sql: SqlStorage, id: string, name: string, end: Stan
   return true;
 }
 
+/** When the last of them approved it. 0: nobody knows. */
+export const closedAt = (sql: SqlStorage, id: string): number =>
+  sql.exec<{ at: number | null }>("SELECT closed_at AS at FROM request_parents WHERE id=?", id).toArray()[0]
+    ?.at ?? 0;
 /** Who said yes to it, and when it began. */
 export function standingBy(
   sql: SqlStorage,
   id: string,
 ): { readonly at: number; readonly by: readonly MemberId[] } | null {
-  const [row] = sql
-    .exec<{ at: number | null }>("SELECT closed_at AS at FROM request_parents WHERE id=?", id)
-    .toArray();
-  if (!row?.at) return null;
+  const at = closedAt(sql, id);
+  if (at === 0) return null;
   const by = sql
     .exec<{ id: MemberId }>(
       `SELECT DISTINCT json_extract(a.decision,'$.leaf') AS id FROM request_answers a
@@ -179,7 +181,7 @@ export function standingBy(
     )
     .toArray()
     .map((each) => each.id);
-  return { at: row.at, by };
+  return { at, by };
 }
 
 /** What runs by itself and names a request. `covers`: whether it still has all that it needs, also its owner's own part. */

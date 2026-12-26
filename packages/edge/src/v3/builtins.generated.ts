@@ -145,6 +145,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "service.start",
   "service.status",
   "service.stop",
+  "site.approvals",
   "site.block_visitor",
   "site.configure",
   "site.deliveries",

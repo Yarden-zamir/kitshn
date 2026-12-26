@@ -279,7 +279,7 @@ export type ActionSchedulesSource = (cardId: CardId, call?: ReadCall) => Promise
 const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
 
-function approvalOf(value: unknown): ActionApproval | null {
+export function approvalOf(value: unknown): ActionApproval | null {
   if (!isRecord(value) || typeof value.request !== "string" || typeof value.at !== "number") return null;
   const { ended } = value;
   const by = Array.isArray(value.by) ? value.by.filter((id): id is MemberId => typeof id === "string") : [];
@@ -299,6 +299,7 @@ const dayOf = (at: number) => new Date(at).toLocaleDateString(undefined, { day: 
 export function approvalText(
   { at, by, people, ended }: ActionApproval,
   nameOf: (id: MemberId) => string | null,
+  words = { runs: "Runs by itself", over: "It does not run by itself." },
 ): string {
   if (ended === null) {
     const names = by.map(nameOf);
@@ -306,9 +307,9 @@ export function approvalText(
     const who = seen
       ? new Intl.ListFormat("en", { type: "conjunction" }).format(names)
       : `${people} ${people === 1 ? "person" : "people"}`;
-    return `Runs by itself, approved by ${who} on ${dayOf(at)}`;
+    return `${words.runs}, approved by ${who} on ${dayOf(at)}`;
   }
-  if (ended.why === "copy") return "Its approvals are not in this copy. It does not run by itself.";
+  if (ended.why === "copy") return `Its approvals are not in this copy. ${words.over}`;
   const who = ended.by == null ? null : nameOf(ended.by);
   const why =
     ended.why === "pause"
@@ -316,7 +317,7 @@ export function approvalText(
       : ended.why === "end"
         ? `${who ?? "somebody"} ended it`
         : "a share that it rests on changed or ended";
-  return `On ${dayOf(ended.at)}, ${why}. It does not run by itself.`;
+  return `On ${dayOf(ended.at)}, ${why}. ${words.over}`;
 }
 
 /** One row as the map reads it, or null when it has no Action name. */

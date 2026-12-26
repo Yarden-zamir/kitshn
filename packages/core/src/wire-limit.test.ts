@@ -105,7 +105,7 @@ it("names operations and patterns that exist", () => {
 it("shows no limit for events, because several people can let them run something", () => {
   for (const op of ["event:job.ended", "event:*", "events.run", "subscriptions.replace"])
     expect(limit(TWO, { level: "control", ops: [op] }), op).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["site.replay"] })).toContain("the webhooks of a Site");
+  expect(limit(TWO, { level: "control", ops: ["site.replay"] })).toBeNull();
 });
 
 it("calls no read a change", () => {

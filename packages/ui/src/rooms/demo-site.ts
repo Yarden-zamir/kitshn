@@ -238,6 +238,7 @@ export function demoSites({
   );
 
   return {
+    approvals: async () => new Map(),
     async configure(cardId, active) {
       await wait();
       site(cardId);

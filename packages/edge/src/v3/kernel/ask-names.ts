@@ -4,7 +4,11 @@ import {
   CardDeployStateSchema,
   HIDDEN_RUN,
   capabilityConfig,
+  atLeast,
   cardTarget,
+  EVERYONE_MEMBER_ID,
+  isFullGrant,
+  signedInLevel,
   effectiveAudience,
   everyoneViews,
   inputLines,
@@ -369,6 +373,17 @@ function plainNames(
     open(id) {
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
+    },
+    uses(id) {
+      const card = graph.cards.get(id as CardId);
+      if (card === undefined) return false;
+      const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
+      return (
+        signedInLevel(graph, card.id, now) === "use" ||
+        grants.some(
+          (grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant) && atLeast(grant.level, "use"),
+        )
+      );
     },
     spends: (id) => spendsOpenly(graph, id as CardId, now),
     icon: (cardId, icon) => iconProblem(sql, cardId as CardId, icon),

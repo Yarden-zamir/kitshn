@@ -1031,6 +1031,18 @@ describe("Active Site hook targets (K-414)", () => {
     });
   });
 
+  it("admits the token of a hook on approvals only while they stand", () => {
+    const rests = { ...hook("site"), approval: "request" };
+    const graph = world([], { cards: [board({ submit: rests }), other] });
+    const of = (approvedHooks: ReadonlySet<string>) =>
+      tokensOf(
+        plan(graph, exposures, T0, "off", { hookTokenIds: ids, approvedHooks }).objects,
+        "site:tokens",
+      );
+    expect(of(new Set(["board submit"]))).toEqual([{ service_token: { token_id: "token-site" } }]);
+    expect(of(new Set(["board other"]))).toBeUndefined();
+  });
+
   it("drops the token when the grant is gone, the hook is gone, kitshn is paused, or the card is public", () => {
     const cases = [
       tokens(world([], { cards: [board({ submit: hook("site") }), other] })),
