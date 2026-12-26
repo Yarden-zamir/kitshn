@@ -826,12 +826,17 @@ async function fixture(state: DurableObjectState) {
   };
 }
 afterEach(() => vi.restoreAllMocks());
+// Only the alarm of the object under test runs, when the test asks for it. The one behind it wakes for the alarm that it
+// left, also when its test is over, and a thousand of those slow down the tests that still run.
+const { alarm } = ProductionKitshnV3.prototype;
+ProductionKitshnV3.prototype.alarm = async function (this: ProductionKitshnV3) {
+  if (this.constructor !== ProductionKitshnV3) await alarm.call(this);
+};
 const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
   it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
-      Object.assign(object, { alarm: async () => {} });
-      await test(await fixture(state));
-    }),
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
+      test(await fixture(state)),
+    ),
   );
 
 scenario("both approvers read one request, and the deploy goes live once", async (f) => {
@@ -13948,6 +13953,27 @@ describe("an event on approvals, step by step", () => {
     await f.op("owner", "subscriptions.end", { subscriptionId: id });
     expect(keeps(f, leased)).toBe(true);
   });
+  for (const [when, early] of [
+    ["while its workflow runs", true],
+    ["between two rounds", false],
+  ] as const)
+    scenario(`starts no round after End ${when}`, async (f) => {
+      ready(f);
+      const { id } = await approved(f, { fallback: "build.yml" });
+      f.sites.gone = true;
+      tag(f);
+      const deliveryId = lease(f).row.id;
+      f.sql.exec("UPDATE commit_checks SET record=json_set(record,'$.workflow.id',7)");
+      const end = () => f.op("owner", "subscriptions.end", { subscriptionId: id });
+      if (early) await end();
+      expect(f.events().nextRound(deliveryId, Date.now())).toBe(true);
+      expect(f.events().nextRound(deliveryId, Date.now())).toBe(false);
+      if (!early) await end();
+      // A claim comes before the sweep, and then what each wake does first (`wakeDaemons`).
+      expect(await claim(f)).toBeNull();
+      f.events().dropEnded(Date.now());
+      expect(rows(f)).toEqual(["dropped/machine: Its approvals ended."]);
+    });
   scenario("ordinary events do not wait behind one on approvals that cannot start yet", async (f) => {
     ready(f);
     await subscribe(f, {}, "owner");

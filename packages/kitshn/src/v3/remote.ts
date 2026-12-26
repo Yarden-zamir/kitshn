@@ -1793,8 +1793,18 @@ export async function jobs(
     const data = await readApproved(remote, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];
     if (flags.json) io.out(JSON.stringify(rows));
-    else
+    else {
+      // The runs of an app can be on several machines. Only the map of the caller knows which of them they may see.
+      const elsewhere = ({ placeId }: Record<string, unknown>) =>
+        typeof placeId === "string" && placeId !== cardId && placeId !== PLACE_EDGE_ID;
+      const places = rows.some(elsewhere)
+        ? await readState(remote.client, { _passive: true }).then(
+            (state) => state.places,
+            () => [],
+          )
+        : [];
       for (const job of rows) {
+        const machine = elsewhere(job) ? places.find((place) => place.placeId === job["placeId"]) : undefined;
         const end = typeof job["exitCode"] === "number" ? ` exit ${job["exitCode"]}` : "";
         const when = typeof job["createdAt"] === "number" ? new Date(job["createdAt"]).toISOString() : "";
         io.out(
@@ -1802,6 +1812,7 @@ export async function jobs(
             safeText(text(job["summary"])),
             text(job["kind"]),
             `${text(job["state"])}${end}`,
+            machine === undefined ? "" : `on ${safeText(machine.name || machine.placeId)}`,
             safeText(text(job["callerName"]) || text(job["caller"])),
             when,
             text(job["jobId"]),
@@ -1810,6 +1821,7 @@ export async function jobs(
             .join("  "),
         );
       }
+    }
     return EXIT.ok;
   }
   if (jobId === undefined) return usage(`jobs ${command} needs a Job id.`);
