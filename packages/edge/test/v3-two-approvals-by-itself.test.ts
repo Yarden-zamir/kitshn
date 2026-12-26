@@ -7,6 +7,7 @@ import {
   OPERATION_LEVELS,
   type WireRequirement,
   notAsked,
+  NO_REQUEST,
 } from "@kitshn/core";
 import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { runInDurableObject } from "cloudflare:test";
@@ -7045,7 +7046,7 @@ describe("who may take a request back", () => {
     const { askId } = await f.deploy();
     expect((await cancel(f, askId!, { preview: true })).error).toEqual({
       code: "not-found",
-      message: `No Ask ${askId}.`,
+      message: `No Ask ${askId}. ${NO_REQUEST}`,
     });
     f.grant("garden", "kim");
     expect((await cancel(f, askId!, { preview: true })).ok).toBe(false);
@@ -7093,7 +7094,10 @@ describe("who may take a request back", () => {
       externalId: "sam@example.com",
       body: {},
     });
-    expect((await cancel(f, askId!)).error).toEqual({ code: "not-found", message: `No Ask ${askId}.` });
+    expect((await cancel(f, askId!)).error).toEqual({
+      code: "not-found",
+      message: `No Ask ${askId}. ${NO_REQUEST}`,
+    });
     expect(f.requests()).toEqual([null]);
   });
 

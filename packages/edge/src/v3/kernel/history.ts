@@ -558,7 +558,7 @@ function jobItems(
  * Whether the approval of this Ask wrote an `ask.answer` change: that change shows it, once. Its ID ends the summary or
  * stands before a space, and "!" is the next character after the space. An OR would keep SQLite from the index.
  */
-const answeredByChange = (sql: SqlStorage, id: string): boolean =>
+export const answeredByChange = (sql: SqlStorage, id: string): boolean =>
   sql
     .exec(
       "SELECT 1 FROM changes WHERE summary GLOB 'ask.answer *' AND summary >= ?1 AND summary < ?1 || '!' LIMIT 1",

@@ -195,7 +195,7 @@ export function ActivityView(props: ActivityViewProps) {
                 {more ? "Loading…" : items.length === 0 ? LOOK_BACK : "Load more"}
               </Button>
             ) : (
-              <span className="muted">Jobs are kept for 30 days, changes for 90.</span>
+              <span className="muted">Jobs are kept for 30 days, changes and requests for 90.</span>
             )}
           </div>
         )}

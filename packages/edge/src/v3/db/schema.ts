@@ -851,8 +851,8 @@ const BUDGET_INDEXES = [
   "passes_job ON passes(job_id)",
   // A card that goes looks for the cards that run on it. Without this it reads all cards.
   "cards_place ON cards(place_id) WHERE place_id IS NOT NULL",
-  // Asks stay for good, so without these History reads all of them for each step back (kernel/history.ts), and a call
-  // that asks reads each approval of its caller (kernel/asks.ts).
+  // Requests stay for 90 days, and some longer. Without these History reads all of them for each step back
+  // (kernel/history.ts), and a call that asks reads each approval of its caller (kernel/asks.ts).
   `asks_created ON asks(created_at DESC,id DESC) WHERE ${NEWEST_FIRST}`,
   `asks_unapproved ON asks(created_at DESC,id DESC) WHERE ${UNAPPROVED_ASKS}`,
   "asks_approved_call ON asks(caller,shape,args_hash) WHERE state='approved'",

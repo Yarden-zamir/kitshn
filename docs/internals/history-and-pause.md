@@ -18,6 +18,7 @@ Undo restores eligible graph rows. A compensating operation, such as a new deplo
 
 - **K-1502** Every reversible graph write goes through a Writer, which records the state of each row before the write as the patch of one change. "Undo" makes a new change that puts those rows back. Store values leave no patch.
 - **K-1503** kitshn deletes changes older than 90 days and beyond the newest 5,000.
+- **history/old-requests** kitshn deletes a request 90 days after somebody made it, as it does with a change, because every list and every call that asks got dearer with each old one. A deleted request does not come back, so it stays while something still reads it: a share that it gave and that still stands, or that Undo can bring back; a release or a move that is not done; the start of a deploy; a page that still waits for its first files; the change of its answer in History; and the answer to the first deploy of an app, because the next one goes by what its approver changed or refused. Each new reader of old requests belongs into [`stillNeeded`](../../packages/edge/src/v3/kernel/ask-prune.ts) first. Nobody can tell a deleted request from one that never was or that belongs to somebody else, so a link says for how long kitshn keeps them. See the [test](../../packages/edge/test/v3-old-requests.test.ts).
 - **K-1506** A later change that touches a row of a change blocks its undo, so an undo never reverts newer work.
 
 ## The Pause
