@@ -189,6 +189,7 @@ export function index(source: Source, trustVersion: string) {
     const base = {
       caller,
       requirements: spec.requirements,
+      gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire } : {}),
       verified: () => false,
       answerVerified: () => false,
@@ -316,8 +317,13 @@ export function index(source: Source, trustVersion: string) {
    * Who may answer a request of this caller, and so reads it. null: no share of the caller covers the call. Whoever
    * signs a check may see nothing here, so `everyone` stands for them.
    */
-  function readers(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
-    const decision = probed(caller, requirements, now);
+  function readers(
+    caller: MemberId,
+    requirements: readonly PolicyRequirement[],
+    now: number,
+    gains?: readonly MemberId[],
+  ) {
+    const decision = probed(caller, requirements, now, gains);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -326,7 +332,12 @@ export function index(source: Source, trustVersion: string) {
     const decision = probed(caller, requirements, now);
     return decision.verdict !== "refuse" && decision.rows.some(({ kind }) => kind === "verification");
   }
-  function probed(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
+  function probed(
+    caller: MemberId,
+    requirements: readonly PolicyRequirement[],
+    now: number,
+    gains?: readonly MemberId[],
+  ) {
     const probe: Locator = {
       id: "",
       op: requirements[0]?.op ?? "",
@@ -343,6 +354,7 @@ export function index(source: Source, trustVersion: string) {
     const call = {
       caller,
       requirements,
+      gains,
       verified: no,
       answerVerified: no,
       // A request has its own say (`plan`). Without any provider there is nobody to wait for.

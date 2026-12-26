@@ -389,7 +389,7 @@ interface OpBase<I extends Schema.Top> {
     readonly values: readonly { readonly label: string; readonly value: string }[];
   };
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
-  headline?(input: I["Type"]): string;
+  headline?(input: I["Type"]): string | ((names: import("@kitshn/core").AskNames) => string);
   /**
    * Throws a `PluginError` for what no approval of this call can grant, such as a borrowed grant that must be held
    * outright. It comes before any Ask, approval or passkey step-up, and before a call that the one rule lets run: then

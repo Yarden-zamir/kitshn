@@ -25,9 +25,12 @@ import {
   type OperationRequest,
   type SeveralCall,
   CODE,
+  GIVES_CODE,
+  ONLY_GAINERS,
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import { memberGains, memberHeadline, memberLines } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
@@ -445,6 +448,7 @@ export interface Caller {
    */
   readonly machineClient?: string;
   /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
+  readonly onApproval?: true;
   readonly login?: import("../requests/authority.ts").StartedBy;
   /** The digest of the Access assertion of a person, also when the client named no login. */
   readonly signIn?: string;
@@ -1611,7 +1615,9 @@ async function run(
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, now)
-      : changeInputs(call, { shows: shows ?? {}, ask });
+      : call.op === "member.set" || call.op === "member.delete"
+        ? (names) => memberLines(sql, graph, call.input, names, now)
+        : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
     text,
@@ -1621,6 +1627,9 @@ async function run(
     inputs,
     ...(moved ? { headline: moved.headline } : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
+    ...(call.op === "member.set" || call.op === "member.delete"
+      ? { headline: memberHeadline(sql, graph, call.input) }
+      : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
@@ -1690,7 +1699,9 @@ async function run(
           beforeAsk: () => checkShare(graph, share, now),
         }
       : {}),
-    ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+    ...(call.op === "member.set" || call.op === "member.delete"
+      ? { memberChange: call.input, gains: () => memberGains(sql, graph, call.input, now) }
+      : {}),
     ...(call.op === "machine.join" && call.input.placeId !== undefined
       ? {
           beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
@@ -1759,7 +1770,7 @@ async function run(
     const data = execute(
       sql,
       graph,
-      caller,
+      used !== null || request !== null ? { ...caller, onApproval: true } : caller,
       call,
       now,
       plugins.capabilityRules ?? rulesOf,
@@ -2350,6 +2361,8 @@ export function gate(
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
+    /** Who gets more by it, so they do not approve it. */
+    gains?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
@@ -2433,7 +2446,8 @@ export function gate(
     }
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
-  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  const gains = call.gains?.() ?? [];
+  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
   // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
   const verifies =
     rule.verdict === "refuse" &&
@@ -2442,8 +2456,23 @@ export function gate(
     askableVerdict(graph, { ...asker, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
       .verdict === "run";
   const gated =
-    rule.verdict === "run" || verifies ? null : several?.({ ...call, personPasskey: false }, rule);
+    rule.verdict === "run" || verifies
+      ? null
+      : several?.(
+          {
+            ...call,
+            personPasskey: false,
+            lines: [...(call.lines ?? []), ...(call.oneTimeReview?.() ?? [])],
+            ...(call.joins ? { subjects: call.joins() } : {}),
+            gaining: gains,
+          },
+          rule,
+        );
   if (gated) return gated;
+  if (gains.length > 0 && rule.verdict === "refuse") {
+    const without = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+    if (without.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
+  }
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -2626,6 +2655,7 @@ function askOne(
           : {}),
         ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
         ...(call.joins ? { subjects: call.joins() } : {}),
+        ...(call.gains ? { gaining: call.gains() } : {}),
         personPasskey: needsPerson,
         personAsks,
         pending,
@@ -3579,6 +3609,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
 }
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
@@ -3639,6 +3670,7 @@ export function describeAsk(
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.share ? { share: ask.share } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
@@ -3665,7 +3697,8 @@ export function describeAsk(
   };
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
-    member ??
+    // The lines of its page come from `memberLines`. This says which shares it gives.
+    (member && { lines: [], gained: member.gained }) ??
     (approver === null && isDeploy(op)
       ? { lines: [], gained: [] }
       : proposedEffects(
@@ -4200,9 +4233,10 @@ export function askableVerdict(
   askable: readonly Requirement[],
   now: number,
   share?: Share,
+  gains?: readonly MemberId[],
 ): Run | AskVerdict | Refuse {
   if (share) return shareVerdict(graph, { caller, passkey }, requirements, share, now);
-  const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
+  const verdict = evaluateRule(graph, { caller, passkey, requirements, gains }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
     !verdict.missing.every(({ requirement }) =>
@@ -4296,6 +4330,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
     spec.askable ?? [],
     now,
     spec.share,
+    spec.gains as readonly MemberId[] | undefined,
   );
   const verdict =
     spec.personAsks && rule.verdict === "run"
@@ -4956,6 +4991,17 @@ async function answer(
   return { result: { ok: true, data }, events };
 }
 
+/** What nobody can start any more once its approval is taken back. The approval itself gave nothing yet. */
+const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
+  "wire.set",
+  "wire.share",
+  "wire.delete",
+  "machine.join",
+  "member.set",
+  "member.delete",
+  "device.invite",
+  "device.revoke",
+]);
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
@@ -4967,10 +5013,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
     if (
-      (spec.op === "wire.set" ||
-        spec.op === "wire.share" ||
-        spec.op === "wire.delete" ||
-        spec.op === "machine.join") &&
+      TAKEN_BACK_UNUSED.has(spec.op) &&
       spec.answer?.duration === "once" &&
       !spec.answer.grants?.length &&
       spec.usedAt === null &&
@@ -5086,7 +5129,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
-      if (spec.usedAt !== null && spec.op === "machine.join")
+      if (spec.usedAt !== null && GIVES_CODE.has(spec.op))
         return step(CODE[codeOf(sql, ask.id, now)], { kind: "verify", reason: "consumed" });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
@@ -6056,7 +6099,7 @@ function execute(
       return { changeId: done(`wire.delete ${wireId}`) };
     }
     case "member.set":
-      return memberSet(sql, writer, graph, call.input, now, done);
+      return memberSet(sql, writer, graph, callerSession, call.input, now, done);
     case "member.delete":
       return memberDelete(sql, writer, graph, call.input.memberId, now, done);
     case "pause.set": {
@@ -6098,6 +6141,7 @@ function memberSet(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
+  { memberId: caller, onApproval }: Caller,
   input: OpInput<"member.set">,
   now: number,
   done: (summary: string) => ChangeId,
@@ -6161,7 +6205,34 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
+  const moved =
+    next.kind === "leaf" &&
+    (existing?.kind !== "leaf" ||
+      existing.externalId !== next.externalId ||
+      existing.verifier !== next.verifier);
+  // Whoever needs nobody for this vouches for the login, so an older mark goes.
+  const brought =
+    next.kind !== "leaf" || !onApproval
+      ? {}
+      : moved
+        ? { broughtBy: caller }
+        : store.broughtBy(found(store.getMember(sql, memberId), "member", memberId).body);
+  const body = {
+    name: input.name,
+    ...tokenBody(sql, existing, input),
+    ...(guest ? { guest } : {}),
+    ...brought,
+  };
+  // A login that joins an account answers as that person from then on.
+  if (next.kind === "identity" && onApproval)
+    for (const leafId of next.leafIds) {
+      if (existing && childrenOf(existing).includes(leafId)) continue;
+      const row = found(store.getMember(sql, leafId), "member", leafId);
+      writer.member(leafId, {
+        member: { ...row, body: { ...(row.body as Record<string, store.Json>), broughtBy: caller } },
+        memberIds: [],
+      });
+    }
   writer.member(memberId, {
     member:
       input.kind === "leaf"

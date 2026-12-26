@@ -413,8 +413,14 @@ export function gateSeveral(
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
   const maintenance = requestMaintenance(s, operationKernel(hooks));
   const readers = call.requirements.every((need) => exists(graph, need))
-    ? maintenance.readers(caller.memberId, call.requirements, s.now())
+    ? maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining)
     : null;
+  if (
+    call.gaining?.length &&
+    !readers?.length &&
+    maintenance.readers(caller.memberId, call.requirements, s.now())?.length
+  )
+    throw new OpFailure("refused", ONLY_GAINERS);
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
@@ -643,6 +649,9 @@ function mayGoOn(s: Sessions, id: string, login: OperationRequest["login"]) {
   );
 }
 
+/** Nobody approves what gives them more. Said before anybody is asked. */
+export const ONLY_GAINERS =
+  "Refused: everybody who could approve this would get more by it themselves. Ask somebody who controls all of kitshn.";
 /** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
@@ -999,7 +1008,7 @@ export function requestCommand(
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(restart?.why ? { why: restart.why } : {}),
-    ...(stored?.review.spec.op === "machine.join" && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
+    ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
 
@@ -1084,7 +1093,9 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
-/** What became of the join code that a request gave. */
+/** The operations that give a code, which rests on its approval until somebody uses it. */
+export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
+/** What became of the code that a request gave. */
 export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
   open: "It gave a code for a machine. No computer has used the code yet.",
   used: "It gave a code for a machine, and a computer used it.",

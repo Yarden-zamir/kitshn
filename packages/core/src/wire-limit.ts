@@ -30,9 +30,9 @@ export const NOT_ASKED: readonly {
     ops: ops("deliveries.replay"),
   },
   {
-    what: "new people, and Pause",
+    what: "Pause, and how people approve here",
     why: "only an owner decides that",
-    ops: ops("member.* device.* identity.set copies.* pause.set routes.configure"),
+    ops: ops("identity.set copies.* pause.set routes.configure"),
   },
   {
     what: "going back in time with the data of a Site",

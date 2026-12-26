@@ -6432,6 +6432,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return this.settle(
         await exchangeDevice(request, {
           storage: this.ctx.storage,
+          holds: context.holds,
+          prepare: context.prepare,
           now: context.now,
           account: context.account,
           deviceApp: this.deviceApp(),

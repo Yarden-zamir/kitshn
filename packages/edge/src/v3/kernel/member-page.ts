@@ -17,7 +17,8 @@ import {
   type Said,
   type Wire,
 } from "@kitshn/core";
-import { approvalsOf, automaticMemberships } from "./asks.ts";
+import { automaticMemberships } from "../db/schema.ts";
+import { approvalsOf } from "./asks.ts";
 import { reviewGraph } from "./graph.ts";
 
 type Members = ReadonlyMap<MemberId, Member>;
@@ -166,6 +167,10 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
     full: guest && !stays ? id : null,
   };
 }
+
+/** These Members in place of the ones with their IDs. */
+export const withMembers = (members: Members, changed: readonly Member[]): Members =>
+  new Map([...members, ...changed.map((member) => [member.id, member] as const)]);
 
 const controlsAll = (wire: Wire) =>
   wire.targetId === KITSHN_ROOM_ID && wire.level === "control" && wire.ops === null;
