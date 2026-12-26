@@ -479,6 +479,8 @@ interface Plan {
   readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
+  /** The text that it binds, where the text of the page changes by itself. */
+  readonly boundText?: string;
   readonly read: boolean;
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
@@ -575,7 +577,7 @@ async function runOnce(
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text.text, bound),
+    askBinding(plugins.askKey, plan.boundText ?? plan.text.text, bound),
   ]);
   const command = approved === null ? plugins.command : undefined;
   const replay = command?.replay();
@@ -1003,6 +1005,9 @@ function planOf(
         op,
         requirements,
         text: textOf(input, card, requirements, { work: said }),
+        // The approvals go on while something of it closes by itself. They hold its exact Jobs.
+        boundText: textOf(input, card, requirements, { work: "what is open" }).text,
+        headline: "Start the waiting update now",
         bound: input,
         read: false,
         lowersAccess: false,

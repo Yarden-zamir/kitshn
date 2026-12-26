@@ -670,7 +670,9 @@ function named(ids: Iterable<string>, name: (id: string) => Said) {
   const known = all.map((id) => ({ id, said: name(id) })).filter(({ id, said }) => said.text !== id);
   const shown = known.slice(0, SHOWN).map((each) => each.said);
   const more = all.length - shown.length;
-  return [...shown, ...(more > 0 ? [said`${more} more`] : [])];
+  if (shown.length === 0) return more === 0 ? null : more === 1 ? said`1 person` : said`${more} people`;
+  const others = more === 1 ? said`${shown} and 1 other` : said`${shown} and ${more} others`;
+  return more === 0 ? said`${shown}` : others;
 }
 /** Whoever may run a command on this machine once it is there, by the share that says so. */
 const commanders = (graph: Graph, target: Target, now: number) =>
@@ -680,7 +682,16 @@ const commanders = (graph: Graph, target: Target, now: number) =>
       ? [grant.source.who]
       : [],
   );
-/** What a request for a join code says besides its name and its Room. */
+/** The title of a request for a join code. It says all that the caller chose, so the page does not repeat it. */
+export const joinHeadline =
+  ({ name, roomId, placeId, cutOff }: OpInput<"machine.join">) =>
+  (names: AskNames): string =>
+    placeId === undefined
+      ? said`Add ${name === undefined ? said`a machine` : said`the machine ${name}`} to ${roomId === undefined ? said`Private` : said`Room ${names.room(roomId)}`}`
+          .text
+      : said`${cutOff ? said`Cut off ${names.card(placeId)} and let` : said`Let`} another computer take ${cutOff ? said`its place` : said`the place of ${names.card(placeId)}`}`
+          .text;
+/** What a request for a join code says besides that. */
 export function joinLines(
   graph: Graph,
   caller: MemberId,
@@ -691,12 +702,12 @@ export function joinLines(
   const asker = graph.members.get(caller);
   const agent = asker?.kind === "leaf" && asker.verifier !== "person";
   const code = line.decides(
-    said`${names.member(caller)} gets the code${agent ? said`, and is an agent` : said``}. It works once, for one hour, on any computer.`
+    said`The code goes to ${names.member(caller)}${agent ? said`, an agent` : said``}. It lets one computer in, within an hour.`
       .text,
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
   const who = named(commanders(graph, target, now), names.member);
-  const commands = who.length === 0 ? [] : [line.decides(said`Can run commands on it then: ${who}`.text)];
+  const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
   if (placeId === undefined) {
     const group = effectiveWiresOf(graph, KERNEL_SETS.machines.id as MemberId, now).map(
       ({ targetKind, targetId }) => (targetKind === "room" ? names.room(targetId) : names.card(targetId)),
@@ -707,7 +718,7 @@ export function joinLines(
       ...commands,
       ...(reaches.length === 0
         ? []
-        : [line.decides(said`Like every machine, it gets access to: ${reaches}`.text)]),
+        : [line.decides(said`It gets access to ${reaches}, like every machine`.text)]),
     ];
   }
   const apps = [...graph.cards.values()].filter(
@@ -717,16 +728,18 @@ export function joinLines(
     line.final(
       cutOff
         ? "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds."
-        : "The present computer loses its access as soon as another one uses the code.",
+        : "The present computer loses its access when another one uses the code.",
     ),
-    line.final("The other computer gets everything that this machine may do."),
+    line.final("The other one gets everything that this machine may do."),
     code,
     ...commands,
-    line.change(
-      apps === 0
-        ? "The card keeps its Room, shares and Actions."
-        : `${apps === 1 ? "Its app stays down until somebody deploys it again. Its" : `Its ${apps} apps stay down until somebody deploys them again. Their`} data does not move.`,
-    ),
+    ...(apps === 0
+      ? []
+      : [
+          line.decides(
+            `${apps === 1 ? "Its app stays down until a new deploy. Its" : `Its ${apps} apps stay down until a new deploy. Their`} data does not move.`,
+          ),
+        ]),
   ];
 }
 /** The shares that name exactly this group. */

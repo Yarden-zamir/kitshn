@@ -6407,15 +6407,13 @@ describe("a join code that people approved", () => {
       return (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text);
     };
     const added = await page(KINDS["a new machine"]);
-    expect(added).toContain(
-      "bot gets the code, and is an agent. It works once, for one hour, on any computer.",
-    );
-    expect(added.find((text) => text.startsWith("Can run commands on it then: "))).toMatch(/Robin.* more/);
-    expect(added.join()).toMatch(/Like every machine, it gets access to: .*Garden/i);
+    expect(added).toContain("The code goes to bot, an agent. It lets one computer in, within an hour.");
+    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 others$/);
+    expect(added.join()).toMatch(/It gets access to Garden, like every machine/);
     const again = await page(KINDS["another computer"]);
-    expect(again).toContain("The other computer gets everything that this machine may do.");
-    expect(again.join()).toMatch(/Its 2 apps stay down until somebody deploys them again/);
-    expect(again.join()).not.toContain("Like every machine");
+    expect(again).toContain("The other one gets everything that this machine may do.");
+    expect(again.join()).toMatch(/Its 2 apps stay down until a new deploy. Their data does not move/);
+    expect(again.join()).not.toContain("like every machine");
   });
 
   scenario("checks the approvals again while Cloudflare answers", async (f) => {
@@ -6540,7 +6538,8 @@ describe("an update that waits for what is open", () => {
     const asked = await send();
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     const page = (await f.view("jo", asked.askId!))!;
-    expect(page.text).toBe("close 2 open things on box, so that its update starts now");
+    expect(page.decision!.headline).toBe("Start the waiting update now");
+    expect(page.decision!.lines.map(({ text }) => text)).toEqual(["Closes 2 things that are open there"]);
     await both(f, asked.askId);
     // One ended by itself, and another one opened that nobody approved.
     open(f, "three");

@@ -417,6 +417,25 @@ it("says who took the request back", () => {
   expect(shown({})).toContain("It was taken back, so nothing happened.");
 });
 
+it("says whether a computer used the code of a machine", () => {
+  const shown = (code: NonNullable<RequestView["code"]>, more: object = {}) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{ ...request, state: "consumed", code, ...more }}
+        onRespond={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const { textContent } = container;
+    unmount();
+    return textContent;
+  };
+  expect(shown("open")).toContain("No computer has used the code yet.");
+  expect(shown("used")).toContain("Everybody approved, and a computer used the code.");
+  expect(shown("ended")).toContain("the code ended before a computer used it.");
+  expect(shown("ended", { takenBackBy: "Robin" })).toContain("Robin took it back, so nothing happened.");
+});
+
 it("says how a command ended, and leads to its Jobs", () => {
   const shown = (ran: NonNullable<RequestView["ran"]>, onMap = true) => {
     const { container, unmount } = render(

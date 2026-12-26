@@ -400,7 +400,15 @@ import {
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
-import { joinLines, codeRequests, cutOffComputer, endCodes, newJoinCode, storeJoin } from "./join.ts";
+import {
+  joinHeadline,
+  joinLines,
+  codeRequests,
+  cutOffComputer,
+  endCodes,
+  newJoinCode,
+  storeJoin,
+} from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -1597,10 +1605,8 @@ async function run(
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
     : call.op === "machine.join"
-      ? (names, titled, sees) => [
-          ...changeInputs(call, { shows: shows ?? {}, ask })(names, titled, sees),
-          ...joinLines(reviewGraph(graph), caller.memberId, call.input, names, now),
-        ]
+      ? // Its title says the inputs.
+        (names) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, now)
       : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
@@ -1610,6 +1616,7 @@ async function run(
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     inputs,
     ...(moved ? { headline: moved.headline } : {}),
+    ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
