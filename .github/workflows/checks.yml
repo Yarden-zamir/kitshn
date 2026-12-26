@@ -1,7 +1,7 @@
 name: kitshn checks
 
-# The checks that need no Linux, no Docker and no daemon. For a pull request of this repository they run on a Mac of the
-# owner (kitshn.recipe.ts), and kitshn starts this workflow when no Mac can. edge.yml calls it for all other runs.
+# The checks that need no Linux, no Docker and no daemon. edge.yml calls it for every run. For a pull request of this
+# repository they also run on a Mac of the owner (kitshn.recipe.ts), and kitshn starts this workflow when no Mac can.
 on:
   workflow_dispatch:
     inputs:

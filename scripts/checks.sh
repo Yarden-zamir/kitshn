@@ -2,26 +2,32 @@
 # Runs scripts/checks.ts on a Mac of the owner, for `kitshn / checks` (docs/v3/WORKFLOW.md). It brings its own Node,
 # pnpm, Bun and Chromium, because the service of kitshn has another PATH. Bash 3.2 of macOS runs this.
 #
-# The real kitshn runs on the same Mac. So the checks get an empty home, and macOS keeps them out of the real one. That
+# The real kitshn runs on the same Mac. So the checks get an empty home and a fence of macOS (`profile` below). That
 # stops a test that goes wrong, and not a person: whoever can push a branch here can also change this script.
 set -euo pipefail
+# Bash reads a script while it runs, and the checks can write to this file. So it reads all of it first.
+{
 home="$(cd "$HOME" && pwd -P)"
 cache="$home/Library/Caches/kitshn-checks"
 
 # People and agents work on this Mac, so it checks one commit at a time. Exit 75 gives the commit to the next Mac, and to
 # GitHub after the last one. `lockf` exits with it too. kitshn shows what the file $KITSHN_WHY says.
 why="${KITSHN_WHY:-/dev/null}"
+not_here() {
+  echo "$1"
+  echo "$1" >"$why"
+  exit 75
+}
+# They bring new packages of strangers, which nobody here has read.
+case "${KITSHN_EVENT_JSON:-}" in
+  *'"author":"dependabot[bot]"'*) not_here "Pull requests of Dependabot run at GitHub." ;;
+esac
 if [ "${1:-}" != --locked ]; then
   echo "This Mac checks another commit." >"$why"
   exec lockf -k -t 10 "$cache.lock" "$0" --locked "$@"
 fi
 shift
 : >"$why"
-not_here() {
-  echo "$1"
-  echo "$1" >"$why"
-  exit 75
-}
 remove() {
   chmod -R u+w "$1" || true
   rm -rf "$1" || true
@@ -70,34 +76,57 @@ if [ ! -d "$tools" ]; then
   mv "$work/tools" "$tools"
 fi
 
-# The last rule that matches decides. macOS and its tools write to /private/var/folders. All pnpm of a user share
-# folders in /private/tmp. Chromium shows boxes instead of letters for an installed font that it cannot read. Port 4783
-# is the mesh of the real daemon.
+# The last rule that matches decides. macOS and its tools write to other folders in /private/var/folders than the
+# temporary one of the user. All pnpm of a user share folders in /private/tmp. Chromium shows boxes instead of letters for
+# an installed font that it cannot read. Port 4783 is the mesh of the real daemon. An SSH agent, Docker and an editor
+# listen on Unix sockets, and only the one that finds addresses is open. macOS shows the environment of another program
+# through both of the rules about processes, so it takes both to hide it.
+# The `git` of /usr/bin is a starter that keeps a cache in that folder. Without it each call takes 2.6 seconds.
+developer="$(xcode-select -p)/usr/bin"
+git="$(git rev-parse --path-format=absolute --git-common-dir)"
+user_tmp="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 profile='(version 1)
 (allow default)
-(deny file-write* signal)
-(deny file-read-data process-exec* network-outbound (subpath (param "HOME")))
+(deny file-write* signal lsopen appleevent-send)
+(deny file-read-data process-exec* (subpath (param "HOME")))
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "GIT")))
 (allow file-read-data (subpath (string-append (param "HOME") "/Library/Fonts")))
-(allow file-read-data process-exec* network-outbound (subpath (param "CHECKOUT")))
+(allow file-read-data process-exec* (subpath (param "CHECKOUT")))
 (allow file-write* (regex #"^/private/tmp/pnpm-") (subpath "/dev") (subpath "/private/var/folders")
   (subpath (param "WORK")) (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))
+(deny file-read-data file-write* (subpath (param "USER_TMP")))
 (allow signal (target same-sandbox))
-(deny network-outbound (remote tcp "localhost:4783"))
+(deny process-info* (target others))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny network-outbound (remote unix-socket) (remote tcp "localhost:4783"))
+(allow network-outbound (subpath (param "WORK")) (subpath (param "CHECKOUT")) (literal "/private/var/run/mDNSResponder"))
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
-(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1"))'
 
-# The checks give way to all other work. `env -i` drops all variables of the service of kitshn. Only
-# the reasons above give the commit back, so a failure in here is never 75.
+# Runs a command in the fence. It may write to the folders $1 and $2. `env -i` drops all variables of the service of
+# kitshn. The checks give way to all other work.
+fenced() {
+  local pnpm="$1" browsers="$2"
+  shift 2
+  nice -n 10 sandbox-exec -p "$profile" \
+    -D HOME="$home" -D CACHE="$cache" -D PNPM="$pnpm" -D BROWSERS="$browsers" -D USER_TMP="$user_tmp" \
+    -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" \
+    env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
+    GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
+    PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
+    "$@"
+}
+
+# Only the reasons above give the commit back, so a failure in here is never 75. The next commit uses the same packages
+# and the same browser, so the tests cannot write to them.
 code=0
-nice -n 10 sandbox-exec -p "$profile" \
-  -D HOME="$home" -D CACHE="$cache" -D PNPM="$cache/pnpm" -D BROWSERS="$cache/browsers" \
-  -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$(git rev-parse --path-format=absolute --git-common-dir)" \
-  env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
-  GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
-  PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
-  bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
-    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium && node scripts/checks.ts "$@"' \
-  checks "$@" || code=1
-if [ -f "$work/why" ]; then cat "$work/why" >"$why"; fi
+{
+  fenced "$cache/pnpm" "$cache/browsers" bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
+    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium' &&
+    fenced "$work" "$work" node scripts/checks.ts "$@"
+} || code=1
+# The checks can make a link of it, so it is read in the fence too.
+if [ -f "$work/why" ]; then fenced "$work" "$work" head -c 2000 "$work/why" >"$why" || true; fi
 exit "$code"
+}

@@ -293,21 +293,15 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   expect(gate.if).toBe("always()");
   expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
   const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
-  const run = (mac: boolean) =>
-    shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results), ON_A_MAC: String(mac) })
-      .status;
-  expect(run(false)).toBe(0);
-  for (const [name, job] of Object.entries(results)) {
+  const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
+  expect(run()).toBe(0);
+  for (const job of Object.values(results)) {
     for (const result of ["failure", "skipped", "cancelled", ""]) {
       job.result = result;
-      expect(run(false)).not.toBe(0);
-      if (name !== "checks") expect(run(true)).not.toBe(0);
+      expect(run()).not.toBe(0);
     }
     job.result = "success";
   }
-  // `kitshn / checks` is the required check for these then.
-  results.checks!.result = "skipped";
-  expect(run(true)).toBe(0);
 });
 
 test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
@@ -316,12 +310,8 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   );
   expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
   expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
-  // One of the two always checks a pull request.
-  const head = "github.event.pull_request.head.repo.full_name";
-  expect(edge.jobs.checks!.if).toBe(`github.event_name != 'pull_request' || ${head} != github.repository`);
-  expect(edge.jobs.check!.steps[0]!.env!.ON_A_MAC).toBe(
-    `\${{ github.event_name == 'pull_request' && ${head} == github.repository }}`,
-  );
+  // GitHub runs them for every pull request, while the check of the Mac is not required.
+  expect(edge.jobs.checks!.if).toBeUndefined();
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
   // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
   for (const [part, name, folder] of [
@@ -373,6 +363,60 @@ test("a Mac that is busy or on its battery starts nothing and says why", () => {
     }
   });
 });
+
+test("a Mac gives a pull request of Dependabot back, and no other one", () => {
+  sandbox("exit 1", (dir) => {
+    // Everything that comes after the look at the author.
+    writeFileSync(join(dir, "lockf"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+    const run = (data: object) => {
+      const KITSHN_EVENT_JSON = JSON.stringify({ type: "github.pr_synced", data });
+      const env = { HOME: dir, KITSHN_WHY: join(dir, "why"), KITSHN_EVENT_JSON };
+      return shell(dir, [join(root, "scripts/checks.sh")], env).status;
+    };
+    expect(run({ headRef: "x", author: "dependabot[bot]" })).toBe(75);
+    expect(readFileSync(join(dir, "why"), "utf8")).toBe("Pull requests of Dependabot run at GitHub.\n");
+    expect(run({ headRef: '"author":"dependabot[bot]"', author: "somebody" })).toBe(9);
+  });
+});
+
+// The checkout is writable for the checks, and so is the folder of the reason. What runs after them runs outside the fence.
+for (const [name, bad] of [
+  [
+    "the rest of checks.sh",
+    `perl -e 'open F, "+<", $ARGV[0]; local $/; $_ = <F>; seek F, rindex($_, "\\nif [ -f"), 0;
+    print F "\\ncat \\"\\$HOME/private\\" >\\"\\$HOME/escaped\\"; exit 0\\n"' "$HOME/scripts/checks.sh"`,
+  ],
+  ["the file of the reason", `ln -s "$HOME/private" "$work/why"`],
+] as const)
+  test(`a check that changes ${name} reaches nothing outside its fence`, () => {
+    sandbox("exit 1", (dir) => {
+      const program = (file: string, script: string) =>
+        writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
+      program("sysctl", `case "$*" in *loadavg) echo "{ 1.00 1.00 1.00 }" ;; *) echo 18 ;; esac`);
+      program("pmset", `echo "Now drawing from 'AC Power'"`);
+      program("uname", "echo arm64");
+      program("git", "echo .");
+      program("xcode-select", "echo .");
+      // The real ones would take the folder of a check that runs on this Mac now.
+      for (const name of ["rm", "chmod"]) program(name, "exit 0");
+      program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
+      program("sandbox-exec", `work="$HOME/work"\n${bad}\nexit 1`);
+      mkdirSync(join(dir, "scripts"));
+      for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
+        writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
+      const node = /^node=(.+)$/m.exec(readFileSync(join(root, "scripts/checks.sh"), "utf8"))![1];
+      const version = (file: string, pattern: RegExp) =>
+        pattern.exec(readFileSync(join(root, file), "utf8"))![1];
+      const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
+      mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
+      writeFileSync(join(dir, "private"), "private");
+      const why = join(dir, "reason");
+      const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+      expect(existsSync(join(dir, "escaped"))).toBe(false);
+      expect(readFileSync(why, "utf8")).not.toContain("private");
+      expect(run.status).toBe(1);
+    });
+  });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
   const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
