@@ -76,7 +76,6 @@ import {
   principalOf,
   proxySetupProblem,
   secretReadOp,
-  type AccountsConfig,
   type AskId,
   type Card,
   type CardId,
@@ -375,7 +374,6 @@ import { removeCapability, setCapability, writeDeployedCapability } from "./capa
 import { builtInServes, capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
 import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
-import { accountsCardProblem, accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
@@ -430,16 +428,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import {
-  cardTitle,
-  daemonCaller,
-  findLeaf,
-  loadGraph,
-  nameOf,
-  omittedWires,
-  threadName,
-  wholeGraph,
-} from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, omittedWires, threadName, wholeGraph } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import {
@@ -3533,65 +3522,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
-    const accounts = accountsPlugin({
-      cards: sqlCards(sql),
-      configure: (cardId, configured, memberId) => this.configureAccounts(cardId, configured, memberId),
-      paused: () => pauseModeOf(sql) !== "off",
-      pluginOp: (cardId, op) => {
-        const card = store.getCard(sql, cardId);
-        const placeId = card === null ? null : machinePlace(card);
-        if (placeId === null) return null;
-        const pluginName = op.slice(0, op.indexOf("."));
-        const plugin = this.bridge()
-          ?.report(placeId)
-          .plugins.find((each) => each.plugin === pluginName);
-        const spec = plugin?.ops.find((each) => each.name === op);
-        return spec === undefined ? null : { mode: spec.mode, level: spec.level };
-      },
-      pluginAuthOrigins: (cardId, pluginName) => {
-        const card = store.getCard(sql, cardId);
-        const placeId = card === null ? null : machinePlace(card);
-        if (placeId === null) return null;
-        const plugin = this.bridge()
-          ?.report(placeId)
-          .plugins.find((each) => each.plugin === pluginName);
-        return plugin?.authOrigins ?? null;
-      },
-      openLoginSession: async (cardId, loginOp, slotId, key, caller) => {
-        const bridge = this.bridge();
-        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
-        const graph = loadGraph(sql);
-        const card = graph.cards.get(cardId);
-        const placeId = card === undefined ? null : machinePlace(card);
-        if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
-        const input = { cardId, slotId, key };
-        return bridge.sessionOp(placeId, cardId, loginOp, input, {
-          memberId: caller.memberId,
-          machineClient: caller.machineClient,
-          ...(caller.basis ? { basis: caller.basis } : {}),
-          preview: caller.preview,
-          passkey: true,
-          requirements: [{ ...cardTarget(cardId), level: "control", op: "accounts.login" }],
-          spec: { kind: "op", op: loginOp, cardId, caller: daemonCaller(graph, caller.memberId), input },
-          ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
-          ...(caller.cause === undefined ? {} : { cause: caller.cause }),
-        });
-      },
-      logout: async (cardId, pluginName, slotId, caller) => {
-        const bridge = this.bridge();
-        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
-        const graph = loadGraph(sql);
-        const card = graph.cards.get(cardId);
-        const placeId = card === undefined ? null : machinePlace(card);
-        if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
-        return bridge.call(placeId, {
-          op: `${pluginName}.logout`,
-          cardId,
-          caller: daemonCaller(graph, caller.memberId),
-          input: { cardId, slotId },
-        });
-      },
-    });
     const identity = identityPlugin(this.identitySwitch());
     const backupJobs = this.backups();
     const kernel = [
@@ -3601,7 +3531,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       release,
       device,
       endpoint,
-      accounts,
       clipboard,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
@@ -4731,29 +4660,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return [...(host === null ? [] : [host]), ...(this.createConnect()?.hosts ?? [])];
   }
 
-  private async configureAccounts(
-    cardId: CardId,
-    accounts: AccountsConfig,
-    memberId: MemberId,
-  ): Promise<string> {
-    const sql = this.ctx.storage.sql;
-    const changeId = this.ctx.storage.transactionSync(() => {
-      const card = store.getCard(sql, cardId);
-      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const problem = accountsCardProblem(card as Card);
-      if (problem !== null) throw new PluginError("invalid", problem);
-      const writer = new Writer(sql);
-      setCapability(sql, writer, cardId, "accounts", {
-        config: accounts as unknown as JsonObject,
-        grantedBy: memberId,
-      });
-      if (!writer.patch.length) return NO_CHANGE;
-      return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
-    });
-    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-    return changeId;
-  }
-
   /**
    * `proxy.configure`: the `proxy` capability of the card with the caller as `grantedBy`, and its `uses` link to the
    * vault (none: the card reads its own secret), written as a recorded change (History, Undo).
@@ -5059,14 +4965,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             status: 403,
             code: "refused",
             message: "The attestation names another machine than its service token.",
-          };
-        // An audience-scoped attestation is for one local check only (such as `accounts:<cardId>`), never a proxy.
-        if (payload.aud !== undefined)
-          return {
-            ok: false,
-            status: 403,
-            code: "refused",
-            message: "An attestation with an audience calls no proxy.",
           };
         const subject = await this.attestedSubject(graph, payload);
         const card = graph.cards.get(cardId as CardId);
@@ -6418,12 +6316,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!check.ok) return error(403, "refused", `The attestation is not valid: ${check.reason}.`);
       if (check.payload.placeId !== machine.placeId)
         return error(403, "refused", "The attestation names another machine than its service token.");
-      if (check.payload.aud !== undefined)
-        return error(
-          403,
-          "refused",
-          "An audience-bound attestation proves one local use and cannot call kernel routes.",
-        );
       const leaf = await this.attestedLeaf(check.payload, path.makesLeaf);
       if (leaf === "paused")
         return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");

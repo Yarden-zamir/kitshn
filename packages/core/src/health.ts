@@ -69,10 +69,6 @@ export const BUILT_IN_ISSUE_KINDS = [
   "server_mesh_unchecked",
   "proxy_backend_bypass",
   "public_proxy_spend",
-  "accounts.logged_out",
-  "accounts.stale",
-  "accounts.expiring",
-  "accounts.error",
   "wire_public",
   "cloudflare_problem",
   "runtime_unconfigured",
@@ -104,6 +100,7 @@ export const CARD_ISSUE_DETAIL_MAX = 200;
 export interface CardIssue {
   readonly kind: string;
   readonly severity: IssueSeverity;
+  /** Tells several problems of one kind apart. */
   readonly slotId?: string | null;
   readonly since: number;
   readonly expiresAt?: number | null;

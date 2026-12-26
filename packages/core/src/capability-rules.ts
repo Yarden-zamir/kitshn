@@ -90,12 +90,6 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   hooks: rules({ ops: [], externalSync: false }),
   // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
   expose: rules({ ops: [], externalSync: true }),
-  // Managed local account slots on a machine card, paired with an external manager plugin (`external:<plugin>`).
-  accounts: rules({
-    conflictsWith: ["place", "zone", "proxy"],
-    ops: ["accounts.*"],
-    externalSync: true,
-  }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */

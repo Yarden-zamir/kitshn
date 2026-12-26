@@ -2,7 +2,7 @@
 // plan. It never says that all is well when it could not check: a read that failed, or that only an owner may make,
 // says so.
 import type { Card, CardId, Graph, RoomId, UpdateWait } from "@kitshn/core/client";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
@@ -20,7 +20,6 @@ import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { canUpdate } from "../rooms/waits.ts";
-import { accountsOf, httpAccounts, type AccountSlot } from "../viewers/AccountsPanel.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { kindLabel, rulesHiding, type Fix, type Issue, type Takeover } from "./health.ts";
 import { Responsible } from "./Responsible.tsx";
@@ -30,12 +29,10 @@ import { UsageSection } from "./UsageSection.tsx";
 import type { Health } from "./useHealth.ts";
 import { ViewFrame } from "./ViewFrame.tsx";
 
-const AccountsLoginModal = lazy(() => import("../viewers/AccountsLoginModal.tsx"));
-
 interface HealthViewProps {
   readonly health: Health;
   readonly panels: PanelsSource;
-  readonly source: Pick<RoomsSource, "apps" | "accounts" | "jobs">;
+  readonly source: Pick<RoomsSource, "apps" | "jobs">;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
@@ -60,7 +57,6 @@ const LATER_ROWS = 5;
 /** The dialog that a button of the list opened. */
 type Opened =
   | { readonly kind: "take-over"; readonly takeover: Takeover }
-  | { readonly kind: "sign-in"; readonly card: Card; readonly slot: AccountSlot }
   | { readonly kind: "update"; readonly card: Card; readonly update: UpdateWait };
 
 type ListProps = HealthViewProps & {
@@ -163,26 +159,9 @@ export function HealthView(props: HealthViewProps) {
           onClose={close}
         />
       )}
-      {opened?.kind === "sign-in" && (
-        <Suspense fallback={null}>
-          <AccountsLoginModal
-            card={opened.card}
-            slot={opened.slot}
-            machineName={machineOf(graph, opened.card)}
-            authOrigins={accountsOf(opened.card).authOrigins}
-            source={source.accounts ?? httpAccounts}
-            onClose={close}
-          />
-        </Suspense>
-      )}
     </ViewFrame>
   );
 }
-
-const machineOf = (graph: Graph, card: Card) => {
-  const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
-  return host === undefined ? "its machine" : cardFace(host).title;
-};
 
 /** Hides or shows issues, and says why when kitshn refuses. */
 const muting = async (
@@ -279,7 +258,6 @@ const FIX_OP = {
   restart: ["compose.restart", "Restart"],
   redeploy: ["deploy.redeploy", "Redeploy"],
   "allow-run": ["github.rerun_on_allow", "Allow"],
-  "sign-in": ["accounts.login", "Sign in"],
   update: ["place.update", "Update now…"],
 } as const;
 
@@ -325,9 +303,6 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
       ? open("Open card", () => nav.onOpenCard?.(card.id))
       : open(FIX_OP.update[1], () => props.onOpen({ kind: "update", card, update }));
   }
-  const slot =
-    fix.kind === "sign-in" ? accountsOf(card).slots.find((each) => each.id === fix.slotId) : undefined;
-  if (fix.kind === "sign-in" && slot === undefined) return open("Open card", () => nav.onOpenCard?.(card.id));
   const run = async (opts: GateCall): Promise<ReactNode> => {
     switch (fix.kind) {
       case "restart":
@@ -340,9 +315,6 @@ function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (s
         await panels.allowRun(card.id, fix.runId);
         health.ranAgain(fix.runId);
         props.onNotice("Allowed. GitHub runs it again now.");
-        return null;
-      case "sign-in":
-        props.onOpen({ kind: "sign-in", card, slot: slot! });
         return null;
     }
   };

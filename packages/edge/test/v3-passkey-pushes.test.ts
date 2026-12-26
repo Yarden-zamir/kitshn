@@ -86,7 +86,7 @@ describe.each([
           }
       }
       putMeta(sql, VAPID_META_KEY, jwk);
-      const mutes = JSON.stringify({ job: "forever", machine: "forever", "accounts.logged_out": "forever" });
+      const mutes = JSON.stringify({ job: "forever", machine: "forever", "camera.offline": "forever" });
       putMeta(sql, "notify_mutes:muted", mutes);
       await instance.backgroundDone();
       instance.pushes.length = 0;
@@ -197,11 +197,11 @@ describe.each([
   it("tells whoever controls a card of a new issue", async () => {
     expect(
       await heard((instance) => {
-        const issue = { kind: "accounts.logged_out", severity: "warning", title: "Signed out" };
+        const issue = { kind: "camera.offline", severity: "warning", title: "Signed out" };
         instance.offlineZones = true;
         instance["connectOnce"] = undefined;
         instance["bridge"]()!["onCardIssues"]([{ cardId: VAULT, added: [issue as never] }]);
       }),
-    ).toEqual(all("An account on Vault needs sign-in", ...controls));
+    ).toEqual(all("An issue on Vault needs attention", ...controls));
   });
 });
