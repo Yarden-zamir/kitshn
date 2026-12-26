@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage } from "node
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withLastingPort } from "../../../daemon/src/v3/lasting-port.ts";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
@@ -282,9 +283,7 @@ globalThis.fetch = Object.assign(
 );`,
     );
     step.port = await listen(steps);
-    const free = createServer();
-    port = await listen(free);
-    free.close();
+    port = await withLastingPort(data, (free) => free);
   }, 120_000);
   afterAll(async () => {
     daemon?.kill();

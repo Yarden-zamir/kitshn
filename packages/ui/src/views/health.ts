@@ -547,6 +547,27 @@ function permissionIssues(input: HealthInput): Issue[] {
   return [...keys, ...wires];
 }
 
+/**
+ * What helps when an Access application that kitshn did not make has an address. Each way names first what closes the
+ * address, because without that application nothing guards it until kitshn does. `closed`: kitshn does not serve it.
+ */
+function guardText(
+  { name, address, alone }: { readonly name: string; readonly address: string; readonly alone: boolean },
+  closed: boolean,
+  ofCard: boolean,
+): string {
+  const goes = alone ? "remove that application" : "take the address out of that application";
+  const what = closed
+    ? `The Access application “${name}” guards ${address}, so kitshn does not open that address.`
+    : `The Access application “${name}” decides who gets in at ${address}, not the map.`;
+  const helps = closed
+    ? `${ofCard ? "Give the card another address. Or first" : "First"} remove the address from what serves it now. Then ${goes}. kitshn makes its own guard within an hour.`
+    : ofCard
+      ? `Give the card another address. To use this one again, ${goes} after that, and then give it back to the card.`
+      : `To change that, ${goes}. Nothing guards the address then until kitshn does, within an hour.`;
+  return `${what} kitshn did not make that one and never changes it. ${helps}`;
+}
+
 /** The failed Cloudflare objects, one issue per card with the worst effect. The Worker states each effect. */
 function cloudflareIssues(input: HealthInput): Issue[] {
   const { graph, now } = input;
@@ -566,8 +587,10 @@ function cloudflareIssues(input: HealthInput): Issue[] {
     const { holder } = worst;
     const offered = holder != null && worst.takeover === "offer";
     const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
-    const text =
-      worst.takeover === "approved"
+    const { guard } = worst;
+    const text = guard
+      ? guardText(guard, effect === "down", card !== undefined)
+      : worst.takeover === "approved"
         ? `Takes its address over from the Worker ${holder}.`
         : {
             exposed: "More people may get in than the map says.",

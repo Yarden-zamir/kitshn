@@ -23,6 +23,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   open: () => open,
   uses: () => false,
   spends: () => false,
+  machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   features: () => features,
@@ -163,7 +164,7 @@ describe("the page of a release", () => {
   it("has at most three lines on the first screen when only files change", () => {
     const old = { ...plain, files: ["a", "b", "c", "d"].map((path) => file(path)) };
     const now = { ...plain, files: [file("a", "2"), file("b", "b", "text/plain"), file("d"), file("e")] };
-    expect(page(now, old)).toEqual([
+    expect(page(now, old).map(({ kind, text }) => ({ kind, text }))).toEqual([
       {
         kind: "decides",
         text: "Only files change: 1 new, 2 changed, 1 gone. What the app does and who can open it stay the same.",
@@ -211,8 +212,8 @@ describe("the page of a release", () => {
     expect(
       releaseLines(view, names()).flatMap(({ kind, text }) => (kind === "detail" ? [] : [text])),
     ).toEqual([
-      "The file _redirects comes with this release. It decides where a visitor lands. kitshn does not show its content.",
       "Replaces all files with 2 files. kitshn does not know the files from before, so it cannot say which ones change.",
+      "The file _redirects comes with this release. It decides where a visitor lands. kitshn does not show its content.",
     ]);
   });
 
@@ -225,11 +226,11 @@ describe("the page of a release", () => {
       headers: { "X-Frame-Options": "SAMEORIGIN", "X-New": "a b" },
     };
     expect(first(now as Manifest, old as Manifest)).toEqual([
+      "The answers no longer have the header X-Old (before: 1).",
       "An address without a file now shows the page app.html (before: the page index.html).",
       "Visitors can now see the list of files of a folder without a page.",
       "Each answer now has the header X-Frame-Options: SAMEORIGIN (before: DENY)",
       'Each answer now has the header X-New: "a b"',
-      "The answers no longer have the header X-Old (before: 1).",
     ]);
     // A machine keeps what a release leaves out.
     expect(first(plain, old as Manifest)).toEqual([
@@ -249,9 +250,9 @@ describe("the page of a release", () => {
     const old = { ...plain, files: [file("_headers"), file("_redirects")] };
     const now = { ...plain, files: [file("_redirects", "2")] };
     expect(first(now, old, null)).toEqual([
+      "Files: 1 changed, 1 gone",
       "The file _headers goes. It decided which headers the answers have.",
       "The file _redirects changes. It decides where a visitor lands. kitshn does not show its content.",
-      "Files: 1 changed, 1 gone",
     ]);
     // A machine does not read them.
     expect(first(now, old)).toHaveLength(1);
@@ -360,7 +361,30 @@ describe("the page of a release", () => {
       names(),
     );
     expect(configure(active)).toHaveLength(5);
-    expect(moved).toEqual(expect.arrayContaining([...configure(active)]));
-    expect(deciding(moved)).toEqual([...deciding(configure(active)), "Publishes 1 file."]);
+    const plainly = (lines: readonly AskLine[]) => lines.map(({ kind, text }) => ({ kind, text }));
+    expect(plainly(moved)).toEqual(expect.arrayContaining(plainly(configure(active))));
+    expect(deciding(moved)).toEqual(["Publishes 1 file.", ...deciding(configure(active))]);
+  });
+
+  it("puts files and settings into rows, and never who can do something or where the app answers", () => {
+    const rules = (read: "view" | "control") => ({ rules: { read } });
+    const old = { ...plain, active: { collections: { notes: rules("control") } } };
+    const active = {
+      collections: { notes: rules("view"), more: {} },
+      hooks: { pay: { target: { kind: "card", cardId: "bank", path: "/in" } } },
+      crons: { daily: { hook: "pay", schedule: "0 6 * * *" } },
+    } as unknown as ActiveConfig;
+    const lines = page({ ...plain, hostnames: ["new.example.com"], files: [file("a")], active }, old);
+    const row = (text: string) => lines.find((each) => each.text.startsWith(text))!.thing;
+    expect(row("Files: ")).toMatchObject({ kind: "files", name: "1 file", short: "1 new, 1 gone" });
+    expect(row("Schedule daily: ")).toMatchObject({ kind: "settings", short: "Schedule daily" });
+    for (const text of [
+      "Collection notes: whoever may open the app can now read an entry",
+      "Collection more: Whoever may open the app can read an entry",
+      "Hook pay: Whoever may use the app can make it send",
+      "Address: new.example.com",
+      "The app no longer opens at: report.example.com",
+    ])
+      expect(row(text), text).toBeUndefined();
   });
 });

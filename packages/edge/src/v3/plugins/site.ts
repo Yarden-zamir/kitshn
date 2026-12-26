@@ -31,7 +31,7 @@ import {
 import { inputsOf } from "../kernel/ask-names.ts";
 import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
-import { entryLines, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
+import { entriesPage, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
 import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
 import { ApprovalViewSchema } from "./actions.ts";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
@@ -441,7 +441,6 @@ export function sitePlugin(config: SiteConfig): Plugin {
                 lacks.map((need) => [canonicalJson(need), need] as const),
               ),
             );
-            const entries = [...siteEntries(next)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
             const lines = inputsOf({ shows: CONFIGURES }, { cardId, active, again });
             return {
               needs: [...needs].flatMap(([key, need]) => (asked.has(key) ? [] : [need])),
@@ -449,25 +448,17 @@ export function sitePlugin(config: SiteConfig): Plugin {
               // The write itself changes the features, and may not end the approvals of its hooks.
               fields: [],
               restartsRun: true,
-              inputs: (names, titled) => [
-                ...entryLines(config.sql, graph, card, next, entries, nameOf(graph, memberId), names),
-                ...lines(names, titled)
-                  // On approvals it works although whoever set it up may not do it.
-                  .filter(
-                    ({ text }) =>
-                      !entries.some(
-                        ({ kind, name }) =>
-                          kind === "button" && text.startsWith(`Button ${name} · Works only while`),
-                      ),
-                  )
-                  .map((each) =>
-                    entries.some(({ kind, name }) =>
-                      each.text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `),
-                    )
-                      ? line.detail(each.text)
-                      : each,
-                  ),
-              ],
+              inputs: (names, titled) =>
+                entriesPage(
+                  config.sql,
+                  graph,
+                  card,
+                  next,
+                  rests,
+                  nameOf(graph, memberId),
+                  names,
+                  lines(names, titled),
+                ),
             };
           },
         },

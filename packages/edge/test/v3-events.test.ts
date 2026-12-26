@@ -2417,6 +2417,35 @@ describe("a run that no machine takes", () => {
       }
     }));
 
+  it.each<[string, object, boolean]>([
+    ["is offline", { catchUp: true, concurrency: { mode: "queue" } }, false],
+    ["does not ask", { concurrency: { mode: "queue" } }, true],
+    [
+      "does not ask, for the release of a tag",
+      { files: ["*.dmg"], concurrency: { mode: "queue", limit: 5 } },
+      true,
+    ],
+  ])("holds a newer build only with a fallback, when the next machine %s", (_how, spec, online) =>
+    withWorld((world) => {
+      for (const [id, more] of [
+        ["without", {}],
+        ["with", FALLBACK],
+      ] as const) {
+        const sub = build(world, { ...spec, ...more }, id);
+        if (!online) world.online.delete(PI);
+        world.publish(tagged(`${id}-1`));
+        giveBack(world, MAC);
+        world.publish(tagged(`${id}-2`), NOW + 1000);
+        const newer = claim(world, MAC, NOW + 2000);
+        // Nothing but the fallback ends the wait of the older build.
+        expect(newer?.row.event_id, id).toBe(id === "with" ? undefined : "without-2");
+        if (newer !== null) end(world, newer, exited(0), NOW + 3000);
+        world.sql.exec("DELETE FROM event_subscriptions WHERE id = ?", sub);
+        world.engine.invalidate();
+      }
+    }),
+  );
+
   it("goes there after each machine gave it back or was lost, and never after the command failed", () =>
     withWorld((world) => {
       build(world, FALLBACK);

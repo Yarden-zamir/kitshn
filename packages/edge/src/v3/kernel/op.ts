@@ -4167,7 +4167,10 @@ function saysTheSame(
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
   const { effects = [], kinds = [], headline } = spec;
-  const now = new Set(inputs(names, headline !== undefined, sees).map(({ text }) => text));
+  // As the page says them, with one line for what is true for several things.
+  const now = new Set(
+    classified(inputs(names, headline !== undefined, sees), { undo: null, access: null }).effects,
+  );
   // `createAsk` leaves out an input that another line says already.
   return (
     effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&
