@@ -42,7 +42,14 @@ const CARDS = [
     status: { status: "unknown", facts: [] },
     capabilities: workload({ driver: "site", hostname: "report.example.com" }),
   },
-  { id: "note", name: "Note", look: "file", roomId: "home", placeId: PLACE_EDGE_ID, capabilities: {} },
+  {
+    id: "note",
+    name: "Note",
+    look: "file",
+    roomId: "home",
+    placeId: PLACE_EDGE_ID,
+    capabilities: workload({ driver: "site" }),
+  },
   {
     id: "keys",
     name: "Keys",
@@ -112,6 +119,8 @@ beforeEach(async () => {
       members: [
         { id: "dana", name: "Dana", verifier: "person", externalId: "dana@example.com" },
         { id: "robin", name: "Robin", verifier: "person", externalId: "robin@example.com" },
+        // A machine is a Member too, with the ID of its card.
+        { id: "box", name: "Kitchen", verifier: "place", externalId: "2" },
         { id: "ci", name: "example/app", verifier: "repo", externalId: "1" },
       ],
       rooms: [{ id: "home", name: "Home", wires: [] }],
@@ -182,6 +191,19 @@ describe("kitshn show <card>", () => {
       "  Status        offline since 2026-12-20 10:12 UTC",
       "  Version       not known",
     ]);
+  });
+
+  it("means the machine by its name, and the Member only with --kind member", async () => {
+    expect((await show("Kitchen"))[1]).toBe("  Status        online");
+    expect(await show("Kitchen", "--kind", "member")).toEqual(["member  Kitchen (box)"]);
+    out = [];
+    await cli("ls", "kitchen");
+    expect(out.filter((line) => line.includes("(box)  Home"))).toHaveLength(1);
+    expect(out.join("\n")).not.toContain("member");
+  });
+
+  it("says nothing of a version, a machine or an address where there is none to have", async () => {
+    expect((await show("keys")).join("\n")).not.toMatch(/Status|Machine|version|Address/);
   });
 
   it("does not call an app online while its machine is away", async () => {

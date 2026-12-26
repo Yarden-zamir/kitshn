@@ -126,7 +126,10 @@ export async function discover(
   const machines = flags.kind === "machine" ? new Set(state.places.map((p) => p.placeId)) : null;
   const looks = machines ? ({ id }: CardRef) => machines.has(id) : LOOKS[flags.kind ?? ""];
   const kind = looks || action !== undefined ? "card" : flags.kind;
-  const visible = looks ? { ...state, cards: state.cards.filter(looks) } : state;
+  // A machine is also a Member, with the ID of its card. That is one thing, so only `--kind member` names the Member.
+  const ids = new Set(flags.kind === "member" ? [] : state.cards.map(({ id }) => id));
+  const members = state.members.filter(({ id }) => !ids.has(id));
+  const visible = { ...state, members, cards: looks ? state.cards.filter(looks) : state.cards };
   const search = (text: string) =>
     findTargets(visible, {
       text,

@@ -244,8 +244,11 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
   const room = state.rooms.find((each) => each.id === card.roomId);
   const hides = (fact: CardFacts["hidden"][number]) => hidden.includes(fact);
   const isPlace = card.look === "place";
-  const lines: [string, string, ...string[]][] = [["Status", status ?? "not known"]];
-  if (!isPlace)
+  /** Something runs or answers behind it. A vault or a domain has no version and no machine to miss. */
+  const runs = card.configs["workload"] !== undefined || card.look === "file";
+  const lines: [string, string, ...string[]][] = [];
+  if (status !== null || runs) lines.push(["Status", status ?? "not known"]);
+  if (!isPlace && (runs || machine || hides("machine")))
     lines.push([
       "Machine",
       hides("machine")
@@ -256,17 +259,19 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
             ? "none, it runs on the Cloudflare edge"
             : "none",
     ]);
-  if (version)
+  // A port is a way to something else, which kitshn does not deploy.
+  if (version || (isPlace ? machine : runs && card.look !== "port"))
     lines.push([
       isPlace ? "Version" : "Live version",
-      [
-        (isPlace ? "kitshn " : "") + version.id,
-        ...(version.at === null ? [] : [`of ${minute(version.at)}`]),
-        ...(version.commit === null ? [] : [`commit ${version.commit.slice(0, 7)}`]),
-      ].join("  "),
+      version === null
+        ? "not known"
+        : [
+            (isPlace ? "kitshn " : "") + version.id,
+            ...(version.at === null ? [] : [`of ${minute(version.at)}`]),
+            ...(version.commit === null ? [] : [`commit ${version.commit.slice(0, 7)}`]),
+          ].join("  "),
     ]);
-  else lines.push([isPlace ? "Version" : "Live version", "not known"]);
-  if (!isPlace || addresses.length > 0) {
+  if (runs || addresses.length > 0) {
     const [first = "none", ...more] = addresses;
     lines.push(["Address", first, ...more]);
   }
