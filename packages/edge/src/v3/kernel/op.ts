@@ -30,7 +30,14 @@ import {
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
-import { memberGains, memberHeadline, memberLines, memberReview } from "./member-page.ts";
+import {
+  memberGains,
+  memberHeadline,
+  memberLines,
+  memberReview,
+  readsOf,
+  reviewedFor,
+} from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
@@ -220,6 +227,7 @@ import * as store from "../db/store.ts";
 import { iconProblem, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
+  type Reviewed,
   checksCallerItself,
   PluginError,
   UnconfirmedCall,
@@ -2352,7 +2360,7 @@ export function gate(
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
     named?: (names: AskNames) => string;
-    oneTimeReview?: () => readonly AskLine[];
+    oneTimeReview?: () => Reviewed;
     /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
@@ -2492,7 +2500,7 @@ export function gate(
     !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
-  const lines = call.oneTimeReview?.();
+  const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
   const personAsks =
@@ -2537,7 +2545,7 @@ export function gate(
     storage,
     graph,
     caller,
-    { ...call, needsPerson, personAsks, reviewed: lines },
+    { ...call, needsPerson, personAsks, review },
     verdict,
     paused,
     now,
@@ -2553,7 +2561,7 @@ function askOne(
   call: Parameters<typeof gate>[3] & {
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
-    readonly reviewed: readonly AskLine[] | undefined;
+    readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
   paused: boolean,
@@ -2561,7 +2569,7 @@ function askOne(
   command?: Command,
   ended?: string,
 ): Gated {
-  const { needsPerson, personAsks, reviewed: lines, wireChange: wire } = call;
+  const { needsPerson, personAsks, review, wireChange: wire } = call;
   // A shared identity never looks up an approval by input alone. First calls always mint their own token.
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
@@ -2589,7 +2597,14 @@ function askOne(
         call.inputs,
         askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
         allSee(graph, approval.approver as MemberId, now),
-        call.reviewed,
+        reviewedFor(review, () =>
+          readsOf(
+            storage.sql,
+            graph,
+            { op: call.op, readers: approval.approver as MemberId, caller: caller.memberId },
+            now,
+          ),
+        ),
       ))
   ) {
     command?.requireExactAsk(approval.id);
@@ -2653,7 +2668,7 @@ function askOne(
               ],
             }
           : {}),
-        ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
+        ...(review ? { oneUse: true, review } : {}),
         ...(call.joins ? { subjects: call.joins() } : {}),
         ...(call.gains ? { gaining: call.gains() } : {}),
         personPasskey: needsPerson,
@@ -3600,6 +3615,8 @@ export interface Describing {
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
+  /** What the op says in its one-time review. */
+  review?: Reviewed | undefined;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
   headline?: string | ((names: AskNames) => string);
@@ -3635,6 +3652,7 @@ export function describeAsk(
   const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
+  const reads = () => readsOf(sql, graph, { op, readers, caller: caller.memberId }, now);
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
@@ -3699,7 +3717,7 @@ export function describeAsk(
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
     (member && {
-      lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, allSee(graph, readers, now), now),
+      lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, reads(), now),
       gained: member.gained,
     }) ??
     (approver === null && isDeploy(op)
@@ -3719,6 +3737,7 @@ export function describeAsk(
     ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
+    ...reviewedFor(ask.review, reads),
     // An ordinary Ask shows its text, as before.
     ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];

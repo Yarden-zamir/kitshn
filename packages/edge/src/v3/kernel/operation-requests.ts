@@ -57,7 +57,8 @@ import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { codeOf, endCode } from "./join.ts";
 import { recipeLine } from "./run-approvals.ts";
-import type { Found } from "../plugins/contract.ts";
+import { readsOf, reviewedFor } from "./member-page.ts";
+import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
@@ -334,7 +335,7 @@ export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
   /** What the page says about a call of its own kind, and whom it names (`callOp`). Only after somebody can be asked. */
-  readonly oneTimeReview?: (() => readonly AskLine[]) | undefined;
+  readonly oneTimeReview?: (() => Reviewed) | undefined;
   readonly joins?: (() => readonly MemberId[]) | undefined;
   /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
@@ -471,7 +472,13 @@ export function gateSeveral(
     ...call,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
-    lines: [...(call.lines ?? []), ...(call.oneTimeReview?.() ?? []), ...recipeLine(op, asks)],
+    lines: [
+      ...(call.lines ?? []),
+      ...reviewedFor(call.oneTimeReview?.(), () =>
+        readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
+      ),
+      ...recipeLine(op, asks),
+    ],
     ...(call.joins ? { subjects: call.joins() } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),

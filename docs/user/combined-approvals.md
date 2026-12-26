@@ -25,12 +25,12 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 
 **People, groups and devices.** Adding, changing or deleting a person or a group asks once, and so does pairing a phone or a desktop app and removing it. The request says who gets which place, and with what access. What gives somebody power stands apart under **More than it seems**:
 
-- somebody can then do everything, or add owners,
+- somebody can then do everything, or gets a right that leads there: to change people, to pair devices or to undo changes of all of kitshn,
 - somebody can then approve requests, also yours,
 - a login or an Access token then acts as somebody who is there already,
-- a login leaves its account and counts as somebody else, who can then approve what the others in the account ask.
+- a login leaves its account and counts as somebody else, who can then approve what the others in the account ask, or give a second approval of the same share.
 
-There, everybody has a name and an address, also the people in a group. Only for more than ten, the request says how many, and its details name each one. It also says if you, or another login of yours, asked to bring that person in, for as long as History keeps it. All of this is the same for a share that asks one person.
+There, everybody has a name and an address, also the people in a group. Only for more than ten, the request says how many, and its details name each one. If a group joins another one and gets no such power, the request says how many people are in it, and its details name them. It also says if you, or another login of yours, asked to bring that person in, for as long as History keeps it. All of this is the same for a share that asks one person.
 
 - **Nobody approves what gives them more,** also not for another login of theirs. If everybody who could approve it would get more by it, kitshn says so and asks nobody. Whoever controls all of kitshn alone gets nothing more, so they can approve.
 - **Whoever becomes an approver counts for new requests only.**
