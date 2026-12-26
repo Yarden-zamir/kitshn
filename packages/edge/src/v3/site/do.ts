@@ -33,7 +33,7 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
-  type SiteIndex,
+  type SiteSettings,
   type SiteRequest,
   type UploadCommit,
   type UploadStage,
@@ -488,8 +488,16 @@ export class SiteDO extends DurableObject {
     return this.data.exportSite();
   }
 
-  async syncIndexes(indexes: readonly SiteIndex[]) {
-    return this.data.syncIndexes(indexes);
+  /** The newest settings that arrived. In memory: a call that waits here ends with this object. */
+  private settingsAt = 0;
+  /** RPC of the kernel: the settings of the Site. Two can arrive in the wrong order. false: it did not take them. */
+  async syncSettings(siteId: string, { at, indexes, crons }: SiteSettings): Promise<boolean> {
+    if (at < this.settingsAt) return false;
+    this.settingsAt = at;
+    // Both before the first wait, so no other settings come between them.
+    const indexed = indexes === null || this.data.syncIndexes(indexes);
+    await this.syncCrons(siteId, crons);
+    return indexed;
   }
 
   async checkShapes(change: ShapeChange): Promise<string | null> {
@@ -733,9 +741,8 @@ export class SiteDO extends DurableObject {
   }
 
   /**
-   * RPC of the kernel after `site.configure`: the crons of the site. A new or changed schedule counts from now; a
-   * cron that the config no longer holds goes. A closed app takes them too, because this data stays when it cannot go
-   * back. Data that settles gets the schedules of now anyway.
+   * The crons of the site. A new or changed schedule counts from now; a cron that the config no longer holds goes. An app
+   * that is closed while it goes back takes no settings (`data` throws). It gets those of now when it opens again.
    */
   async syncCrons(siteId: string, crons: readonly CronSchedule[]): Promise<void> {
     const sql = this.ctx.storage.sql;

@@ -1124,6 +1124,13 @@ export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
   );
 }
 
+/** What the storage of a Site takes from its settings. `at` orders them: it takes none that are older than what it has. */
+export interface SiteSettings {
+  readonly at: number;
+  /** null: its rows are on a machine. */
+  readonly indexes: readonly SiteIndex[] | null;
+  readonly crons: readonly CronSchedule[];
+}
 export interface ShapeChange {
   /** Last policy sent before machine validation. Edge storage queries the authority directly. */
   policyRevision?: number;

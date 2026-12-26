@@ -233,19 +233,27 @@ describe("the address of a page", () => {
   });
 });
 
-it("says on the card of a Site that its new files start nothing, and what to do", () => {
+it.each([
+  ["files", ["trek-site"], "New files", /keeps its new files on a machine.*where\.subject names the Site/],
+  [
+    "settings",
+    { "trek-site": "timed runs" },
+    "Settings",
+    /settings for timed runs did not reach its storage yet/,
+  ],
+] as const)("says on the card of a Site what its %s wait for", (what, value, title, text) => {
   render(
     <CardWaits
       card={machine("trek-site")}
       graph={graph}
-      snapshot={{ viewer: "you", waits: { runs: [], closed: {}, files: ["trek-site"] } } as never}
+      snapshot={{ viewer: "you", waits: { runs: [], closed: {}, [what]: value } } as never}
       now={NOW}
       source={{} as RoomsSource}
       gateOptions={{ complete: true, pauseMode: "off" }}
     />,
   );
-  expect(screen.getByText(/keeps its new files on a machine.*where\.subject names the Site/)).toBeTruthy();
-  expect(screen.getByText("New files")).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(screen.getByText(title)).toBeTruthy();
 });
 
 describe("Update now", () => {
