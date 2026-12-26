@@ -1535,6 +1535,8 @@ async function measure(state: DurableObjectState, n: number) {
       setWebSocketAutoResponse: () => {},
       getTags: () => [DAEMON_TAG, placeTag("m0")],
       getWebSockets: (tag: string) => ([DAEMON_TAG, placeTag("m0")].includes(tag) ? [socket] : []),
+      // It pings all the time.
+      getWebSocketAutoResponseTimestamp: () => new Date(now),
       blockConcurrencyWhile: (run: () => Promise<unknown>) => started.push(run()),
       waitUntil: (task: Promise<unknown>) => started.push(task),
     };
@@ -1985,6 +1987,7 @@ async function measure(state: DurableObjectState, n: number) {
     for (const key of [
       "storage",
       "getWebSockets",
+      "getWebSocketAutoResponseTimestamp",
       "setWebSocketAutoResponse",
       "getTags",
       "waitUntil",

@@ -10,6 +10,7 @@ import {
   evaluateRule,
   signedInLevel,
   isFullGrant,
+  readerLogin,
   type AccessPolicy,
   type CardId,
   type Graph,
@@ -42,19 +43,19 @@ export const SiteSpaSchema = Schema.Union([
 export const ACTIVE_PREFIX = "/_kitshn/";
 /** The same prefix as a relative upload path. */
 export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
-/** The path of the plain login app of an Active Site (`siteLogins`). */
+/** The path of the plain login app of a Site (`siteLogins`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
 /**
- * The path of the passkey login app of an Active Site (`siteLogins`). That app only ever holds a passkey policy, so the
+ * The path of the passkey login app of a Site (`siteLogins`). That app only ever holds a passkey policy, so the
  * AUD of its token proves a passkey (K-1723); an Access token carries no MFA claim of its own.
  */
 export const LOGIN_PASSKEY_PATH = `${LOGIN_PATH}/passkey`;
-/** Drops the passkey cookie of an Active Site, then goes to the Access logout of the host (`ACCESS_LOGOUT_PATH`). */
+/** Drops the passkey cookie of a Site, then goes to the Access logout of the host (`ACCESS_LOGOUT_PATH`). */
 export const LOGOUT_PATH = `${ACTIVE_PREFIX}logout`;
 /** The Access logout URL of a host: it ends the Access session of the host's apps. */
 export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
 
-/** Who the login apps of an Active Site admit; null for no such app. */
+/** Who the login apps of a Site admit; null for no such app. */
 export interface SiteLogins {
   /**
    * `<host>/_kitshn/login`: the Members of a full grant above what `everyone` holds that needs no passkey, and the people
@@ -67,7 +68,8 @@ export interface SiteLogins {
 }
 
 /**
- * K-415: the login apps of an Active Site card.
+ * K-415: the login apps of a Site. One without an Active Site feature gets a passkey app at most (`readerLogin`). For
+ * any other:
  * - A site that everyone views (a Bypass on the host, which names no one) gets a plain app while a Member holds a full
  *   `use` or `control` grant that needs no passkey, so `/_kitshn/me` tells a writer from a reader. It also admits the
  *   passkey writers with a plain login, so `/_kitshn/login` lets them in and the Worker sends them on to the passkey path.
@@ -81,8 +83,9 @@ export interface SiteLogins {
  */
 export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, now: number): SiteLogins {
   const card = graph.cards.get(cardId);
-  if (card === undefined || workloadDriver(card) !== "site" || !hasActiveFeatures(activeConfigOf(card)))
-    return { plain: null, passkey: null };
+  if (card === undefined || workloadDriver(card) !== "site") return { plain: null, passkey: null };
+  if (!hasActiveFeatures(activeConfigOf(card)))
+    return { plain: null, passkey: readerLogin(graph, cardId, now) };
   const minimum: Level = access.bypass ? "use" : "view";
   const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
     (grant) => isFullGrant(grant) && atLeast(grant.level, minimum),

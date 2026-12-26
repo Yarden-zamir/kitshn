@@ -11,6 +11,7 @@ import type { IdentitySharing } from "./identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
+import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
 import type { useRooms } from "./store.ts";
@@ -391,6 +392,15 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
   }
 });
 
+it("holds an address back only until kitshn saw it, and not for a new version at the same one", () => {
+  const release = { revision: "r", active: "r" };
+  expect(checksAddress({ ...release, state: "routing" })).toBe(true);
+  expect(checksAddress({ ...release, state: "routing", known: true })).toBe(false);
+  for (const state of ["staging", "activating", "cleanup", "confirmed"] as const)
+    expect(checksAddress({ ...release, state })).toBe(false);
+  expect(checksAddress(undefined)).toBe(false);
+});
+
 it("withholds the routing Site's address from the tile, metadata reader and Share", async () => {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
   const { read } = fixture(false, false, (await source.load()).viewer);
@@ -407,6 +417,34 @@ it("withholds the routing Site's address from the tile, metadata reader and Shar
   await user.click(await screen.findByRole("menuitem", { name: "Share" }));
   expect(await screen.findByText(/checking this Site’s address/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+});
+
+it("says in Share why an address is not confirmed, and shows one that worked before", async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const snapshot = await source.load();
+  const { read } = fixture(false, false, snapshot.viewer);
+  const release = snapshot.siteReleases["trek-site"]!;
+  const load = vi.spyOn(source, "load");
+  const user = userEvent.setup();
+  const share = async () => {
+    const view = render(<App demo source={{ ...source, access: read }} />);
+    const actions = { name: "Actions for trek-site" };
+    await user.click(await screen.findByRole("button", actions, { timeout: 5000 }));
+    await user.click(await screen.findByRole("menuitem", { name: "Share" }));
+    return view;
+  };
+  const why = "Its new version is live. Deploy it again.";
+  const waits = { runs: [], closed: {}, address: { "trek-site": { text: why } } };
+  load.mockResolvedValue({ ...snapshot, waits });
+  const first = await share();
+  expect(await screen.findByText(new RegExp(`${why} You can share access now.`))).toBeTruthy();
+  expect(screen.queryByText(/checking this Site’s address/)).toBeNull();
+  first.unmount();
+  const siteReleases = { ...snapshot.siteReleases, "trek-site": { ...release, known: true } };
+  load.mockResolvedValue({ ...snapshot, siteReleases });
+  await share();
+  expect(await screen.findByRole("button", { name: "Copy address" })).toBeTruthy();
+  expect(screen.queryByText(/checking this Site’s address/)).toBeNull();
 });
 
 it("keeps the pending request through navigation and a lost read until cancellation is confirmed", async () => {

@@ -478,6 +478,62 @@ it("never treats a newly shared plain AUD as a passkey on a warm private site", 
   expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
 });
 
+it("opens a private Site without visitor data to a passkey share, after one passkey login (#1067)", async () => {
+  const { request, change, hostname, headers } = await fixture();
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+    putCard(sql, card(id, { roomId: "family", capabilities: { workload: { driver: "site", hostname } } }));
+  });
+  const at = (response: Response) => [response.status, response.headers.get("location")];
+  const passkeyPath = "/_kitshn/login/passkey";
+  // An ordinary share opens it with the login of the host, and nothing sends the person on.
+  expect(await (await request("/", { headers })).text()).toBe("home");
+  expect(at(await request("/_kitshn/login?next=/a", { headers }))).toEqual([302, "/a"]);
+
+  await change((sql) => sql.exec("UPDATE wires SET needs_passkey=1 WHERE id='partner'"));
+  expect(at(await request("/a?b=1", { headers }))).toEqual([302, `${passkeyPath}?next=%2Fa%3Fb%3D1`]);
+  expect(at(await request("/_kitshn/login?next=/a", { headers }))).toEqual([302, `${passkeyPath}?next=%2Fa`]);
+  // Until its application is there, the path has only the login of the host. It must not send the person round.
+  expect(at(await request(`${passkeyPath}?next=/a`, { headers }))).toEqual([403, null]);
+  await change((sql) =>
+    putCfObject(sql, {
+      kind: "access_app",
+      key: `${id}:${hostname}${passkeyPath}`,
+      desired: null,
+      applied: { id: "step", aud: "step-aud" },
+      error: null,
+      retryAt: null,
+    }),
+  );
+  const proved = (email: string) => accessToken("step-aud", { email });
+  const login = async (email: string, path = `${passkeyPath}?next=/a`) =>
+    request(path, { headers: { cookie: "CF_Authorization=" + (await proved(email)) } });
+  const back = await login("partner@example.com");
+  expect(at(back)).toEqual([302, "/a"]);
+  const cookie = back.headers.get("set-cookie")!;
+  expect(cookie).toMatch(
+    /^__Host-kitshn-passkey-token=[^;]+; Max-Age=\d+; Path=\/; Secure; HttpOnly; SameSite=Lax$/,
+  );
+  // A browser sends the login of the host too.
+  const visit = { headers: { cookie: `${headers.cookie}; ${cookie.split(";")[0]!}` } };
+  expect(await (await request("/", visit)).text()).toBe("home");
+  // A passkey of somebody without a share opens nothing, and gets no cookie.
+  const stranger = await login("eve@example.com");
+  expect([...at(stranger), stranger.headers.get("set-cookie")]).toEqual([403, null, null]);
+  for (const bad of ["//evil.com", "https://evil.com"])
+    expect(
+      (await login("partner@example.com", `${passkeyPath}?next=${encodeURIComponent(bad)}`)).status,
+    ).toBe(400);
+  const out = await request("/_kitshn/logout", visit);
+  expect(at(out)).toEqual([302, "/cdn-cgi/access/logout"]);
+  expect(out.headers.getSetCookie().join()).toContain("__Host-kitshn-passkey-token=; Max-Age=0");
+
+  // A public Site without a feature has none of these addresses.
+  await change((sql) => share(sql));
+  for (const path of ["/_kitshn/login", passkeyPath, "/_kitshn/logout"])
+    expect((await request(path)).status, path).toBe(404);
+});
+
 it("revalidates private file replacements without using the Cache API", async () => {
   const { request, hostname, change, headers, get, match, store } = await fixture();
   await change((sql) => {

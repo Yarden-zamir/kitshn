@@ -959,6 +959,26 @@ describe("Active Site split login", () => {
     expect(domains(opened.objects)).toEqual(["site.example.com"]);
   });
 
+  it("adds a passkey login app to a private Site without a feature only for people who need a passkey to read it", () => {
+    const site = { workload: { driver: "site", hostname: "site.example.com" } };
+    const made = (...wires: Parameters<typeof world>[0]) => plan(world(wires, { site }), [r2]).objects;
+    const domains = (objects: readonly DesiredCfObject[]) => apps(objects).map((app) => app.domain);
+    const reader = wire("reader", { card: "site" }, "carol");
+    const objects = made(owner, reader);
+    expect(domains(objects)).toEqual(["site.example.com", "site.example.com/_kitshn/login/passkey"]);
+    expect(policyOf(objects, "site:login-passkey-people-passkey")).toMatchObject({
+      include: [{ email: { email: "bob@example.com" } }],
+      mfa_config: { allowed_authenticators: ["biometrics", "security_key"] },
+    });
+    expect(sessionOf(objects, "site:site.example.com/_kitshn/login/passkey")).toBe("24h");
+    expect(domains(made(reader))).toEqual(["site.example.com"]);
+    expect(domains(made(owner, wire("too", { card: "site" }, "bob")))).toEqual(["site.example.com"]);
+    // A public one has no login at all, also while Lockdown closes it.
+    const open = world([owner], { publicSite: true, site });
+    for (const mode of ["off", "lockdown"] as const)
+      expect(domains(plan(open, [r2], T0, mode).objects)).toEqual(["site.example.com"]);
+  });
+
   it("refuses an exposure whose hostname holds a path, so it cannot name another card's login app", () => {
     const forged = { ...r2, hostname: "app.example.com/_kitshn/login/passkey" };
     const result = plan(world([owner], { site: activeSite }), [forged]);

@@ -44,6 +44,8 @@ const testTimeout = 20_000;
 
 export default defineConfig({
   test: {
+    // People and agents share a computer. Vitest would take one worker for each processor.
+    ...(process.env.CI ? {} : { maxWorkers: 4 }),
     projects: [
       {
         test: { name: "node", include: ["src/**/*.test.ts"] },
