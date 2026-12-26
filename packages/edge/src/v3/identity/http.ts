@@ -26,7 +26,8 @@ import { policyMap } from "../sharing/map.ts";
 import {
   decodeResponse,
   decodeViews,
-  identityTag,
+  inboxShows,
+  openInbox,
   type RequestActions,
   type Transport,
 } from "./transport.ts";
@@ -139,7 +140,7 @@ export async function operationSession(request: Request, runtime: Transport, mem
   return session;
 }
 
-function inbox(runtime: Transport, actor: Session, body: Body) {
+function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, requests } = runtime;
   wellFormed(requests);
   const viewer = person(s, actor);
@@ -147,6 +148,11 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     requests.list(actor, body.opened === undefined ? undefined : string(body.opened)),
   );
   wellFormed(views.every((v) => v.installation === viewer.installation));
+  inboxShows(
+    ctx,
+    actor.id,
+    views.map(({ id }) => id),
+  );
   const login = s.live(actor.id);
   const devices = s.sql
     .exec<{ id: string; method: string }>(
@@ -192,11 +198,11 @@ function disowned(
             : "";
   const { ran } = requestCommand(sql, id);
   const job = operationReference(sql, id)?.job ?? "";
-  const { jobs, closes, looks } = access;
+  const { jobs, closes, looks, codes } = access;
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);
   const did =
-    before !== "consumed" || opens
+    before !== "consumed" || opens || codes.includes(id)
       ? ""
       : jobs.some((each) => each.id === job)
         ? "What it asked for did not start, and cannot start any more."
@@ -376,8 +382,7 @@ export async function identityHttp(
     reader = actor;
     if (events) {
       const { 0: clientSocket, 1: server } = new WebSocketPair();
-      ctx.acceptWebSocket(server, [identityTag]);
-      server.serializeAttachment(actor.id);
+      openInbox(ctx, server, actor.id);
       return new Response(null, { status: 101, webSocket: clientSocket });
     }
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
@@ -396,7 +401,7 @@ export async function identityHttp(
       const { refusal, ...rest } = result;
       return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
-    if (!passkey && path === "inbox") return inbox(runtime, actor, body);
+    if (!passkey && path === "inbox") return inbox(ctx, runtime, actor, body);
     if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);
@@ -418,6 +423,7 @@ export async function identityHttp(
             access.jobs.length +
             access.closes.length +
             access.looks.length +
+            access.codes.length +
             access.outside.length >
           0;
         // Every owner reads History, and only this person may read the name of their login.

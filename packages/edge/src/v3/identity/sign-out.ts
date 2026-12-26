@@ -21,7 +21,7 @@ export function leftOpen(s: Sessions, member: string) {
 /** What closed and what stays open, for the person who signed a login out. `requests`: how many of its requests closed. */
 export function afterwards(
   sql: SqlStorage,
-  { closes, looks, outside }: EndedAccess,
+  { closes, looks, codes, outside }: EndedAccess,
   requests: number,
   other: "" | "other ",
   here: boolean,
@@ -29,6 +29,7 @@ export function afterwards(
   const closed = closes.length + looks.length + outside.filter((each) => "tail" in each).length > 0;
   return [
     ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
+    ...(codes.length > 0 ? ["The code that it got for a machine does not work any more."] : []),
     ...openPorts(sql, outside).map((port) =>
       port.until === null
         ? `${port.name} stays open at its address until somebody stops it.`

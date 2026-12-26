@@ -38,6 +38,8 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
+import { encodePatch } from "./changes.ts";
+import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
@@ -1133,10 +1135,11 @@ const decodeSignOutLeft = Schema.decodeUnknownOption(
  * application), and every content login from before now (K-1004). It writes no `cf_objects` row, so it cannot race the
  * reconciler in the alarm. One call ends 40 applications. The next one takes first what this one left, and then the
  * others again, because somebody may have signed in there since. `left` names what failed and what a call did not reach
- * of the list that it had to do. Known limit: no History entry. Revisit when the History panel needs one.
+ * of the list that it had to do. A call that goes on with that writes no other entry in History.
  */
 export async function signOutAll(
   sql: SqlStorage,
+  member: MemberId,
   now: number,
   /** The Cloudflare client of the reconciler; null when the reconciler is off. */
   client: CfApiClient | null,
@@ -1144,6 +1147,19 @@ export async function signOutAll(
 ): Promise<Response> {
   // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
   signOutEverybody(sql, now);
+  // Whoever signs everything out expects no new computer after it.
+  endCodes(sql, now, () => true);
+  const before = Option.getOrNull(decodeSignOutLeft(store.getMeta(sql, SIGN_OUT_LEFT_KEY)));
+  const goesOn = before !== null && now - before.at < SIGN_OUT_GOES_ON_MS;
+  if (!goesOn)
+    store.addChange(sql, {
+      at: now,
+      member,
+      summary: "login.sign_out_all",
+      patch: encodePatch([]),
+      undoes: null,
+      undoBlocked: "Everybody signs in again instead.",
+    });
   signedOut();
   if (client === null) return ok({ revoked: [], left: [] });
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler
@@ -1165,8 +1181,6 @@ export async function signOutAll(
     ).values(),
     // The hosts first: kitshn itself refuses an old token of a login path.
   ].sort((a, b) => Number(a.key.includes("/")) - Number(b.key.includes("/")));
-  const before = Option.getOrNull(decodeSignOutLeft(store.getMeta(sql, SIGN_OUT_LEFT_KEY)));
-  const goesOn = before !== null && now - before.at < SIGN_OUT_GOES_ON_MS;
   const rest = goesOn ? apps.filter(({ id }) => before.ids.includes(id)) : [];
   const owed = rest.length > 0 ? rest : apps;
   const revoked: string[] = [];

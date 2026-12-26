@@ -2404,8 +2404,10 @@ describe("secrets and values under a share that needs two approvals", () => {
 it("has a call for each kind that can be asked", () => {
   const kinds = [
     ...Object.entries(execOps).flatMap(([op, { read }]) =>
-      // A stop starts nothing, and a terminal is no command. They have tests of their own.
-      read || notAsked(op) || isTerminal(op) || op === "action.run" || op === "jobs.stop" ? [] : [op],
+      // A stop and a waiting update only close something, and a terminal is no command. They have tests of their own.
+      read || notAsked(op) || isTerminal(op) || ["action.run", "jobs.stop", "place.update"].includes(op)
+        ? []
+        : [op],
     ),
     ...ACTION_KINDS.map((kind) => `${kind} Action`),
   ];

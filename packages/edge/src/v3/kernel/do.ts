@@ -73,6 +73,7 @@ import {
   isOpName,
   isEventOpName,
   type EventOpOutput,
+  type OpOutput,
   eventOps,
   principalOf,
   proxySetupProblem,
@@ -507,6 +508,9 @@ import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   cleanJoins,
+  codeHolds,
+  codeRequests,
+  endCode,
   exchangeJoin,
   nextJoinDue,
   prewarmJoin,
@@ -899,11 +903,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks, login);
     const announced = <T>(work: () => T): T => {
-      const before = this.requestChanges;
       try {
         return work();
       } finally {
-        this.announceRequests(runtime, before);
+        this.announceRequests(runtime);
       }
     };
     return {
@@ -913,14 +916,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
-  /** Counts each change of a request, whoever made it. */
-  private requestChanges = 0;
+  /** The requests that changed since the open windows heard of it, whoever changed them. */
+  private readonly changedRequests = new Set<string>();
   /**
-   * After a call: tells open windows if a request changed since `before`. A read must never tell them, because each
-   * window reads again when it hears of a change.
+   * After a call: tells the open windows of the people of each request that changed. A read must never tell them, because
+   * each window reads again when it hears of a change. `members`: something else changed for these people too.
    */
-  private announceRequests(runtime: ReturnType<typeof transport>, before: number): void {
-    invalidate(this.ctx, runtime, this.requestChanges !== before);
+  private tellInboxes(runtime: ReturnType<typeof transport>, members: readonly string[] = []): void {
+    const requests = [...this.changedRequests];
+    this.changedRequests.clear();
+    invalidate(this.ctx, runtime, { requests, members });
+  }
+  private announceRequests(runtime: ReturnType<typeof transport>): void {
+    this.tellInboxes(runtime);
     this.pushLater("identity request", () => this.pushRequests(runtime));
   }
   /** Cloudflare sends the live logs of a Worker itself, so it has to stop them. */
@@ -945,7 +953,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const policy: typeof runtime = {
       ...runtime,
       stage: (change) => {
-        this.requestChanges += 1;
+        this.changedRequests.add(change.requestId);
         return runtime.stage(change);
       },
     };
@@ -3377,7 +3385,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           "op" in run ? this.commandRun(run, request) : this.workflowRun(run.repoId, run.runId),
         changed: (request) => {
           const ask = store.getAsk(sql, request);
-          if (!ask) return invalidate(this.ctx, this.identityRuntime());
+          if (!ask) return invalidate(this.ctx, this.identityRuntime(), { requests: [request], members: [] });
           const to = askAudience(loadGraph(sql), ask, Date.now());
           this.publish([{ event: { type: "graph.changed", changeId: null }, to }]);
         },
@@ -5674,7 +5682,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
         }
         if (changed) {
-          invalidate(this.ctx, runtime);
+          const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+          this.tellInboxes(runtime, member === null ? [] : [member]);
           this.pushLater("identity request", () => this.pushRequests(runtime));
         }
         // Also after a stop in the middle: the alarm knows a restart that this object did not get to.
@@ -5927,7 +5936,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (typeof hint === "string") return error(400, "invalid", hint);
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
-      const before = this.requestChanges;
       try {
         const actor = await operationSession(request, runtime, member);
         await runtime.sessions.preparePlanning();
@@ -5958,7 +5966,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (dailyLimit(cause)) throw cause;
         return error(403, "refused", "Could not confirm this operation.");
       } finally {
-        this.announceRequests(runtime, before);
+        this.announceRequests(runtime);
         await this.scheduleAlarm(null);
       }
     }
@@ -6159,7 +6167,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (isSignOutPath(path) && request.method === "POST")
       return (
         topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
-        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+        signOutAll(sql, memberId, now, this.cloudflare()?.client ?? null, () => {
           this.startPages();
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
@@ -6206,7 +6214,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const policy = automated.bindings.runtime;
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
-        const before = this.requestChanges;
         try {
           await automated.sessions.preparePlanning();
           const hooks = operations(automated.sessions, policy);
@@ -6232,7 +6239,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           if (dailyLimit(cause)) throw cause;
           return error(403, "refused", "Could not confirm this operation.");
         } finally {
-          this.announceRequests(automated, before);
+          this.announceRequests(automated);
           await this.scheduleAlarm(null);
         }
       }
@@ -6408,7 +6415,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async publicJoinServed(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const context: JoinContext = { storage: this.ctx.storage, now: Date.now(), account: this.accountApi() };
+    const context: JoinContext = {
+      storage: this.ctx.storage,
+      now: Date.now(),
+      account: this.accountApi(),
+      prepare: async () => {
+        if (codeRequests(this.ctx.storage.sql).length > 0)
+          await inTime(this.deployRequests("any")?.prepare());
+      },
+      holds: (request, at) =>
+        codeHolds(
+          this.ctx.storage.sql,
+          request,
+          at,
+          (id) => this.deployRequests("any")?.holds(allOf(id), at) === true,
+        ),
+    };
     if (path === JOIN_EXCHANGE_PATH) {
       const response = await this.settle(await exchangeJoin(request, context));
       // A trade can leave the pre-made token of a refused code for the alarm to delete.
@@ -7035,8 +7057,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (name === "machine.join" && outcome.result.ok) {
       // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
       // the change ends, such as a Session of a lost computer, waits for Cloudflare.
-      const { token } = outcome.result.data as { readonly token: string };
-      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      const { token } = outcome.result.data as OpOutput<"machine.join">;
+      if (token !== null) await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
       // A code that ends unused leaves this token for the alarm.
       await this.scheduleAlarm(null);
     }
@@ -7071,9 +7093,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
     if (impact !== undefined) {
-      if (this.endLooks()) impact = null;
+      const looks = this.endLooks();
+      if (looks) impact = null;
       this.startPages();
-      invalidate(this.ctx, this.identityRuntime());
+      const told = broadcasts.flatMap(({ event, to }) => (event.type === "graph.changed" ? [to] : []));
+      // Some events are only for the people of one request.
+      const members = told.flatMap((to) => (to !== "all" && isMembers(to) ? [to] : []));
+      const map = looks || members.length < told.length;
+      invalidate(this.ctx, this.identityRuntime(), map ? "map" : { requests: [], members: members.flat() });
       const sql = this.ctx.storage.sql;
       if (!impact) this.eventsOnce?.invalidate();
       if (!impact || impact.grants || impact.schedules) {
@@ -7092,7 +7119,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
           : null;
       // The page of the request that started it says how it goes.
-      if (isRecord(progress) && progress["request"]) invalidate(this.ctx, this.identityRuntime());
+      if (isRecord(progress) && typeof progress["request"] === "string")
+        invalidate(this.ctx, this.identityRuntime(), { requests: [progress["request"]], members: [] });
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
       const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
@@ -7182,6 +7210,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const on = this.deployRequests("any") !== null;
     const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(allOf(id), now));
     for (const { id } of over) lookEnds(sql, id, now);
+    // A code that lost an approval never works again, also when somebody gives it back.
+    for (const request of codeRequests(sql))
+      if (!codeHolds(sql, request, now, (id) => on && this.sessionHolds(allOf(id), now)))
+        endCode(sql, request, now);
     // Its address goes away with it.
     if (over.some(({ terminal }) => terminal === "localhost.share"))
       this.ctx.waitUntil(
@@ -7805,7 +7837,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             await identity.requests?.prepare?.();
             identity.requests?.sweep();
           }
-          invalidate(this.ctx, identity, due != null && due <= now);
+          this.tellInboxes(identity);
           const storage = this.ctx.storage;
           const resume = "identity:resume-maintenance";
           const maintenance = await storage.get(resume);
