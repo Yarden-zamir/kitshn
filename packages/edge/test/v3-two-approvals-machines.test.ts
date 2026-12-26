@@ -26,6 +26,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
+import { newMachineKey } from "@kitshn/core/machine";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { daemonTunnels, exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
@@ -6294,5 +6295,117 @@ describe("a terminal and other connections, for an hour", () => {
       "That user also runs kitshn there, so Kim can read the values of its apps: Shop and 1 that not everybody here sees.",
     ]);
     expect(page.found([]).lost).toContain("until an owner connects Studio again");
+  });
+});
+
+describe("a join code that people approved", () => {
+  /** Trades the code with a new computer, as `kitshn join` does. */
+  const trade = async (f: Fixture, code: string) => {
+    const { x: publicKey } = await newMachineKey();
+    const response = await f.site().publicJoin(
+      new Request("https://home.example.com/join/exchange", {
+        method: "POST",
+        body: JSON.stringify({ code, publicKey }),
+      }),
+    );
+    return { status: response.status, text: await response.text() };
+  };
+  const cloudflare = (f: Fixture) => {
+    let made = 0;
+    f.sites.cloudflare = (async (method: string, path: string) => {
+      const id = "cf-" + ++made;
+      if (path.endsWith("/token")) return "tunnel-token";
+      return method === "GET" ? [] : { id, client_id: id + ".access", client_secret: "THE-SECRET" };
+    }) as never;
+  };
+  const clientOf = (f: Fixture, id = "box") =>
+    (loadGraph(f.sql).cards.get(id as never)!.capabilities.place!.config["machine"] as { clientId: string })
+      .clientId;
+  const KINDS = {
+    "a new machine": { name: "studio-two", roomId: "garden" },
+    "another computer": { placeId: "box" },
+  } as const;
+  const start = async (f: Fixture, input: object, who = "bot") => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const send = () => f.op(who, "machine.join", input);
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const { ok, data } = await send();
+    expect(ok).toBe(true);
+    return { askId: asked.askId!, token: data.token as string, placeId: data.placeId as string, send };
+  };
+
+  for (const [what, input] of Object.entries(KINDS)) {
+    scenario(`lets ${what} in once`, async (f) => {
+      const { token, placeId, send, askId } = await start(f, input);
+      const done = await trade(f, token);
+      expect(done.status, done.text).toBe(200);
+      expect(clientOf(f, placeId)).toMatch(/^cf-/);
+      expect((await trade(f, token)).status).toBe(404);
+      // The next code needs approvals of its own, and nobody finds the old one anywhere.
+      expect(await send()).toMatchObject(asks);
+      const everything = [
+        "request_parents",
+        "request_operation_refs",
+        "changes",
+        "command_receipts",
+        "plugin_kv",
+        "asks",
+      ]
+        .map((table) => JSON.stringify(f.sql.exec(`SELECT * FROM ${table}`).toArray()))
+        .join();
+      expect(everything).not.toContain(token);
+      expect(JSON.stringify(await f.view("jo", askId))).not.toContain(token);
+    });
+
+    const ENDS: Record<string, (f: Fixture, askId: string) => unknown> = {
+      "it is taken back": (f, askId) => f.op("bot", "ask.cancel", { askId }),
+      "an owner takes it back": (f, askId) => f.op("owner", "ask.cancel", { askId }),
+      "the asker loses the share": (f) => f.unshare(),
+      "an approver loses control": (f) => void f.sql.exec("DELETE FROM wires WHERE who='jo'").toArray(),
+      "a Pause": (f) => f.op("owner", "pause.set", { paused: true }),
+    };
+    for (const [why, end] of Object.entries(ENDS))
+      scenario(`lets ${what} in no more after ${why}`, async (f) => {
+        const { token, askId } = await start(f, input);
+        const before = clientOf(f);
+        const ended = (await end(f, askId)) as { ok?: boolean } | undefined;
+        if (ended && "ok" in ended) expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true });
+        f.changed();
+        expect((await trade(f, token)).status).not.toBe(200);
+        // For good, also when it comes back.
+        if (why === "a Pause") await f.op("owner", "pause.set", { paused: false });
+        if (why === "the asker loses the share") f.share(TWO);
+        f.changed();
+        expect((await trade(f, token)).status).toBe(404);
+        expect(clientOf(f)).toBe(before);
+      });
+  }
+
+  scenario("checks the approvals again while Cloudflare answers", async (f) => {
+    const { token } = await start(f, KINDS["another computer"]);
+    const before = clientOf(f);
+    const real = f.sites.cloudflare!;
+    let gone = false;
+    f.sites.cloudflare = (async (...call: Parameters<typeof real>) => {
+      if (!gone) f.unshare();
+      gone = true;
+      return real(...call);
+    }) as never;
+    expect((await trade(f, token)).status).toBe(403);
+    expect(clientOf(f)).toBe(before);
+  });
+
+  scenario("a stolen computer is cut off by somebody who needs nobody", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const cut = await f.op("bot", "machine.join", { placeId: "box", cutOff: true });
+    expect(cut.askId).toBeUndefined();
+    expect(cut.ok).toBe(false);
+    expect(f.requests()).toEqual([]);
   });
 });

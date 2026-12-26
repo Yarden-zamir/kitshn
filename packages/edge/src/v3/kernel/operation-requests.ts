@@ -51,6 +51,7 @@ import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import { endCode } from "./join.ts";
 import type { Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -825,11 +826,17 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
       );
       if (result !== true) {
-        if (result.reason === "request-closed") return result;
-        // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
-        const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
-        const sees = [...cards, ...rooms].some((each) => each.id === targetId);
-        return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+        // It ran when it gave its join code. Until a computer uses that, taking it back still stops everything. Only
+        // somebody who may take it back hears that it is closed.
+        const unused =
+          result.reason === "request-closed" && result.state === "consumed" && endCode(sql, id, now);
+        if (result.reason === "request-closed" && !unused) return result;
+        if (!unused) {
+          // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
+          const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
+          const sees = [...cards, ...rooms].some((each) => each.id === targetId);
+          return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+        }
       }
       endRestart(sql, id);
       sql.exec(

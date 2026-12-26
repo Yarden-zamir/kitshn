@@ -1341,7 +1341,7 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
-    isLocalCall(call) ? plugins.combined?.()?.prepare() : null,
+    isLocalCall(call) || call.op === "machine.join" ? plugins.combined?.()?.prepare() : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -1740,10 +1740,12 @@ async function run(
   // A page that brings its files has a gate of its own. Undo that brings a share back is sharing, as a new Room with
   // shares is.
   const asks =
-    isLocalCall(call) &&
-    !draft &&
-    !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
-    !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
+    // Cutting off a stolen computer cannot wait for anybody.
+    (call.op === "machine.join" && call.input.cutOff !== true) ||
+    (isLocalCall(call) &&
+      !draft &&
+      !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
+      !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0));
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   const attempt =
     isLocalCall(call) && !draft
@@ -1817,8 +1819,16 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       gated.use(now);
-      const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
-      plugins.command?.confirm(result.data, used?.id);
+      const result = joinMachine(
+        sql,
+        graph,
+        caller,
+        call.input,
+        joinCode,
+        { approved: used !== null, ...(used === null && gated.id !== null ? { request: gated.id } : {}) },
+        now,
+      );
+      plugins.command?.confirm(result.data, gated.id ?? undefined);
       return result;
     });
     // A join code changes no row of the map until a machine trades it, unless the present computer is cut off now.
@@ -5325,7 +5335,8 @@ function joinMachine(
   caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
-  approved: boolean,
+  /** What let it run: an approval of one person, or the request of several. */
+  by: { readonly approved: boolean; readonly request?: string },
   now: number,
 ): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
@@ -5344,7 +5355,7 @@ function joinMachine(
         roomId: null,
         createdBy: caller.memberId,
         createdPasskey: caller.passkey,
-        approved,
+        ...by,
         again: { clientId },
       },
       now,
@@ -5363,7 +5374,7 @@ function joinMachine(
       roomId,
       createdBy: caller.memberId,
       createdPasskey: caller.passkey,
-      approved,
+      ...by,
     },
     now,
   );

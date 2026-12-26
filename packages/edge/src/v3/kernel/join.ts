@@ -84,6 +84,8 @@ const JoinRecord = Schema.Struct({
   createdPasskey: Schema.optionalKey(Schema.Boolean),
   /** Whether an approval made this code. Without one, a maker who needs an approval at the trade gets a refusal. */
   approved: Schema.optionalKey(Schema.Boolean),
+  /** The request of several people that made this code. The code works only while all of it still holds. */
+  request: Schema.optionalKey(Schema.String),
   /**
    * The code connects the machine `placeId` again. It names the client id that the machine had when the code was made
    * (null: cut off), so a code never replaces a computer that joined after it.
@@ -123,7 +125,12 @@ export interface JoinContext {
   readonly now: number;
   /** null: kitshn cannot make the service token and the tunnel of a machine, so no machine joins. */
   readonly account: AccountApi | null;
+  /** Whether a request that made a code still holds: each approval, and the share of the one who asked. */
+  readonly holds: Holds;
+  /** What `holds` needs first. */
+  readonly prepare: () => Promise<unknown>;
 }
+type Holds = (request: string, now: number) => boolean;
 
 /** What the Durable Object does after a join route: push the change, and make the daemon of a place connect again. */
 export interface JoinAnswer {
@@ -175,6 +182,7 @@ export function storeJoin(
     readonly createdBy: MemberId;
     readonly createdPasskey: boolean;
     readonly approved: boolean;
+    readonly request?: string | undefined;
     readonly again?: { readonly clientId: string | null };
   },
   now: number,
@@ -187,6 +195,7 @@ export function storeJoin(
     createdBy: join.createdBy,
     createdPasskey: join.createdPasskey,
     approved: join.approved,
+    ...(join.request === undefined ? {} : { request: join.request }),
     ...(join.again === undefined ? {} : { again: join.again }),
     createdAt: now,
     expiresAt,
@@ -215,6 +224,16 @@ export function retireMachine(sql: SqlStorage, machine: JsonObject, now: number)
 function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type, now: number) {
   store.deletePluginKv(sql, JOIN_KIND, hash);
   if (record.token !== undefined) orphan(sql, record.token.id, now);
+}
+
+/** The requests of several people whose codes nobody used yet. */
+export const codeRequests = (sql: SqlStorage): readonly string[] =>
+  joinRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
+/** Ends the unused code of this request for good. Whether there was one. */
+export function endCode(sql: SqlStorage, request: string, now: number): boolean {
+  const mine = joinRows(sql).filter(({ record }) => record.request === request);
+  for (const { hash, record } of mine) dropJoin(sql, hash, record, now);
+  return mine.length > 0;
 }
 
 const joinRows = (sql: SqlStorage) =>
@@ -373,7 +392,7 @@ const retryOf = (record: typeof JoinRecord.Type) =>
  * Why a join code may not connect its machine now, or null. The code took the one rule when it was made; its maker must
  * still pass it (a Wire that asks counts only for a code that an approval made), and the Room or the card must exist.
  */
-function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number): string | null {
+function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, holds: Holds): string | null {
   const roomId = (record.roomId ?? null) as RoomId | null;
   const placeId = record.placeId as CardId;
   const retry = retryOf(record);
@@ -389,18 +408,23 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
   const requirement: Requirement = record.again
     ? { ...cardTarget(placeId), level: "control", op: null }
     : { ...roomTarget(roomId ?? KITSHN_ROOM_ID), level: "control", op: "machine.join" };
-  const verdict = evaluateRule(
-    graph,
-    {
-      caller: record.createdBy as MemberId,
-      passkey: record.createdPasskey ?? true,
-      requirements: [requirement],
-    },
-    now,
-  );
-  if (verdict.verdict === "refuse")
+  const verdict =
+    record.request === undefined
+      ? evaluateRule(
+          graph,
+          {
+            caller: record.createdBy as MemberId,
+            passkey: record.createdPasskey ?? true,
+            requirements: [requirement],
+          },
+          now,
+        )
+      : null;
+  if (record.request !== undefined && !holds(record.request, now))
+    return `The approvals of this join code ended. Ask again. ${retry}`;
+  if (verdict?.verdict === "refuse")
     return `The Member who made this join code no longer controls its ${record.again ? "machine" : "Room"}. ${retry}`;
-  if (verdict.verdict === "ask" && record.approved !== true)
+  if (verdict?.verdict === "ask" && record.approved !== true)
     return `The Member who made this join code needs an approval now. ${retry}`;
   if (record.again && (machine?.clientId ?? null) !== record.again.clientId)
     return `Another computer took the place of this machine since. ${retry}`;
@@ -411,7 +435,12 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
  * The record of a code that may connect its machine at `now`, or why not. A trade reads it before the Cloudflare calls
  * and again in the transaction that writes the machine. A code that ended for good leaves the database here.
  */
-function readCode(sql: SqlStorage, hash: string, now: number): typeof JoinRecord.Type | Response {
+function readCode(
+  sql: SqlStorage,
+  hash: string,
+  now: number,
+  holds: Holds,
+): typeof JoinRecord.Type | Response {
   if (pauseModeOf(sql) !== "off") return refuse(423, "kitshn is paused, so no machine joins.");
   const blob = store.getPluginKv(sql, JOIN_KIND, hash);
   if (blob === null) return refuse(404, "This join code is not valid, or someone used it already.");
@@ -420,7 +449,7 @@ function readCode(sql: SqlStorage, hash: string, now: number): typeof JoinRecord
     record.expiresAt <= now
       ? refuse(410, `This join code expired. ${retryOf(record)}`)
       : ((refusal) => (refusal === null ? null : refuse(403, refusal)))(
-          joinRefusal(loadGraph(sql), record, now),
+          joinRefusal(loadGraph(sql), record, now, holds),
         );
   if (ended === null) return record;
   dropJoin(sql, hash, record, now);
@@ -487,7 +516,8 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     );
   const { code } = input.value;
   const hash = await sha256Hex(code);
-  const record = readCode(sql, hash, context.now);
+  await context.prepare();
+  const record = readCode(sql, hash, context.now, context.holds);
   if (record instanceof Response) return answer(record);
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
@@ -519,7 +549,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     // The time of the commit: a timed Wire of the maker, or the code, can end while Cloudflare answers.
     const now = Date.now();
     const done = storage.transactionSync(() => {
-      const current = readCode(sql, hash, now);
+      const current = readCode(sql, hash, now, context.holds);
       if (current instanceof Response)
         return current.status === 404
           ? refuse(

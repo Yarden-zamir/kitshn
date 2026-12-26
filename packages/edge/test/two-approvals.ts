@@ -149,13 +149,15 @@ export async function fixture(state: DurableObjectState) {
     wait: null as Promise<void> | null,
     /** The SSH keys that the machine offers. */
     keys: [] as object[],
+    /** What Cloudflare answers, instead of the Workers of the tests. */
+    cloudflare: null as null | typeof workers.call,
     /** The bridge uses its own `call`, and the machine is gone. */
     real: false,
     gone: false,
   };
   class Integrated extends ProductionKitshnV3 {
     protected override accountApi() {
-      return { accountId: "acct", call: workers.call };
+      return { accountId: "acct", call: sites.cloudflare ?? workers.call };
     }
     protected override machineStatus(placeId: string) {
       const online = awake.has(placeId);
