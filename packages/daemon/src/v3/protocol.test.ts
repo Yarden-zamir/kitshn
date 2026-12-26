@@ -75,6 +75,18 @@ describe("the ids of the /connect wire", () => {
   });
 });
 
+it("reads the events of a kitshn that names types which this machine does not know", () => {
+  const trigger = { subjects: ["mac"], run: "true", maxAttempts: 1, timeoutMs: 1000, until: null };
+  const message = {
+    type: "events",
+    subscribed: ["accounts.logged_out", "place.moon_landing", "place.boot"],
+    triggers: ["place.moon_landing", "place.boot"].map((on) => ({ ...trigger, subscriptionId: "s1", on })),
+    hash: "h",
+  };
+  expect(decodeWorkerMessage(message)).toEqual(message);
+  expect(() => decodeWorkerMessage({ ...message, subscribed: [7] })).toThrow();
+});
+
 describe("a kitshn or a machine from before accounts left (#909)", () => {
   it("reads the grants of an older kitshn, and gives a plugin none of an account", () => {
     const grant = { memberId: "m", entryPlaceId: "m1", connectionId: "w", cardId: "app", placeId: "m1" };

@@ -677,8 +677,18 @@ const withoutGone = (table: string, ops: string) =>
     WHERE EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE ${goneOp("e.value")})`;
 
 /**
- * What accounts left behind (#909). A Wire that named only their rights goes, and its guest with it if it was the last
- * one. Another Wire keeps the rest of its list. `card-issue` needs nothing here: the next report of the machine replaces it.
+ * The guests who lose their last Wire with accounts (`access/guest`), before those Wires go: afterwards nobody knows who
+ * held one. A guest whom a Wire that stays asks for approval stays too, because that Wire would go with them.
+ */
+const guestsOfGone = (gone: string, asked = "") =>
+  `DELETE FROM members WHERE json_extract(body,'$.guest')=1
+    AND EXISTS (SELECT 1 FROM wires w WHERE w.who=members.id AND ${gone})
+    AND NOT EXISTS (SELECT 1 FROM wires w WHERE members.id IN (w.who,w.asks) AND (${gone}) IS NOT 1)${asked}`;
+const COMBINED = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements'";
+
+/**
+ * What accounts left behind (#909). A Wire that named only their rights goes. Another Wire keeps the rest of its list.
+ * `card-issue` needs nothing here: the next report of the machine replaces it.
  */
 const ACCOUNTS_LEAVE: readonly Addition[] = [
   `DELETE FROM capability_sync WHERE capability='${ACCOUNTS_GONE}'`,
@@ -687,12 +697,22 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
   `UPDATE meta SET value=(SELECT json_group_object(m.key,m.value) FROM json_each(meta.value) m
       WHERE m.key NOT GLOB '${ACCOUNTS_GONE}.*')
     WHERE key GLOB 'notify_mutes:*' AND instr(value,'"${ACCOUNTS_GONE}.')>0`,
-  `DELETE FROM members WHERE json_extract(body,'$.guest')=1 AND id IN (SELECT who FROM wires WHERE ${onlyGone("ops")})
-    AND NOT EXISTS (SELECT 1 FROM wires WHERE who=members.id AND ${onlyGone("ops")} IS NOT 1)`,
+  { when: `SELECT 1 WHERE NOT EXISTS (${COMBINED})`, run: [guestsOfGone(onlyGone("w.ops"))] },
+  {
+    when: COMBINED,
+    run: [
+      guestsOfGone(
+        `(${onlyGone("w.ops")} OR w.requirements_id IN (SELECT wire_id FROM wire_requirements WHERE ${onlyGone("scoped_ops")}))`,
+        ` AND NOT EXISTS (SELECT 1 FROM wire_requirements q, json_each(q.conditions) c
+          WHERE json_extract(c.value,'$.kind')='approval' AND json_extract(c.value,'$.memberId')=members.id
+            AND ${onlyGone("q.scoped_ops")} IS NOT 1)`,
+      ),
+    ],
+  },
   `DELETE FROM wires WHERE ${onlyGone("ops")}`,
   withoutGone("wires", "ops"),
   {
-    when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements'",
+    when: COMBINED,
     run: [
       `DELETE FROM wires WHERE requirements_id IN (SELECT wire_id FROM wire_requirements WHERE ${onlyGone("scoped_ops")})`,
       "DROP TRIGGER immutable_requirements",

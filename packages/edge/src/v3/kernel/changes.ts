@@ -490,6 +490,22 @@ function withoutAccounts(entry: RowPatch): readonly RowPatch[] {
 /** The row of a guest that the change created, which Undo leaves to the rule of guests. */
 export const createdGuest = (entry: RowPatch) => entry.table === "members" && entry.guest === true;
 
+export const UNDOES_NOTHING = "Undo would bring nothing back: what this change held is gone from kitshn.";
+/**
+ * Whether Undo would write no row: the change made only Wires that are gone, or deleted only Wires to accounts (#909).
+ * A guest comes back with a Wire alone (`access/guest`).
+ */
+export const undoesNothing = (sql: SqlStorage, patch: readonly RowPatch[]): boolean =>
+  patch.every((entry) =>
+    entry.table === "wires"
+      ? entry.before === null && store.recordedWire(sql, entry.id) === null
+      : entry.table === "members" &&
+        (createdGuest(entry) ||
+          (entry.before !== null &&
+            store.isGuestBody(entry.before.member.body) &&
+            store.getMember(sql, entry.id) === null)),
+  );
+
 /** K-1506: a later change that touches a row of `change` blocks its undo, so an undo never reverts newer work. */
 export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
   const keys = new Set(change.patch.filter((entry) => !createdGuest(entry)).map(rowKey));

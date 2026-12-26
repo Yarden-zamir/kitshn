@@ -31,7 +31,6 @@ import {
 import {
   CardHealthSchema,
   CardIssueSchema,
-  EVENT_TYPES,
   HealthcheckSchema,
   OfflineTriggerSchema,
   STATS_MAX_POINTS,
@@ -822,7 +821,8 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("events"),
-    subscribed: Schema.Array(Schema.Literals(EVENT_TYPES)),
+    /** Text, because another version of kitshn can name a type that this daemon does not know and never publishes. */
+    subscribed: Schema.Array(Text),
     triggers: Schema.Array(OfflineTriggerSchema),
     hash: Hash,
   }),

@@ -277,6 +277,11 @@ export const isValueReadOp = (op: string | null | undefined) =>
  */
 export const ACCOUNTS_GONE = "accounts";
 export const isGoneOp = (op: string) => /^(?:event:)?accounts\./.test(op);
+/** Why a new Wire with these rights is refused, or null: each of them is one to an account. */
+export const goneWireProblem = (ops: readonly string[] | null): string | null =>
+  ops !== null && ops.length > 0 && ops.every(isGoneOp)
+    ? "kitshn keeps no accounts any more, so this Wire would give nothing. Name another right."
+    : null;
 
 /** The most exact host-access risk strings that a Compose workload may hold (`K-818`). */
 export const COMPOSE_HOST_ACCESS_MAX = 64;

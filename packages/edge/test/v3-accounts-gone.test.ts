@@ -235,6 +235,54 @@ describe.each([
   });
 });
 
+describe.each([
+  ["without combined approvals", false],
+  ["with combined approvals", true],
+])("the guests of an update %s", (_name, identity) => {
+  const share = (sql: SqlStorage, id: string, who: string, ops: readonly string[], asks: string | null) => {
+    const each = { id, targetKind: "card" as const, targetId: "seats", who, level: "use" as const, ops };
+    if (identity && asks !== null)
+      store.insertExtendedWire(sql, { ...each, endsAt: null }, [
+        { kind: "approval", memberId: asks as never, self: true },
+      ]);
+    else store.putWire(sql, { ...each, needsPasskey: false, asks, endsAt: null });
+  };
+
+  it("takes along only a guest who loses their last share by it, and never the share of somebody else", () =>
+    inEmpty((storage) => {
+      const { sql } = storage;
+      old(storage, identity);
+      const guests = ["approver", "asked-for-gone", "had-approvals", "had-nothing"];
+      for (const id of guests)
+        store.putMember(sql, {
+          id,
+          kind: "leaf",
+          verifier: "person",
+          externalId: `${id}@example.com`,
+          body: { name: id, guest: true },
+        });
+      const slot = ["accounts.use.max"];
+      share(sql, "slot-of-approver", "approver", slot, null);
+      share(sql, "asks-approver", "plugin-person", ["card.look"], "approver");
+      share(sql, "slot-of-asked", "asked-for-gone", slot, null);
+      share(sql, "gone-asks-asked", "plugin-person", slot, "asked-for-gone");
+      share(sql, "slot-with-approval", "had-approvals", slot, "owner");
+      migrateV3(storage);
+
+      const ids = (table: string) =>
+        sql
+          .exec<{ id: string }>(`SELECT id FROM ${table}`)
+          .toArray()
+          .map(({ id }) => id);
+      expect(ids("members").filter((id) => guests.includes(id))).toEqual(["approver", "had-nothing"]);
+      expect(ids("wires")).toContain("asks-approver");
+      expect(ids("wires").filter((id) => /slot-|gone-/.test(id))).toEqual([]);
+      expect(store.policyGraphRows(sql).wires.find(({ id }) => id === "asks-approver")?.ops).toEqual([
+        "card.look",
+      ]);
+    }));
+});
+
 it("cleans up again after an older version came back and somebody used accounts there", () =>
   inEmpty((storage) => {
     const { sql } = storage;
@@ -329,6 +377,54 @@ describe("History from before", () => {
     expect(await sql((db) => store.getWire(db, narrow))).toBeNull();
   });
 
+  it("offers no Undo for a deleted Wire that named only accounts, also when its guest left with it", async () => {
+    const { cardId, narrow, mixed } = await seats();
+    const shared = await op("wire.share", {
+      targetKind: "card",
+      targetId: cardId,
+      who: [{ create: { verifier: "person", externalId: "guest@example.com" } }],
+      level: "view",
+      ops: ["card.look"],
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    const { wires } = shared.data as { wires: { wireId: string }[] };
+    const offered = async (changeId: string) => {
+      const page = (await (await dev("/api/history")).json()) as {
+        items: { changeId?: string; undoable?: boolean }[];
+      };
+      return page.items.find((item) => item.changeId === changeId)?.undoable;
+    };
+    for (const wireId of [narrow, wires[0]!.wireId]) {
+      const changeId = await made("wire.delete", { wireId }, "changeId");
+      // Without accounts in it, the same change can be undone.
+      expect(await offered(changeId)).toBe(true);
+      await rewrite(changeId, (patch) =>
+        patch.map((entry) =>
+          entry["table"] === "wires"
+            ? { ...entry, before: { ...entry["before"], ops: ["accounts.use.max"] } }
+            : entry,
+        ),
+      );
+      expect(await offered(changeId)).toBe(false);
+      const reason = expect.stringContaining("Undo would bring nothing back");
+      expect(await detail(changeId)).toMatchObject({ undoable: false, undoBlockedReason: reason });
+      expect(await op("change.undo", { changeId })).toMatchObject({
+        ok: false,
+        error: { code: "invalid", message: reason },
+      });
+    }
+    // One that keeps another right comes back with it.
+    const changeId = await made("wire.delete", { wireId: mixed }, "changeId");
+    await rewrite(changeId, ([entry]) => [
+      { ...entry, before: { ...entry!["before"], ops: ["accounts.use.max", "card.look"] } },
+    ]);
+    expect(await offered(changeId)).toBe(true);
+    expect(await op("change.undo", { changeId })).toMatchObject({ ok: true });
+    expect(await sql((db) => store.getWire(db, mixed)?.ops)).toEqual(["card.look"]);
+  });
+
   it("shows a change of accounts alone, which nobody can undo", async () => {
     const { cardId } = await seats();
     const changeId = await made("card.set_data", { cardId, notes: "x" }, "changeId");
@@ -361,4 +457,21 @@ it("says to an older client that the operations are gone", async () => {
       ok: false,
       error: { code: "not-found", message: expect.stringContaining("kitshn keeps no accounts any more") },
     });
+});
+
+it("refuses a new Wire that names only accounts, and says why", async () => {
+  await dev("/api/state");
+  const roomId = await made("room.create", { name: "New", parentRoomId: null }, "roomId");
+  const more = { level: "view", needsPasskey: false, asks: null, endsAt: null };
+  const on = { targetKind: "room", targetId: roomId, ...more };
+  const refused = {
+    ok: false,
+    error: { code: "invalid", message: expect.stringContaining("kitshn keeps no accounts any more") },
+  };
+  const ops = ["accounts.use.max", "event:accounts.*"];
+  expect(await op("wire.set", { ...on, wireId: null, who: "everyone", ops })).toMatchObject(refused);
+  expect(await op("wire.share", { ...on, who: [{ memberId: "everyone" }], ops })).toMatchObject(refused);
+  expect(
+    await op("wire.set", { ...on, wireId: null, who: "everyone", ops: ["accounts-of-mine.read"] }),
+  ).toMatchObject({ ok: true });
 });
