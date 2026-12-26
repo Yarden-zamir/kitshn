@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
+import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   BACKOFF_BASE_MS,
@@ -52,6 +53,55 @@ describe("reconcile: the admin paths that everyone reaches", () => {
     expect(cf.take()).toHaveLength(2);
     await run([]);
     expect(cf.take()).toEqual(["remove access_app", "remove access_policy"]);
+  });
+});
+
+describe("reconcile: the passkey login of a private page", () => {
+  const host = "site.example.com";
+  const domain = host + LOGIN_PASSKEY_PATH;
+  const key = `site:${domain}`;
+  const page = () => {
+    const graph = world([wire("a", { room: "work" }, "alice", { needsPasskey: true })], {
+      site: { workload: { driver: "site", hostname: host } },
+    });
+    const { objects: desired } = plan(graph, [exposure({ kind: "r2" }, host)]);
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    return { store, cf, run: () => reconcile({ desired, store, client: cf, now: T0 }) };
+  };
+
+  it("leaves the page guarded and its version confirmed when Cloudflare refuses it", async () => {
+    const { store, cf, run } = page();
+    cf.fail((call) => call.op === "put" && call.kind === "access_app" && call.key === key, 403);
+    const result = await run();
+    expect(applied(store, "access_app", `site:${host}`)).toMatchObject({ id: expect.any(String) });
+    expect(applied(store, "access_app", key)).toBeNull();
+    expect(JSON.parse(store.get("access_app", key)!.error!)).toMatchObject({ effect: "stale" });
+    expect(result.routesSettled([host])).toBe(true);
+    expect(result).toMatchObject({ settled: false, nextRetryAt: expect.any(Number) });
+  });
+
+  it("never takes over an application on that path, and replaces only one of kitshn", async () => {
+    for (const [name, ours] of [
+      [`${ACCESS_NAME_PREFIX}${domain}`, true],
+      ["Somebody else", false],
+    ] as const) {
+      const { store, cf, run } = page();
+      const old = { id: "old", aud: "aud-old", name, domain };
+      cf.accessApps = [old];
+      const remove = cf.remove.bind(cf);
+      cf.remove = async (kind, id) => {
+        await remove(kind, id);
+        cf.accessApps = cf.accessApps.filter((app) => app.id !== id);
+      };
+      await run();
+      expect(cf.calls.filter((call) => call.op === "remove").map((call) => call.id)).toEqual(
+        ours ? ["old"] : [],
+      );
+      const now = applied(store, "access_app", key);
+      if (ours) expect(now?.aud).toMatch(/^aud-\d+$/);
+      else expect(now).toBeNull();
+    }
   });
 });
 
