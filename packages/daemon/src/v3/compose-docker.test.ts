@@ -1,14 +1,16 @@
 // The other tests of Compose apps have a fake Docker, which answers what we believe that Docker does. These have a real
 // one, on the Linux of GitHub, whose user is not root, as on a machine. They run where `KITSHN_REAL_DOCKER` is set.
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { appSocketFolder } from "./apphost.ts";
 import { HELPER_IMAGE } from "./backup.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
-import { freePort } from "./plugins/compose-release.ts";
+import { activeProjectOf, readRecord, recoverReleases, stopProxy } from "./plugins/compose-release.ts";
 import { bunRunner, must } from "./run.ts";
-import { C, deployApp, owner, tempFolder } from "./testkit.ts";
+import { C, deployApp, owner, recipePort, tempFolder } from "./testkit.ts";
 
 const IMAGE = "kitshn-test:busybox";
 const FOLDERS = ["data", "state", "named"];
@@ -36,8 +38,11 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
       const data = tempFolder();
       const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
       const cardId = C(`kitshn-test-${strategy}-${build ? "build" : "image"}`);
-      const port = await freePort();
+      const port = await recipePort(data);
       const at = (input: unknown) => ({ cardId, caller: owner, input });
+      // Also after a failure, and before the folder goes: only kitshn can remove the files of root in it.
+      const remove = () => host.call("compose.remove", at({ volumes: true }));
+      onTestFinished(async () => void (await remove()));
       // A volume without a name. A blue/green deploy leaves the one of the slot before, because it can hold data.
       const nameless = strategy === "recreate" ? ", /nameless" : "";
 
@@ -90,8 +95,37 @@ volumes: { named: {} }
       await deploy("three");
       await expectReleases("one", "two", "one", "three");
 
+      if (strategy === "blue-green") {
+        /** The daemon starts again: it asks this Docker whether the container has the port. */
+        const restart = async () => {
+          stopProxy(data, cardId);
+          const log: string[] = [];
+          await recoverReleases(
+            data,
+            bunRunner,
+            (id) => appSocketFolder(data, id),
+            (text) => log.push(text),
+          );
+          expect(log).toEqual([]);
+        };
+        await restart();
+        await expectReleases("one", "two", "one", "three");
+        // The machine starts again, and another program is faster than the container.
+        const label = `label=com.docker.compose.project=${activeProjectOf(data, cardId)}`;
+        const container = (await sh(`docker ps -q --filter ${label}`)).trim();
+        await sh(`docker stop ${container}`);
+        const other = createServer((_request, response) => response.end("another program"));
+        const slotPort = readRecord(data, cardId)!.activePort!;
+        await new Promise<void>((done) => other.listen(slotPort, "127.0.0.1", done));
+        await restart();
+        await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+        await new Promise((done) => other.close(done));
+        await sh(`docker start ${container}`);
+        await expectReleases("one", "two", "one", "three", "three");
+      }
+
       // Also what the other slot of a blue/green app made.
-      await host.call("compose.remove", at({ volumes: true }));
+      await remove();
       expect(existsSync(join(data, "apps", cardId))).toBe(false);
       expect(await everything()).toEqual(before);
     },

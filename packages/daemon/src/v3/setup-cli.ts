@@ -46,6 +46,7 @@ import { onlyForThisUser } from "../winpipe.ts";
 import { defaultPluginSocket } from "./cli-shared.ts";
 import { restartRevisions } from "./connect.ts";
 import { copiesRoot } from "./copies.ts";
+import { withLastingPort } from "./lasting-port.ts";
 import type { SetupCommand } from "./main.ts";
 import { errorText } from "./run.ts";
 import { sshInstall } from "./ssh.ts";
@@ -334,18 +335,16 @@ const keptMetricsPort = () => {
 
 /** K-632: a free port once, kept in the data folder; see `chooseMetricsPort`. */
 async function tunnelMetricsPort() {
-  const port = await chooseMetricsPort(
+  const keep = (port: number) => {
+    writeChanged(metricsPortFile(), String(port), 0o600);
+    return port;
+  };
+  return chooseMetricsPort(
     keptMetricsPort(),
     readTunnelState() === "running",
     async (kept) => (await bindMetricsPort(kept)) !== null,
-    async () => {
-      const free = await bindMetricsPort(0);
-      if (free === null) throw new Error("no free port for the metrics of the tunnel");
-      return free;
-    },
+    () => withLastingPort(paths.data, keep),
   );
-  writeChanged(metricsPortFile(), String(port), 0o600);
-  return port;
 }
 
 const readText = (file: string) => {
