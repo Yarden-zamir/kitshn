@@ -189,7 +189,7 @@ if (saved) {
 | `"delete", "todos"` | `todos.submitDelete(id, handle, { ifRevision })` | `committed` still identifies that deletion if the ID was reused. |
 | `"upload"` | `kitshn.submitUpload(file, handle)` | `committed` includes `upload` and `attachment`. An identical retry returns the original file. |
 | `"hook", "agent"` | `kitshn.submitHook("agent", payload, handle)` | `saved: true` confirms the queue accepted one delivery. |
-| `"op", "restart"` | `kitshn.submitOp("restart", input, handle)` | `pending` includes the Ask URL. Only `approved` asks you to submit the same handle and input to continue. |
+| `"op", "restart"` | `kitshn.submitOp("restart", input, handle)` | `pending` includes the Ask URL. The last approval starts it. Submit the same handle again only if the status says `approved`. |
 
 Use the original row revision on every retry. A fresh revision could apply the intent to a different row. Changed input is refused. Clear the slot after resolving the outcome. The same seven-day lifetime, receipt limit and caller binding apply as for creates. `unknown` gives no proof either way. Never switch to an ordinary write or a new handle to recover a lost reply. Older servers reject recovery routes.
 
@@ -197,7 +197,7 @@ Use the original row revision on every retry. A fresh revision could apply the i
 
 **Queued hooks.** The current status is `queued`, `retrying`, `delivered`, `completed` or `failed`. A successful response confirms delivery. To confirm completion, the receiver must finish the work and echo the exact delivery ID as `X-Kitshn-Completed` on a successful response other than 202. Deduplicate by delivery ID even after a restart. Status omits the response body. The sender and Site control can also use `kitshn.deliveryStatus(deliveryId)` while the delivery log retains the call. Guests need the original handle and cookie. Live delivery events go to the signed-in sender and control.
 
-**Op buttons.** `saved` records the request. `checking` means the kernel is deciding on it now. An Ask can be `pending`, `denied`, `expired` or `approved`. Approval alone does not confirm dispatch. `started` indicates an operation started. Check again for `completed` or `failed`. Detached Jobs that start on approval report their own outcome. Lost confirmation can leave the last observed step or `unknown`. Check the target before starting a new action. Only the original signed-in caller can recover the button outcome. Queues and buttons require the edge because it owns delivery alarms, Asks and Jobs.
+**Op buttons.** `saved` records the request. `checking` means that kitshn decides on it, or starts it after an approval. If its machine is offline, kitshn tries for up to an hour. An Ask can be `pending`, `denied` or `expired`. **The last approval starts a prepared press by itself, once, also when its page is closed.** So the status goes from `pending` to `started`, and then to `completed` or `failed`. Right before the start, kitshn checks again that the person may do it and may use the page, that the button is the same, and that whoever set it up still may. Only if kitshn gave up after an hour, the status is `approved`, and submitting the same handle and input starts it. Lost confirmation can leave the last observed step or `unknown`. Check the target before starting a new action. Only the original signed-in caller can recover the button outcome. Queues and buttons require the edge because it owns delivery alarms, Asks and Jobs.
 
 Known limits of button recovery:
 
@@ -268,18 +268,15 @@ export default defineApp(
     output.textContent = result?.status ?? "Ready";
     link.hidden = result?.status !== "pending";
     if (!link.hidden) link.href = result.url;
-    button.disabled = !me.signedIn || (handle && result.status !== "approved");
-    button.textContent = result?.status === "approved" ? "Continue approved restart" : "Restart the app service";
+    button.disabled = !me.signedIn || Boolean(handle);
   }
   button.onclick = async () => {
     button.disabled = true;
     try {
       await navigator.locks.request(slot, async () => {
-        let handle = read();
-        if (!handle) {
-          handle = await kitshn.prepare("op", "restart");
-          localStorage.setItem(slot, JSON.stringify(handle));
-        } else if ((await kitshn.status(handle)).status !== "approved") return;
+        if (read()) return;
+        const handle = await kitshn.prepare("op", "restart");
+        localStorage.setItem(slot, JSON.stringify(handle));
         await kitshn.submitOp("restart", { service: "app" }, handle);
       });
     } finally {
@@ -293,7 +290,8 @@ export default defineApp(
 
 - `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
 - This example keeps one restart per signed-in account. The browser lock serializes presses across tabs. After confirming the result, clear the slot with `localStorage.removeItem(slot)` before offering a new restart. Keep the handle while the outcome is uncertain.
-- For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
+- **With one approver or several, the last approval starts the restart, and nobody has to press again.** That is so for a prepared press, as in this example.
+- For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. An approval starts nothing there: `wait()` says `approved`, and your page sends the same call again. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
 - An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `copies.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export`, `site.upload_add`, `site.upload_read` and `site.sql`. The caller must be signed in.
 

@@ -913,18 +913,19 @@ export const REPO = {
   oidcOwner: "acme",
 };
 
-export const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused"; as?: object }> = {
+export const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused" | "asks"; as?: object }> = {
   person: { who: "kim", outcome: "starts" },
   token: { who: "bot", outcome: "starts", as: { verifier: "token", externalId: "bot-client" } },
   place: { who: "studio", outcome: "starts", as: { verifier: "token", externalId: "studio.access" } },
   repo: { who: "shop", outcome: "starts", as: REPO },
-  // Nobody can answer a visitor or a button later, and a connected client has no commands.
+  // Nobody can answer a visitor later, and a connected client has no commands.
   everyone: { who: "everyone", outcome: "refused", as: { verifier: "everyone", externalId: "everyone" } },
   oauth: { who: "client", outcome: "refused", as: { verifier: "oauth", externalId: "client" } },
   proxy_token: { who: "proxy", outcome: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
+  // Its page sends it again (`v3-buttons-ask.test.ts`), so it does not start without its button.
   "site button": {
     who: "kim",
-    outcome: "refused",
+    outcome: "asks",
     as: { memberId: "kim", siteButton: { cardId: "tool", grantedBy: "owner" } },
   },
 };

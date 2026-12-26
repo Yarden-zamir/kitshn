@@ -3747,10 +3747,12 @@ describe("the buttons of a Site on the approvals of several people", () => {
     // The Action got as far as its machine, which is not there.
     const started = await press(f, "jo", {}, "restart");
     expect(started).toMatchObject({ status: "error", code: expect.not.stringMatching("refused") });
-    // Somebody without the right, somebody whose own share asks for approvals, and a visitor.
-    for (const who of ["kim", "bot", "everyone"])
+    // Somebody without the right, and a visitor.
+    for (const who of ["kim", "everyone"])
       expect(await press(f, who), who).toMatchObject({ status: "error" });
     expect(f.requests()).toHaveLength(1);
+    // Whose own share asks for approvals, asks for this press.
+    expect(await press(f, "bot")).toMatchObject({ status: "ask" });
   });
 
   scenario("it ends by itself, with a lost share, and an error ends nothing", async (f) => {
@@ -3993,8 +3995,7 @@ describe("what the buttons of a Site keep to", () => {
     f.shareWith("kim", { level: "control" });
     f.shareWith("everyone", { level: "use" });
     f.changed();
-    for (const who of ["kim", "bot", "everyone", "shop"])
-      expect((await press(f, who)).status, who).toBe("error");
+    for (const who of ["kim", "everyone", "shop"]) expect((await press(f, who)).status, who).toBe("error");
     expect((await press(f, "kim", {}, "restart")).status).toBe("error");
     f.grant("panel", "kim", { targetKind: "card", level: "use" });
     f.changed();

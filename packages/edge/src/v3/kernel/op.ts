@@ -2532,8 +2532,10 @@ export function gate(
       ...call,
       inputs: (names, titled, sees) => [
         line.change(
-          said`${names.member(caller.memberId)} pressed ${by.button} on ${
-            sees(cardTarget(by.site)) ? names.card(by.site) : said`a page that you do not see`
+          said`${names.member(caller.memberId)} pressed the button ${by.button} on ${
+            sees(cardTarget(by.site))
+              ? said`the page ${names.card(by.site)}`
+              : said`a page that you do not see`
           }.`.text,
         ),
         ...(inputs?.(names, titled, sees) ?? []),
