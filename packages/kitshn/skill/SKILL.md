@@ -35,11 +35,11 @@ Run `kitshn publish <path> --json` for a file or a folder and give the person th
 
 - **Request (exit 3).** Give the person `askUrl`. Run the same command again after the approval, or add `--wait-for-approval 300`. Changed files need a new request.
 - **Lost reply.** Run the same command again. It continues with the same page.
-- **Existing page.** The same path updates its page. For a page from another path or machine add `--to <address>`.
-- **Audience.** Whoever can open the Room can open the page: choose it with `--room Family`. `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access.
+- **Existing page.** The same path updates its page. From elsewhere add `--to <address>`. `kitshn address <page> <hostname>` replaces its address: the old one stops at once.
+- **Audience.** Whoever can open the Room can open the page: `--room Family`. `--public` only chooses a Room already open to everyone. If none exists, tell the person and grant no access.
 - **Left out.** Name the files in `leftOut` that the person may expect.
 
-For the options use `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
+Options: `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
 
 ## Deploy an app
 

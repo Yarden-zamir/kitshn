@@ -3,6 +3,7 @@
 import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
+import { addressChange, configHostnames } from "./card-look.ts";
 import { Schema } from "effect";
 import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTemplate } from "./ask.ts";
 import {
@@ -21,6 +22,9 @@ import {
   sizeText,
   type Said,
   type Shows,
+  stopsAt,
+  type AskNames,
+  VERSION,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookSays, type LookOp } from "./look.ts";
@@ -312,16 +316,20 @@ const OPENS_UPLOADS = always(
 );
 const IN_PLAN = "The text of the request says the whole plan (`organizeText`).";
 type Settings = Readonly<Record<string, unknown>>;
+type SetCapability = { readonly cardId: string; readonly capability: string; readonly config: Settings };
+const changedAddresses = ({ cardId, capability, config }: SetCapability, names: AskNames) =>
+  addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
-function capabilityLines(key: string, config: Settings): readonly AskLine[] {
-  const { hostname, hostnames, lanPort, ...rest } = config;
+function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
+  const { hostname: _, hostnames: _all, lanPort, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
     );
-  const addresses = [...new Set([...words(hostname), ...words(hostnames)])];
+  const addresses = configHostnames(config);
   return [
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
+    ...stopsAt(gone),
     ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
@@ -663,17 +671,30 @@ export const kernelOps = {
     after: BY_HISTORY,
   }),
   "card.set_capability": defineOp({
-    input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
+    input: Schema.Struct({
+      cardId: CardId,
+      capability: CapabilityKeySchema,
+      config: CapabilityConfig,
+      /** The `version` of the capability that this config replaces, from `state.read`. */
+      version: Schema.optionalKey(Schema.Int),
+    }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
     shows: {
       cardId: TARGET,
-      capability: decides("Capability"),
-      config: parts((config: Settings, { capability }: { readonly capability: string }) =>
-        capabilityLines(capability, config),
+      // A request about an address names it in its title, so there the capability is a detail.
+      capability: parts((capability: string, input: SetCapability, names) => {
+        const { added, gone, first } = changedAddresses(input, names);
+        return [
+          (added.length + gone.length > 0 || first ? detail : deciding)(said`Capability: ${capability}`),
+        ];
+      }),
+      config: parts((config: Settings, input: SetCapability, names) =>
+        capabilityLines(input.capability, config, changedAddresses(input, names).gone),
       ),
+      version: VERSION,
     },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,

@@ -89,6 +89,22 @@ export function configHostnames(body: unknown): string[] {
 }
 
 /**
+ * What a new config of one capability changes about the addresses of its card. `elsewhere`: the ones that another
+ * capability of the card holds, so they stay. `first`: another one of them comes first now, or null.
+ */
+export function addressChange(before: unknown, after: unknown, elsewhere: readonly string[]) {
+  const [old, next] = [configHostnames(before), configHostnames(after)];
+  return {
+    added: next.filter((host) => !old.includes(host)),
+    gone: old.filter((host) => !next.includes(host) && !elsewhere.includes(host)),
+    first: next[0] !== undefined && old.includes(next[0]) && old[0] !== next[0] ? next[0] : null,
+  };
+}
+/** The addresses that a card holds outside of one capability, as an import from kitshn 2 does. */
+export const hostnamesElsewhere = (card: HasCapabilities, capability: string): string[] =>
+  addressCapabilities(card).flatMap(({ key, config }) => (key === capability ? [] : configHostnames(config)));
+
+/**
  * The config after a deploy that names the addresses of its card: it holds exactly `hostnames`, the first one as its
  * `address`. A deploy that names none keeps the config as it is and never calls this.
  */

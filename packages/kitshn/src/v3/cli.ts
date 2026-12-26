@@ -120,6 +120,7 @@ import { access, type WaitForApproval } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
+import { address } from "./address.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
@@ -2439,6 +2440,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           room: values.room,
           public: values.public ?? false,
           fresh: values.new ?? false,
+          json: values.json ?? false,
+          approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
+        });
+      }
+      case "address": {
+        const wait = values["wait-for-approval"];
+        return await address(target, rest[0] ?? "", rest[1] ?? "", {
           json: values.json ?? false,
           approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
         });

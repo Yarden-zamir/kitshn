@@ -65,6 +65,7 @@ const NAMES: AskNames = {
   versionAt: () => null,
   branch: () => null,
   backedUp: () => false,
+  hostnamesElsewhere: () => [],
   setAt: () => null,
   backupTime: () => Date.UTC(2026, 11, 21, 10),
 };

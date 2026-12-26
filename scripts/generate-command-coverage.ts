@@ -78,6 +78,11 @@ const coverage: Record<string, Coverage> = {
     "Open the printed address. Check who can open it and which files it left out.",
     "Up to 500 files. No headers, navigation fallback or Active Site.",
   ],
+  "app:address": [
+    "Replaces the main address of a page. The old one stops answering at once. Changes no access and no file.",
+    "Open the printed address. It can still connect for a minute, and the command says so.",
+    "Pages only. The address of an app from a recipe changes in its recipe.",
+  ],
   "app:share": [
     "Exposes a local port. A public share grants access to everyone.",
     "Check the destination, audience and served content. Verify temporary access ends.",
