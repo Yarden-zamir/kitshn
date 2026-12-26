@@ -83,6 +83,7 @@ import {
   type LocalRoute,
   type LocalRouteState,
   previewOf,
+  READ_AGAIN,
   type MeshProxyTarget,
   type DaemonGrants,
   type PauseMode,
@@ -123,6 +124,7 @@ import {
   type DaemonV3Message,
   type Exposure as ReportedExposure,
   type JobCommand,
+  type JobOutput,
   type JobSpec,
   type LegacyWorkerMessage,
   type OpSpec,
@@ -244,6 +246,11 @@ export const KEY_CHANGED = 4005;
 /** The longest list of config issues that a refused deploy names, so a big config never makes a huge error. */
 const MAX_CONFIG_ISSUES_CHARS = 2000;
 export const MACHINE_CALL_TIMEOUT_MS = 10 * 60 * 1000;
+/** A piece of the output of a Job, and the time that a machine has for one. */
+export const OUTPUT_PIECE_BYTES = 64 * 1024;
+export const OUTPUT_PIECE_MS = 30_000;
+/** After this long, a read answers with the pieces that it has. */
+const OUTPUT_MOST_MS = 10_000;
 
 export interface ConnectConfig {
   /** K-1209: the hosts that a daemon may sign: the admin host, then the old one during a host move. */
@@ -3199,14 +3206,43 @@ export class ConnectBridge {
       STATS_TIMEOUT_MS,
     );
 
-  /** `job-output`: reads the spool of the Job from byte offsets. */
-  jobOutput(
+  /**
+   * `job-output`: reads the spool of the Job from byte offsets. An answer shows only once all of it is here, so kitshn asks
+   * for small pieces, and each one has its own time: a slow connection takes long, and a machine that says nothing does not.
+   */
+  async jobOutput(
     placeId: CardId,
     jobId: JobId,
     from: { readonly out: number; readonly err: number },
     maxBytes: number,
-  ): Promise<unknown> {
-    return this.request(placeId, (id) => ({ type: "job-output", id, jobId, from, maxBytes }), "job-output");
+  ): Promise<JobOutput> {
+    const begun = Date.now();
+    let read: JobOutput = { out: "", err: "", next: from, done: false };
+    for (let left = maxBytes; ;) {
+      const size = Math.min(left, OUTPUT_PIECE_BYTES);
+      const at = read.next;
+      let piece: JobOutput;
+      try {
+        piece = (await this.request(
+          placeId,
+          (id) => ({ type: "job-output", id, jobId, from: at, maxBytes: size }),
+          "job-output",
+          OUTPUT_PIECE_MS,
+          undefined,
+          `The machine ${placeId} did not answer within ${OUTPUT_PIECE_MS / 1000} seconds. ${READ_AGAIN}`,
+        )) as JobOutput;
+      } catch (error) {
+        // The reader gets what is here, and its next read says what is wrong.
+        if (left < maxBytes) return read;
+        throw error;
+      }
+      read = { ...piece, out: read.out + piece.out, err: read.err + piece.err };
+      const got = piece.next.out + piece.next.err - at.out - at.err;
+      left -= got;
+      // A full piece can lack the start of a character at the end of each stream.
+      const more = got >= size - 6 && left > 6 && !piece.done;
+      if (!more || Date.now() - begun > OUTPUT_MOST_MS) return read;
+    }
   }
 
   /**
@@ -3365,6 +3401,7 @@ export class ConnectBridge {
     what: string,
     timeoutMs: number = MACHINE_CALL_TIMEOUT_MS,
     onUnanswered?: () => void,
+    late = `${placeId} did not answer ${what} in time.`,
   ): Promise<unknown> {
     const connected = this.socketOf(placeId);
     if (connected === null)
@@ -3381,7 +3418,7 @@ export class ConnectBridge {
       };
       const timer = setTimeout(() => {
         this.calls.delete(id);
-        unanswered(`${placeId} did not answer ${what} in time.`);
+        unanswered(late);
       }, timeoutMs);
       this.calls.set(id, { placeId, resolve, reject, timer, unanswered });
       try {

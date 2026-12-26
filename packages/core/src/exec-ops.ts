@@ -84,6 +84,8 @@ export const WAIT_MAX_TIMEOUT_MS = 9 * 60_000;
 export const WAIT_OUTPUT_MAX_BYTES = 256 * 1024;
 /** One `jobs.output` answer holds at most this many bytes of stdout and stderr together. */
 export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
+/** What ends the message of a machine that did not answer such a read. `jobs logs --follow` does it by itself. */
+export const READ_AGAIN = "You can try the same again.";
 
 /**
  * How a command runs. `stdin`: the client sends stdin over the Session; without it the process gets none. `detach`:
