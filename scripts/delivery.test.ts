@@ -381,7 +381,10 @@ test("a Mac gives a pull request of Dependabot back, and no other one", () => {
   });
 });
 
-/** `checks.sh` in `dir` on a Mac that is free, with `fence` as its `sandbox-exec`. Returns how to run it. */
+/**
+ * `checks.sh` in `dir` on a Mac that is free, with `fence` as its `sandbox-exec`. What it returns runs it, throws with the
+ * output unless it came to the fence and ended with this code, and says how often it came there.
+ */
 function checksIn(dir: string, fence: string) {
   const program = (file: string, script: string) =>
     writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
@@ -390,10 +393,12 @@ function checksIn(dir: string, fence: string) {
   program("uname", "echo arm64");
   program("git", "echo .");
   program("xcode-select", "echo .");
+  // Linux knows no such folder, and Bash 5.3 refuses to go to an empty one.
+  program("getconf", 'echo "$HOME"');
   // The real ones would take the folder of a check that runs on this Mac now.
   for (const name of ["rm", "chmod"]) program(name, "exit 0");
   program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
-  program("sandbox-exec", fence);
+  program("sandbox-exec", `echo >>"$HOME/fenced"\n${fence}`);
   mkdirSync(join(dir, "scripts"));
   for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
     writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
@@ -402,7 +407,16 @@ function checksIn(dir: string, fence: string) {
   const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
   mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
   const why = join(dir, "reason");
-  return () => shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+  return (code: number) => {
+    const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+    const fenced = join(dir, "fenced");
+    const times = existsSync(fenced) ? readFileSync(fenced, "utf8").length : 0;
+    if (run.status !== code || times === 0)
+      throw new Error(
+        `checks.sh came to the fence ${times} times and ended with ${run.status}, not with ${code} after it:\n${run.output}`,
+      );
+    return times;
+  };
 }
 
 test("only the parts of the checks can give the commit back from inside the fence", () => {
@@ -418,7 +432,7 @@ test("only the parts of the checks can give the commit back from inside the fenc
         dir,
         `case "$*" in *scripts/checks.ts*) exit ${checks} ;; *) exit ${install} ;; esac`,
       );
-      expect(run().status).toBe(code);
+      expect(run(code)).toBe(install === 0 ? 2 : 1);
     });
 });
 
@@ -435,10 +449,9 @@ for (const [name, bad] of [
     sandbox("exit 1", (dir) => {
       const run = checksIn(dir, `work="$HOME/work"\n${bad}\nexit 1`);
       writeFileSync(join(dir, "private"), "private");
-      const { status } = run();
+      run(1);
       expect(existsSync(join(dir, "escaped"))).toBe(false);
       expect(readFileSync(join(dir, "reason"), "utf8")).not.toContain("private");
-      expect(status).toBe(1);
     });
   });
 
