@@ -284,27 +284,16 @@ function theRest(sql: SqlStorage) {
   sql.exec("INSERT INTO command_receipts VALUES (?, 'id', 'op', 'b', 1, 'committed', NULL)", LEAK);
   sql.exec("INSERT INTO client_connections VALUES (?, 'mcp', 'ana', 2, 'approved', '{}')", LEAK);
   sql.exec(
-    `INSERT INTO oauth_clients (client_id, kind, client_name, redirect_uris, token_endpoint_auth_method, allows_refresh, metadata, created_at, last_used_at)
-     VALUES ('client', 'dcr', ?, '["https://app.example/cb"]', 'none', 1, '{}', 1, 1)`,
+    `INSERT INTO oauth_connections (id, client_id, client_name, redirect_host, member_id, granted_by, state, generation, refresh_hash, renewed_at, created_at, expires_at)
+     VALUES ('connection', 'client', ?, 'app.example', 'app-connection', 'ana', 'connected', 1, ?, 1, 1, 2)`,
     LEAK,
-  );
-  const issuer = "'https://home.example','https://home.example/oauth/mcp'";
-  sql.exec(
-    `INSERT INTO oauth_connections (id, client_id, client_name, redirect_host, issuer, resource, scope, allows_refresh, card_ids, member_id, granted_by, state, created_at, expires_at)
-     VALUES ('connection', 'client', ?, 'app.example', ${issuer}, 'mcp:read', 1, '["shop"]', 'app-connection', 'ana', 'connected', 1, 2)`,
-    LEAK,
-  );
-  sql.exec(
-    `INSERT INTO oauth_tokens (token_hash, connection_id, kind, family_id, generation, issuer, resource, issued_at, expires_at)
-     VALUES (?, 'connection', 'access', ?, 1, ${issuer}, 1, 2)`,
     hash("b"),
-    LEAK,
   );
   sql.exec(
-    `INSERT INTO oauth_auth_requests (id, client_id, redirect_uri, redirect_host, state_param, browser_hash, issuer, resource, scope, allows_refresh, code_challenge, code_challenge_method, initiator_id, status, created_at, expires_at)
-     VALUES ('request', 'client', 'https://app.example/cb', 'app.example', ?, ?, ${issuer}, 'mcp:read', 1, 'c', 'S256', 'ana', 'proposed', 1, 2)`,
+    `INSERT INTO oauth_auth_requests (id, client_id, client_name, redirect_uri, state_param, allows_refresh, code_challenge, initiator_id, status, created_at, expires_at)
+     VALUES ('request', 'client', ?, 'https://app.example/cb', ?, 1, 'c', 'ana', 'proposed', 1, 2)`,
     LEAK,
-    hash("a"),
+    LEAK,
   );
 }
 

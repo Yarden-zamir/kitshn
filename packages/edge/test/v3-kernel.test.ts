@@ -1708,6 +1708,12 @@ describe("OAuth Members", () => {
       code: "invalid",
       message: "A connected app or a proxy token cannot approve requests.",
     });
+    const input = { ...share("app"), who: "bob", asks: id };
+    const preview = { _passive: true, call: { op: "wire.set", input } };
+    expect((await op(object, "ana", "state.access", preview)).body.data).toMatchObject({
+      kind: "blocked",
+      reason: "invalid-approver",
+    });
   });
 
   it("refuses manual creation, conversion in either direction, rebinding, a new name and an account", async () => {
@@ -4403,6 +4409,10 @@ describe("Cloudflare reconciler", () => {
       const client = new FakeCloudflare();
       const host = "kit.example.com";
       const settings = { adminHost: host, adminId: "admin", ownerEnabled: true, pauseMode: "off" as const };
+      const listing = {
+        apps: [{ id: "admin", name: "kitshn admin", domain: host, policies: [] }],
+        policies: [] as { id: string; name: string }[],
+      };
       const request = {
         client,
         budget: 4,
@@ -4413,10 +4423,7 @@ describe("Cloudflare reconciler", () => {
           inventory: {
             complete: true,
             fresh: true,
-            listing: {
-              apps: [{ id: "admin", name: "kitshn admin", domain: host, policies: [] }],
-              policies: [],
-            },
+            listing,
           },
         }),
       };
@@ -4428,11 +4435,16 @@ describe("Cloudflare reconciler", () => {
       await expect(mcpAccessReconciler(sqlCfObjectStore(sql))(request)).rejects.toThrow("stopped mid-create");
       const before = row();
       settings.ownerEnabled = false;
-      expect(await mcpAccessReconciler(sqlCfObjectStore(sql))(request)).toMatchObject({
-        status: "blocked",
-        calls: 0,
-      });
+      const again = () => mcpAccessReconciler(sqlCfObjectStore(sql))(request);
+      // It exists after all, and nobody can say who made it, so kitshn leaves it alone.
+      listing.policies.push({ id: "somebody", name: "kitshn mcp oauth bypass" });
+      expect(await again()).toMatchObject({ status: "blocked", reason: "unconfirmed Access ownership" });
       expect(row()).toEqual(before);
+      // A full list without it proves that nothing came of the lost call.
+      listing.policies.length = 0;
+      expect(await again()).toMatchObject({ status: "reconciled", settled: false });
+      expect(row()).toBeNull();
+      expect(await again()).toMatchObject({ status: "reconciled", settled: true });
     });
   });
   it.each(["kit.example.com", "kitshn.account.workers.dev"])(
@@ -7001,6 +7013,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "state",
       "diagnostics",
       "identity",
+      "oauth",
       "deploy",
       "release",
       "device",
@@ -7013,6 +7026,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(byName.get("identity")?.ops).toEqual([
       { name: "identity.status", level: "view", mode: "call" },
       { name: "identity.set", level: "control", mode: "call" },
+    ]);
+    expect(byName.get("oauth")?.ops).toEqual([
+      { name: "oauth.review", level: "view", mode: "call" },
+      { name: "oauth.grant", level: "control", mode: "call" },
+      { name: "oauth.deny", level: "control", mode: "call" },
+      { name: "oauth.list", level: "view", mode: "call" },
+      { name: "oauth.disconnect", level: "control", mode: "call" },
+      { name: "oauth.set", level: "control", mode: "call" },
     ]);
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,

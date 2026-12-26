@@ -1,5 +1,6 @@
 // A share, and the names in a request, when several people decide.
 import { expect } from "vitest";
+import { APP_OPS } from "../src/v3/oauth/tools.ts";
 import { inputs } from "./op-inputs.ts";
 import { addMemberEdge, deleteWire, putMember, putWire } from "../src/v3/db/store.ts";
 import { DAY, TWO, approval, asks, scenario } from "./two-approvals.ts";
@@ -126,6 +127,37 @@ scenario("decides at the approval whether it makes the share, and says it when i
   expect(
     await f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "wire.share", share),
   ).toMatchObject({ ok: true });
+});
+
+scenario("an app reaches no request of several people, whatever share it holds", async (f) => {
+  putMember(f.sql, { kind: "leaf", id: "client", verifier: "oauth", externalId: "client", body: {} });
+  f.share([...TWO], { who: "client" });
+  const wire = {
+    targetKind: "card",
+    targetId: "app",
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  const calls: Record<string, readonly object[]> = {
+    "state.read": [{}],
+    "ask.read": [{ askId: "none" }],
+    "wire.share": [
+      { ...wire, who: [{ memberId: "kim" }] },
+      { ...wire, who: [{ create: { verifier: "person", externalId: "x@y.example" } }] },
+    ],
+    "wire.set": [
+      { ...wire, wireId: null, who: "kim" },
+      { ...wire, wireId: null, who: "client", level: "control" },
+    ],
+  };
+  // One more call of an app needs a look here: such a request also has to end with the connection and say who asks.
+  expect(Object.keys(calls).sort()).toEqual([...APP_OPS].sort());
+  for (const [op, inputs] of Object.entries(calls))
+    for (const input of inputs) await f.as({ memberId: "client" }, op, input);
+  expect(f.sql.exec("SELECT id FROM request_parents").toArray()).toEqual([]);
 });
 
 scenario("every page of several people hides the address in the name of the caller", async (f) => {

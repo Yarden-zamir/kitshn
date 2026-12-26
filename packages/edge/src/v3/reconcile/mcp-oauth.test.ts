@@ -503,26 +503,41 @@ it("shares the call budget, converges and finishes cleanup after a lost deletion
   expect(client.take()).toEqual(["remove access_policy"]);
   expect(store.rows.size).toBe(0);
 });
-it.each([0, 408, 499, 500])("holds after an unanswered create (%i), including on disable", async (status) => {
-  for (const kind of ["access_policy", "access_app"]) {
-    const { run, settings, client, store, list } = lifecycle();
-    if (kind === "access_app") {
-      expect(await run()).toMatchObject({ calls: 3, settled: false });
-      list([admin()], [{ ...policy, id: "access_policy-1" }]);
+it.each([0, 408, 499, 500])(
+  "holds after an unanswered create (%i) until a full list lacks it",
+  async (status) => {
+    for (const kind of ["access_policy", "access_app"]) {
+      const { run, settings, client, store, list } = lifecycle();
+      if (kind === "access_app") {
+        expect(await run()).toMatchObject({ calls: 3, settled: false });
+        list([admin()], [{ ...policy, id: "access_policy-1" }]);
+      }
+      client.fail((call) => call.op === "put" && call.kind === kind, status);
+      expect(await run()).toMatchObject({ settled: false });
+      client.heal();
+      client.take();
+      const writes = store.writes;
+      // It exists after all. Nobody can say that kitshn made this one, so it stays as it is.
+      const made = { id: "arrived", name: kind === "access_app" ? "kitshn mcp oauth" : policy.name };
+      const policies = kind === "access_app" ? [{ ...policy, id: "access_policy-1" }] : [];
+      if (kind === "access_app")
+        list([admin(), { ...admin(), ...made, domain: "other.example.com" }], policies);
+      else list([admin()], [made]);
+      for (const enabled of [true, false]) {
+        settings.ownerEnabled = enabled;
+        expect(await run()).toMatchObject({ status: "blocked", reason: "unconfirmed Access ownership" });
+      }
+      expect(client.take()).toEqual([]);
+      expect(store.writes).toBe(writes);
+      list([admin()], policies);
+      expect(await run()).toMatchObject({ status: "reconciled", settled: false });
+      expect(
+        store.get(kind as "access_app", kind === "access_app" ? ":mcp-oauth" : ":mcp-oauth:bypass"),
+      ).toBeNull();
+      expect(client.take()).toEqual([]);
     }
-    client.fail((call) => call.op === "put" && call.kind === kind, status);
-    expect(await run()).toMatchObject({ settled: false });
-    client.heal();
-    client.take();
-    const writes = store.writes;
-    for (const enabled of [true, false]) {
-      settings.ownerEnabled = enabled;
-      expect(await run()).toMatchObject({ status: "blocked", calls: 0 });
-    }
-    expect(client.take()).toEqual([]);
-    expect(store.writes).toBe(writes);
-  }
-});
+  },
+);
 it("drops stale plans when settings or stored rows change during a listing", async () => {
   const { run, settings, store, client } = lifecycle();
   expect(
@@ -601,11 +616,10 @@ it.each(["access_policy", "access_app"])(
       now: T0 + 3600000,
       budget: 40,
       settings: () => settings,
-      inventory: async () => {
-        throw new Error("unexpected inventory");
-      },
+      // A list that is not whole proves nothing.
+      inventory: async () => ({ calls: 1, inventory: null }),
     });
-    expect(result).toMatchObject({ status: "blocked", reason: "unknown applied state" });
+    expect(result).toMatchObject({ status: "blocked", reason: "incomplete Access inventory" });
     expect(restarted.writes).toBe(0);
     expect(fresh.calls).toEqual([]);
   },

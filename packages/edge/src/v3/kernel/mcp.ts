@@ -213,6 +213,9 @@ export function discoveryScope(graph: Graph, memberId: MemberId, now: number): s
   return key;
 }
 export interface McpRun {
+  /** What another audience than agents reads and speaks: the texts and versions for connected apps. */
+  readonly instructions?: string;
+  readonly negotiate?: (params: unknown) => string;
   readonly discoveryScope?: () => string | null;
   /** The ops that `tools/list` adds for a request with `RAW_BODY_META`. A tool call never reaches them. */
   readonly rawBodyTools?: () => readonly McpTool[];
@@ -267,7 +270,8 @@ export async function handleMcp(
   run: McpRun,
 ): Promise<object | null> {
   return handleMcpMessage(body, tools, {
-    instructions: INSTRUCTIONS,
+    instructions: run.instructions ?? INSTRUCTIONS,
+    ...(run.negotiate ? { negotiate: run.negotiate } : {}),
     discoveryScope: () => run.discoveryScope?.() ?? null,
     rawBodyTools: () => run.rawBodyTools?.() ?? [],
     async call(name, args) {
@@ -282,8 +286,8 @@ export async function handleMcp(
   });
 }
 
-/** Shared JSON-RPC framing. Each surface owns its catalog, arguments and dispatch. */
-export async function handleMcpMessage(
+/** The JSON-RPC framing. */
+async function handleMcpMessage(
   body: unknown,
   tools: readonly McpTool[],
   run: {

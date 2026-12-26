@@ -1,5 +1,6 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
+import { goneApp } from "../oauth/connections.ts";
 import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
@@ -396,7 +397,7 @@ function changeItems(
     (row): HistoryChangeItem | null => {
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
       const { cards, rooms, words } = patchTouches(graph, patch, context.shown);
-      const actorName = nameOf(context.shown, row.member);
+      const actorName = goneApp(sql, context.graph, row.member) ?? nameOf(context.shown, row.member);
       const op = changeOp(row.summary);
       if (op === "request.cancel" || op === "request.disown") {
         const id = row.summary.split(" ").at(-1)!;
@@ -1004,7 +1005,7 @@ export async function changeDetail(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: nameOf(names, row.member),
+    memberName: goneApp(sql, graph, row.member) ?? nameOf(names, row.member),
     summary: shownText(graph, displaySummary(names, row.summary, patch), context.viewer, context.now),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,

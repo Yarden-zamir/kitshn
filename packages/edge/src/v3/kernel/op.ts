@@ -37,6 +37,7 @@ import {
   memberReview,
   tokensBack,
   changeWords,
+  appsEnd,
   loginTaken,
   saysInRed,
   undoGains,
@@ -72,6 +73,7 @@ import {
 } from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
+import { appsOf, endRequestsOf } from "../oauth/connections.ts";
 import { checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
@@ -295,6 +297,7 @@ import {
   encodePatch,
   hasDependents,
   lostApprovals,
+  movedLogin,
   readChange,
   restoreConflict,
   touchedLater,
@@ -4015,7 +4018,11 @@ export function describeAsk(
       : []),
     ...proposal.lines,
     ...(next && op === "change.undo"
-      ? [...undoLines(graph, next, caller.memberId, reads(), now), ...settingsBack(graph, next, names)]
+      ? [
+          ...undoLines(graph, next, caller.memberId, reads(), now),
+          ...appsEnd(sql, reviewGraph(graph).members, reviewGraph(next).members, now),
+          ...settingsBack(graph, next, names),
+        ]
       : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
@@ -5830,6 +5837,8 @@ export function commit(
   now: number,
   undoes: number | null,
   undoBlocked: string | null = null,
+  /** The app whose connection this change makes (`checkOAuthChanges`). */
+  connects?: MemberId,
 ): ChangeId {
   writer.dropGuestsWithoutShare();
   const graph = wholeGraph(sql);
@@ -5838,11 +5847,29 @@ export function commit(
     const k105 = checkK105(each, now);
     if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
   }
-  const oauth = checkOAuthChanges(graph, writer.patch);
+  endAppsOfMovedLogins(sql, writer, caller, now);
+  const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "ended") undoBlocked ??= "The app is disconnected. Connect it again from the app.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
+}
+
+/**
+ * The login that connected an app stands for its person no more once their address is another one. So the apps end, as
+ * they do with "This wasn't me". It runs for every change of the map, because an Undo moves a login too.
+ */
+function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId, now: number): void {
+  for (const entry of writer.patch) {
+    if (entry.table !== "members" || !movedLogin(entry.before?.member, store.getMember(sql, entry.id)))
+      continue;
+    endRequestsOf(sql, entry.id);
+    for (const app of appsOf(sql, entry.id as MemberId)) {
+      const rows = new Writer(sql);
+      const done = (summary: string) => commit(sql, rows, caller, summary, now, null);
+      deleteMemberRows(sql, rows, loadGraph(sql), app as MemberId, now, done);
+    }
+  }
 }
 
 function recordChange(
@@ -6478,7 +6505,10 @@ function execute(
       const written = writeShare(sql, writer, graph, share, installation, reads);
       return {
         ...written,
-        changeId: done(`wire.share ${targetKey(asTarget(share))} ${written.wires.length}`),
+        // One person goes by name, as far as the reader sees them.
+        changeId: done(
+          `wire.share ${targetKey(asTarget(share))} ${written.wires.length}${written.wires.length === 1 ? ` ${written.wires[0]!.memberId}` : ""}`,
+        ),
       };
     }
     case "wire.delete": {
@@ -6500,7 +6530,7 @@ function execute(
           readsAddresses(graph, callerSession.memberId, now),
       );
     case "member.delete":
-      return memberDelete(sql, writer, graph, call.input.memberId, now, done);
+      return deleteMemberRows(sql, writer, graph, call.input.memberId, now, done);
     case "pause.set": {
       const { paused, lockdown = false } = call.input;
       if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
@@ -6666,7 +6696,7 @@ const managedSetRefusal = (set: SetMember) =>
  * Wire, or the last leaf of a set that does, stays until the Wire names another approver. K-105 runs in `commit`.
  * Like `device.revoke`, the Asks of the Member go with it (ON DELETE CASCADE), and Undo does not bring them back.
  */
-function memberDelete(
+export function deleteMemberRows(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
@@ -6690,9 +6720,13 @@ function memberDelete(
     throw invalid(
       `${publicName(graph, memberId)} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
     );
-  const approves = approvedWires(sql, graph).filter((wire) =>
+  const asked = approvedWires(sql, graph).filter((wire) =>
     wire.approvals.some((each) => each.memberId === memberId),
   );
+  // The apps of this person end with them, so what these apps may ask them for goes too, and holds nobody back.
+  const apps = appsOf(sql, memberId);
+  for (const { id, who } of asked) if (apps.has(who)) writer.wire(id, null);
+  const approves = asked.filter(({ who }) => !apps.has(who));
   if (approves.length > 0)
     throw invalid(
       `${publicName(graph, memberId)} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
@@ -6712,7 +6746,8 @@ function memberDelete(
     throw invalid(
       `Without ${publicName(graph, memberId)}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
     );
-  return { changeId: done(`member.delete ${memberId} ${member.name}`) };
+  const app = member.kind === "leaf" && member.verifier === "oauth";
+  return { changeId: done(`${app ? "oauth.disconnect" : "member.delete"} ${memberId} ${member.name}`) };
 }
 
 /**

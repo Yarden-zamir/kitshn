@@ -98,7 +98,7 @@ export const RequestView = Schema.Struct({
    * with it, so that signing it out ends both. `minutes`: how long a verification opens every share of that login that
    * takes a passkey. Without it, a verification counts for this request only. `ended`: it is signed out or over.
    * `ports`: what signing it out does not close: a port for one IP address until its time, and a local port, with no
-   * `until`, until somebody stops it. `sites`: an Active Site asks this person to sign in, and that login stays too.
+   * `until`, until somebody stops it. `apps`: the names of the apps that it disconnects. `sites`: an Active Site asks this person to sign in, and that login stays too.
    */
   login: Schema.optionalKey(
     Schema.Struct({
@@ -117,6 +117,7 @@ export const RequestView = Schema.Struct({
           }),
         ),
       ),
+      apps: Schema.optionalKey(Schema.Array(Schema.String)),
       sites: Schema.optionalKey(Schema.Boolean),
     }),
   ),

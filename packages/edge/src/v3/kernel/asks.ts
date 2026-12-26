@@ -4,6 +4,7 @@ import type { RequestView } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  type AskingApp,
   CommandShown,
   isInputLine,
   canonicalJson,
@@ -709,6 +710,8 @@ export interface AskViewOptions {
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** The request that took the place of this one, when the viewer may read it. */
   readonly newer?: string | null;
+  /** The connected app that asks, for this viewer. */
+  readonly app?: AskingApp | null;
   /** How kitshn starts the workflow run again (`restartOf`). Missing: it does not, or this is a list. */
   readonly restart?: Restart | undefined;
   /** What became of the button press that asked (`pressed`). */
@@ -847,6 +850,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     caller: ask.caller,
     callerName: nameOf(shown, ask.caller),
     callerVerifier: caller?.kind === "leaf" ? caller.verifier : null,
+    app: options?.app ?? null,
     approver: ask.approver,
     approverName: nameOf(shown, ask.approver),
     op: spec.op,

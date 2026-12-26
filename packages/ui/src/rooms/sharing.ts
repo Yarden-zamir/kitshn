@@ -75,6 +75,8 @@ const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = 
   "above-caller": "This exceeds your access. Try a shorter lifetime, fewer operations or a lower level.",
   "missing-access": "You need control of the Wire’s source to make this change.",
   "invalid-wire": "Check the Member and the Wire conditions.",
+  "invalid-approver":
+    "This Member cannot approve requests. A guest, a connected app and a proxy token have no such duty.",
   "owner-lockout":
     "An owner must keep permanent control. Keep this Wire or grant another owner control first.",
   "no-approver": "No eligible approver can authorize this change.",

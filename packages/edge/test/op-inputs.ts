@@ -141,4 +141,15 @@ export const inputs: Record<string, object> = {
   "subscriptions.update": { subscriptionId: "s1", spec: subscription },
   "subscriptions.replace": { source: "acme/shop", expected: [], keep: [], specs: [] },
   "events.publish": { type: "place.boot", subject: "m1", id: "e1", data: {} },
+  "oauth.review": { requestId: "00000000-0000-4000-8000-000000000001" },
+  "oauth.grant": {
+    requestId: "00000000-0000-4000-8000-000000000001",
+    cardIds: ["c1"],
+    mode: "see",
+    days: 1,
+  },
+  "oauth.deny": { requestId: "00000000-0000-4000-8000-000000000001" },
+  "oauth.list": {},
+  "oauth.disconnect": { memberId: "m-app" },
+  "oauth.set": { enabled: true },
 };

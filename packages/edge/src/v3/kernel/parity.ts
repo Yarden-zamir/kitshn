@@ -32,6 +32,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
+import { goneApp } from "../oauth/connections.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
@@ -219,7 +220,7 @@ export function changeRows(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: nameOf(graph, row.member),
+    memberName: goneApp(sql, graph, row.member) ?? nameOf(graph, row.member),
     summary: filter.text(row.summary),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy: row.undone_by === null ? null : String(row.undone_by),

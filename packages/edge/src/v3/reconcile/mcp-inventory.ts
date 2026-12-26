@@ -2,7 +2,7 @@ import { cloudflarePage } from "../plugins/cloudflare.ts";
 import { CALLS_PER_RUN } from "./engine.ts";
 
 // Require room for both collections before starting. Never infer completeness from a short page.
-// Only used by the disabled planner. Count every attempted request against K-406.
+// Count every attempted request against K-406.
 export async function mcpInventory(token: string, account: string, budget: number) {
   const limit = Math.min(8, CALLS_PER_RUN, budget);
   let calls = 0;

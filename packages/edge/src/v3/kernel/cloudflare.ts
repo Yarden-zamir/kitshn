@@ -566,6 +566,12 @@ const decodeAdmin = Schema.decodeUnknownOption(
   ),
 );
 
+/** The id of the `kitshn admin` application. null: kitshn has not found it. */
+export function adminAppId(sql: SqlStorage): string | null {
+  const text = store.getMeta(sql, ADMIN_KEY);
+  return text === null ? null : (Option.getOrNull(decodeAdmin(text))?.appId ?? null);
+}
+
 /** One run of `syncAdminApp` on the stored state. Returns whether it needs no other run. */
 async function reconcileAdmin(
   sql: SqlStorage,

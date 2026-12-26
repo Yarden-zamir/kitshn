@@ -174,6 +174,8 @@ const blockedReasons: Record<Extract<Impact, { kind: "blocked" }>["reason"], str
   "above-caller": "The grant exceeds the caller’s access. Narrow the level, operations or lifetime.",
   "no-approver": "No eligible approver can authorize this change.",
   "invalid-wire": "The proposed Wire is invalid. Check the target, Member and conditions.",
+  "invalid-approver":
+    "This Member cannot approve requests. A guest, a connected app and a proxy token have no such duty.",
   "invalid-expiry": "Choose a future expiry or explicitly select permanent access.",
   stale: "The Wire changed. Review the card again before editing it.",
   "owner-lockout": "This change would remove required owner access.",

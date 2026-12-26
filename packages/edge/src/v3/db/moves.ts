@@ -62,10 +62,9 @@ export const TABLE_FATES = {
   deliveries: "never",
   command_receipts: "never",
   client_connections: "never",
-  oauth_clients: "never",
+
   oauth_connections: "never",
   oauth_auth_requests: "never",
-  oauth_tokens: "never",
   past_requests: "never",
   request_history: "never",
   request_audiences: "never",
@@ -105,6 +104,8 @@ export const META_FATES = {
   "notify_mutes:*": "moves",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
+  // It opens addresses to the internet, so an owner decides again.
+  oauth_apps: "never",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -154,6 +155,7 @@ export const META_FATES = {
   v3_cf_access_apps: "again",
   v3_cf_fresh_passkey: "again",
   v3_cf_admin: "again",
+  v3_cf_apps: "again",
 
   /** The keys that kitshn made for itself. */
   ask_binding_seed: "never",
@@ -214,6 +216,8 @@ export const KV_FATES = {
   "site-go-back": "never",
   /** What a login has open outside of kitshn. Each ends by itself. */
   opened: "never",
+  /** The names of apps for History, which moves too. */
+  "app-name": "moves",
   /** The workflow runs that somebody allowed. Each ends by itself. */
   github: "never",
 } as const satisfies Record<string, Fate>;

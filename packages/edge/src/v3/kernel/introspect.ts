@@ -566,6 +566,7 @@ const AccessResult = Schema.Union([
       "above-caller",
       "no-approver",
       "invalid-wire",
+      "invalid-approver",
       "invalid-expiry",
       "stale",
       "owner-lockout",

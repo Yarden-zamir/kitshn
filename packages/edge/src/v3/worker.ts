@@ -10,6 +10,9 @@ import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
+import { appRoute } from "./oauth/http.ts";
+import { mcpInventory } from "./reconcile/mcp-inventory.ts";
+import { AUTHORIZE_PATH } from "./oauth/discovery.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
@@ -678,6 +681,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       ),
       adminHost: env.KITSHN_HOST.toLowerCase() || null,
     };
+  }
+
+  protected override accessInventory(budget: number) {
+    return mcpInventory(this.env.CLOUDFLARE_API_TOKEN ?? "", this.env.CLOUDFLARE_ACCOUNT_ID ?? "", budget);
   }
 
   protected override githubApp(): GitHubApp | null {
@@ -1556,7 +1563,7 @@ export async function serveAssets(
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
-  if (joinPage || url.pathname.startsWith("/ask/client-")) {
+  if (joinPage || /^\/ask\/(?:client|oauth)-/.test(url.pathname)) {
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
@@ -2073,6 +2080,36 @@ export default {
   },
 } satisfies ExportedHandler<V3Env>;
 
+/** Where an app sends a person. It is behind the login of the map, and its answer never leaves this kitshn. */
+/** What a person reads who opens an address for apps in a browser. null: the answer is for a program, or it worked. */
+const appPage = (status: number) =>
+  status === 404
+    ? pages.missing(true)
+    : status === 405
+      ? pages.forApps()
+      : status === 503
+        ? pages.notNow()
+        : null;
+
+async function authorizeApp(
+  request: Request,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+  const say = (message: string, status: number) => {
+    const answer = text(message, status);
+    for (const [name, value] of Object.entries(headers)) answer.headers.set(name, value);
+    return forVisitor(request, answer, pages.noConnection(message));
+  };
+  if (request.method !== "GET") return say("Open this address in a browser.", 405);
+  const identity = await verify(request);
+  if (identity?.verifier !== "person") return say("Sign in as a person to connect an app.", 401);
+  const answer = await stub.appAuthorize(toForwardedCaller(identity, false), request.url);
+  if (!answer.ok) return say(answer.message, answer.status);
+  return new Response(null, { status: 303, headers: { ...headers, location: "/ask/oauth-" + answer.id } });
+}
+
 /** What the installer waits for. It says no more than a state, because nobody can sign in yet. */
 const IMPORT_STATUS_PATH = "/join/import-status";
 /** The Workers whose copy came back, or never comes. Only a new version of the Worker asks for another one. */
@@ -2105,11 +2142,23 @@ const routes = {
       if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
       return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));
     }
-    if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
-      return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
+    const stub = env.KITSHN.getByName("kitshn");
+    const app = url.hostname === env.KITSHN_HOST ? mcpRoute(url.pathname) : null;
+    if (app !== null) {
+      const answer =
+        app === "reserved"
+          ? new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS })
+          : await appRoute(request, app, {
+              issuer: `https://${env.KITSHN_HOST}`,
+              masterKey: env.KITSHN_STORES_KEY || null,
+              kernel: stub,
+              now: Date.now,
+            });
+      const page = appPage(answer.status);
+      return page === null ? answer : forVisitor(request, answer, page);
+    }
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
-    const stub = env.KITSHN.getByName("kitshn");
     if (adminHosts(env).includes(url.hostname) && url.pathname === IMPORT_STATUS_PATH)
       return Response.json(await stub.importStatus(env.KITSHN_IMPORT), {
         headers: { "cache-control": "no-store" },
@@ -2196,6 +2245,8 @@ const routes = {
     // K-602: `kitshn join` trades a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
+    if (url.hostname === env.KITSHN_HOST && url.pathname === AUTHORIZE_PATH)
+      return authorizeApp(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());

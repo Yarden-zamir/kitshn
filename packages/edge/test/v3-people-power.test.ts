@@ -222,30 +222,23 @@ describe("more people than fit in the open", () => {
 describe("what ends with somebody", () => {
   scenario("a person: the apps that they connected", async (f) => {
     setUp(f);
-    const issuer = "https://home.example.com";
     const now = Date.now();
     f.sql.exec(
-      `INSERT INTO oauth_clients VALUES('app','dcr','App','["https://app.example"]','none',1,'{}',?,?,NULL)`,
+      `INSERT INTO oauth_connections(id,client_id,client_name,redirect_host,granted_by,state,generation,refresh_hash,renewed_at,created_at,expires_at)
+       VALUES('c1','app','App','app.example','sam','connected',1,?,?,?,?)`,
+      "b".repeat(64),
       now,
-      now,
-    );
-    const columns = f.sql
-      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='oauth_connections'")
-      .one().sql;
-    const resource = /resource = issuer \|\| '([^']+)'/.exec(columns)![1]!;
-    const scope = /scope = '([^']+)'/.exec(columns)![1]!;
-    f.sql.exec(
-      `INSERT INTO oauth_connections(id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,granted_by,state,created_at,expires_at)
-       VALUES('c1','app','App','app.example',?,?,?,1,'["site"]','sam','connected',?,?)`,
-      issuer,
-      issuer + resource,
-      scope,
       now,
       now + 3_600_000,
     );
     f.changed();
     const { lines } = await page(f, "member.delete", { memberId: "sam" });
     expect(lines).toContain("final: Ends for good: 1 connected app of theirs.");
+    const edit = { memberId: "sam", kind: "leaf", verifier: "person", name: "Sam" };
+    const moved = await page(f, "member.set", { ...edit, externalId: "eve@example.com" });
+    expect(moved.lines).toContain("final: Ends for good: 1 connected app of theirs.");
+    const renamed = await page(f, "member.set", { ...edit, name: "Samuel" });
+    expect(renamed.text).not.toContain("connected app");
   });
   scenario("a device: its shares, its open requests, and what it set up", async (f) => {
     setUp(f);

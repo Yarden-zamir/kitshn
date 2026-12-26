@@ -119,6 +119,14 @@ const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
 
+/** The login of this person before a change, if it is another one now. A deleted person takes their apps along anyway. */
+export const movedLogin = (was: Login | null | undefined, is: Login | null | undefined): boolean =>
+  was?.kind === "leaf" &&
+  was.verifier === "person" &&
+  is?.kind === "leaf" &&
+  (is.verifier !== was.verifier || is.externalId !== was.externalId);
+type Login = { readonly kind: string; readonly verifier?: string; readonly externalId?: string };
+
 export function undoMoves(patch: readonly RowPatch[]) {
   const moves: [string, string | null][] = [];
   for (const entry of patch)

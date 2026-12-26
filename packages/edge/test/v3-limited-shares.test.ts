@@ -50,6 +50,7 @@ const verification = (maxAgeMs: number | null, ...methods: string[]) =>
   ({ kind: "verification", methods, maxAgeMs }) as const;
 const TWO = [approval("jo"), approval("owner")];
 
+const OWN_APP = "finds only what the caller connects or connected, or manages";
 const OWN_CONNECTION = "finds only a connection of the caller";
 const OWN_ASK = "finds only an Ask that the caller made or answers";
 const MACHINE = "takes only the service token of a machine";
@@ -93,6 +94,11 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.returned": IN_PERSON,
   "copies.machines": IN_PERSON,
   "copies.keep_on": IN_PERSON,
+  "oauth.review": OWN_APP,
+  "oauth.grant": OWN_APP,
+  "oauth.deny": OWN_APP,
+  "oauth.list": OWN_APP,
+  "oauth.disconnect": OWN_APP,
 };
 
 /** The plugin operations that ask. `v3-two-approvals-*.test.ts` send them to two people, except the ones of GitHub. */
@@ -124,6 +130,7 @@ const PLUGIN_ASKS = [
   "github.resolve_repo",
   "plugins.list",
   "identity.status",
+  "oauth.set",
   "place.update",
   "device.invite",
   "device.revoke",
