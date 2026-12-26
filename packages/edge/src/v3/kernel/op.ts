@@ -283,6 +283,7 @@ import {
   type AskSpec,
   type PlaceCriteria,
 } from "./asks.ts";
+import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { afterPause } from "./commit-checks.ts";
 import {
   Writer,
@@ -1723,35 +1724,12 @@ async function run(
       ? {
           // An approval for longer would let the caller resume too.
           oneUse: true,
-          headline: !call.input.paused
-            ? "Resume kitshn"
-            : call.input.lockdown
-              ? "Put kitshn in lockdown"
-              : "Pause kitshn",
+          headline: pauseHeadline(call.input),
           // Whoever only has to verify still gets asked for the passkey.
           beforeAsk: (asks: boolean) => {
             if (asks && !call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
           },
-          ...(call.input.paused
-            ? {
-                oneTimeReview: () => [
-                  // What an approver would not expect of a Pause.
-                  line.final(
-                    "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
-                  ),
-                  line.detail(
-                    "It also ends the hour in which somebody may read the logs or the data of an app after an approval.",
-                  ),
-                  line.change("Changes and new requests wait."),
-                  line.change(
-                    call.input.lockdown ? "Public sites need a login too." : "Public sites stay up.",
-                  ),
-                  line.change(
-                    "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",
-                  ),
-                ],
-              }
-            : {}),
+          ...(call.input.paused ? { oneTimeReview: () => pauseLines(call.input) } : {}),
         }
       : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
