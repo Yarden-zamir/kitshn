@@ -83,7 +83,7 @@ it("shares one operation for an hour, and names who still approves", async () =>
   expect((await screen.findByText(/agent can restart shop until/)).textContent).toContain(
     "as often as needed",
   );
-  expect(screen.getByText(/dana still approve/)).toBeTruthy();
+  expect(screen.getByText(/dana still approves each time/)).toBeTruthy();
   expect(screen.queryByText(/not only this one/)).toBeNull();
   await press("Share for 1 hour");
   await waitFor(() => expect(done).toHaveBeenCalledWith(expect.stringContaining("Shared until")));

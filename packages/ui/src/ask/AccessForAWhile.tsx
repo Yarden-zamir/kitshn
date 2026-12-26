@@ -198,7 +198,7 @@ function Give(props: {
         ...(any ? [] : [`${words} until ${until}, as often as needed.`]),
         ...(others.length
           ? [
-              `You are not asked again until then. ${others.map(({ label }) => plain(label)).join(" and ")} still approve each time.`,
+              `You are not asked again until then. ${new Intl.ListFormat("en").format(others.map(({ label }) => plain(label)))} still ${others.length === 1 ? "approves" : "approve"} each time.`,
             ]
           : ["Nobody is asked again until then."]),
         `It shows in the access list of ${target}, and you can end it there at any time.`,
