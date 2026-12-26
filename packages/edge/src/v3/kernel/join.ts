@@ -4,19 +4,28 @@
 import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  KERNEL_SETS,
   cardTarget,
+  effectiveAudience,
   evaluateRule,
+  isActive,
   isJsonObject,
   type JsonObject,
   line,
+  opPatternCovers,
   roomTarget,
+  said,
   type AskLine,
+  type AskNames,
   type CardId,
   type ChangeId,
   type Graph,
   type MemberId,
+  type OpInput,
   type Requirement,
   type RoomId,
+  type Said,
+  type Target,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
@@ -633,16 +642,75 @@ function addMachine(
   return commit(sql, writer, record.createdBy as MemberId, `machine.join ${name} ${placeId}`, now, null);
 }
 
-/** What an approver of Connect again reads (`Decision.tsx` never folds a `final` line). */
-export const connectAgainLines = (cutOff: boolean): readonly AskLine[] => [
-  line.final(
-    cutOff
-      ? "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds."
-      : "The present computer loses its access as soon as another one uses the code.",
-  ),
-  line.final("The other computer gets everything that this machine may do."),
-  line.change("The card keeps its Room, Wires, apps and schedules. The apps themselves are not copied."),
-];
+const SHOWN = 4;
+/** Some names, and how many more there are. Whom somebody who reads this may not see only counts. */
+function named(ids: Iterable<string>, name: (id: string) => Said) {
+  const all = [...new Set(ids)];
+  const known = all.map((id) => ({ id, said: name(id) })).filter(({ id, said }) => said.text !== id);
+  const shown = known.slice(0, SHOWN).map((each) => each.said);
+  const more = all.length - shown.length;
+  return [...shown, ...(more > 0 ? [said`${more} more`] : [])];
+}
+/** Whoever may run a command on this machine once it is there, by the share that says so. */
+const commanders = (graph: Graph, target: Target, now: number) =>
+  effectiveAudience(graph, target, now).grants.flatMap((grant) =>
+    grant.level === "control" &&
+    (grant.ops === null || grant.ops.some((op) => opPatternCovers(op, "exec.run")))
+      ? [grant.source.who]
+      : [],
+  );
+/** What a request for a join code says besides its name and its Room. */
+export function joinLines(
+  graph: Graph,
+  caller: MemberId,
+  { roomId, placeId, cutOff = false }: OpInput<"machine.join">,
+  names: Pick<AskNames, "member" | "card" | "room">,
+  now: number,
+): readonly AskLine[] {
+  const asker = graph.members.get(caller);
+  const agent = asker?.kind === "leaf" && asker.verifier !== "person";
+  const code = line.decides(
+    said`${names.member(caller)} gets the code${agent ? said`, and is an agent` : said``}. It works once, for one hour, on any computer.`
+      .text,
+  );
+  const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
+  const who = named(commanders(graph, target, now), names.member);
+  const commands = who.length === 0 ? [] : [line.decides(said`Can run commands on it then: ${who}`.text)];
+  if (placeId === undefined) {
+    const group = effectiveWiresOf(graph, KERNEL_SETS.machines.id as MemberId, now).map(
+      ({ targetKind, targetId }) => (targetKind === "room" ? names.room(targetId) : names.card(targetId)),
+    );
+    const reaches = [...new Map(group.map((each) => [each.text, each])).values()].slice(0, SHOWN);
+    return [
+      code,
+      ...commands,
+      ...(reaches.length === 0
+        ? []
+        : [line.decides(said`Like every machine, it gets access to: ${reaches}`.text)]),
+    ];
+  }
+  const apps = [...graph.cards.values()].filter(
+    (card) => card.id !== placeId && card.placeId === placeId,
+  ).length;
+  return [
+    line.final(
+      cutOff
+        ? "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds."
+        : "The present computer loses its access as soon as another one uses the code.",
+    ),
+    line.final("The other computer gets everything that this machine may do."),
+    code,
+    ...commands,
+    line.change(
+      apps === 0
+        ? "The card keeps its Room, shares and Actions."
+        : `${apps === 1 ? "Its app stays down until somebody deploys it again. Its" : `Its ${apps} apps stay down until somebody deploys them again. Their`} data does not move.`,
+    ),
+  ];
+}
+/** The shares that name exactly this group. */
+const effectiveWiresOf = (graph: Graph, who: MemberId, now: number) =>
+  [...graph.wires.values()].filter((wire) => wire.who === who && isActive(wire, now) && wire.asks === null);
 
 const NO_UNDO = "Undo cannot give a computer its access back. Use Connect again on the machine.";
 

@@ -373,6 +373,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     ...mapOperations,
     "wire.set",
     "wire.delete",
+    "machine.join",
     ...PLUGIN_ASKS,
     ...SHOWS_WHAT_ONE_SEES,
   ];

@@ -388,7 +388,7 @@ import {
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
-import { connectAgainLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
+import { joinLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -1566,7 +1566,12 @@ async function run(
   const pageDraft = draft?.siteDrop;
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
-    : changeInputs(call, { shows: shows ?? {}, ask });
+    : call.op === "machine.join"
+      ? (names, titled, sees) => [
+          ...changeInputs(call, { shows: shows ?? {}, ask })(names, titled, sees),
+          ...joinLines(reviewGraph(graph), caller.memberId, call.input, names, now),
+        ]
+      : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
     text,
@@ -1648,7 +1653,6 @@ async function run(
       ? {
           // One approval lets one computer in, never later ones.
           oneUse: true,
-          lines: connectAgainLines(call.input.cutOff === true),
           beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
         }
       : {}),

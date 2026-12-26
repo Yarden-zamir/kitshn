@@ -6385,6 +6385,36 @@ describe("a join code that people approved", () => {
       });
   }
 
+  scenario("says who gets the code, and what it opens", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "crew",
+      verifier: "person",
+      externalId: "crew@example.com",
+      body: { name: "Robin" },
+    });
+    f.grant("garden", "crew");
+    f.grant("garden", "all:machines", { level: "view" });
+    f.changed();
+    const page = async (input: object) => {
+      const asked = await f.op("bot", "machine.join", input);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      return (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    };
+    const added = await page(KINDS["a new machine"]);
+    expect(added).toContain(
+      "bot gets the code, and is an agent. It works once, for one hour, on any computer.",
+    );
+    expect(added.find((text) => text.startsWith("Can run commands on it then: "))).toMatch(/Robin.* more/);
+    expect(added.join()).toMatch(/Like every machine, it gets access to: .*Garden/i);
+    const again = await page(KINDS["another computer"]);
+    expect(again).toContain("The other computer gets everything that this machine may do.");
+    expect(again.join()).toMatch(/app stays down until somebody deploys it again/);
+    expect(again.join()).not.toContain("Like every machine");
+  });
+
   scenario("checks the approvals again while Cloudflare answers", async (f) => {
     const { token } = await start(f, KINDS["another computer"]);
     const before = clientOf(f);
