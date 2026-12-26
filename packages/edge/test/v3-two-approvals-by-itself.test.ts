@@ -169,6 +169,83 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(several[1]! - ordinary[1]!).toBeLessThanOrEqual(2);
   });
 
+  scenario("an edit starts a build again only once its people approved the new one", async (f) => {
+    ready(f);
+    const { id } = await approved(f);
+    const edited = { handler: { kind: "command", run: "make other" } };
+    f.awake.add("box");
+    tag(f);
+    const run = await claim(f);
+    tag(f, "v2");
+    const asked = await update(f, id, edited);
+    expect(asked).toMatchObject(asks);
+    // Nobody approved it yet, so the old version goes on.
+    expect((await beat(f, run)).data.status).toBe("ok");
+    await both(f, asked.askId);
+    expect(await update(f, id, edited)).toMatchObject({ ok: true });
+    expect((await beat(f, run)).data.status).toBe("canceled");
+    const old = "canceled: The settings of this build changed, and a new run took its place.";
+    expect((deliveries(f) as string[]).toSorted()).toEqual([old, "pending", "pending"]);
+    // The first one waits until its old run is gone, so the second one goes first.
+    expect(await claim(f)).toMatchObject({
+      attempt: 1,
+      event: { data: { tag: "v2" } },
+      handler: edited.handler,
+    });
+    // What waits for the new version ends with its approvals too, and no later edit brings back what ran on them.
+    expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+    const again = await update(f, id);
+    await both(f, again.askId);
+    expect(await update(f, id)).toMatchObject({ ok: true });
+    expect((deliveries(f) as string[]).toSorted()).toEqual([
+      "canceled: Its approvals ended.",
+      old,
+      "dropped: Its approvals ended.",
+    ]);
+  });
+
+  scenario("an edit of the time limit leaves a run alone, and its new approvals count for it", async (f) => {
+    ready(f);
+    const { id } = await approved(f);
+    tag(f);
+    const run = await claim(f);
+    const asked = await update(f, id, { timeout: 120_000 });
+    if (asked.askId) {
+      await both(f, asked.askId);
+      expect(await update(f, id, { timeout: 120_000 })).toMatchObject({ ok: true });
+    }
+    expect((await beat(f, run)).data.status).toBe("ok");
+    expect(deliveries(f)).toEqual(["leased"]);
+  });
+
+  for (const change of ["the same", "the time limit", "the command"])
+    scenario(`a run without its keys gets none from later approvals: ${change}`, async (f) => {
+      ready(f);
+      await f.op("owner", "values.set", { cardId: "tool", key: "TOKEN", value: "one", preview: false });
+      const { id } = await approved(f, { secrets: ["tool"] });
+      tag(f);
+      const run = await claim(f);
+      const keys = async () =>
+        (
+          await f.as({ verifier: "place", externalId: "box" }, "deliveries.credentials", {
+            deliveryId: run.deliveryId,
+            attempt: run.attempt,
+          })
+        ).error?.message;
+      expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+      expect(await keys()).toContain("Its approvals ended.");
+      const more = {
+        secrets: ["tool"],
+        ...(change === "the time limit" && { timeout: 120_000 }),
+        ...(change === "the command" && { handler: { kind: "command", run: "make other" } }),
+      };
+      const asked = await update(f, id, more);
+      expect(asked).toMatchObject(asks);
+      await both(f, asked.askId);
+      expect(await update(f, id, more)).toMatchObject({ ok: true });
+      expect(await keys()).toMatch(/Its approvals ended|Fenced/);
+    });
+
   scenario("End drops what waits, says so at a new commit, and lets a run go on", async (f) => {
     ready(f);
     const { id } = await approved(f);
