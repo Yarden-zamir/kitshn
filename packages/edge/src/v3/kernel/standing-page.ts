@@ -3,7 +3,6 @@
 import {
   addressText,
   hiddenText,
-  keyRefsOf,
   line,
   said,
   spanText,
@@ -13,40 +12,23 @@ import {
   type CardId,
 } from "@kitshn/core";
 import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { valueKeys } from "../db/store.ts";
+import { keysDiffer } from "./action-needs.ts";
 import { coversNothing } from "./command-page.ts";
 import { removes } from "../plugins/action-shows.ts";
 import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
-import { runsAlone, whenOf } from "./standing.ts";
+import { approvalStands, runsAlone, whenOf } from "./standing.ts";
+import { actionsOf } from "./exec.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
-/** What a store gives at each run, whatever it holds by then. */
-export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, gets = "It gets"): AskLine {
-  const held = [...valueKeys(sql, id)].sort();
-  const seen = held.every((key) => names.held(id, key, "app") !== undefined);
-  const now =
-    held.length === 0 ? said`none` : seen ? said`${held}` : said`${held.length} that not everybody here sees`;
-  return line.differs(
-    `${gets} every key of ${names.card(id).text}, also a new one, with what it holds then. Now: ${now.text}`,
-  );
-}
-
 /** What nobody can know when they approve: the lines of the box "Each run can differ". */
 function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNames): AskLine[] {
-  const { kind, service, secrets = [], headers = {}, body = "", trigger } = action;
-  const keys = [...new Set([...Object.values(headers), body].flatMap((text) => keyRefsOf(text)))];
+  const { kind, service, trigger } = action;
   return [
     ...(kind === "http"
-      ? keys.length === 0
-        ? []
-        : [
-            line.differs(
-              said`It sends the keys ${keys.map(({ key }) => key)}, with what they hold then.`.text,
-            ),
-          ]
+      ? []
       : [
           line.differs(
             service === undefined
@@ -54,7 +36,7 @@ function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNa
               : "It runs the programs of the version that the app has at that moment.",
           ),
         ]),
-    ...secrets.map((id) => storeDiffers(sql, id, names)),
+    ...keysDiffer(sql, action, names),
     ...(trigger === "webhook"
       ? [
           line.differs(
@@ -73,26 +55,30 @@ const stays = (changed: Actions, names: AskNames, placeId: CardId | null, who: s
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
 );
-/** Every share of a request counts for all that runs on it, also the one of the app in a deploy. */
-export const endsTogether = (...what: readonly (string | false | null | undefined)[]): AskLine[] => {
-  const all = what.filter((each) => typeof each === "string");
-  return all.length === 0
+/** For a request with several of them. The line about one of them says what ends it. */
+export const eachEnds = (count: number): AskLine[] =>
+  count < 2
     ? []
-    : [
-        line.detail(
-          `When a share that anything in this request rests on changes or ends, all of it stops running by itself: ${new Intl.ListFormat("en").format(all)}.`,
-        ),
-      ];
-};
-export const actionsAlone = (changed: Actions) => Object.values(changed).some(runsAlone) && "the Actions";
+    : [line.detail("Each of them ends for itself, and the others go on. Only a Pause ends them all.")];
+export const aloneIn = (changed: Actions) => Object.values(changed).filter(runsAlone).length;
 /** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
 export const RUNS_STAY = { lost: "What a run does stays done." } as const;
+/** An End counts also after the last approval: the page is another one then, so kitshn asks again. */
+const endedBefore = (sql: SqlStorage, card: Card, alone: readonly (readonly [string, RecipeAction])[]) =>
+  alone.flatMap(([name]) => {
+    const all = actionsOf(card);
+    const request = Object.hasOwn(all, name) ? all[name]!.approval : undefined;
+    return request === undefined || approvalStands(sql, request, name)
+      ? []
+      : [said`The approvals of the Action ${name} ended, and it starts again.`.text];
+  });
 /** What the ordinary lines about these Actions do not say, for whoever sees none of the runs. */
 export const standingLines =
   (sql: SqlStorage, card: Card, placeId: CardId | null, changed: Actions, who: string) =>
   (names: AskNames): AskLine[] => {
     const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
     return [
+      ...endedBefore(sql, card, alone).map(line.decides),
       ...alone.map(([name, action]) =>
         line.decides(
           `"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
@@ -136,7 +122,7 @@ export function standingPage(
       inputs: (names, titled, sees) => [
         ...lines(names, titled, sees),
         ...standingLines(sql, card, placeId, changed, who)(names),
-        ...endsTogether(alone.length > 1 && "the Actions"),
+        ...eachEnds(alone.length),
       ],
     };
   const [name, action] = one;
@@ -147,6 +133,7 @@ export function standingPage(
     ...shared,
     headline: said`Let ${action.title || name} run by itself`.text,
     inputs: (names, titled, sees) => [
+      ...endedBefore(sql, card, alone).map(line.decides),
       line.decides(`It runs ${whenOf(action)}, as ${as}. Nobody is asked again.`),
       line.decides(
         http

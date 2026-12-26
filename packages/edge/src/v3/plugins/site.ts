@@ -85,6 +85,7 @@ import {
   Unchanged,
   callOp,
   onCard,
+  onCardAlone,
   readWorkload,
   type CardReader,
   type Plugin,
@@ -449,7 +450,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
               fields: [],
               restartsRun: true,
               inputs: (names, titled) => [
-                ...entryLines(card, next, entries, nameOf(graph, memberId), names),
+                ...entryLines(config.sql, graph, card, next, entries, nameOf(graph, memberId), names),
                 ...lines(names, titled)
                   // On approvals it works although whoever set it up may not do it.
                   .filter(
@@ -509,7 +510,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         output: Schema.Struct({
           approvals: Schema.Array(Schema.Struct({ name: Schema.String, approval: ApprovalViewSchema })),
         }),
-        ...onCard("view"),
+        ...onCardAlone("view"),
         read: "rule",
         shows: { cardId: TARGET },
         after: READS,
@@ -577,7 +578,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           deliveryId: Schema.String.check(Schema.isMaxLength(64)),
         }),
         output: Delivery,
-        ...onCard("control"),
+        ...onCardAlone("control"),
         ask: { text: "replay the hook call {deliveryId} of {card}" },
         shows: { cardId: TARGET, deliveryId: decides("Hook call") },
         after: lost("The hook runs again. Undo cannot take back what it does."),
@@ -723,7 +724,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           }),
         ]),
         output: Schema.Struct({ row: Schema.NullOr(Row) }),
-        ...onCard("use"),
+        ...onCardAlone("use"),
         ask: { text: "{action} a row of the collection {collection} of {card}" },
         shows: {
           cardId: TARGET,
@@ -993,7 +994,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ifVersion: Schema.optionalKey(Version),
         }),
         output: Entry,
-        ...onCard("use"),
+        ...onCardAlone("use"),
         beforeAsk: checkKey,
         ask: { text: "set the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), value: siteValue(said`New value`), ifVersion: VERSION },
@@ -1010,7 +1011,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ifVersion: Schema.optionalKey(Version),
         }),
         output: Entry,
-        ...onCard("use"),
+        ...onCardAlone("use"),
         beforeAsk: checkKey,
         ask: { text: "change the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), patch: siteValue(said`Change`), ifVersion: VERSION },
@@ -1026,7 +1027,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ifVersion: Schema.optionalKey(Version),
         }),
         output: Schema.Struct({}),
-        ...onCard("use"),
+        ...onCardAlone("use"),
         beforeAsk: checkKey,
         ask: { text: "delete the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), ifVersion: VERSION },

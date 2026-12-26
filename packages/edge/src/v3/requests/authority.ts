@@ -1,3 +1,4 @@
+import type { Requirement as PolicyRequirement } from "@kitshn/core";
 import type { Ask } from "../db/store.ts";
 import type { AskSpec } from "../kernel/asks.ts";
 import type { AskDecision, RequestAction, RequestView } from "@kitshn/core/client";
@@ -33,6 +34,10 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly completion: "retry" | "job" | "client" | "oauth";
   };
 
+/** Some of what a request asked for, for one of the things that run on it. */
+export type Needs = readonly PolicyRequirement[];
+/** The shares that a part of a request rests on, and what they and their people looked like when it ran. */
+export type Part = { readonly digest: string; readonly paths: readonly string[] };
 export type Requirement = Pick<RequestView["rows"][number], "id" | "kind" | "label">;
 export type Answer = {
   readonly leaf: string;
@@ -67,6 +72,8 @@ export interface RequestAuthority {
   current(review: Review): boolean;
   /** The `scopeDigest` of this review now. */
   digest(review: Review): string;
+  /** What these needs of a request that ran rest on now, as `digest` and only for them. null: on nothing any more. */
+  part(review: Review, needs: Needs, noted: Part | undefined): Part | null;
   /** Revalidate the original reservation or exact non-command origin, including repo constraints. */
   origin(review: Review): boolean;
   session(review: Review, sessionRef: string): "live" | "ended";

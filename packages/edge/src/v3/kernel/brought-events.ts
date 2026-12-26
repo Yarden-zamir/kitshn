@@ -19,8 +19,10 @@ import { needText, OpFailure } from "./op.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import {
   approvedOf,
+  authorizedPlaces,
   checkNeed,
   isSubject,
+  runsOnMachine,
   NOT_APPROVED,
   standingName,
   writesCheck,
@@ -28,7 +30,7 @@ import {
   type Subscription,
 } from "./pubsub.ts";
 import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
-import { kindsOf, standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 
 const refused = (message: string) => new OpFailure("refused", message);
 
@@ -71,6 +73,11 @@ function tellsCommit(
   return all !== "null" && all === readers(asks) ? need : false;
 }
 
+const nameOfSpec = (spec: SubscriptionSpec) => JSON.stringify(spec.recipe?.name ?? spec.on);
+/** A recipe has more than this one, so a refusal says which one it is about. */
+export const withName = (spec: SubscriptionSpec, error: unknown) =>
+  error instanceof OpFailure ? new OpFailure(error.code, `${nameOfSpec(spec)}: ${error.message}`) : error;
+
 /**
  * What only several people can give, of all that a call changes. `given`: what the people whom the caller can ask can
  * give. `recipe`: what somebody ended stays ended with the next commit.
@@ -101,10 +108,14 @@ export function entriesOf(
             needs: approvedOf(sql, was),
             ended: !approvalStands(sql, was.request, standingName(was.id)),
           };
-    return [{ ...change, asks: needs, tells: tells !== false, before }];
+    // Where the owner holds one machine of a group alone, nobody is asked for the others, so it does not run there.
+    const given = new Set(needs.map((need) => canonicalJson(need)));
+    const found = authorizedPlaces(graph, owner, change.spec, now, given);
+    const places = runsOnMachine(change.spec.handler) && "places" in found ? found.places : [];
+    return [{ ...change, asks: needs, tells: tells !== false, before, places }];
   });
   type Entry = (typeof entries)[number];
-  const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
+  const nameIn = ({ spec }: Entry) => nameOfSpec(spec);
   const needsOf = (some: readonly Entry[]) => [
     ...new Map(some.flatMap(({ asks }) => asks.map((need) => [canonicalJson(need), need]))).values(),
   ];
@@ -133,9 +144,7 @@ export function entriesOf(
           const approved = new Set(asks.map((need) => canonicalJson(need)));
           storable(sql, graph, engine, owner, recipe ? "recipe" : old, spec, now, approved);
         } catch (error) {
-          // A deploy has more than this, so it says which one.
-          if (!(error instanceof OpFailure) || !(recipe || some.length > 1)) throw error;
-          throw new OpFailure(error.code, `${nameIn(entry)}: ${error.message}`);
+          throw recipe || some.length > 1 ? withName(entry.spec, error) : error;
         }
         // It runs already, exactly like this.
         if (
@@ -183,8 +192,8 @@ export interface Brought {
   /** What the deploy needs for them besides its app. */
   readonly needs: readonly Requirement[];
   readonly adds: Inputs;
-  /** What the page calls them together, `the functions`, `the commands` or both. */
-  readonly kinds: readonly string[];
+  /** How many of them the page names. */
+  readonly count: number;
   /** Why they can never run like this. */
   check(): void;
   /** Those that this request covers. Any other one stays for `subscriptions.replace`, which asks by itself. */
@@ -226,7 +235,7 @@ export function broughtEvents(
   return {
     // `check` says which one nobody can give.
     needs: asked.needsOf(asked.given),
-    kinds: kindsOf(entries).map((kind) => `the ${kind}`),
+    count: entries.length,
     adds: (names, titled, sees) =>
       subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
     check() {

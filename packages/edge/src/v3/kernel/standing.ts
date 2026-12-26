@@ -1,6 +1,7 @@
 // An Action or a subscription that runs by itself on the approvals of several people (`approval`). They approve it once,
 // and it runs while each of them, and the share that they rest on, is still there. It ends for good with a change of the
 // Action, with a Pause, with End, and when one of them loses that share. Its request keeps all of this.
+import type { Part } from "../requests/authority.ts";
 import {
   canonicalJson,
   evaluateRule,
@@ -214,6 +215,28 @@ export function approvalSeen(view: ApprovalView, seen: ReadonlySet<string>): App
   return { ...view, by: view.by.filter((id) => seen.has(id)), ended: by };
 }
 
+/** Only the first look writes. From then on each of them rests on its own shares. */
+function noteParts(sql: SqlStorage, id: string, found: Parameters<typeof newParts>[0]): void {
+  const news = newParts(found);
+  const stands = news.size === 0 ? undefined : projectionOf(sql, id)?.stands;
+  if (stands)
+    write(
+      sql,
+      id,
+      "$.stands",
+      stands.map((each) => (news.has(each.name) ? { ...each, part: news.get(each.name) } : each)),
+    );
+}
+const newParts = (
+  found: readonly {
+    readonly each: { readonly name: string; readonly part?: Part };
+    readonly part: Part | null;
+  }[],
+) =>
+  new Map(
+    found.flatMap(({ each, part }) => (part !== null && !each.part ? [[each.name, part] as const] : [])),
+  );
+
 /**
  * Ends what nobody stands by any more, for good: whoever takes access away expects nothing back because somebody undoes
  * another change. And it lets go of the requests that no Action names, so the sweep can take them. Whether one ended.
@@ -223,11 +246,17 @@ export function endLostStanding(
   sql: SqlStorage,
   now: number,
   {
-    holds,
+    parts,
     paused,
     named,
   }: {
-    readonly holds: (id: string) => boolean;
+    /** What runs on a request, each with what it rests on now. null: combined approvals are off, so nothing runs. */
+    readonly parts: (id: string) =>
+      | readonly {
+          readonly each: { readonly name: string; readonly part?: Part };
+          readonly part: Part | null;
+        }[]
+      | null;
     readonly paused: boolean;
     /** The Actions of the map and the subscriptions, by the request that they name. */
     readonly named: () => ReadonlyMap<string, readonly Named[]>;
@@ -252,12 +281,16 @@ export function endLostStanding(
       );
     else if (!over)
       try {
-        if (paused || !holds(id)) {
+        const current = paused ? null : parts(id);
+        if (current === null) {
           write(sql, id, "$.standsUntil", { at: now, why: paused ? "pause" : "share" } satisfies StandingEnd);
           ended = true;
-        } else
-          for (const each of own)
-            if (!each.covers() && endStanding(sql, id, each.name, { at: now, why: "share" })) ended = true;
+          continue;
+        }
+        noteParts(sql, id, current);
+        const lost = new Set(current.flatMap(({ each, part }) => (part === null ? [each.name] : [])));
+        for (const each of own) if (!lost.has(each.name) && !each.covers()) lost.add(each.name);
+        for (const name of lost) if (endStanding(sql, id, name, { at: now, why: "share" })) ended = true;
       } catch (error) {
         console.error("v3 approvals of an Action not checked", error);
       }

@@ -198,6 +198,7 @@ import {
   storePass,
   type RedeemResult,
   type StoreEnv,
+  allOf,
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
@@ -869,7 +870,7 @@ export class ConnectBridge {
   /** The wait for the first listing (`firstListing`). Null: it is over, or there was none. */
   private listing: Promise<void> | null | undefined;
 
-  private readonly holds: Holds = (id, at) => this.sessions.holds?.(id, at) ?? false;
+  private readonly holds: Holds = (on, at) => this.sessions.holds?.(on, at) ?? false;
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly config: ConnectConfig,
@@ -2227,7 +2228,7 @@ export class ConnectBridge {
       if (typeof port !== "number" || typeof protocol !== "string") return [];
       return doors.flatMap(({ id, caller, cardId: of, from, until }) => {
         const leaf = graph.members.get(caller);
-        return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(id, at)
+        return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(allOf(id), at)
           ? [
               {
                 memberId: caller,
@@ -3324,7 +3325,7 @@ export class ConnectBridge {
             look.caller === caller.leafId &&
             look.cardId === cardId &&
             look.from === from &&
-            this.holds(look.id, Date.now()),
+            this.holds(allOf(look.id), Date.now()),
         );
         if (
           !card ||

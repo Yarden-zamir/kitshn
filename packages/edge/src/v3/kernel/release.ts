@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { allOf } from "./passes.ts";
 import { olderConfigs } from "./site-standing.ts";
 import {
   fresh,
@@ -673,7 +674,7 @@ export function releasePlugin(
   function holds(id: string) {
     const [changes, now] = [store.totalChanges(sql), Date.now()];
     if (held?.id === id && held.changes === changes && now < held.until) return true;
-    if (config.combined?.()?.holds(id) !== true) return false;
+    if (config.combined?.()?.holds(allOf(id)) !== true) return false;
     const { until } = sql
       .exec<{ until: number | null }>("SELECT min(ends_at) AS until FROM wires WHERE ends_at>?", now)
       .one();

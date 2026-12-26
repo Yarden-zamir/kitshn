@@ -1,6 +1,7 @@
 import { readinessOperations } from "../src/v3/kernel/readiness.ts";
 // Load the same factories as the Worker. Generation only reads schemas, never a binding or an operation result.
 import { URL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { RecipeAction, FIELD_TARGETS, APP_FIELD_NAMES, PLUGIN_FIELDS } from "../../kitshn/src/v3/recipe.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -23,6 +24,7 @@ import {
   execOps,
   kernelOps,
   statsOps,
+  notAsked,
 } from "@kitshn/core";
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
@@ -135,44 +137,24 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringif
   )};
 `,
 );
-/** Whether each call needs exactly the level of the operation on the card that it names, as its own contract says. */
-function onItsCardAlone(name: string, op: (typeof entries)[number][1]): boolean {
-  if (Object.hasOwn(kernelOps, name) || Object.hasOwn(eventOps, name)) return false;
-  if (("body" in op && op.body === "bytes") || !("level" in op) || !op.level) return false;
-  if (Object.hasOwn(execOps, name)) return !("needsMore" in op);
-  if (Object.hasOwn(statsOps, name)) return true;
-  if (Object.hasOwn(machineOps, name)) return !HOST_COMMAND_OPS.has(name);
-  const contract = edge[name]!;
-  if (contract.requirementOps) return false;
-  try {
-    // Another input that the needs depend on throws here.
-    const input = new Proxy(
-      { cardId: "card" },
-      {
-        get(target, key) {
-          if (key !== "cardId") throw new Error(String(key));
-          return target.cardId;
-        },
-      },
-    );
-    const [need, ...more] = contract.requires(input);
-    return (
-      more.length === 0 &&
-      need?.targetKind === "card" &&
-      need.targetId === "card" &&
-      need.level === op.level &&
-      need.op === undefined
-    );
-  } catch {
-    return false;
-  }
+// The contract can show that a mark is wrong. What only the call says, such as an address, it cannot show.
+for (const [name, op] of entries) {
+  if (!("cardAlone" in op)) continue;
+  const contract = Object.hasOwn(edge, name) ? edge[name] : undefined;
+  const own = "level" in op ? [{ targetKind: "card", targetId: "card", level: op.level }] : [];
+  if (
+    HOST_COMMAND_OPS.has(name) ||
+    contract?.requirementOps ||
+    (contract && !isDeepStrictEqual(contract.requires({ cardId: "card" }), own))
+  )
+    throw new Error(`${name} needs more than its card, so it cannot be cardAlone.`);
 }
 await emit(
   "packages/core/src/card-operations.generated.ts",
   `// ${origin}
-/** The operations that need their level on the card that they name, and nothing else. */
+/** The operations that need their level on the card that they name, and nothing else, as they say themselves, and that kitshn asks people about. */
 export const CARD_OPERATIONS: ReadonlySet<string> = new Set(${JSON.stringify(
-    entries.filter(([name, op]) => onItsCardAlone(name, op)).map(([name]) => name),
+    entries.filter(([name, op]) => "cardAlone" in op && !notAsked(name)).map(([name]) => name),
   )});
 `,
 );

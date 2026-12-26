@@ -171,13 +171,13 @@ export function index(source: Source, trustVersion: string) {
           p.subject === row.subject &&
           p.revision,
       );
-  /** `answered`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
+  /** `answers`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
   function plan(
     locator: Locator,
     operation: Operation,
     now: number,
     frozen?: readonly string[],
-    answered?: ReadonlySet<MemberId>,
+    answers?: ReadonlySet<MemberId> | ((rows: readonly string[]) => ReadonlySet<MemberId>),
   ) {
     const { spec, target, completion, revision } = operation;
     const { op, origin } = locator;
@@ -202,6 +202,7 @@ export function index(source: Source, trustVersion: string) {
       return { refused: "infeasible" as const };
     const paths = decision.selected.map((path) => path.wireId);
     const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
+    const answered = typeof answers === "function" ? answers([...rows.keys()]) : answers;
     const audience = !answered && operation.audience !== false;
     const counting = (leaves: readonly MemberId[] = []) =>
       leaves.filter((leaf) => !answered || answered.has(leaf));

@@ -1,3 +1,4 @@
+import { allOf } from "./passes.ts";
 import {
   cardTarget,
   roomTarget,
@@ -122,7 +123,7 @@ export function inspectReleases(
     const requests = plan?.combinedId ? config.combined?.() : null;
     const holds = !!(row?.current
       ? requests?.readers(member, plan!.requirements)
-      : requests?.holds(plan!.combinedId!));
+      : requests?.holds(allOf(plan!.combinedId!)));
     if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {
         if (input.requestId)

@@ -13,7 +13,7 @@ import {
   CardIdSchema,
   PluginError,
   callOp,
-  onCard,
+  onCardAlone,
   readWorkload,
   type PluginCard,
   type CardReader,
@@ -174,7 +174,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
         description: "Delete one file of a files card, or with path null every file of the card.",
         input: Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String) }),
         output: Schema.Struct({}),
-        ...onCard("control"),
+        ...onCardAlone("control"),
         lowersAccess: true,
         shows: {
           cardId: TARGET,

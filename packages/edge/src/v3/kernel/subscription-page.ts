@@ -7,6 +7,7 @@ import {
   namesCommit,
   namesItem,
   namesUpload,
+  resolveRunOnRef,
   said,
   spanText,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -17,12 +18,14 @@ import {
   type MemberId,
   type Requirement,
   type SubscriptionSpec,
+  type CardId,
 } from "@kitshn/core";
 import { concurrencyOf, oneChance } from "@kitshn/core/subscription-rules";
 import { coversNothing } from "./command-page.ts";
 import { DEFAULT_MAX_ATTEMPTS, eventNeeds, keyNeeds, machinesOf, runNeed } from "./pubsub.ts";
 import type { Page } from "./service-page.ts";
-import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
+import { storeDiffers } from "./action-needs.ts";
+import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>
@@ -147,6 +150,17 @@ function limitsOf(spec: SubscriptionSpec) {
   ];
 }
 
+/** Whether it names more than one machine: a group or a label, which another machine can join, or several entries. */
+function namesGroup(graph: Graph, { runOn = [] }: SubscriptionSpec): boolean {
+  const refs = typeof runOn === "string" ? [runOn] : "allOf" in runOn ? runOn.allOf : runOn;
+  return (
+    refs.length > 1 ||
+    refs.some((ref) => {
+      const named = resolveRunOnRef(graph, ref);
+      return "member" in named && graph.members.get(named.member)?.kind === "set";
+    })
+  );
+}
 const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
@@ -157,6 +171,8 @@ export interface Entry {
   readonly spec: SubscriptionSpec;
   readonly tells: boolean;
   readonly asks: readonly Requirement[];
+  /** The machines where it can run on these approvals. */
+  readonly places: readonly CardId[];
   /** What people approved the last time under this name. null: nobody read about it yet. */
   readonly before: {
     readonly spec: SubscriptionSpec;
@@ -229,9 +245,8 @@ function newsOf(graph: Graph, all: readonly Entry[], gone: readonly string[], it
   const code = rest.some((each) => each.code);
   // A machine that the caller holds alone can join a label, and no right of the request says so.
   const joined = all.some(
-    ({ spec, before }) =>
-      before?.ended === false &&
-      machinesOf(graph, spec).some((id) => !before.needs.has(canonicalJson(runNeed(id)))),
+    ({ places, before }) =>
+      before?.ended === false && places.some((id) => !before.needs.has(canonicalJson(runNeed(id)))),
   );
   const only = joined ? "" : "only ";
   // One that ended can have taken a commit that nobody approved, so the first line names it.
@@ -296,7 +311,7 @@ const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /** `function`, `command`, or both words. */
-export const kindsOf = (all: readonly Entry[]): string[] => [
+const kindsOf = (all: readonly Entry[]): string[] => [
   ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
   ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
 ];
@@ -326,7 +341,8 @@ export function subscriptionPage(
           : all.length === 2
             ? "Both"
             : "All of them";
-  const placesOf = (spec: SubscriptionSpec) => machinesOf(graph, spec);
+  const places = new Map(all.map((entry) => [entry.spec, entry.places]));
+  const placesOf = (spec: SubscriptionSpec) => places.get(spec) ?? [];
   const run = (many: boolean, verb: string, plural = verb.replace(/s$/, "")) => (many ? plural : verb);
   const machine = all.some(({ spec }) => placesOf(spec).length > 0);
   const code = all.filter(({ spec }) => namesCommit(spec.on));
@@ -457,7 +473,18 @@ export function subscriptionPage(
         ...(all.some(({ spec }) => spec.handler.kind === "recipe")
           ? [line.detail("A function from another commit needs approvals of its own.")]
           : []),
-        ...(machine ? [line.detail("A machine that comes later needs approvals of its own.")] : []),
+        ...(machine
+          ? [
+              ...(all.some(({ spec }) => namesGroup(graph, spec))
+                ? [
+                    line.differs(
+                      `${one === null ? "One for a group" : "It"} also runs on another machine of the group once ${as} holds that one alone.`,
+                    ),
+                  ]
+                : []),
+              line.detail("Any other machine that comes later needs approvals of its own."),
+            ]
+          : []),
         ...(one === null
           ? together(
               all,
@@ -469,9 +496,7 @@ export function subscriptionPage(
                   .join("; ")}.`,
             ).map(line.detail)
           : [line.detail(`kitshn calls this event ${one.on}.`)]),
-        ...(one === null && within === null
-          ? [line.detail("When a share that one of them rests on changes or ends, all of them end together.")]
-          : []),
+        ...(one === null && within === null ? [...eachEnds(all.length)] : []),
         ENDS,
       ];
     },

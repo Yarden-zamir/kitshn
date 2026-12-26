@@ -235,7 +235,7 @@ import {
   siteEntries,
   webhookName,
 } from "./site-standing.ts";
-import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
+import { allOf, type RunsOn, prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
   passHash,
@@ -1991,7 +1991,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async requestHolds(waits = true) {
     const requests = this.deployRequests("any");
     if (waits) await inTime(requests?.prepare());
-    return (id: string, at: number) => requests?.holds(id, at) === true;
+    return (on: RunsOn, at: number) => requests?.holds(on, at) === true;
   }
 
   /** The requests whose check failed: kitshn prepares it, or did and asks once more. One that works leaves. */
@@ -2000,9 +2000,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The check of an open Session, in one turn. After a restart nothing may be prepared yet. Then a Session stays open
    * while kitshn prepares, for half a minute at most, and one more check decides. An error after that counts as no.
    */
-  private sessionHolds(id: string, at: number): boolean {
+  private sessionHolds(on: RunsOn, at: number): boolean {
+    // Each entry of a request can fail for itself, so a healthy one renews nothing for another one.
+    const id = JSON.stringify([on.request, on.part]);
     try {
-      const holds = this.deployRequests("any")?.holds(id, at) === true;
+      const holds = this.deployRequests("any")?.holds(on, at) === true;
       this.holdsFailed.delete(id);
       return holds;
     } catch (error) {
@@ -3726,7 +3728,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     },
                     protocol,
                   ),
-                holds: (id, at) => this.sessionHolds(id, at),
+                holds: (on, at) => this.sessionHolds(on, at),
                 opens: (id, from) => {
                   const until = this.deployRequests("any")!.openLook(id, from);
                   this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -7026,7 +7028,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const now = Date.now();
     // With combined approvals off nothing holds.
     const on = this.deployRequests("any") !== null;
-    const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(id, now));
+    const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(allOf(id), now));
     for (const { id } of over) lookEnds(sql, id, now);
     // Its address goes away with it.
     if (over.some(({ terminal }) => terminal === "localhost.share"))
@@ -7036,8 +7038,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }),
       );
     const stopped = endLostStanding(sql, now, {
-      // An error is no answer, so it ends nothing.
-      holds: (id) => on && (this.sessionHolds(id, now) || this.holdsFailed.has(id)),
+      parts: (id) => {
+        try {
+          return this.deployRequests("any")?.parts(id, now) ?? null;
+        } catch (error) {
+          // An error is no answer, so it ends nothing. This prepares what is missing, and then looks again.
+          this.sessionHolds(allOf(id), now);
+          throw error;
+        }
+      },
       paused: pauseModeOf(sql) !== "off",
       named: () => {
         const named = Map.groupBy(

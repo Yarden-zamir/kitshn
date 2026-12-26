@@ -1,5 +1,7 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import type { Holds } from "./passes.ts";
+import { runsOn } from "./pubsub.ts";
 import {
   BY_CALL,
   askBinding,
@@ -69,7 +71,7 @@ import {
   type OpOutcome,
   type PluginRun,
 } from "./op.ts";
-import { checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
+import { withName, checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
 import type { Requirement } from "@kitshn/core";
 import { inTime } from "./operation-requests.ts";
 import {
@@ -236,7 +238,7 @@ export async function runEventOp(
   // Until this ran, a share that needs a verification counts as not there. An ordinary run never waits for it.
   if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
-  const holds = (id: string, at: number) => combined?.holds(id, at) === true;
+  const holds: Holds = (on, at) => combined?.holds(on, at) === true;
   const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
@@ -515,7 +517,7 @@ async function credentials(
   caller: Caller,
   lease: EventOpInput<"deliveries.credentials">,
   now: number,
-  holds: (id: string, at: number) => boolean,
+  holds: Holds,
 ): Promise<EventOpOutput<"deliveries.credentials">> {
   const placeId = mustBeMachine(graph, caller, "deliveries.credentials");
   const fenced = () =>
@@ -534,7 +536,7 @@ async function credentials(
       const { needs, stands } = approvedFor(sql, sub.request, standingName(sub.id));
       if (
         !stands ||
-        !holds(sub.request, at) ||
+        !holds(runsOn(sub), at) ||
         !keyNeeds(spec).every((need) => holdsNeed(current, owner, need, needs, at))
       )
         throw refused(`Refused: ${APPROVALS_ENDED}`);
@@ -705,7 +707,7 @@ function run(
   rawInput: EventOpInput<EventOpName>,
   now: number,
   approved: Given | null,
-  holds: ((id: string, at: number) => boolean) | undefined,
+  holds: Holds | undefined,
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {
@@ -781,7 +783,11 @@ function run(
         const old = kept.get(spec);
         // Nothing of it runs, so what it lacks by now holds up no other one.
         if (old && !approvalStands(storage.sql, old.request, standingName(old.id))) continue;
-        validate(storage.sql, graph, caller.memberId, spec, now, givenTo(spec));
+        try {
+          validate(storage.sql, graph, caller.memberId, spec, now, givenTo(spec));
+        } catch (error) {
+          throw withName(spec, error);
+        }
       }
       const stopped = [...kept].flatMap(([spec, { id, request }]) =>
         approvalStands(storage.sql, request, standingName(id)) ? [] : [spec.recipe!.name],

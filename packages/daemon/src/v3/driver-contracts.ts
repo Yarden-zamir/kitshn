@@ -30,6 +30,7 @@ import {
   sizeText,
   spanText,
   targetOf,
+  type CardAlone,
   type Place,
   type Shows,
 } from "@kitshn/core";
@@ -177,6 +178,11 @@ const stream = <F extends Schema.Struct.Fields>(
   lowersAccess: false,
 });
 
+/** These say that they need only their card (`CardAlone`). One with an address needs the domain too. */
+const ALONE: { readonly cardAlone: CardAlone } = { cardAlone: true };
+const callAlone: typeof call = (...given) => ({ ...call(...given), ...ALONE });
+const streamAlone: typeof stream = (...given) => ({ ...stream(...given), ...ALONE });
+
 const commandBefore = (label: string) =>
   decides(label, (argv: readonly string[] | null) => (argv === null ? null : command(argv)));
 type ServiceInput = typeof ServicePublishInput.Type;
@@ -294,7 +300,7 @@ export const machineOps = {
     READS,
   ),
   "compose.logs_live": stream(empty, "Open a Session for live Compose logs.", {}, READS),
-  "compose.remove": call(
+  "compose.remove": callAlone(
     "control",
     RemoveInput,
     Schema.Null,
@@ -344,9 +350,17 @@ export const machineOps = {
     },
     BY_CALL,
   ),
-  "service.start": call("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
-  "service.stop": call("control", empty, serviceChange, "Stop a service.", { cardId: STOPS }, BY_CALL, true),
-  "service.remove": call(
+  "service.start": callAlone("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
+  "service.stop": callAlone(
+    "control",
+    empty,
+    serviceChange,
+    "Stop a service.",
+    { cardId: STOPS },
+    BY_CALL,
+    true,
+  ),
+  "service.remove": callAlone(
     "control",
     empty,
     empty,
@@ -371,7 +385,7 @@ export const machineOps = {
     { lines: details("Lines at most") },
     READS,
   ),
-  "site.rollback": call(
+  "site.rollback": callAlone(
     "control",
     SiteRollbackInput,
     Schema.Struct({
@@ -395,7 +409,7 @@ export const machineOps = {
     {},
     READS,
   ),
-  "site.remove": call(
+  "site.remove": callAlone(
     "control",
     empty,
     empty,
@@ -412,7 +426,7 @@ export const machineOps = {
     { port: decides("Port of the machine"), hostname: addresses },
     { undo: "call", access: "forever" },
   ),
-  "localhost.stop": call("control", empty, Schema.Null, "Stop a local port share.", {}, BY_CALL),
+  "localhost.stop": callAlone("control", empty, Schema.Null, "Stop a local port share.", {}, BY_CALL),
   "ports.set": call(
     "control",
     SetInput,
@@ -421,7 +435,7 @@ export const machineOps = {
     portShows,
     { undo: "call", access: "forever" },
   ),
-  "ports.open_door": call(
+  "ports.open_door": callAlone(
     "use",
     DoorInput,
     Schema.Struct({
@@ -439,8 +453,8 @@ export const machineOps = {
     },
     { undo: "call", access: { ms: DOOR_SECONDS * 1000 } },
   ),
-  "ports.remove": call("control", empty, Schema.Null, "Remove a port and its doors.", {}, BY_CALL, true),
-  [BEAM_OP]: stream(
+  "ports.remove": callAlone("control", empty, Schema.Null, "Remove a port and its doors.", {}, BY_CALL, true),
+  [BEAM_OP]: streamAlone(
     BeamInput,
     "Send a file to the machine inbox over a Session.",
     {
@@ -462,7 +476,7 @@ export const machineOps = {
     {},
     READS,
   ),
-  [SSH_SIGN_OP]: call(
+  [SSH_SIGN_OP]: callAlone(
     "control",
     SignInput,
     Schema.Struct({ signature: Schema.String }),

@@ -1,3 +1,4 @@
+import type { Part } from "../requests/authority.ts";
 import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember, identityEnabled } from "../db/store.ts";
@@ -57,6 +58,8 @@ export type Projection = {
     readonly name: string;
     /** What people approved for this one. What the request holds for another one does not count for it. */
     readonly needs: readonly string[];
+    /** The shares and people that this one rests on. Missing: nobody looked since it began, so all of them count. */
+    readonly part?: Part;
     readonly ended?: StandingEnd;
     readonly dropped?: number;
   }[];

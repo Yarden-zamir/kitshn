@@ -14,6 +14,7 @@ import {
   type AnyShows,
   type AskLine,
   type AskTemplate,
+  type CardAlone,
   type CardId,
   type Level,
   type MemberId,
@@ -428,6 +429,7 @@ interface OpBase<I extends Schema.Top> {
   readsValues?(input: I["Type"], caller: PluginCaller): unknown;
   /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
+  readonly cardAlone?: CardAlone;
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
@@ -450,6 +452,8 @@ export const onCard = (level: Level) => ({
   level,
   requires: (input: { readonly cardId: CardId }): readonly Need[] => [{ ...cardTarget(input.cardId), level }],
 });
+/** The same, and its handler checks nothing else of the caller (`CardAlone`). */
+export const onCardAlone = (level: Level) => ({ ...onCard(level), cardAlone: true as CardAlone });
 
 /**
  * An op whose handler checks its caller itself does that before anything else. Without a passkey the check throws, the

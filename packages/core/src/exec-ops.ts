@@ -184,6 +184,13 @@ const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Offsets = Schema.Struct({ out: Offset, err: Offset });
 
 /**
+ * No call needs more than the level of the operation on the card that it names: no address, no key of a store and no
+ * other card. Only such an operation can be a button of a Site on the approvals of several people (`CARD_OPERATIONS`).
+ * So an operation says it itself, and one that does not say it is left out.
+ */
+export type CardAlone = true;
+
+/**
  * Who may call an op: `level` on a card of the `target` kind. `job-caller`: the caller of the Job may call it too,
  * with no Wire (`jobs.get`, `jobs.output`, `jobs.stop`), so the handler checks the caller itself.
  */
@@ -208,8 +215,7 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly read?: true;
   readonly lowersAccess?: true;
   readonly jobCaller?: true;
-  /** A call can need more than this level on its card: the keys of a store, or what started the Job. */
-  readonly needsMore?: true;
+  readonly cardAlone?: CardAlone;
 }
 
 const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef<I, O>) => def;
@@ -310,7 +316,6 @@ export const execOps = {
   "exec.run": defineExecOp({
     input: Schema.Struct({ cardId: CardId, argv: Argv, env: defaultTo(Env, {}), ...runOptions }),
     output: RunOutput,
-    needsMore: true,
     level: "control",
     target: "place",
     description:
@@ -338,6 +343,7 @@ export const execOps = {
     }),
     output: Schema.Struct({ ...SessionGrant.fields, cert: Text, user: PosixUser }),
     level: "control",
+    cardAlone: true,
     target: "place",
     description:
       "Open an SSH shell with a Session Pass and a short-lived certificate for sshPublicKey. Omit user to use the daemon’s OS account. An explicit user must match that account. Root is never allowed.",
@@ -354,6 +360,7 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, port: Port, key: KeyThumbprint }),
     output: SessionGrant,
     level: "control",
+    cardAlone: true,
     target: "place",
     description: "Forward a TCP port of a machine (on its loopback) through a Session. Needs no sshd.",
     ask: { text: "forward the port {port} of {card}" },
@@ -376,7 +383,6 @@ export const execOps = {
       fingerprint: Schema.String,
       endsAt: Schema.optionalKey(Time),
     }),
-    needsMore: true,
     level: "control",
     target: "place",
     description:
@@ -393,7 +399,6 @@ export const execOps = {
   "action.run": defineExecOp({
     input: Schema.Struct({ ...actionRunInput.fields, action: ActionName }),
     output: RunOutput,
-    needsMore: true,
     level: "use",
     target: "app",
     description:
@@ -406,6 +411,7 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, key: KeyThumbprint }),
     output: SessionGrant,
     level: "use",
+    cardAlone: true,
     target: "port",
     description:
       "Connect to a port card: a Pass for one Session whose TCP streams each start with a dial frame.",
@@ -453,7 +459,6 @@ export const execOps = {
   "jobs.attach": defineExecOp({
     input: Schema.Struct({ cardId: CardId, jobId: JobId, key: KeyThumbprint }),
     output: SessionGrant,
-    needsMore: true,
     level: "control",
     target: "any",
     description:
@@ -467,6 +472,7 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, jobId: JobId }),
     output: Schema.Struct({}),
     level: "control",
+    cardAlone: true,
     target: "any",
     description: "Stop a running Job and its process group. A deploy does not stop.",
     ask: { text: "stop the Job {jobId} on {card}" },
