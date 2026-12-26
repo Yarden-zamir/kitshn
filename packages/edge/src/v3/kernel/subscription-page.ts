@@ -39,7 +39,6 @@ import {
   staysDone,
 } from "./things.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
-import { keyStays, reachesAll } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>
   // `validate` says what is gone.
@@ -185,7 +184,6 @@ function namesGroup(graph: Graph, { runOn = [] }: SubscriptionSpec): boolean {
     })
   );
 }
-const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
 );
@@ -277,7 +275,6 @@ const removedLine = (gone: readonly string[]) =>
           `Removed: ${listed(gone.map(quoted))}. ${gone.length === 1 ? "It runs" : "They run"} until everybody approved.`,
         ),
       ];
-const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
 
 /** `function`, `command`, or both words. */
 const kindsOf = (all: readonly Entry[]): string[] => [

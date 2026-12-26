@@ -362,12 +362,16 @@ const queries: Kind<QueryConfig> = {
       ),
     ],
     sql: [
-      part(
-        "line",
-        ({ sql }) => sql,
-        (sql) => said`${sql}`,
-        said`It now runs the SQL`,
-      ),
+      {
+        ...part<QueryConfig, string>(
+          "line",
+          ({ sql }) => sql,
+          (sql) => said`${sql}`,
+          said`It now runs the SQL`,
+        ),
+        // It decides what its readers get.
+        access: true,
+      },
     ],
   },
 };

@@ -206,6 +206,15 @@ export function demoDeployAsks(now: number): AskView[] {
             group: "now",
           },
         ],
+        things: [
+          { kind: "files", name: "3 files", short: "Publishes the app", group: "now" },
+          {
+            kind: "settings",
+            name: "2 settings",
+            short: "Hook newsletter and Collection comments",
+            group: "now",
+          },
+        ],
         undo: { lost: "Undo cannot restore a retired workload." },
         access: "none",
       },
