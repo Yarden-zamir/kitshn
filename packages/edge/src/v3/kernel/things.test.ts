@@ -1,7 +1,16 @@
 import { line, said, type AskLine, type ThingFacts } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { classified, decisionOf } from "./asks.ts";
-import { about, codePower, fullAccess, getsKeys, keyPower, staysDone } from "./things.ts";
+import {
+  about,
+  codePower,
+  fullAccess,
+  getsKeys,
+  keyPower,
+  logsShow,
+  runsAtGitHub,
+  staysDone,
+} from "./things.ts";
 
 const shown = (lines: readonly AskLine[]) =>
   decisionOf(classified(lines, { undo: "call", access: "none" }) as never);
@@ -96,8 +105,30 @@ describe("the rows of a request", () => {
     ).toEqual([
       "Whoever can push to shop writes the code of all 3. So can another repository, if an owner links it.",
     ]);
+    // Six names read slower than the one that is missing.
+    const six = ["a", "b", "c", "d", "e", "f"];
+    const many = [
+      ...six.flatMap((name) => row(fn(name))),
+      ...about({ kind: "files", name: "1 file", short: "Starts it", group: "now" }, [
+        line.decides("Port: 80"),
+      ]),
+    ];
+    expect(texts([...many, ...all(...six.slice(0, 5))])).toEqual([
+      '5 of the 6 (all but "f") can do everything on box, and bot could copy the key of box.',
+    ]);
+    // Files and addresses run nothing, so they do not count.
+    expect(texts([...many, ...all(...six)])[0]).toMatch(/^All 6 can do/);
+    expect(texts([...many, ...all("a", "b", "c")])[0]).toMatch(/^"a", "b" and "c" can do/);
     expect(texts([...rows, getsKeys("vault", '"a"', said`vault`, "K")])).toEqual([
       '"a" gets every key of vault, also new ones. Now: K',
+    ]);
+  });
+
+  it("keeps open who reads a log, and which keys GitHub Actions gets", () => {
+    const lines = [...row(fn("a")), logsShow('"a"'), runsAtGitHub('"a"', said`build.yml`, said`shop`)];
+    expect(shown(lines).lines.flatMap(({ of, text }) => (of === undefined ? [text] : []))).toEqual([
+      'Whoever sees the commit on GitHub reads the end of the log of "a".',
+      'If no machine can run "a", GitHub Actions runs the workflow build.yml, with the keys of shop.',
     ]);
   });
 
