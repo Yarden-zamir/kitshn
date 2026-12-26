@@ -18,6 +18,8 @@ kitshn jobs stop box job-123
 
 A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
 
+Whoever sees a card sees its Jobs, and you always see the ones that you started. Access to the machine alone shows no Job of an app on it. If somebody needs those, share the app with them.
+
 `--notify` pushes to your devices when the Job ends, unless you muted Jobs. For an agent or a machine, it pushes to the person who joined that machine. The command says when it reaches no device.
 
 | Task | Example |

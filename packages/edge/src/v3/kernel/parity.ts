@@ -41,6 +41,7 @@ import { signOutEverybody } from "./content.ts";
 import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
+import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
@@ -117,8 +118,7 @@ export async function parityRoute(request: Request, path: string, context: Parit
     return history(request, {
       ...context,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
-      readsMap: holdsTopRoom(context.graph, context.viewer, READ_MAP, context.now),
-      reach: reachableCards(context).map((card) => card.id),
+      reader: jobReader(context.graph, context.viewer, context.now),
     });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
   if (path.startsWith(RUN_PREFIX) && method === "GET") return runOf(path.slice(RUN_PREFIX.length), context);
@@ -215,23 +215,17 @@ export function changeRows(
 
 // ── Jobs ────────────────────────────────────────────────────────────────────
 
-/** The newest jobs on cards and places that the viewer reaches, and the viewer's own jobs. */
+/** The newest jobs that the viewer sees (`showsJob`). */
 function jobs(request: Request, context: ParityContext): Response {
   const url = new URL(request.url);
   const limit = intParam(url, "limit", PAGE_DEFAULT, PAGE_MAX);
   if (limit === "bad" || limit === null) return error(400, "invalid", `limit is 1 to ${PAGE_MAX}.`);
   const cardId = url.searchParams.get("cardId");
-  const reach = JSON.stringify(reachableCards(context).map((card) => card.id));
   const ids = context.sql
     .exec<{ id: string }>(
-      `SELECT id FROM jobs
-       WHERE (card_id IN (SELECT value FROM json_each(?)) OR place_id IN (SELECT value FROM json_each(?))
-              OR caller = ?)
-         AND (? IS NULL OR card_id = ?)
+      `SELECT id FROM jobs WHERE ${SHOWN_JOB} AND (? IS NULL OR card_id = ?)
        ORDER BY created_at DESC, id LIMIT ?`,
-      reach,
-      reach,
-      context.viewer,
+      ...shownJobArgs(jobReader(context.graph, context.viewer, context.now)),
       cardId,
       cardId,
       limit,
@@ -384,16 +378,12 @@ function notifications(context: ParityContext): Response {
   const mutes = activeMutes(readMutes(sql, viewer), now);
   const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
   const reach = reachableCards(context);
-  const reachIds = JSON.stringify(reach.map((card) => card.id));
   const failed = sql
     .exec<{ id: string }>(
-      `SELECT id FROM jobs WHERE state = 'failed' AND created_at > ?
-         AND (card_id IN (SELECT value FROM json_each(?)) OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
+      `SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? AND ${SHOWN_JOB}
        ORDER BY created_at DESC LIMIT ?`,
       now - JOB_FAILURE_SHOWN_MS,
-      reachIds,
-      reachIds,
-      viewer,
+      ...shownJobArgs(jobReader(graph, viewer, now)),
       PAGE_DEFAULT,
     )
     .toArray()
@@ -716,10 +706,9 @@ export function notifyTargets(
 }
 
 /**
- * The pushes of a failed job, to the people who see it in `GET /api/notifications`: they reach its card or its place,
- * or they started it. A run that asked for a push also reaches the person behind its agent (`notifiedMember`). Only a person who reaches the card reads its name, so a person who reaches only the place gets
- * a message without it. The message never holds the summary: it can hold daemon output, and a push shows on a lock
- * screen (K-1907). A tap opens the map, where the bell shows the reason.
+ * The pushes of a failed job, to the people who see it in `GET /api/notifications` (`showsJob`). A run that asked for a
+ * push also reaches the person behind its agent (`notifiedMember`). Only a person who sees the card reads its name. The
+ * message never holds the summary: it can hold daemon output, and a push shows on a lock screen (K-1907). A tap opens the map, where the bell shows the reason.
  */
 export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
@@ -727,12 +716,8 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
   const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
   const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
     if (card !== undefined && reach.has(card.id)) named.add(viewer);
-    return (
-      (job.cardId !== null && reach.has(job.cardId)) ||
-      (job.placeId !== null && reach.has(job.placeId)) ||
-      job.caller === viewer ||
-      asked === viewer
-    );
+    const cards = holdsTopRoom(graph, viewer, READ_MAP, now) ? null : reach;
+    return asked === viewer || showsJob(job, { viewer, cards });
   });
   const id = `job:${job.id}`;
   const batch = (title: string, to: readonly PushDeviceTarget[]): PushBatch => ({

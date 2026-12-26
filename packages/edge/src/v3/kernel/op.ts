@@ -300,7 +300,7 @@ import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { deployCovers } from "./run-approvals.ts";
-import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
 import {
@@ -3165,7 +3165,7 @@ async function withJob(
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
     publish([
-      { event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: jobAudience(next) },
+      { event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: { job: next } },
     ]);
   };
   save(job);

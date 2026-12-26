@@ -81,7 +81,7 @@ import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
-import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
+import { executionContext, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
@@ -322,7 +322,7 @@ export const jobEvent = (job: store.Job): Broadcast => ({
     kind: job.kind,
     progress: null,
   },
-  to: jobAudience(job),
+  to: { job },
 });
 
 /** The requirements that started a Job: its caller still needs them to attach to it. */

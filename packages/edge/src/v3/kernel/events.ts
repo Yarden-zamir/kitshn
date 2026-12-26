@@ -42,23 +42,19 @@ export type LiveEvent =
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
 /**
- * An event and the leaves whose tabs get it. Ask events go only to the caller and the approvers. `{ card }`: the
- * tabs whose viewer sees that card (`seesCard`); with `key`, only those whose viewer may also name that key of the card
- * (`seesKey`), so an event about a key tells no one else that the key exists.
+ * An event and the leaves whose tabs get it (`liveAudience`). Ask events go only to the caller and the approvers.
+ * `{ card }`: the tabs whose viewer sees that card. With `key`, only those whose viewer may also name that key of the card
+ * with no passkey, so an event about a key tells no one else that the key exists. `{ job }`: the tabs whose viewer sees
+ * that Job.
  */
 export interface Broadcast {
   readonly event: LiveEvent;
-  readonly to: "all" | readonly MemberId[] | { readonly card: string; readonly key?: string };
+  readonly to:
+    | "all"
+    | readonly MemberId[]
+    | { readonly card: string; readonly key?: string }
+    | { readonly job: Pick<Job, "cardId" | "caller"> };
 }
-
-/**
- * M3: who gets the `job.updated` events of a Job: the tabs that see its card, or the caller alone for a Job on no card,
- * so a Job never names a card, its kind or its progress to a tab that cannot see the card.
- */
-export const jobAudience = (job: {
-  readonly cardId: string | null;
-  readonly caller: string;
-}): Broadcast["to"] => (job.cardId === null ? [job.caller as MemberId] : { card: job.cardId });
 
 export type ExecutionCause = Pick<Execution, "parentExecutionId" | "commandId">;
 

@@ -10,6 +10,7 @@ import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
 import { control, replaceControl } from "../page-control.ts";
+import { isMembers, liveAudience } from "./live-audience.ts";
 import { pushGraph, unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -425,7 +426,6 @@ import {
   jobCause,
   runOfJob,
   type ExecutionCause,
-  jobAudience,
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
@@ -587,7 +587,6 @@ import {
   canReadState,
   holdsTopRoom,
   readState,
-  seesKey,
   topRoomGrants,
   seenMembers,
 } from "./state.ts";
@@ -2786,7 +2785,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.putJob(sql, job);
       const { id: jobId, state, kind } = job;
       this.publish([
-        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(job) },
+        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: { job } },
       ]);
     };
     const context = executionContext(sql, caller);
@@ -6949,7 +6948,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.broadcast(broadcasts);
   }
   private broadcast(broadcasts: readonly Broadcast[]) {
-    let graph: Graph | null = null;
+    const audience = liveAudience(this.ctx.storage.sql);
     const viewerOf = (socket: WebSocket) =>
       this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as MemberId | undefined;
     for (const { event, to } of broadcasts) {
@@ -6957,17 +6956,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
-          : "card" in to
-            ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
-                graph ??= unattendedGraph(this.ctx.storage.sql);
+          : isMembers(to)
+            ? [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))]
+            : this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
                 const viewer = viewerOf(socket);
-                return (
-                  viewer !== undefined &&
-                  seesCard(graph, viewer, to.card as CardId, now) &&
-                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, now, true))
-                );
-              })
-            : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+                return viewer !== undefined && audience.has(to, viewer, now);
+              });
       if (sockets.length === 0) continue;
       const connection =
         event.type === "place.connection"
@@ -6979,7 +6973,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       let messageFor = (_viewer: MemberId | undefined) => message;
       if (connection !== undefined && "placeId" in event) {
         // Each viewer gets the part of it that they may know.
-        const known = (graph ??= unattendedGraph(this.ctx.storage.sql));
+        const known = audience.unattended();
         const connectionFor = this.connectionsFor(event.placeId as CardId, connection, now);
         messageFor = (viewer) => {
           if (viewer === undefined) return message;
