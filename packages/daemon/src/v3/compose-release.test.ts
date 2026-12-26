@@ -18,7 +18,6 @@ import { composePlugin } from "./plugins/compose.ts";
 import { appSocketFolder, meshSocketFolder } from "./apphost.ts";
 import {
   activeProjectOf,
-  freePort,
   keepReleases,
   pinVolumes,
   proxyUpstream,
@@ -33,7 +32,7 @@ import {
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
-import { C, deployApp, fakeRunner, owner, tempFolder, until, type Call } from "./testkit.ts";
+import { C, deployApp, fakeRunner, owner, recipePort, tempFolder, until, type Call } from "./testkit.ts";
 
 const at = (cardId: string, input: unknown, caller: Caller = owner) => ({ cardId: C(cardId), caller, input });
 const digest = (char: string) => `sha256:${char.repeat(64)}`;
@@ -269,7 +268,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = dockerWith(each.runs);
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const port = each.port === null ? null : await freePort();
+    const port = each.port === null ? null : await recipePort(data);
     const result = (await deployApp(
       host,
       at("shop", {
@@ -799,7 +798,7 @@ describe("compose releases", () => {
 
   it("forwards the recipe port of a blue/green port app to the active slot", async () => {
     const data = tempFolder();
-    const port = await freePort();
+    const port = await recipePort(data);
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
     try {
@@ -826,7 +825,7 @@ describe("compose releases", () => {
 
   it("stops the proxy when a blue/green port app goes back to recreate, so the app takes the recipe port", async () => {
     const data = tempFolder();
-    const port = await freePort();
+    const port = await recipePort(data);
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
     try {
@@ -945,6 +944,124 @@ describe("boot recovery", () => {
     );
     expect(readRecord(data, C("shop"))?.activeSlot).toBe("b");
     expect(commands()).toEqual(["docker compose -p shop-g down --remove-orphans"]);
+  });
+});
+
+/** The daemon starts again with the same data. `answer`: what `docker ps` says about each of its questions. */
+async function restarted(data: string, answer: (command: string) => string | null) {
+  stopProxy(data, C("shop"));
+  const { runner, commands } = fakeRunner((command) => {
+    const ids = command.startsWith("docker ps ") ? answer(command) : "";
+    return ids === null ? { code: 1, stderr: "Cannot connect to the Docker daemon" } : { stdout: ids };
+  });
+  await recoverReleases(
+    data,
+    runner,
+    (cardId) => appSocketFolder(data, cardId),
+    () => {},
+  );
+  return () => commands().filter((command) => command.startsWith("docker ps "));
+}
+
+describe("the port of a blue/green app after a restart", () => {
+  const get = async (port: number) =>
+    (await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: "close" } })).text();
+
+  /** A running app, whose slot is on `slotPort`. The fake Docker answers there as `shop-b`. */
+  async function running() {
+    const data = tempFolder();
+    onTestFinished(() => stopProxy(data, C("shop")));
+    const port = await recipePort(data);
+    const { runner } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await deployApp(
+      host,
+      at("shop", {
+        ...deployInput,
+        port,
+        strategy: "blue-green",
+        healthcheck: { path: "/", intervalMs: 100, timeoutMs: 2000 },
+      }),
+    );
+    return { data, port, slotPort: readRecord(data, C("shop"))!.activePort! };
+  }
+
+  it("goes to the container that has the port, and asks Docker once", async () => {
+    const { data, port, slotPort } = await running();
+    const asked = await restarted(data, (command) => (command.includes("publish=") ? "cid\n" : ""));
+    expect(asked()).toEqual([]);
+    expect(await Promise.all([get(port), get(port)])).toEqual(["shop-b", "shop-b"]);
+    expect(await get(port)).toBe("shop-b");
+    expect(asked()).toEqual([
+      `docker ps -q --filter label=com.docker.compose.project=shop-b --filter publish=${slotPort}`,
+    ]);
+  });
+
+  it("goes to a container in the network of the machine, which publishes no port", async () => {
+    const { data, port } = await running();
+    await restarted(data, (command) => (command.includes("network=host") ? "cid\n" : ""));
+    expect(await get(port)).toBe("shop-b");
+  });
+
+  it("never goes to another program on the port, and goes on once the container has it", async () => {
+    const { data, port } = await running();
+    // First Docker does not run yet, then it runs without this container.
+    let ids: string | null = null;
+    await restarted(data, () => ids);
+    await expect(get(port)).rejects.toThrow();
+    ids = "";
+    await expect(get(port)).rejects.toThrow();
+    ids = "cid\n";
+    expect(await get(port)).toBe("shop-b");
+  });
+
+  it("asks again after a refused connection", async () => {
+    const { data, port, slotPort } = await running();
+    let ids = "cid\n";
+    const asked = await restarted(data, () => ids);
+    expect(await get(port)).toBe("shop-b");
+    // The container stops, and later another program takes its port.
+    const slot = servers.pop()!;
+    await new Promise((done) => slot.close(done));
+    await expect(get(port)).rejects.toThrow();
+    ids = "";
+    const other = createHttpServer((_request, response) => response.end("another program"));
+    servers.push(other);
+    await new Promise<void>((done) => other.listen(slotPort, "127.0.0.1", done));
+    await expect(get(port)).rejects.toThrow();
+    expect(asked()).toHaveLength(3);
+  });
+
+  it("gives two deploys at the same time different ports, and keeps the one of a stopped app free", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const names = ["one", "two", "three"];
+    onTestFinished(() => names.forEach((name) => stopProxy(data, C(name))));
+    const deploy = async (name: string, port: number) =>
+      deployApp(
+        host,
+        at(name, {
+          ...deployInput,
+          hostname: `${name}.example.com`,
+          port,
+          strategy: "blue-green",
+          healthcheck: { path: "/", intervalMs: 100, timeoutMs: 2000 },
+        }),
+      );
+    const one = await recipePort(data);
+    const two = await recipePort(data, one);
+    const three = await recipePort(data, one, two);
+    // Each deploy looks at the same port first.
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    onTestFinished(() => random.mockRestore());
+    await Promise.all([deploy("one", one), deploy("two", two)]);
+    for (const server of servers.splice(0)) await new Promise((done) => server.close(done));
+    await deploy("three", three);
+    const ports = names.map((name) => readRecord(data, C(name))?.activePort);
+    expect(new Set(ports).size).toBe(3);
+    const given = upOf(calls).map((call) => Number(call.options?.env?.["KITSHN_PORT"]));
+    expect(new Set(given)).toEqual(new Set(ports));
   });
 });
 

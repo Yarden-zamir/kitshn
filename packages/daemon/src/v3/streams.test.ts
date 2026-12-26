@@ -264,7 +264,7 @@ describe.skipIf(process.platform === "win32")(
       const stream = await handedOver(port, { cardId: "web" });
       onTestFinished(() => stopProxy(data, C(card)));
       // New callers go to another slot.
-      await bindProxy(data, C(card), port, await freePort());
+      await bindProxy(data, C(card), port, { port: await freePort(), has: async () => true }, true);
       await settled();
       expect(state(stream)).toEqual(expected);
     });

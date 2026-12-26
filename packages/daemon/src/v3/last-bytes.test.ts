@@ -65,7 +65,8 @@ const WAYS: Record<string, (service: Service) => Promise<Way>> = {
   async "a Compose port"(service) {
     const [data, port] = [tempFolder(), await freePort()];
     onTestFinished(() => stopProxy(data, cardId));
-    await bindProxy(data, cardId, port, (service as { port: number }).port);
+    const upstream = { port: (service as { port: number }).port, has: async () => true };
+    await bindProxy(data, cardId, port, upstream, true);
     return { port, host: "app" };
   },
   async "the tunnel gate"(service) {
