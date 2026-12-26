@@ -279,10 +279,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
-        (projection.generation !== undefined &&
-          projection.generation !== memberGeneration(s.sql, origin.caller)) ||
-        // It would start by itself for a login that its person ended.
-        (!started && saved?.start && signedOutSinceAsked(s.sql, id, origin.caller)) ||
+        // It would start by itself, for a login that its person ended or for somebody else.
+        (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
@@ -512,12 +510,18 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(call.run
-      ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
+      ? {
+          start: {
+            op: call.run.op,
+            input: call.run.input,
+            provenBy: provenBy(graph, caller.memberId),
+            generation: memberGeneration(sql, caller.memberId),
+          },
+        }
       : {}),
     ...(call.window ? { window: call.window } : {}),
     ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
-    generation: memberGeneration(sql, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
@@ -670,12 +674,13 @@ function explained<T>(run: () => T): T {
   }
 }
 
-/** Whether the person who asked signed out everywhere since. */
-const signedOutSinceAsked = (sql: SqlStorage, id: string, caller: string) => {
+/** Whether the person who asked signed out everywhere since, or was deleted. */
+function startsForNobody(sql: SqlStorage, id: string, caller: string, generation?: string | null) {
+  if (generation !== undefined && generation !== memberGeneration(sql, caller)) return true;
   // null: it is being made now.
   const at = requestedAt(sql, id);
   return at !== null && isPerson(loadGraph(sql), caller) && signedOutSince(sql, at);
-};
+}
 /** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
 const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
   asked === undefined || asked === provenBy(graph, identity.memberId);

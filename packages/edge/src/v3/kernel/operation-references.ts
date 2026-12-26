@@ -41,13 +41,17 @@ export type Projection = {
   /** Why the caller asks, in its own words. */
   intent?: string;
   /** The command that the last approval starts. Without it, the caller sends its call again. */
-  start?: { op: string; input: unknown; provenBy: string };
+  start?: {
+    op: string;
+    input: unknown;
+    provenBy: string;
+    /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
+    generation?: string | null;
+  };
   /** The Job that the request started. */
   job?: string;
   /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
   provenBy?: string;
-  /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
-  generation?: string | null;
   /** The login that used the approvals. Where they took a verification, no other login goes on with them. */
   usedBy?: string;
   /** When a look inside is over (looks.ts). */

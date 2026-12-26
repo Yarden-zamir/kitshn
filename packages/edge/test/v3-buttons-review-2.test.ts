@@ -80,27 +80,42 @@ for (const way of ["one approver", "several"] as const)
       await f.settle();
       expect(await runs(f)).toBe(1);
     });
-    for (const [what, fixedInput, allow] of [
-      ["wait", { argv: ["cat"], wait: true }, "input"],
-      ["detach", { argv: ["cat"], detach: true }, "input"],
-    ] as const)
-      scenario(`keeps no text that goes into a command (${what})`, async (f) => {
+    scenario(
+      "keeps no input that the operation of a machine calls secret, and its page sends it",
+      async (f) => {
         const button = {
-          cardId: "box",
-          op: "exec.run",
-          fixedInput,
-          allowInputKeys: [allow],
+          cardId: "shop",
+          op: "compose.restart",
+          allowInputKeys: ["note"],
           grantedBy: "owner",
         };
+        putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
+        const workload = { driver: "compose", hostname: "shop.example.com" };
+        putCard(f.sql, card("shop", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+        const ask = { text: "restart {card}", secret: ["note"] };
+        f.sites.plugins = [
+          {
+            plugin: "compose",
+            version: "3.0.0",
+            external: false,
+            capability: { workload: ["compose"] },
+            ops: [{ name: "compose.restart", mode: "call", level: "control", ask }],
+          },
+        ];
         await setUp(f, way, button);
-        const press = prepared(f, button, { input: "hunter2-hunter2" });
-        const asked = await press.submit();
-        const rows = kept(f)
-          .split("\n")
-          .filter((row) => row.includes("hunter2"))
-          .map((row) => row.slice(0, 40));
-        expect(rows).toEqual([]);
-      });
+        const press = prepared(f, button, { note: "hunter2-hunter2" });
+        const { askId, status } = await press.submit();
+        expect(status).toBe("pending");
+        expect(kept(f)).not.toContain("hunter2");
+        await approve(f, way, askId);
+        await f.settle();
+        expect(f.sites.calls).toEqual([]);
+        expect(press.check().status).toBe("approved");
+        await press.submit();
+        expect(f.sites.calls).toHaveLength(1);
+        expect(kept(f)).not.toContain("hunter2");
+      },
+    );
     scenario("a person who is deleted and comes back with the same address starts nothing", async (f) => {
       await setUp(f, way);
       const press = prepared(f);
@@ -110,6 +125,7 @@ for (const way of ["one approver", "several"] as const)
       await approve(f, way, askId);
       const { data } = await f.op("owner", "member.delete", { memberId: "kim" });
       const back = await f.op("owner", "change.undo", { changeId: data.changeId });
+      expect(back, JSON.stringify(back)).toMatchObject({ ok: true });
       f.restart();
       await f.settle();
       expect(await runs(f)).toBe(0);
