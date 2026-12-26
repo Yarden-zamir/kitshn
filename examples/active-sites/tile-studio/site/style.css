@@ -1,0 +1,56 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+body {
+  margin: 0 auto;
+  max-width: 760px;
+  padding: 16px;
+}
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 24px;
+}
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+}
+fieldset label {
+  border-left: 14px solid var(--swatch);
+  outline: 1px solid currentColor;
+  padding: 0 6px;
+}
+form {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-bottom: 12px;
+}
+.grid,
+#wallpaper,
+.tile {
+  display: grid;
+  aspect-ratio: 1;
+}
+.grid,
+.tile {
+  grid-template-columns: repeat(8, 1fr);
+}
+.grid {
+  max-width: 320px;
+  outline: 1px solid currentColor;
+}
+.grid button {
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: transparent;
+  cursor: pointer;
+}
+#wallpaper {
+  grid-template-columns: repeat(var(--repeat), 1fr);
+  max-width: 240px;
+  outline: 1px solid currentColor;
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tile Studio</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <h1>Tile Studio</h1>
+    <p><span id="status" role="status">Connecting…</span> · Here: <span id="here"></span></p>
+    <p id="who"></p>
+    <main>
+      <section>
+        <fieldset id="palette"><legend>Color (paper erases)</legend></fieldset>
+        <div id="grid" class="grid" role="group" aria-label="Tile, 8 by 8 cells"></div>
+      </section>
+      <section>
+        <form id="design">
+          <label>
+            Symmetry
+            <select name="symmetry">
+              <option value="none">None</option>
+              <option value="mirror">Mirror left and right</option>
+              <option value="quad">Mirror four ways</option>
+            </select>
+          </label>
+          <label>Repeat <input name="repeat" type="number" min="1" max="4" /></label>
+          <button name="fresh" type="button">New canvas</button>
+        </form>
+        <div id="wallpaper" role="img" aria-label="The tile repeated as wallpaper"></div>
+        <p id="ignored"></p>
+      </section>
+    </main>
+  </body>
+</html>
