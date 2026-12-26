@@ -41,6 +41,7 @@ import {
   statusTag,
 } from "./history.ts";
 import { messageOf } from "./load.tsx";
+import { RequestText } from "../ask/RequestText.tsx";
 import { restorePointOf, type PanelsSource } from "./source.ts";
 
 export interface HistoryDetailProps {
@@ -169,7 +170,9 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
           {item.linkedAsk.intent !== null && (
             <div className="history-intent">
               <span className="label">Caller wrote:</span>
-              <p>{item.linkedAsk.intent}</p>
+              <p>
+                <RequestText value={item.linkedAsk.intent} />
+              </p>
             </div>
           )}
         </section>
@@ -497,7 +500,9 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
       {item.intent !== null && (
         <div className="history-intent">
           <span className="label">Caller's note</span>
-          <p>{item.intent}</p>
+          <p>
+            <RequestText value={item.intent} />
+          </p>
         </div>
       )}
       <dl className="runtime-facts">
@@ -513,7 +518,11 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Caller">
           <MemberRef graph={graph} id={item.actorId} name={item.actorName} nav={nav} />
         </Fact>
-        {item.from !== undefined && <Fact label="From">{item.from}, another login of yours</Fact>}
+        {item.from !== undefined && (
+          <Fact label="From">
+            <RequestText value={item.from} />, {item.another ? "another" : "a"} login of yours
+          </Fact>
+        )}
         {item.several ? (
           <>
             <Fact label="Approvers">{item.approverName || "none"}</Fact>
@@ -539,6 +548,9 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
               nav={nav}
             />
           </Fact>
+        )}
+        {item.changed && (
+          <Fact label="Ended">Something that it decides on changed, so nobody could approve it any more</Fact>
         )}
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>

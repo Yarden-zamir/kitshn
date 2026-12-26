@@ -292,7 +292,7 @@ describe("over the Worker", () => {
       disowned: true,
       op: "compose.restart",
       text: "restart riffle",
-      intent: null,
+      intent: "Ready \u202Etxt",
       approverId: "",
       approverName: "Dana and Sam",
       answeredBy: "",
@@ -306,15 +306,24 @@ describe("over the Worker", () => {
         items: [request],
         next: null,
         includeChanges: false,
-        counts: { running: 0, failed: 0 },
+        counts: { running: 99, failed: 0, moreRunning: true },
       },
     });
     render(<HistoryPanel {...historyProps} />);
     const row = await screen.findByRole("listitem");
+    screen.getByRole("button", { name: "Running, 99+" });
     for (const text of ["from Chrome on a Mac", "taken back by Dana", "not sent by them", "CANCELED"])
       within(row).getByText(text);
     await userEvent.click(within(row).getByRole("button", { name: /^Details of/ }));
     within(row).getByText("Dana and Sam");
+    // kitshn does not know which login reads, so it does not say "another".
+    within(row).getByText(
+      (_, element) =>
+        element?.tagName === "DD" && element.textContent === "Chrome on a Mac, a login of yours",
+    );
+    // What the caller wrote cannot turn the text around.
+    const notes = within(row).getAllByText("Ready \uFFFDtxt");
+    expect(notes.map(({ tagName }) => tagName)).toEqual(["BDI", "BDI"]);
     within(row).getByText("Sam");
     const page = within(row).getByRole("link", { name: "Open request ↗" });
     expect(page.getAttribute("href")).toBe("/ask/r1?request=1");

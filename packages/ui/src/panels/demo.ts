@@ -115,7 +115,7 @@ const pastAsk = (
   ...fields,
 });
 
-/** The Asks of the demo History: the two pending ones of the Inbox and five that ended, two of them of several people. */
+/** The Asks of the demo History: the two pending ones of the Inbox and six that ended, three of them of several people. */
 const demoHistoryAsks = (now: number): HistoryAskItem[] => [
   pastAsk("request-ran", now - 20 * MINUTE, {
     actorId: "you",
@@ -128,6 +128,7 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     state: "approved",
     several: true,
     from: "Chrome on a Mac",
+    another: true,
     approverId: "",
     approverName: "Dana and Sam",
     answeredBy: "",
@@ -145,6 +146,20 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     canceled: true,
     several: true,
     takenBackBy: "Dana",
+    approverId: "",
+    approverName: "Dana and you",
+  }),
+  pastAsk("request-changed", now - 70 * MINUTE, {
+    actorId: "claude-laptop",
+    actorName: "claude-laptop",
+    cardId: "riffle",
+    roomId: "home-lab",
+    op: "compose.update",
+    text: "update Riffle",
+    intent: null,
+    state: "expired",
+    changed: true,
+    several: true,
     approverId: "",
     approverName: "Dana and you",
   }),

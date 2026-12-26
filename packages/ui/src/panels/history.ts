@@ -119,6 +119,7 @@ export function statusTag(item: HistoryItem): { readonly text: string; readonly 
       return item.undoes !== null ? { text: "UNDO", tone: "violet" } : null;
     case "ask":
       if (item.canceled) return { text: "CANCELED", tone: "stone" };
+      if (item.changed) return { text: "CHANGED", tone: "warning" };
       return {
         text: item.state.toUpperCase(),
         tone: ({ pending: "warning", approved: "green", denied: "coral", expired: "warning" } as const)[
@@ -181,7 +182,7 @@ export function searchText(item: HistoryItem, graph: Graph): string {
       ? `${item.summary} ${formatChangeText(item.summary, graph)} ${item.linkedAsk?.text ?? ""}`
       : item.kind === "job"
         ? `${item.job.kind} ${item.job.state} ${item.job.summary ?? ""}`
-        : `${item.op} ${item.text} ${item.intent ?? ""} ${item.state}`;
+        : `${item.op} ${item.text} ${item.intent ?? ""} ${item.changed ? "changed" : item.state}`;
   return `${own} ${memberName(graph, item.actorId, item.actorName)} ${item.actorName} ${card ? cardFace(card).title : ""} ${room?.name ?? ""}`.toLowerCase();
 }
 

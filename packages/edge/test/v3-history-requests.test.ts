@@ -2,6 +2,7 @@
 import type { HistoryAskItem, HistoryItem, HistoryResponse } from "@kitshn/core/history";
 import { describe, expect } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
+import { REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import {
@@ -229,6 +230,7 @@ describe("History lists the requests that several people decide", () => {
       ])
         f.sql.exec(`INSERT INTO ${table} SELECT ?, ${columns} FROM ${table} WHERE parent=?`, next, id);
     }
+    for (const statement of REQUEST_HISTORY_REPAIR.run) f.sql.exec(statement);
     const { storage } = (f.map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
     for (const who of [sam, f.admin]) {
       expect(await asks(who)).toHaveLength(more + 1);

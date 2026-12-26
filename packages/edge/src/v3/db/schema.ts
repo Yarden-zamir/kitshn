@@ -37,6 +37,7 @@ import {
   PROJECTION_DRAIN_KEY,
 } from "./identity-migration.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
+import { REQUEST_HISTORY_ADDITION, REQUEST_HISTORY_REPAIR } from "./request-schema.ts";
 import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 
@@ -1094,6 +1095,8 @@ export const ADDITIONS: readonly Addition[] = [
       BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
   ),
   LOGIN_NAME,
+  REQUEST_HISTORY_ADDITION,
+  REQUEST_HISTORY_REPAIR,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
     when: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'",

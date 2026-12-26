@@ -35,7 +35,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 
 **Take a request back.** Whoever asked can take their request back until it runs, and so can an owner of what it is about: somebody who controls that Card or Room alone, without an approval. Run `kitshn asks cancel <link>`. Every approval given so far ends with it, and nothing starts afterwards, also a command that kitshn was about to start. The page then says who took it back, and History keeps it. A request that ran already stays as it is. To ask again, send the same change again. It needs all of its approvals anew.
 
-**Find a request again.** **History** on the map lists each request beside the ordinary ones: who asked, for what, how it ended and who approved it, with a link to its page. You see the requests whose page you may open. A request from another login of yours names that login. kitshn keeps a request for a week after its end, or longer while something still runs on its approvals.
+**Find a request again.** **History** on the map lists each request beside the ordinary ones: who asked, for what, how it ended and who approved it, with a link to its page. You see the requests whose page you may open, and an open History follows their changes. **Changed** means that something it decides on changed before everybody had answered, and **Expired** that its time ran out. A request from another login of yours names that login. kitshn keeps a request for a week after its end, or longer while something still runs on its approvals.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 

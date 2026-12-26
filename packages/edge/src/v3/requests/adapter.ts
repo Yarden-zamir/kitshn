@@ -295,6 +295,17 @@ class Authority implements RequestAuthority {
     const plan = this.plan(review);
     return review.rows.some((row) => recipients(plan, review, row).some((leaf) => leaf === actor.leaf));
   }
+  readers(review: Review) {
+    const plan = this.plan(review);
+    const rules = [...plan.rows.values()].flatMap((rule): readonly string[] =>
+      rule.kind === "approval"
+        ? [rule.memberId]
+        : rule.kind === "signed-check"
+          ? plan.providers(rule).map(({ leaf }) => leaf)
+          : [],
+    );
+    return [review.origin.caller, ...rules];
+  }
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction) {
     return recipients(this.plan(review), review, row, action).some((leaf) => leaf === actor.leaf);
   }

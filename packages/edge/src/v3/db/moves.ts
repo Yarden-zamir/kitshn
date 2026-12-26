@@ -66,6 +66,8 @@ export const TABLE_FATES = {
   oauth_connections: "never",
   oauth_auth_requests: "never",
   oauth_tokens: "never",
+  request_history: "never",
+  request_audiences: "never",
   request_prompts: "never",
   sharing_receipts: "never",
   request_operation_refs: "never",

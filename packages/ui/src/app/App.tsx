@@ -579,7 +579,7 @@ export function App({
       due.current = {
         inbox: before.inbox || graphChanged || askChanged,
         announce: event.type === "ask.created" ? event.askId : before.announce,
-        live: before.live || graphChanged || askChanged || jobMoved,
+        live: before.live || graphChanged || askChanged || jobMoved || event.type === "requests.changed",
         system: before.system || graphChanged || askChanged || event.type === "place.status",
       };
       if (Object.values(due.current).some(Boolean)) reads.current?.run();

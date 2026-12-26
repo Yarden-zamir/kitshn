@@ -6,14 +6,8 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import {
-  namesOf,
-  RequestPrompt,
-  RequestText,
-  RequestTitle,
-  useRequestClock,
-  validThrough,
-} from "./RequestPrompt.tsx";
+import { namesOf, RequestPrompt, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
+import { RequestText } from "./RequestText.tsx";
 
 interface Account {
   readonly origin: string;

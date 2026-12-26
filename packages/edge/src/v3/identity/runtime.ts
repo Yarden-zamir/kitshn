@@ -20,11 +20,12 @@ import {
 } from "../kernel/operation-requests.ts";
 import { signsInToSites } from "../kernel/content.ts";
 import { openPorts, outsideOf } from "../kernel/openers.ts";
+import { onceSql } from "../db/cost.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
-import { type Session, type Sessions, allow, steady } from "./session.ts";
+import { type Session, Sessions, allow, steady } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -86,13 +87,22 @@ export function operationRequest(
   };
 }
 
+/** Remembers each answer, for one look with no await in it. */
+function once<A extends readonly unknown[], R>(ask: (...given: A) => R): (...given: A) => R {
+  const known = new Map<string, R>();
+  return (...given) => {
+    const key = JSON.stringify(given);
+    if (!known.has(key)) known.set(key, ask(...given));
+    return known.get(key)!;
+  };
+}
+
 export function runtimeRequests(
   s: Sessions,
   policy: RuntimePolicy,
   key: () => Promise<Uint8Array>,
 ): RequestTransport {
   const hooks = operations(s, policy);
-  const local = operationKernel(hooks);
   // Socket invalidation and alarm planning stay synchronous and never create an Ask key.
   let askKey: Uint8Array | undefined;
   // This method reads live enrollment and policy on every call. Resolve the
@@ -131,23 +141,25 @@ export function runtimeRequests(
       return undefined;
     },
   };
-  const edits = sharingKernel(s, sharing);
   // Both kernels read the same graph, pins and methods. Only their frozen references differ.
   // The response path never reserves or commits an originating operation.
-  const owner = (op: string) => {
-    return isSharing(op) ? edits : local;
+  const kernelOf = (s: Sessions): Kernel => {
+    const local = operationKernel(operations(s, policy));
+    const edits = sharingKernel(s, sharing);
+    const owner = (op: string) => (isSharing(op) ? edits : local);
+    return {
+      ...local,
+      identity: (ref) => owner(ref.op).identity(ref),
+      operation: (ref) => owner(ref.op).operation(ref),
+      reserve: () => {
+        throw new Error("Only dispatch may reserve a request");
+      },
+      commit: () => {
+        throw new Error("Only the originating retry may commit");
+      },
+    };
   };
-  const kernel: Kernel = {
-    ...local,
-    identity: (ref) => owner(ref.op).identity(ref),
-    operation: (ref) => owner(ref.op).operation(ref),
-    reserve: () => {
-      throw new Error("Only dispatch may reserve a request");
-    },
-    commit: () => {
-      throw new Error("Only the originating retry may commit");
-    },
-  };
+  const kernel = kernelOf(s);
   const maintenance = requestMaintenance(s, kernel);
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
@@ -226,11 +238,19 @@ export function runtimeRequests(
     },
     shown(memberId, session) {
       if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
+      // One look at many requests: the same rows of the map and the logins are read once.
+      const auth = {
+        ...s.auth,
+        person: once((email: string, issued: number) => s.auth.person(email, issued)),
+        trustVersion: once(() => s.auth.trustVersion()),
+      };
+      const still = new Sessions({ sql: onceSql(s.sql), transactionSync: (look) => look() }, auth, s.now);
+      const reads = kernelOf(still);
       let source: ReturnType<Kernel["source"]> | undefined;
       let names: ReturnType<typeof requestNames> | undefined;
       const look = requestAdapter(
-        s,
-        { ...kernel, source: () => (source ??= kernel.source()) },
+        still,
+        { ...reads, source: () => (source ??= reads.source()) },
         {
           identity: { memberId, plugin: null, preview: false },
           login: session === null ? null : { sessionRef: session, device: "" },
@@ -239,15 +259,15 @@ export function runtimeRequests(
       );
       return (id) => {
         // kitshn forgets a request some days after its end, and History can still name it.
-        if (!s.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
+        if (!still.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
         const view = session === null ? look.promptView(id) : look.read(id);
         if (!view) return null;
-        names ??= requestNames(s.sql, memberId, s.now());
+        names ??= requestNames(still.sql, memberId, s.now());
         return {
           ...view,
           names: names(view),
-          ...requestCommand(s.sql, id),
-          ...takenBack(s.sql, memberId, id, s.now()),
+          ...requestCommand(still.sql, id),
+          ...takenBack(still.sql, memberId, id, s.now()),
         };
       };
     },

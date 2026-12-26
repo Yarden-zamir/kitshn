@@ -39,6 +39,7 @@ import {
   readingSession,
 } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
+import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
 import {
@@ -920,13 +921,44 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   /** Counts each change of a request, whoever made it. */
   private requestChanges = 0;
+  /** The requests that changed since the open maps heard of it (`tellHistory`). */
+  private readonly changedRequests = new Set<string>();
   /**
    * After a call: tells open windows if a request changed since `before`. A read must never tell them, because each
    * window reads again when it hears of a change.
    */
   private announceRequests(runtime: ReturnType<typeof transport>, before: number): void {
     invalidate(this.ctx, runtime, this.requestChanges !== before);
+    this.tellHistory(runtime);
     this.pushLater("identity request", () => this.pushRequests(runtime));
+  }
+  /**
+   * An open History reads again after a request of several people changed. Only the tabs of those who may open its page
+   * hear of it, so nobody notices a request that is hidden from them. The event names no request.
+   */
+  private tellHistory(runtime: ReturnType<typeof transport>): void {
+    const changed = [...this.changedRequests];
+    this.changedRequests.clear();
+    if (changed.length === 0) return;
+    const { sql } = this.ctx.storage;
+    try {
+      const tabs = this.ctx.getWebSockets(TAB_TAG);
+      const members = new Set(
+        tabs.flatMap((socket) => this.ctx.getTags(socket).filter((tag) => tag !== TAB_TAG)),
+      ) as Set<MemberId>;
+      const graph = members.size === 0 ? null : loadGraph(sql);
+      const to = [...members].filter((member) => {
+        const audiences = graph === null ? [] : audiencesFor(sql, graph, member);
+        const mine = changed.filter((id) => isFor(sql, id, audiences));
+        const page = mine.length === 0 ? null : (runtime.requests?.shown?.(member, null) ?? null);
+        return page !== null && mine.some((id) => page(id) !== null);
+      });
+      if (to.length > 0) this.broadcast([{ event: { type: "requests.changed" }, to }]);
+    } catch (failure) {
+      if (dailyLimit(failure)) throw failure;
+      // History shows it at its next read.
+      console.error("v3 open tabs not told of a request", failure);
+    }
   }
   /** Cloudflare sends the live logs of a Worker itself, so it has to stop them. */
   private endTails({ outside }: EndedAccess): void {
@@ -951,6 +983,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...runtime,
       stage: (change) => {
         this.requestChanges += 1;
+        this.changedRequests.add(change.requestId);
         return runtime.stage(change);
       },
     };
@@ -5678,6 +5711,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         if (changed) {
           invalidate(this.ctx, runtime);
+          this.tellHistory(runtime);
           this.pushLater("identity request", () => this.pushRequests(runtime));
         }
         // Also after a stop in the middle: the alarm knows a restart that this object did not get to.
@@ -7770,6 +7804,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             identity.requests?.sweep();
           }
           invalidate(this.ctx, identity, due != null && due <= now);
+          this.tellHistory(identity);
           const storage = this.ctx.storage;
           const resume = "identity:resume-maintenance";
           const maintenance = await storage.get(resume);

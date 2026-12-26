@@ -13,6 +13,7 @@ import {
   type RequestView,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { plain, RequestText } from "./RequestText.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -86,12 +87,6 @@ const actions: Record<RequestView["rows"][number]["kind"], readonly RequestActio
   verification: ["verify"],
   "signed-check": ["attest"],
 };
-
-// Keep direction changes and invisible controls out of identifiers and caller-supplied copy.
-const plain = (value: string) => value.replace(/[\p{Bidi_Control}\p{Cc}]/gu, (c) => (c === "\n" ? c : "�"));
-export function RequestText({ value }: { readonly value: string }) {
-  return <bdi>{plain(value)}</bdi>;
-}
 
 export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
