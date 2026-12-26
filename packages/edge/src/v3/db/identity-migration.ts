@@ -47,6 +47,15 @@ const operationReferenceSchema = `CREATE TABLE request_operation_refs (
   projection TEXT NOT NULL CHECK(json_valid(projection))
 ) STRICT`;
 
+/** The few requests that Actions rest on. Each alarm asks for them, and must not read all the others for that. */
+export const STANDING = "json_type(projection,'$.stands')='array'";
+const standingIndex = `CREATE INDEX IF NOT EXISTS request_standing ON request_operation_refs(parent) WHERE ${STANDING}`;
+/** For a kitshn that has combined approvals already. */
+export const REQUEST_STANDING = {
+  when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_operation_refs'",
+  run: [standingIndex],
+} as const;
+
 // The marker lives on the Wire itself so SELECT * cannot silently lose its conditions.
 // Empty ops fail core's legacy graph validation and grant nothing even to a reader
 // that drops the marker. Only the joined policy reader gets the actual scope.
@@ -75,6 +84,7 @@ export const identityMigration = [
   ) STRICT, WITHOUT ROWID`,
   "CREATE INDEX request_prompt_due ON request_prompts(due) WHERE due IS NOT NULL",
   operationReferenceSchema,
+  standingIndex,
   ...sharingSchema,
   `CREATE TRIGGER request_command_retention AFTER UPDATE OF closed ON request_parents
     WHEN NEW.closed='consumed' AND json_extract(NEW.frozen,'$.origin.reference.kind')='command'

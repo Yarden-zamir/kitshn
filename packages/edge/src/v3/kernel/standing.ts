@@ -1,6 +1,7 @@
 // An Action or a subscription that runs by itself on the approvals of several people (`approval`). They approve it once,
 // and it runs while each of them, and the share that they rest on, is still there. It ends for good with a change of the
 // Action, with a Pause, with End, and when one of them loses that share. Its request keeps all of this.
+import { STANDING } from "../db/identity-migration.ts";
 import type { Part } from "../requests/authority.ts";
 import {
   canonicalJson,
@@ -136,9 +137,7 @@ export function countDropped(sql: SqlStorage, id: string, name: string, dropped:
 export const standingRequests = (sql: SqlStorage): readonly string[] =>
   identityEnabled(sql)
     ? sql
-        .exec<{ id: string }>(
-          "SELECT parent AS id FROM request_operation_refs WHERE json_type(projection,'$.stands')='array'",
-        )
+        .exec<{ id: string }>(`SELECT parent AS id FROM request_operation_refs WHERE ${STANDING}`)
         .toArray()
         .map(({ id }) => id)
     : [];
@@ -273,7 +272,7 @@ export function endLostStanding(
   const all = sql
     .exec<{ id: string; over: number }>(
       `SELECT parent AS id, json_type(projection,'$.standsUntil') IS NOT NULL AS over FROM request_operation_refs
-        WHERE json_type(projection,'$.stands')='array'`,
+        WHERE ${STANDING}`,
     )
     .toArray();
   if (all.length === 0) return false;
