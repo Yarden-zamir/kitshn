@@ -213,3 +213,60 @@ scenario(
     expect(pause).not.toContain(day);
   },
 );
+const RESUME = { paused: false };
+
+for (const combined of [true, false])
+  scenario(`a person with a login, one approver, other combined shares: ${combined}`, async (f) => {
+    if (!combined) f.unshare();
+    f.grant("kitshn", "jo");
+    f.grant("kitshn", "kim", { asks: "jo" });
+    f.changed();
+    const { askId, identityRequest } = await f.own("kim", "pause.set", PAUSE);
+    expect(askId).toBeDefined();
+    if (identityRequest) await f.approve("jo", askId);
+    else expect(await yes(f, askId)).toMatchObject({ ok: true });
+    await f.op("jo", "pause.set", LOCK);
+    for (const more of [{}, { parent: askId! }])
+      for (const input of [PAUSE, RESUME]) {
+        expect((await f.own("kim", "pause.set", input, more)).ok).toBe(false);
+        expect(mode(f)).toBe("lockdown");
+      }
+  });
+for (const first of ["bot", "jo"])
+  scenario(`an approved Pause and a Lockdown of the owner at the same moment, ${first} first`, async (f) => {
+    f.grant("kitshn", "jo");
+    f.grant("kitshn", "bot", { asks: "jo" });
+    f.changed();
+    expect(await yes(f, (await f.op("bot", "pause.set", PAUSE)).askId)).toMatchObject({ ok: true });
+    const calls = { bot: () => f.op("bot", "pause.set", PAUSE), jo: () => f.op("jo", "pause.set", LOCK) };
+    await Promise.all(first === "bot" ? [calls.bot(), calls.jo()] : [calls.jo(), calls.bot()]);
+    expect(mode(f)).toBe("lockdown");
+  });
+for (const [what, end] of [
+  ["deleted", (f: Fixture) => f.sql.exec("DELETE FROM wires WHERE id='kitshn-kim'")],
+  ["limited", (f: Fixture) => f.grant("kitshn", "kim", { level: "view" })],
+] as const)
+  scenario(`a share that is ${what} while the call runs lets nobody pause or resume`, async (f) => {
+    f.grant("kitshn", "kim");
+    f.changed();
+    for (const [input, before] of [
+      [PAUSE, "off"],
+      [RESUME, "pause"],
+    ] as const) {
+      f.grant("kitshn", "kim");
+      f.changed();
+      if (before === "pause") await f.op("owner", "pause.set", PAUSE);
+      const going = f.as({ memberId: "kim" }, "pause.set", input);
+      end(f);
+      f.changed();
+      const answer = await going;
+      expect([answer.ok, answer.askId, mode(f)]).toEqual([false, undefined, before]);
+    }
+  });
+scenario("a share whose time is over", async (f) => {
+  f.grant("kitshn", "kim", { endsAt: Date.now() + 1000 });
+  f.changed();
+  f.advance(1001);
+  expect((await f.op("kim", "pause.set", PAUSE)).ok).toBe(false);
+  expect(mode(f)).toBe("off");
+});

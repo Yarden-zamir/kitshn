@@ -3,6 +3,8 @@ import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
+import { hasProof } from "../identity/proof.ts";
+import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
@@ -6053,7 +6055,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
       try {
         const actor = await operationSession(request, runtime, member);
-        await runtime.sessions.preparePlanning();
+        const pauses = {
+          caller: member as MemberId,
+          passkey: false,
+          requirements: [onTopRoom("pause.set")],
+        };
+        // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
+        if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        // A verification counts only next to login settings that kitshn read within the last minute.
+        else if (
+          hasProof(runtime.sessions, actor.id) &&
+          evaluateRule(loadGraph(sql), pauses, Date.now()).verdict !== "run"
+        )
+          await inTime(runtime.sessions.preparePlanning());
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),
