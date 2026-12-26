@@ -2201,7 +2201,13 @@ describe("a live version whose deployer never comes back", () => {
   }
   const alarm = async (object: string) => {
     const kitshn = await instance(object);
-    await runInDurableObject(stub(object), (each) => each.alarm());
+    await runInDurableObject(stub(object), (each) => each.ring());
+    await kitshn.backgroundDone();
+  };
+  /** From now on only the test runs the alarm. */
+  const byHand = async (object: string) => {
+    const kitshn = await instance(object);
+    kitshn.alarmsByHand = true;
     await kitshn.backgroundDone();
   };
 
@@ -2352,7 +2358,8 @@ describe("a live version whose deployer never comes back", () => {
     const { object, input } = await site();
     const { cf } = await instance(object);
     cf.fail((each) => each.op === "put", 500);
-    const { revision } = await publish(object, ana, input("only"));
+    // An address of its own. An alarm that came before can have made the one of the Card already.
+    const { revision } = await publish(object, ana, input("only", ["new.example.com"]));
     await alarm(object);
     expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 1 });
     const heal = async () => {
@@ -2896,7 +2903,7 @@ describe("a live version whose deployer never comes back", () => {
     /** A confirmed Site whose storage breaks after that. */
     async function confirmed() {
       const { object, input } = await site({ first: true });
-      await (await instance(object)).backgroundDone();
+      await byHand(object);
       const data = await breakData(object);
       return { object, input, data };
     }
@@ -3026,7 +3033,7 @@ describe("a live version whose deployer never comes back", () => {
           );
           expect(() => loadGraph(storage.sql)).toThrow();
           await storage.deleteAlarm();
-          await each.alarm();
+          await each.ring();
           return storage.getAlarm();
         });
         expect(planned).not.toBeNull();
@@ -3345,7 +3352,7 @@ describe("a live version whose deployer never comes back", () => {
       kitshn["pushGrants"] = (...args) => (grants++, push.apply(kitshn, args));
       await shorter(async () => {
         const began = Date.now();
-        await runInDurableObject(stub(object), (each) => each.alarm());
+        await runInDurableObject(stub(object), (each) => each.ring());
         expect(Date.now() - began, "the whole alarm").toBeLessThan(1_500);
         expect(asked).toBe(1);
         expect(grants, "machines hear of it").toBeGreaterThan(0);
@@ -3416,7 +3423,7 @@ describe("a live version whose deployer never comes back", () => {
 
     it("go out for ten Sites at a time, however many fail at once", async () => {
       const { object } = await site();
-      await (await instance(object)).backgroundDone();
+      await byHand(object);
       const kitshn = (await instance(object)) as unknown as Kitshn;
       const asked: string[] = [];
       let now = 0;
