@@ -17921,6 +17921,23 @@ describe("who may take a request back", () => {
     expect(await cancel(f, askId!, { passkey: true })).toMatchObject({ ok: true });
   });
 
+  scenario("whoever asked, also after their sign-ins became one account", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.deploy(FILES, undefined, "kim");
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kimwork",
+      verifier: "person",
+      externalId: "w@example.com",
+      body: {},
+    });
+    putMember(f.sql, { id: "kimberly", kind: "identity", body: { name: "Kim" } });
+    for (const id of ["kim", "kimwork"]) addMemberEdge(f.sql, "kimberly", id);
+    expect((await f.as({ memberId: "kimwork" }, "ask.cancel", { askId })).ok).toBe(false);
+    expect(await cancel(f, askId!)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["cancelled"]);
+  });
+
   scenario("whoever asked needs no passkey, and hears how it ended", async (f) => {
     f.share(TWO, { who: "kim" });
     const { askId } = await f.deploy(FILES, undefined, "kim");

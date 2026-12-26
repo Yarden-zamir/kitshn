@@ -573,8 +573,8 @@ export class Requests {
       const found = this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length > 0;
       if (!found || actor.leaf === EVERYONE_MEMBER_ID) return GONE.refusal;
       const { review, closed } = this.load(id, now);
-      const { caller, principal } = review.origin;
-      const no = refuse(actor.leaf === caller && actor.principal === principal);
+      // Only the leaf names the person: an owner can group their sign-ins into one account later.
+      const no = refuse(actor.leaf === review.origin.caller);
       if (no !== null) {
         const current = this.refresh(this.load(id, now)).review;
         return this.authority.visible(current, actor) === true ? no : GONE.refusal;
