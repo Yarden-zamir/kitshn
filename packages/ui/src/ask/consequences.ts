@@ -105,6 +105,8 @@ const inRow = ({ things = [] }: AskDecision, { of, kind }: AskDecision["lines"][
   of !== undefined && of in things && mayFold(kind);
 /** Whether the Worker says which thing each line is about. An older one does not, and the page stays a list of lines. */
 export const hasRows = (decision: AskDecision) => (decision.things ?? []).length > 0;
+/** The call brings a new version of an app, whatever runs it. */
+export const isDeploy = (op: string) => /^(deploy|release|service|cf-app)\./.test(op);
 /**
  * The rows of a request: what the call does, and what runs by itself from then on. A kind that this screen does not know
  * shows without an icon of its own. `said`: the page already shows the whole command above them.
@@ -136,7 +138,7 @@ export function rowsOf(decision: AskDecision, op: string, said = false): Must[] 
       })),
     };
   };
-  const now = /^(deploy|release|service|cf-app)\./.test(op) ? "New version" : "What changes";
+  const now = isDeploy(op) ? "New version" : "What changes";
   const first = things.some(({ group }) => group !== "runs");
   return [
     block("now", now),
@@ -231,8 +233,9 @@ export const inputsOf = (decision: AskDecision): Must => ({
 /** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
 const isBare = (op: string, text: string) =>
   lastsAnHour(op) ||
-  // Its lines name each feature that changes, and say so when none does.
+  // Their lines name each part that changes, and say so when none does.
   op === "site.configure" ||
+  op === "release.deploy" ||
   (text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1)));
 /** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
 export const exactly = (op: string, text: string, decision: AskDecision): Must => {
