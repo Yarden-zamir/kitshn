@@ -19,6 +19,7 @@ import {
   getsKeys,
   keyPower,
   logsShow,
+  pagePresses,
   runsAtGitHub,
   staysDone,
 } from "./things.ts";
@@ -241,6 +242,43 @@ describe("the rows of a request", () => {
     expect(rows.map(({ text, thing }) => [text, thing?.short])).toEqual([
       ["Removes the collections: notes", undefined],
       ["Schedule more: new", "Schedule more"],
+    ]);
+  });
+  describe("when two rows share a name", () => {
+    const box = said`box`;
+    const named = (kind: ThingFacts["kind"], name: string) => row(fn(name, { kind }));
+    it("names them instead of a word for all", () => {
+      const presses = [pagePresses("contact"), pagePresses("lamp")];
+      const lines = [
+        ...named("hook", "contact"),
+        ...named("button", "contact"),
+        ...named("button", "lamp"),
+        ...presses,
+      ];
+      expect(open(lines)).toEqual([
+        'Whoever deploys the app can also press "contact" and "lamp" for such a visitor.',
+      ]);
+      const full = [fullAccess("box", '"backup"', box, "bot"), fullAccess("box", '"tidy"', box, "bot")];
+      const other = [
+        ...named("action", "backup"),
+        ...named("function", "backup"),
+        ...named("function", "tidy"),
+      ];
+      expect(open([...other, ...full]).join()).toContain('"backup" and "tidy" can do everything on box');
+    });
+  });
+  it("says each power once, also when the last version is known", () => {
+    const box = said`box`;
+    const [a, b] = ["a", "b"].map((name) => row(fn(name, { kind: "action" })));
+    const change = (each: AskLine) => ({ ...each, compared: "change" as const });
+    const power = [
+      change(fullAccess("box", '"a"', box, "bot")),
+      change(getsKeys("vault", '"a"', said`vault`)),
+    ];
+    const rest = [fullAccess("box", '"b"', box, "bot"), getsKeys("vault", '"b"', said`vault`)];
+    expect(open([...a!, ...versionChanges([], power, power), ...rest, ...b!])).toEqual([
+      "Both can do everything on box, and bot could copy its key. That works until an owner connects box again.",
+      "Both get every key of vault, also new ones.",
     ]);
   });
 });

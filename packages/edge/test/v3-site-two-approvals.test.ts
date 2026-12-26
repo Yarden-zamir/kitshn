@@ -17590,6 +17590,75 @@ describe("what the page of a request shows without a tap", () => {
       "URLTWO",
     );
   });
+  scenario(
+    "a Site says without a tap who decides over a check, a call from outside and a press",
+    async (f) => {
+      await siteReady(f);
+      f.shareWith("everyone", { level: "use" });
+      f.changed();
+      const turnstile = { siteKey: "0xpublic", secretStore: { storeId: "vault", key: "TURN" } };
+      const lamp = {
+        cardId: "panel",
+        op: "site.kv_set",
+        fixedInput: { key: "lamp" },
+        allowInputKeys: ["value"],
+      };
+      const seen = await seenBy(
+        f,
+        await site(f, {
+          collections: notes,
+          hooks: { contact: out("URL", { turnstile }) },
+          inbound: { ci: inbound("CI") },
+          ops: { contact: lamp, lamp },
+        }),
+      );
+      expect(seen).toContain(
+        'Whoever can change URL, TURN or CI in vault decides where the data of "contact" goes, how the visitors of "contact" are checked and who on the internet can call "ci".',
+      );
+      expect(seen).toContain("can change the data of panel, and choose value");
+      // The hook has the name of a button, so no word stands for all of them.
+      expect(seen).toContain('can also press "contact" and "lamp" for such a visitor');
+    },
+  );
+  scenario("a second deploy says each power of its Actions once", async (f) => {
+    nas(f);
+    await withKey(f);
+    vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
+    const workload = { driver: "compose", hostname: "app.example.com" };
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
+    f.changed();
+    const act = (run: string, more: object = {}) => ({
+      title: run,
+      level: "control",
+      run: [run],
+      secrets: ["vault"],
+      ...more,
+    });
+    const daily = { schedule: "0 3 * * *" };
+    const one = { a: act("one", daily), b: act("two") };
+    await both(f, (await f.deployApp("a", {}, { actions: one })).askId);
+    const { data } = await f.deployApp("a", {}, { actions: one });
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    f.report(data.jobId, { kind: "start" });
+    const deploy = {
+      releaseTag: "r-2",
+      previousReleaseTag: null,
+      commit: null,
+      imageDigest: null,
+      strategy: "recreate",
+      slot: null,
+      retainedReleases: ["r-2"],
+    };
+    f.report(data.jobId, { kind: "exit", code: 0, signal: null, deploy });
+    await expect
+      .poll(() => loadGraph(f.sql).cards.get("app" as never)?.capabilities)
+      .toHaveProperty("actions");
+    const two = { a: act("other", daily), b: act("more", { trigger: "webhook" }) };
+    const seen = (await seenBy(f, await f.deployApp("b", { port: 22 }, { actions: two }))).split("\n");
+    for (const power of ["can do everything on box", "every key of vault"])
+      expect(seen.filter((text) => text.includes(power))).toEqual([expect.stringMatching(/^Both /)]);
+    expect(seen.filter((text) => text.includes("address and token of"))).toHaveLength(1);
+  });
   scenario("a folded line that changes makes another request", async (f) => {
     await siteReady(f);
     const active = { collections: notes, inbound: { ci: inbound("CI") } };

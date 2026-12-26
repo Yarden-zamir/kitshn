@@ -210,7 +210,8 @@
   margin: 0;
   font-size: 0.8rem;
   line-height: 1.45;
-  white-space: pre-wrap;
+  /* Spaces at the end of a line wrap too. Else they stand outside of the box, where nobody can read them. */
+  white-space: break-spaces;
 }
 /* One short row for each thing of a request. A tap opens the rest. */
 .ask-rows {
@@ -318,7 +319,7 @@ summary.ask-row {
   padding: 0 12px 8px 50px;
   font-size: 0.8rem;
   line-height: 1.4;
-  white-space: pre-wrap;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
 }
 .ask-row-command small {

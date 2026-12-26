@@ -82,12 +82,15 @@ export const staysDone = (...what: readonly string[]): AskLine =>
     does: what,
     says: (_names, does) => `Nothing takes back what ${either(does)}.`,
   });
-/** Whoever changes a key decides over what uses it: where a hook sends its data, or who can call a webhook. */
+/**
+ * Whoever changes a key decides over what uses it: where a hook sends its data, how it checks its visitors, or who can
+ * call a webhook, also from the internet.
+ */
 export const keyPower = (
   id: string,
   key: string,
   store: Said,
-  use: "sends" | "calls",
+  use: "sends" | "checks" | "calls" | "calls-open",
   name: string,
 ): AskLine =>
   same("differs", {
@@ -97,10 +100,12 @@ export const keyPower = (
     says(names, all) {
       const of = (each: string) =>
         listed(all.flatMap((one) => (one.startsWith(`${each} `) ? [one.slice(each.length + 1)] : [])));
-      const [hooks, webhooks] = [of("sends"), of("calls")];
+      const [hooks, checks, webhooks, open] = [of("sends"), of("checks"), of("calls"), of("calls-open")];
       const does = [
         ...(hooks ? [`where the data of ${hooks} goes`] : []),
+        ...(checks ? [`how the visitors of ${checks} are checked`] : []),
         ...(webhooks ? [`who can call ${webhooks}`] : []),
+        ...(open ? [`who on the internet can call ${open}`] : []),
       ];
       return `Whoever can change ${either(names)} in ${store.text} decides ${listed(does)}.`;
     },
@@ -201,6 +206,8 @@ export const pagePresses = (name: string): AskLine =>
 /** A list of so many names reads slower than what is missing from it. */
 const LONG_LIST = 5;
 function shortly(names: readonly string[], rows: readonly string[]): readonly string[] {
+  // A hook and a button can share a name. Then no word for all of them is sure.
+  if (new Set(rows).size < rows.length) return names;
   const others = rows.filter((name) => !names.includes(name));
   if (names.length < 2 || !names.every((name) => rows.includes(name))) return names;
   if (others.length === 0) return [names.length === 2 ? "Both" : `All ${names.length}`];

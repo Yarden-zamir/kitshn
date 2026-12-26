@@ -33,6 +33,7 @@ export const linesInForce = (
         compared: _compared,
         thing: _thing,
         row: _row,
+        same: _same,
         ...each
       }: VersionLine & Partial<InputLine>) => each,
     );
@@ -62,13 +63,13 @@ export function versionChanges(
     const view = shown[at] ?? each;
     const own = view.thing ? { thing: view.thing } : {};
     const was = twin(each);
-    if (view.kind === "public" || view.kind === "final") warnings.push({ text: view.text, kind: view.kind });
-    else if (each.compared)
-      (each.compared === "change" && view.kind !== "detail" ? changes : details).push({
-        ...inRow(view),
-        text: view.text,
-        kind: each.compared === "change" ? view.kind : "detail",
-      });
+    // It becomes one with what the rest of the page says about the same thing.
+    const same = view.same ? { same: view.same } : {};
+    if (view.kind === "public" || view.kind === "final")
+      warnings.push({ text: view.text, kind: view.kind, ...same });
+    else if (each.compared === "change" && view.kind !== "detail")
+      changes.push({ ...inRow(view), text: view.text, kind: view.kind, ...same });
+    else if (each.compared) details.push({ ...inRow(view), text: view.text, kind: "detail" });
     else if (each.keeps) {
       const had = carried(before, each);
       details.push(...(had.length > 0 ? had : [view]).map(({ text }) => line.detail(text)));

@@ -334,6 +334,17 @@ function hookLines(
           "sends",
           name,
         ),
+    ...(turnstile
+      ? [
+          keyPower(
+            turnstile.secretStore.storeId,
+            turnstile.secretStore.key,
+            names.card(turnstile.secretStore.storeId),
+            "checks",
+            name,
+          ),
+        ]
+      : []),
     ...(config.delivery !== "queue" && everybody ? [readsAnswer(name, answers)] : []),
     staysDone("a call sent"),
   ];
@@ -366,7 +377,7 @@ function webhookLines(
         ),
       ],
     ),
-    keyPower(storeId, key, names.card(storeId), "calls", name),
+    keyPower(storeId, key, names.card(storeId), names.open(site) ? "calls-open" : "calls", name),
     staysDone("a call wrote"),
   ];
 }
@@ -376,7 +387,7 @@ function buttonLines(
   entry: SiteEntry & { readonly config: OpButtonConfig },
   names: AskNames,
 ): AskLine[] {
-  const { op, cardId, level = "use", fixedInput = {} } = entry.config;
+  const { op, cardId, level = "use", fixedInput = {}, allowInputKeys = [] } = entry.config;
   const card = names.card(cardId);
   const action = actionIn(entry.config);
   const runs = action && actionOn(graph.cards.get(cardId as CardId), action);
@@ -388,7 +399,10 @@ function buttonLines(
   return [
     ...entryRow(
       {
-        ...entryThing(entry, `${who} can ${does}`),
+        ...entryThing(
+          entry,
+          `${who} can ${does}${allowInputKeys.length > 0 ? said`, and choose ${allowInputKeys}`.text : ""}`,
+        ),
         // What each press sends can be the whole point of it.
         ...(Object.keys(fixedInput).length > 0 ? { command: valuesText(fixedInput).text } : {}),
       },
@@ -449,7 +463,8 @@ export function entriesPage(
           // The short line and the command say these already.
           row:
             each.text.startsWith(`${each.entry}: `) ||
-            (thing?.command !== undefined && each.row?.startsWith("Always sends"))
+            (thing?.command !== undefined && each.row?.startsWith("Always sends")) ||
+            each.row?.startsWith("The visitor chooses")
               ? ""
               : (each.row ?? each.text),
         })),

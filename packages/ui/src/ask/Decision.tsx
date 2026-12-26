@@ -134,7 +134,7 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
 }
 
 /** What a request is about, one short row for each thing. Approve waits for the rows, and not for what they open. */
-const rowId = (must: Must, index: number, what: "name" | "news" | "command" | "full", at = 0) =>
+const rowId = (must: Must, index: number, what: "name" | "news" | "command" | "cut" | "full", at = 0) =>
   JSON.stringify([must.title, index, what, at]);
 /** The title of the rows says that nobody is asked again, so it counts as read too. */
 const titleId = (must: Must) => JSON.stringify([must.title, "title"]);
@@ -158,9 +158,11 @@ type Cuts = ReadonlySet<string>;
 function CommandStart(props: {
   readonly text: string;
   readonly id: string;
+  /** Its first lines, when that is not all of it. Who saw those did not see the whole command, also on a wider screen. */
+  readonly cutId: string;
   readonly onCut: (id: string, cut: boolean) => void;
 }) {
-  const { text, id, onCut } = props;
+  const { text, id, cutId, onCut } = props;
   const lines = useRef<HTMLElement>(null);
   const [cut, setCut] = useState(false);
   useLayoutEffect(() => {
@@ -176,7 +178,7 @@ function CommandStart(props: {
     return () => observer.disconnect();
   }, [text, id]);
   return (
-    <span className="ask-row-command" data-must={id}>
+    <span className="ask-row-command" data-must={cut ? cutId : id}>
       <code ref={lines}>{text}</code>
       {cut && <small>more</small>}
     </span>
@@ -213,7 +215,14 @@ function RowText(props: {
         <span className="ask-row-short">
           <MustLine must={must} index={index} />
         </span>
-        {command !== null && <CommandStart text={command} id={rowId(must, index, "command")} onCut={onCut} />}
+        {command !== null && (
+          <CommandStart
+            text={command}
+            id={rowId(must, index, "command")}
+            cutId={rowId(must, index, "cut")}
+            onCut={onCut}
+          />
+        )}
       </span>
     </>
   );
@@ -282,8 +291,11 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[],
       return [
         ...ids("name", name),
         ...ids("news", news),
-        ...(command === null ? [] : [start]),
-        ...(cuts.has(start) ? ids("full", command) : []),
+        ...(command === null
+          ? []
+          : cuts.has(start)
+            ? [rowId(must, index, "cut"), ...ids("full", command)]
+            : [start]),
       ];
     }),
     ...must.lines.flatMap((line, index) =>

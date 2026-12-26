@@ -201,6 +201,55 @@ it("waits until a command that is longer than its row was read to the end", asyn
     height.mockRestore();
   }
 });
+it("does not count the first lines of a command as all of it when the screen gets wider", async () => {
+  const long = "echo a few words that take four lines on a phone && rm -rf /srv/photos";
+  const things = runs.decision!.things!.map((each) =>
+    each.name === "backup" ? { ...each, command: long } : each,
+  );
+  let narrow = true;
+  const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return narrow && this.matches(".ask-row-command code") && this.textContent === long ? 200 : 0;
+  });
+  const turned = new Set<() => void>();
+  const Observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(report: () => void) {
+      turned.add(report);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as never;
+  const shows = screenOf.shows;
+  screenOf.shows = (target) =>
+    target.closest("summary") !== null || target.closest(".ask-rows details:not([open])") === null;
+  try {
+    render(
+      <RequestPrompt
+        request={{ ...runs, decision: { ...runs.decision!, things } }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("A command is longer than its row. Read all of it to approve.");
+    // Turned to its side: all of it fits into the row now, and the row is below the screen.
+    screenOf.shows = (target) => target.closest(".ask-row-command") === null;
+    narrow = false;
+    act(() => turned.forEach((report) => report()));
+    await act(async () => screenOf.scroll());
+    expect(screen.queryByText("more")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" }).matches(":disabled")).toBe(true);
+    screenOf.shows = () => true;
+    act(() => screenOf.scroll());
+    await enabled("Approve");
+  } finally {
+    screenOf.shows = shows;
+    globalThis.ResizeObserver = Observer;
+    height.mockRestore();
+  }
+});
 it("shows the command of a request about one command once", () => {
   const things = [
     { kind: "command", name: "Command", short: "Each tag", group: "runs", command: "make it" },
