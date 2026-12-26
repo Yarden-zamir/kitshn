@@ -994,7 +994,7 @@ describe("Asks", () => {
     const gone = await op(object, "ana", "card.delete", { cardId: "site" });
     const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
     expect(back.says("change")).toEqual(
-      expect.arrayContaining(["Bring back site.txt.", "ci gains full use on site.txt permanently."]),
+      expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
     );
     expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
@@ -1048,7 +1048,7 @@ describe("Asks", () => {
     expect(says("change")).toEqual(
       expect.arrayContaining([
         "Move app.txt → Herbs",
-        "ci gains full view with approval from ana on Herbs permanently.",
+        "ci can view Herbs, with approval from ana, with no end.",
         "ci loses control via ci on team on app.txt",
       ]),
     );
@@ -1840,7 +1840,7 @@ describe("wire.set grant cap", () => {
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
       oneUse: true,
       requestedDuration: "once",
-      effects: ["bob gains full use on app.txt permanently.", "Approval permits one creation of this Wire."],
+      effects: ["bob can use app.txt, with no end.", "Approval permits one creation of this Wire."],
     });
     expect((await request()).body.askId).toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId, ...once, duration: "1h" })).body.error?.code).toBe(
@@ -1915,7 +1915,7 @@ describe("wire.set grant cap", () => {
     });
     const askId = (await op(object, "bob", "wire.set", { ...proposal, who: "stranger" })).body.askId!;
     const expected = {
-      effects: expect.arrayContaining([expect.stringContaining("stranger gains full use")]),
+      effects: expect.arrayContaining([expect.stringContaining("stranger can use")]),
       review: expect.any(String),
     };
     expect(await viewGrant(object, "bob", askId)).toMatchObject({ ...expected, needsPasskey: true });

@@ -19,7 +19,7 @@ const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice =>
 const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
 it("shows public exposure and the proposed grant for a named caller", () => {
-  const effect = "Crew gains full use on Journal permanently.";
+  const effect = "Crew can use Journal, with no end.";
   const open = "This Wire includes Everyone.";
   const decision = {
     headline: effect,
@@ -174,7 +174,7 @@ describe("ApprovalCard", () => {
       return { text, revoke };
     };
     const live = shown(false, NOW + 3_600_000);
-    expect(live.text).toContain("New versions allowed · ends in 1:00:00");
+    expect(live.text).toContain("New versions allowed · 1:00:00 left");
     expect(live.revoke).toBe(true);
     expect(shown(true, NOW + 3_600_000)).toEqual({ text: "✓ APPROVEDNew versions ask again", revoke: false });
     expect(shown(false, NOW - 1).revoke).toBe(false);
@@ -327,7 +327,7 @@ describe("ApprovalCard", () => {
         oneUse: true,
         command: "Give Family use on riffle, until (none) (Wire wire-1)",
         decision: {
-          headline: "Family gains full use on riffle permanently.",
+          headline: "Family can use riffle, with no end.",
           lines: [],
           undo: "history",
           access: "forever",
@@ -335,7 +335,9 @@ describe("ApprovalCard", () => {
       }),
     );
     expect(screen.getByText("Access forever")).toBeTruthy();
-    expect(screen.getByText("Approval counts").parentElement?.textContent).toBe("Approval countsonce");
+    // The button says that it counts once.
+    expect(screen.queryByText("Approval counts")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Approve · / })).toBeTruthy();
     cleanup();
     // An approval that counts for an hour of a call that changes no access: no word on access.
     renderCard(makeAsk({ requested: "1h" }));
@@ -648,7 +650,7 @@ describe("caller and target links", () => {
 
 describe("a share with people", () => {
   const typed = "dana@examp1e.com";
-  const headline = `${typed} gains full view on Journal until Friday 4 December 2026, 23:59 (Europe/Berlin).`;
+  const headline = `${typed} can view Journal.`;
   const share = (people: NonNullable<AskView["share"]>["people"]) =>
     makeAsk({
       op: "wire.share",
@@ -695,7 +697,11 @@ describe("a share with people", () => {
       typed,
     ]);
     expect(check.querySelectorAll(".address-check .email-address")).toHaveLength(2);
-    expect(screen.getByText("Access until Friday 4 December 2026, 23:59 (Europe/Berlin)")).toBeTruthy();
+    // Short in the pill, exact in the details.
+    expect(pills).toMatch(/Until .*4/);
+    expect(screen.getByRole("region", { name: "Access ends", hidden: true }).textContent).toMatch(
+      /2026-12-04 22:59 UTC/,
+    );
     // The conditions stay, the warning does not come twice, and this approval has no longer window to pick.
     const changes = screen.getAllByRole("list", { name: "What changes" })[0]!.textContent;
     expect(changes).toContain(headline);

@@ -180,7 +180,7 @@ describe("read-only Wire preview", () => {
       ...first.effects,
       "Approval permits one creation of this Wire.",
     ]);
-    expect(first.effects[0]).toContain("full use");
+    expect(first.effects[0]).toContain("can use");
     expect(second.targets).toHaveLength(1);
     expect(second.targets[0]?.target).toEqual(onCard("second"));
     expect(second.targets[0]?.resulting.site?.plainLogin).not.toContain("bob");
@@ -378,7 +378,7 @@ describe("read-only Wire preview", () => {
       context,
     );
     if (result.kind !== "direct") throw Error("expected direct edit");
-    expect(result.effects).toEqual(["Replace the Wire of bob: full use on first permanently"]);
+    expect(result.effects).toEqual(["Replace the Wire of bob: can use first, with no end"]);
     expect(result.targets.map((t) => t.target.targetId)).toEqual(["second", "first"]);
     for (const target of result.targets)
       expect(target.resulting.grants.some((g) => g.wireId === existing.id)).toBe(false);
