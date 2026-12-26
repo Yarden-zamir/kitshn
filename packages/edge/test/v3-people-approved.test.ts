@@ -115,8 +115,8 @@ describe("pages", () => {
     "delete a person": ["Delete Sam", "change: Sam loses: Yard (control, with approvals)"],
     "delete a group": ["Delete Family", "change: Ada loses: Garden (control), Yard (view)"],
     "two of one name": [
-      "Create the group Crew with Ann (ann-one), Ann (ann-two)",
-      "change: Ann (ann-one), Ann (ann-two) get nothing yet.",
+      "Create the group Crew with Ann (ann-one@example.com), Ann (ann-two@example.com)",
+      "change: Ann (ann-one@example.com), Ann (ann-two@example.com) get nothing yet.",
     ],
   };
   for (const [what, [op, input]] of Object.entries(CASES))

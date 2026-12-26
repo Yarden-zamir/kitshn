@@ -263,6 +263,27 @@ describe("what ends with somebody", () => {
 });
 
 describe("a login that leaves its account", () => {
+  scenario(
+    "that approves nothing for the others: the page says that it counts as somebody else",
+    async (f) => {
+      setUp(f);
+      person(f, "max-web", "Max on the web");
+      person(f, "max-agent", "Helper", "token");
+      account(f, "max", "Max", "max-web", "max-agent");
+      f.changed();
+      const { lines } = await page(f, "member.set", {
+        kind: "identity",
+        memberId: "max",
+        name: "Max",
+        leafIds: ["max-web"],
+      });
+      expect(lines).toEqual([
+        "Take Helper out of Max",
+        "change: Helper then counts as somebody else.",
+        "change: Helper loses nothing.",
+      ]);
+    },
+  );
   // Two agents of one person. A token never approves for its own person (`isApprover`).
   const max = (f: Fixture) => {
     setUp(f);

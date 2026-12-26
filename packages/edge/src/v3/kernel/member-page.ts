@@ -324,26 +324,30 @@ function partsOf({ graph, before, leaves, deletes, changed }: Plan, now: number)
 }
 
 /** Two of one name, or a name that reads like another person, says nothing about who it is. */
-const unclear = (members: Members, id: string, name: string) =>
-  name === "you" ||
-  name.includes("@") ||
-  [...members.values()].some((each) => each.id !== id && each.name === name);
+function isUnclear(graph: Graph, id: string, name: string): boolean {
+  // An account has the name of its person, and so does a login in it.
+  const person = (each: string) => graph.identityOf.get(each as MemberId) ?? each;
+  return (
+    name === "you" ||
+    name.includes("@") ||
+    [...graph.members.keys()].some((each) => person(each) !== person(id) && nameOf(graph, each) === name)
+  );
+}
 /**
- * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. One
- * that is not clear alone shows its ID too, or how a new one signs in.
+ * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. A
+ * name that is not clear alone has the address of a person with it, or how a new one signs in, or an ID.
  */
 const nameIn =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
     const member = members.get(id as MemberId);
-    if (graph.members.has(id as MemberId)) {
-      const name = nameOf(graph, id);
-      return unclear(graph.members, id, name) ? said`${name} (${id})` : said`${name}`;
-    }
-    const name = member?.name ?? "";
-    return member?.kind === "leaf" && id === NEW && unclear(graph.members, id, name)
-      ? said`${name} (${member.externalId})`
-      : said`${name}`;
+    const known = graph.members.has(id as MemberId);
+    const name = known ? nameOf(graph, id) : (member?.name ?? "");
+    // A device that is not there yet has nothing else.
+    if (!(known || id === NEW) || !isUnclear(graph, id, name)) return said`${name}`;
+    if (member?.kind === "leaf" && member.externalId !== "" && (!known || member.verifier === "person"))
+      return said`${name} (${member.externalId})`;
+    return known ? said`${name} (${id})` : said`${name}`;
   };
 
 const KINDS: Partial<Record<Verifier, string>> = {
@@ -657,6 +661,18 @@ export function memberLines(
       });
       const gone = places(plan.graph, new Set(lose), sees);
       const who = named(plan.leaves, old, ["person", "people"])!;
+      // One line for each of them above says whom they then approve for. This is for the others.
+      const apart = partsOf(plan, now);
+      const alone = plan.leaves.filter(
+        (id) => !apart.some(({ approver, asker }) => approver === id || asker === id),
+      );
+      if (plan.before.get(plan.changed)?.kind === "identity" && alone.length > 0)
+        lines.push(
+          line.change(
+            said`${named(alone, old, ["login", "logins"], undefined, undefined, NAMED)!} then ${oneOf(alone.length === 1 ? "counts" : "count")} as somebody else.`
+              .text,
+          ),
+        );
       lines.push(
         line.change(losesText(who, plan.leaves.length, gone)),
         ...termsOf(plan.graph, new Set(lose), sees),
