@@ -628,6 +628,8 @@ const EnvSummary = Schema.Array(
   }),
 ).check(Schema.isMaxLength(100));
 
+const ONLY_A_RUN = "Only a GitHub Actions deploy of a repo stores its recipe.";
+
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
 
@@ -2355,9 +2357,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ),
           ),
         }),
-        output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
+        output: Schema.Struct({
+          repoId: Schema.String,
+          replaced: Schema.Boolean,
+          /** Nobody approved anything in this run, so the recipe of the last approved deploy stays. */
+          stored: Schema.optionalKey(Schema.Literal(false)),
+        }),
         level: "control",
-        withDeploy: true,
+        withDeploy: (_input, { oidcRepoId }) => ({
+          repoId: oidcRepoId ?? "",
+          replaced: false,
+          stored: false,
+        }),
+        beforeAsk(_input, memberId) {
+          if (callerRepo(loadGraph(sql), memberId) === null) throw new PluginError("invalid", ONLY_A_RUN);
+        },
         requires: (input) => {
           checkRecipeSize(input);
           return [...new Set(Object.values(input.cards))].map((cardId) => ({
@@ -2392,8 +2406,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "A pull request preview does not store its recipe.");
           const repoId = context.caller.oidcRepoId ?? null;
           const repo = callerRepo(loadGraph(sql), context.caller.memberId);
-          if (repoId === null || repo === null)
-            throw new PluginError("invalid", "Only a GitHub Actions deploy of a repo stores its recipe.");
+          if (repoId === null || repo === null) throw new PluginError("invalid", ONLY_A_RUN);
           const issues = validateRecipe(input.apps);
           if (issues.length > 0)
             throw new PluginError(

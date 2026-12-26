@@ -14,6 +14,7 @@ export const LOOK_MS = 60 * 60 * 1000;
 
 const LINES = said`Reads its logs, the old lines.`;
 const JOBS = said`Shows its Jobs, of everybody: what ran, who started it, and how it ended.`;
+const EVENTS = said`Shows which events start something here, with their commands, and how it went.`;
 /**
  * What one look can open, and what its page says about it. Each is a read, and none opens a connection to a process.
  * `cf-app.logs_live` is not here: Cloudflare keeps its address open for hours, and nobody can close it.
@@ -27,6 +28,10 @@ export const LOOKS = {
   "jobs.get": ["jobs", JOBS],
   "jobs.output": ["jobs", said`Reads what its Jobs wrote, also those of other people.`],
   "actions.schedules": ["jobs", said`Shows when its Actions run next, and how they ran last.`],
+  "stores.consumers": ["problems", said`Shows which apps use its keys: the names, never a value.`],
+  "stores.check": ["problems", said`Shows whether it has the keys that it needs, never a value.`],
+  "subscriptions.list": ["jobs", EVENTS],
+  "deliveries.list": ["jobs", EVENTS],
   "compose.stats": ["use", said`Shows the memory and processor time that it uses, and its deploys.`],
   "service.status": ["use", said`Shows whether it runs.`],
   "place.stats": [
@@ -109,6 +114,10 @@ export function lookOps(card: Card, data = false): readonly LookOp[] {
     "jobs.get",
     "jobs.output",
     "actions.schedules",
+    "subscriptions.list",
+    "deliveries.list",
+    ...(hasCapability(card, "values_meta") ? (["stores.consumers"] as const) : []),
+    ...(workloadDriver(card) === null || driver === "site" ? [] : (["stores.check"] as const)),
   ];
 }
 /** What the page of a look says that it opens. */

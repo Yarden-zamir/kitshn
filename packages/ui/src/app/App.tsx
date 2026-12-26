@@ -2650,6 +2650,13 @@ function CardPanel({
           now={now}
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
+          looks={gateOpts.looks?.some(
+            ({ caller, cardId, ops, until }) =>
+              caller === snapshot.viewer &&
+              cardId === card.id &&
+              until > now &&
+              ops.includes("subscriptions.list"),
+          )}
         />
         <CardValues key={`values ${card.id}`} card={card} open={vault || !!addRequest}>
           <StoreEditor

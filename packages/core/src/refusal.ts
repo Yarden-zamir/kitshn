@@ -207,6 +207,10 @@ const REASONS = {
     message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
     next: "Ask an owner for a share that needs one approval or none.",
   })),
+  "share-asks-to-verify": says(
+    "Your share here asks for a passkey, which only a person can give.",
+    "Ask an owner for a share that needs only approvals, or none.",
+  ),
   "share-is-off": says(
     "You hold a share here, but it gives no access while combined approvals are off.",
     null,

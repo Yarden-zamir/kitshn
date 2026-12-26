@@ -4555,7 +4555,8 @@ describe("the recipe of a deploy that people approved", () => {
       share();
       const asked = await f.run("1");
       expect(asked).toMatchObject(asks);
-      expect((await save(f, "1")).ok).toBe(false);
+      const notStored = { ok: true, data: { repoId: "777", replaced: false, stored: false } };
+      expect(await save(f, "1")).toEqual(notStored);
       if (people.length === 2) await both(f, asked.askId);
       else
         await f.op("owner", "ask.answer", {
@@ -4566,10 +4567,10 @@ describe("the recipe of a deploy that people approved", () => {
           opScope: "op",
         });
       // They said yes, but nothing used it yet.
-      expect((await save(f, "1")).ok).toBe(false);
+      expect(await save(f, "1")).toEqual(notStored);
       expect(await f.run("1")).toMatchObject({ ok: true });
-      expect((await save(f, "2")).ok, "another run").toBe(false);
-      expect((await save(f, "1", { app: "site", other: "api" })).ok, "another app").toBe(false);
+      expect(await save(f, "2"), "another run").toEqual(notStored);
+      expect(await save(f, "1", { app: "site", other: "api" }), "another app").toEqual(notStored);
       f.share(people, { who: "kim" });
       expect((await save(f, "1")).ok, "no share any more").toBe(false);
       expect(stored(f)).toBe(false);
@@ -4577,4 +4578,38 @@ describe("the recipe of a deploy that people approved", () => {
       expect((await save(f, "1")).error).toBeUndefined();
       expect(stored(f)).toBe(true);
     });
+
+  byRun("is stored with the Actions that people approved, in a run that deployed nothing", async (f) => {
+    const apps = { app: { compose: { file: "compose.yml", hostname: "app.example.com" } } };
+    const recipe = { ...RECIPE, apps, cards: { app: "tool" } };
+    const set = { cardId: "tool", actions: { x: { ...command, title: "Other" } } };
+    machineOf(f);
+    const asked = await f.run("1", FILES, { name: "actions.configure", input: set });
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await f.run("1", FILES, { name: "actions.configure", input: set })).toMatchObject({ ok: true });
+    expect(await f.run("1", FILES, { name: "deploy.recipe_save", input: recipe })).toMatchObject({
+      ok: true,
+      data: { repoId: "777" },
+    });
+    expect(stored(f)).toBe(true);
+  });
+
+  scenario("says to an agent why it asks nobody, also where a share wants a passkey", async (f) => {
+    const input = { ...RECIPE, apps: {}, cards: { app: "site" } };
+    expect((await f.op("bot", "deploy.recipe_save", input)).error?.message).toContain(
+      "Only a GitHub Actions",
+    );
+    expect(f.requests()).toEqual([]);
+    f.unshare();
+    f.grant("garden", "bot", { needsPasskey: true });
+    f.changed();
+    const { error } = await f.op("bot", "values.set", {
+      cardId: "app",
+      key: "K",
+      value: "v",
+      preview: false,
+    });
+    expect(error?.message).toContain("Your share here asks for a passkey, which only a person can give.");
+  });
 });

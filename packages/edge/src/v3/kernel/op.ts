@@ -99,6 +99,7 @@ import {
   parseWireRequirements,
   decodeExecOpInput,
   decodeOpInput,
+  decodeEventOpInput,
   decodeStatsOpInput,
   isExecOpName,
   effectiveAudience,
@@ -298,7 +299,7 @@ import {
 import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
-import { limitedShare } from "./limited-share.ts";
+import { limitedShare, passkeyShare } from "./limited-share.ts";
 import { deployCovers } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -1037,6 +1038,7 @@ async function lookFirst(
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else if (isEventOp(name)) decodeOr(() => decodeEventOpInput(name, rawInput));
   else plugins.registry.prepare(name, rawInput);
   // The request ID belongs to the call that somebody sent.
   const { requestId: _id, ...rest } = plugins;
@@ -2896,6 +2898,14 @@ async function runPrepared(
   const covered =
     copied !== null ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
+  if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
+    const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const { verdict } = evaluateRule(graph, asker, now);
+    const several = () => limitedShare(sql, graph, caller.memberId, call.requirements, now, name) !== null;
+    // Nobody approved anything in this run, so it changed nothing that belongs here either.
+    if (verdict === "ask" || (verdict === "refuse" && several()))
+      return { result: { ok: true, data: call.op.withDeploy(call.input, pluginCaller(caller)) }, events: [] };
+  }
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
     unchecked || started || covered
@@ -3137,7 +3147,9 @@ function selfCheckedRefusal(
   );
   // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
-  const limit = limitedShare(sql, graph, caller.memberId, [need], now, call.name);
+  const limit =
+    limitedShare(sql, graph, caller.memberId, [need], now, call.name) ??
+    passkeyShare(graph, caller.memberId, [need], now);
   return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
@@ -3317,15 +3329,9 @@ export function refusal(
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
-  const limit = limitedShare(
-    sql,
-    graph,
-    viewer,
-    verdict.missing.map(({ requirement }) => requirement),
-    now,
-    name,
-    share,
-  );
+  const missing = verdict.missing.map(({ requirement }) => requirement);
+  const limit =
+    limitedShare(sql, graph, viewer, missing, now, name, share) ?? passkeyShare(graph, viewer, missing, now);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 

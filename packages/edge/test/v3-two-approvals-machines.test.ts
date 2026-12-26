@@ -541,7 +541,6 @@ describe("a Worker under a share that needs two approvals", () => {
     const cardId = "api";
     for (const [op, input] of [
       ["site.go_back", { cardId, to: "2026-12-01T10:00:00Z" }],
-      ["deploy.recipe_save", { ...RECIPE, cards: { app: cardId } }],
       ["site.deliveries", { cardId }],
     ] as const) {
       const { what, why } = notAsked(op)!;
@@ -3475,7 +3474,15 @@ describe("one exact thing on a machine", () => {
       expect(signed(f)).toBe(3);
       expect(await ask(f, { purpose: "sshsig" })).toMatchObject(asks);
       // It opens nothing to read, and no terminal.
-      expect((await f.op("bot", "ssh-agent.identities", { cardId: "box" })).ok).toBe(false);
+      const list = () => f.op("bot", "ssh-agent.identities", { cardId: "box" });
+      const read = () => f.sites.calls.filter((name) => name === "ssh-agent.identities").length;
+      const before = read();
+      const listed = await list();
+      expect(listed).toMatchObject(asks);
+      expect(read()).toBe(before);
+      await both(f, listed.askId);
+      expect(await list()).toMatchObject({ ok: true });
+      expect(read()).toBe(before + 1);
       expect(await f.op("bot", "jobs.list", { cardId: "box" })).toMatchObject(asks);
     });
 

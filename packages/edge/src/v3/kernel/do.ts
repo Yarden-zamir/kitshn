@@ -1801,6 +1801,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       cards: sqlCards(sql),
       rows: sqlValues(sql),
       graph: () => loadGraph(sql),
+      sees: (memberId, cardId) => this.deployRequests("any")?.sees(memberId, cardId) === true,
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
       onKeyWritten: (change) => this.keyWritten(change),

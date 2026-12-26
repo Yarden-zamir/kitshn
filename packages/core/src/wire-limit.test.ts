@@ -36,16 +36,14 @@ it("names only what the share covers", () => {
   expect(
     limit(TWO, { level: "control", ops: ["card.*", "room.rename", "release.deploy", "wire.*"] }),
   ).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["card.*", "accounts.login", "deploy.recipe_save"] })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: storing a recipe without a deploy.",
+  expect(limit(TWO, { level: "control", ops: ["card.*", "accounts.login", "deploy.preview_ensure"] })).toBe(
+    "With these requirements, kitshn refuses this without asking anyone: previews.",
   );
   // A pattern that is wider or narrower than the one of the list.
   expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain(
     "going back in time with the data of a Site",
   );
-  expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: browsing data.",
-  );
+  expect(limit(TWO, { level: "view", ops: null })).toBeNull();
 });
 
 it("has each operation in one line at most, and none that asks", () => {
@@ -76,7 +74,7 @@ it("lists the same kinds and reasons in the guide", () => {
 
 it("shows a kind only when the level is enough for an operation that the share covers", () => {
   expect(limit(TWO, { level: "view", ops: ["member.set"] })).toBeNull();
-  expect(limit(TWO, { level: "view", ops: ["deploy.recipe_read"] })).toContain("browsing data");
+  expect(limit(TWO, { level: "view", ops: ["deploy.recipe_read"] })).toBeNull();
   // One request opens these for an hour.
   expect(limit(TWO, { level: "control", ops: ["jobs.output", "compose.logs", "site.rows_list"] })).toBeNull();
   // Names that only the installation knows.
@@ -98,7 +96,6 @@ it("names operations and patterns that exist", () => {
       known.some((op) => opPatternCovers(pattern, op)),
       pattern,
     ).toBe(true);
-  expect(notAsked("github.resolve_repo")).toBe(notAsked("site.releases"));
   expect(notAsked("jobs.list")!.why).toContain("share of its own");
 });
 
@@ -109,9 +106,16 @@ it("shows no limit for events, because several people can let them run something
 });
 
 it("calls no read a change", () => {
-  const reads = NOT_ASKED.find(({ what }) => what.startsWith("browsing"))!.ops.filter(
-    (op) => !op.includes("*"),
-  );
-  for (const op of [...reads, "site.sql", "proxy.list_tokens", "backup.list", ...LOOK_OPS])
+  for (const op of [
+    "plugins.list",
+    "identity.status",
+    "github.resolve_repo",
+    "ssh-agent.identities",
+    "site.releases",
+    "site.sql",
+    "proxy.list_tokens",
+    "backup.list",
+    ...LOOK_OPS,
+  ])
     expect(wantWords(op, { kind: "card" }), op).not.toBe("change");
 });

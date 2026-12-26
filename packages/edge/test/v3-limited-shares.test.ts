@@ -188,6 +188,12 @@ const PLUGIN_ASKS = [
   // It belongs to a deploy, and none started.
   "cf-app.assets_upload",
   "deploy.redeploy",
+  "deploy.recipe_save",
+  "site.releases",
+  "ssh-agent.identities",
+  "github.resolve_repo",
+  "plugins.list",
+  "identity.status",
   "exec.run",
   "exec.forward",
   ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
@@ -219,6 +225,15 @@ const PLUGIN_ASKS = [
   ...["write", "read", "clear"].map((name) => "clipboard." + name),
 ];
 
+/** Reads that need no share, and show what the shares of the caller show. Here their handler refuses on purpose. */
+const SHOWS_WHAT_ONE_SEES = [
+  "secrets.names",
+  "deploy.context",
+  "deploy.recipe_read",
+  "deploy.recipe_list",
+  "state.access",
+  "state.read",
+];
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
 const ASK_OWNER = `${HOLDS}, but it cannot add a person to kitshn. Ask an owner to share this.`;
 const OWN_REASON: Record<string, string> = {
@@ -357,7 +372,13 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const { share } = setup(storage);
   share(TWO);
   const refusals = await everyRefusal(storage);
-  const asks: readonly string[] = [...mapOperations, "wire.set", "wire.delete", ...PLUGIN_ASKS];
+  const asks: readonly string[] = [
+    ...mapOperations,
+    "wire.set",
+    "wire.delete",
+    ...PLUGIN_ASKS,
+    ...SHOWS_WHAT_ONE_SEES,
+  ];
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
     if (Object.hasOwn(OWN_REASON, name)) return !message.includes(OWN_REASON[name]!);

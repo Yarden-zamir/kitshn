@@ -17,7 +17,16 @@ it("names only what the viewer has to ask for", () => {
   const look = insideOf(graph, you, card, now, options)!;
   expect(look.who).toBe("dana and sam");
   // The share of your family shows the use and the logs already.
-  expect(look.ops).toEqual(["diagnostics.read", "jobs.list", "jobs.get", "jobs.output", "actions.schedules"]);
+  expect(look.ops).toEqual([
+    "diagnostics.read",
+    "jobs.list",
+    "jobs.get",
+    "jobs.output",
+    "actions.schedules",
+    "subscriptions.list",
+    "deliveries.list",
+    "stores.check",
+  ]);
   expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
 });
 

@@ -5,7 +5,14 @@ import { repoRunOf } from "./asks.ts";
 import { limitedShare } from "./limited-share.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
-const DEPLOYS = JSON.stringify([...deployOperations, "service.publish", "service.apply"]);
+const DEPLOYS = JSON.stringify([
+  ...deployOperations,
+  "service.publish",
+  "service.apply",
+  // A run can also change only what runs by itself.
+  "actions.configure",
+  "subscriptions.replace",
+]);
 
 /**
  * Whether the caller has each access: of its own, or with a share whose approvals this run used for a deploy of that app.

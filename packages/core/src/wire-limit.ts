@@ -25,25 +25,14 @@ export const NOT_ASKED: readonly {
     ops: ops("deploy.preview_ensure deploy.preview_remove"),
   },
   {
-    what: "seeing, repeating and ending what events started",
-    why: "only its subscriber does that, or whoever controls the card without approvals",
-    ops: ops("subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.publish"),
+    what: "repeating what an event started for somebody else",
+    why: "a run has the rights of whoever set it up, so only they start it again",
+    ops: ops("deliveries.replay"),
   },
   {
     what: "new people and machines, and Pause",
     why: "only an owner decides that",
     ops: ops("member.* device.* machine.* identity.set copies.* pause.set routes.configure place.update"),
-  },
-  {
-    what: "browsing data",
-    why: "no request can show yet what that does",
-    ops: ops(`state.* plugins.list identity.status stores.check stores.consumers github.resolve_repo secrets.names deploy.context deploy.recipe_list deploy.recipe_read
-      ssh-agent.identities site.releases`),
-  },
-  {
-    what: "storing a recipe without a deploy",
-    why: "the approvals of a deploy cover its recipe, and only in the same workflow run",
-    ops: ops("deploy.recipe_save"),
   },
   {
     what: "going back in time with the data of a Site",

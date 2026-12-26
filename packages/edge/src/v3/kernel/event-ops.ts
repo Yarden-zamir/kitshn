@@ -13,6 +13,7 @@ import {
   EVERYONE_MEMBER_ID,
   capabilityConfig,
   HIDDEN_RUN,
+  cardTarget,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   decodeEventOpInput,
   decodeEventPayload,
@@ -43,6 +44,8 @@ import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import { seenMembers } from "./state.ts";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import {
   approvalSeen,
   approvalStands,
@@ -55,7 +58,7 @@ import {
   type StandingNeeds,
 } from "./standing.ts";
 import type { RecipePart } from "./operation-references.ts";
-import { subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -70,6 +73,8 @@ import {
   type Caller,
   type OpOutcome,
   type PluginRun,
+  type Allowed,
+  type Gated,
 } from "./op.ts";
 import { withName, checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
 import type { Requirement } from "@kitshn/core";
@@ -298,8 +303,30 @@ export async function runEventOp(
         now,
         plugins.askKey,
       ));
+    /** Several people let this caller stop what somebody else set up. */
+    let stops: Allowed | null = null;
+    if (name === "subscriptions.end" || name === "subscriptions.delete" || name === "deliveries.cancel") {
+      const gated = await stopsOther(sql, graph, engine, caller, name, rawInput, now, plugins);
+      if (gated?.kind === "ask") return gated.outcome;
+      stops = gated;
+    }
+    const card =
+      name === "subscriptions.list" || name === "deliveries.list"
+        ? (input as EventOpInput<"subscriptions.list">).cardId
+        : undefined;
+    const need = card && ({ ...cardTarget(card), level: "control", op: name } as const);
+    const looksAt = need && plugins.combined?.()?.look(caller, [need]) ? card : undefined;
     const apply = () =>
-      run(storage, graph, runtime, caller, name, input, now, approved, rests ? holds : undefined);
+      storage.transactionSync(() => {
+        const done = run(storage, graph, runtime, caller, name, input, now, {
+          approved,
+          holds: rests ? holds : undefined,
+          looksAt,
+          stops: stops !== null,
+        });
+        stops?.use(now);
+        return done;
+      });
     const command = plugins.command;
     const { data, changeId } = command
       ? storage.transactionSync(() => {
@@ -598,6 +625,95 @@ const viewFor = (
     ? view(sub)
     : view({ ...sub, spec: { ...sub.spec, handler: { kind: "command", run: HIDDEN_RUN } } });
 
+/** Asks several people for a stop of what somebody else set up. null: the caller may do it alone, or nobody can be asked. */
+async function stopsOther(
+  sql: SqlStorage,
+  graph: Graph,
+  engine: EventEngine,
+  caller: Caller,
+  op: StopOp,
+  rawInput: unknown,
+  now: number,
+  plugins: EventPlugins,
+): Promise<Gated | null> {
+  const input = rawInput as { readonly subscriptionId?: string; readonly deliveryId?: string };
+  const id = input.subscriptionId ?? engine.delivery(input.deliveryId ?? "")?.row.subscription_id;
+  const sub = id === undefined ? null : engine.subscription(id);
+  if (sub === null || manages(graph, caller, sub, op, now)) return null;
+  const own = sub.request !== undefined && standingBy(sql, sub.request)?.by.includes(caller.memberId);
+  if (own && op === "subscriptions.end") return null;
+  const combined = plugins.combined?.("any");
+  await combined?.prepare();
+  const several = severalOf(sql, op, graph, caller, plugins);
+  if (!several || !combined) return null;
+  const requirements = [{ ...subjectTarget(sub.spec), level: "control", op } as const];
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  if (rule.verdict !== "refuse") return null;
+  const page = stopPage(op, sub);
+  const hash = await askBinding(plugins.askKey, op, rawInput);
+  return withPage(several, page, graph, caller, plugins.combined)!(
+    { op, text: page.headline, hash, requirements, after: page.after },
+    rule,
+  );
+}
+
+/** Which subscriptions a list shows. `looksAt`: the card that this caller looks into on approvals. */
+function listed(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  op: "subscriptions.list" | "deliveries.list",
+  now: number,
+  looksAt: CardId | undefined,
+) {
+  /** Whoever approved it can end it, so they find it too. */
+  const approvedIt = ({ request }: Subscription) =>
+    request !== undefined && standingBy(sql, request)?.by.includes(caller.memberId) === true;
+  const ordinary = (sub: Subscription, passkey = caller.passkey) =>
+    manages(graph, { ...caller, passkey }, sub, op, now) || approvedIt(sub);
+  const looked = (sub: Subscription) => sub.spec.where.subject === looksAt;
+  let cards: ReadonlySet<string> | undefined;
+  const sees = (id: string) =>
+    (cards ??= new Set(
+      Object.values(policyMap(identitySnapshot(sql), caller.memberId, now).visible).flatMap((all) =>
+        Array.isArray(all) ? all.map((each: { readonly id: string }) => each.id) : [],
+      ),
+    )).has(id);
+  return {
+    shows: (sub: Subscription, passkey?: boolean) => ordinary(sub, passkey) || looked(sub),
+    /** Only the approvals of a look show it. */
+    onlyLooked: (sub: Subscription) => !ordinary(sub) && looked(sub),
+    /** Whether it starts something on a card that this caller does not see. */
+    outside: ({ spec: { runOn, handler } }: Subscription) => {
+      const named = [
+        ...(typeof runOn === "string"
+          ? [runOn]
+          : runOn === undefined
+            ? []
+            : "allOf" in runOn
+              ? runOn.allOf
+              : runOn),
+        ...(handler.kind === "op" ? cardsIn(handler.input) : []),
+      ];
+      // `runOn` also names groups of machines.
+      const known = (id: string) => graph.cards.has(id as CardId) || graph.members.has(id as MemberId);
+      // A machine by its own Member: what counts is its card.
+      const cardOf = (id: string) => {
+        const leaf = graph.members.get(id as MemberId);
+        return leaf?.kind === "leaf" && leaf.verifier === "place" ? leaf.externalId.split("/")[0]! : id;
+      };
+      return named.some((id) => known(id) && !sees(cardOf(id)));
+    },
+  };
+}
+const cardsIn = (value: unknown): readonly string[] =>
+  typeof value === "string"
+    ? [value]
+    : typeof value === "object" && value !== null
+      ? Object.values(value).flatMap(cardsIn)
+      : [];
+const OUTSIDE = { kind: "command", run: "(something outside of this)" } as const;
+
 /** The History summary of a subscription change: the op, the subscription, the event and its subject. */
 const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
   const subject = subjectTarget(spec);
@@ -706,8 +822,19 @@ function run(
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
   now: number,
-  approved: Given | null,
-  holds: Holds | undefined,
+  {
+    approved,
+    holds,
+    looksAt,
+    stops,
+  }: {
+    readonly approved: Given | null;
+    readonly holds: Holds | undefined;
+    /** The card of a list that several people let this caller look into. */
+    readonly looksAt: CardId | undefined;
+    /** Several people let this caller end, delete or cancel it. */
+    readonly stops: boolean;
+  },
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {
@@ -865,7 +992,7 @@ function run(
       const approval = sub?.request;
       const own =
         approval !== undefined && standingBy(storage.sql, approval)?.by.includes(caller.memberId) === true;
-      if (sub === null || !(own || manages(graph, caller, sub, name, now)))
+      if (sub === null || !(own || stops || manages(graph, caller, sub, name, now)))
         throw unmanaged(graph, caller, sub, name, now, `subscription ${input.subscriptionId}`);
       const end = { at: now, why: "end", by: caller.memberId } as const;
       const changeId = storage.transactionSync(() => {
@@ -888,7 +1015,7 @@ function run(
     case "subscriptions.delete": {
       const input = rawInput as EventOpInput<"subscriptions.delete">;
       const sub = engine.subscription(input.subscriptionId);
-      if (sub === null || !manages(graph, caller, sub, name, now))
+      if (sub === null || !(stops || manages(graph, caller, sub, name, now)))
         throw unmanaged(graph, caller, sub, name, now, `subscription ${input.subscriptionId}`);
       const changeId = storage.transactionSync(() => {
         engine.deleteSubscription(sub.id, now);
@@ -905,9 +1032,14 @@ function run(
     }
     case "subscriptions.list": {
       // K-2119: `control` on the subject (even narrowed to this op) does not name its keys.
+      const list = listed(storage.sql, graph, caller, name, now, looksAt);
       const shows = (sub: Subscription, passkey: boolean) =>
-        manages(graph, { ...caller, passkey }, sub, name, now) &&
-        showsSubscription(graph, caller.memberId, sub, now, passkey);
+        list.shows(sub, passkey) && showsSubscription(graph, caller.memberId, sub, now, passkey);
+      const seenView = (sub: Subscription): SubscriptionView => {
+        if (!list.onlyLooked(sub) || !list.outside(sub)) return viewFor(storage.sql, graph, caller, sub, now);
+        const { runOn: _elsewhere, ...spec } = sub.spec;
+        return view({ ...sub, spec: { ...spec, handler: OUTSIDE } });
+      };
       const all = engine.allSubscriptions();
       let members: ReadonlySet<string> | undefined;
       const seen = () => (members ??= seenMembers(storage.sql, caller.memberId, now));
@@ -919,7 +1051,7 @@ function run(
         : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
         subscriptions: shown.map((sub) => ({
-          ...viewFor(storage.sql, graph, caller, sub, now),
+          ...seenView(sub),
           ...(sub.request === undefined
             ? {}
             : {
@@ -934,12 +1066,11 @@ function run(
     }
     case "deliveries.list": {
       const input = rawInput as EventOpInput<"deliveries.list">;
+      const list = listed(storage.sql, graph, caller, name, now, looksAt);
       const ids = engine
         .allSubscriptions()
         .filter(
-          (sub) =>
-            (input.subscriptionId === undefined || sub.id === input.subscriptionId) &&
-            manages(graph, caller, sub, name, now),
+          (sub) => (input.subscriptionId === undefined || sub.id === input.subscriptionId) && list.shows(sub),
         )
         .map((sub) => sub.id);
       ids.push(
@@ -975,6 +1106,10 @@ function run(
               ...delivery,
               ...(waits === null ? {} : { error: waits }),
               ...(check === null ? {} : { check }),
+              // Its error can name what runs there.
+              ...(sub !== null && list.onlyLooked(sub) && list.outside(sub)
+                ? { placeId: null, executions: [], error: null }
+                : {}),
             };
           }),
       });
@@ -989,7 +1124,11 @@ function run(
         found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
       // Whoever controls the repo card builds its commits again. Any other run belongs to its subscriber.
       const shared = name === "deliveries.cancel" || (sub !== null && oneChance(sub.spec));
-      if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
+      if (
+        found === null ||
+        sub === null ||
+        !(stops || (manages(graph, caller, sub, name, now) && shows(caller.passkey)))
+      )
         // A subscriber needs no passkey here.
         throw unmanaged(
           graph,

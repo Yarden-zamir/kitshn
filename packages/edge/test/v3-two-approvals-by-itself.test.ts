@@ -1,5 +1,6 @@
 // What needs the approvals of several people, part three: events, hooks, webhooks and buttons that run by themselves.
 import {
+  KITSHN_ROOM_ID,
   CARD_OPERATIONS,
   type JsonObject,
   type MemberId,
@@ -14,6 +15,7 @@ import { addMemberEdge, putCard, putJob, putMember, putRoom } from "../src/v3/db
 import { card } from "../src/v3/db/testkit.ts";
 import { checkView } from "../src/v3/kernel/commit-checks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Holds, type RunsOn, revokedJobs } from "../src/v3/kernel/passes.ts";
 import { restartOf } from "../src/v3/kernel/run-restarts.ts";
@@ -23,6 +25,7 @@ import { SiteDO } from "../src/v3/site/do.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { manifestOf } from "./site.ts";
 import {
+  RECIPE,
   type Answer,
   FILES,
   type Fixture,
@@ -7094,4 +7097,179 @@ scenario("a call that asks nobody and finds a changed request closes it for good
   f.share([approval("owner")], { who: "kim" });
   expect((await call(noAsk)).ok).toBe(false);
   expect(f.requests()).toEqual(["stale"]);
+});
+
+describe("looking at the events of a card", () => {
+  const cardId = "box";
+  const ops = ["subscriptions.list", "deliveries.list"] as const;
+  /** The owner has a command on the machine box, and one that runs on a machine that the agent does not see. */
+  const events = async (f: Fixture) => {
+    machineOf(f);
+    putCard(f.sql, card("far", { roomId: "shed", capabilities: { place: {} } }));
+    putMember(f.sql, { kind: "leaf", id: "farm", verifier: "place", externalId: "far", body: {} });
+    f.changed();
+    const make = async (runOn: string, run: string) => {
+      const spec = { on: "place.wake", where: { subject: cardId }, runOn, handler: { kind: "command", run } };
+      const made = await f.op("owner", "subscriptions.create", spec);
+      expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+      return made.data.subscriptionId as string;
+    };
+    return { near: await make("studio", "NEAR-COMMAND"), far: await make("farm", "FAR-COMMAND") };
+  };
+  const list = (f: Fixture, more: object = { cardId }) => f.op("bot", "subscriptions.list", more);
+
+  scenario("asks once, and says first what it opens", async (f) => {
+    const { near, far } = await events(f);
+    expect((await list(f, {})).data.subscriptions).toEqual([]);
+    const asked = await list(f);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+    expect(
+      lines.filter(({ text }) => text.startsWith("Shows which events start something here")),
+    ).toHaveLength(1);
+    await both(f, asked.askId);
+    const { data } = await list(f);
+    const shown = Object.fromEntries(data.subscriptions.map((each: any) => [each.id, each.spec]));
+    expect(Object.keys(shown).toSorted()).toEqual([near, far].toSorted());
+    // The agent may not run commands on that machine, so its command stays hidden, as for everybody else.
+    expect(shown[near].handler.run).toBe("(a command that you cannot read)");
+    expect(shown[far]).toMatchObject({ handler: { run: "(something outside of this)" } });
+    expect(JSON.stringify(data)).not.toMatch(/"farm?"|FAR-COMMAND|NEAR-COMMAND/);
+    expect(await f.op("bot", "deliveries.list", { cardId })).toMatchObject({ ok: true });
+    // Another card, and the same list without a card, open nothing.
+    expect((await list(f, {})).data.subscriptions).toEqual([]);
+    f.advance(HOUR + 1000);
+    expect(await list(f)).toMatchObject(asks);
+  });
+
+  scenario("a look from before the update shows no events", async (f) => {
+    await events(f);
+    const before = await f.op("bot", "card.look", { cardId, ops: ["jobs.list"] });
+    await both(f, before.askId);
+    expect(await f.op("bot", "card.look", { cardId, ops: ["jobs.list"] })).toMatchObject({ ok: true });
+    expect(await f.op("bot", "jobs.list", { cardId })).toMatchObject({ ok: true });
+    for (const op of ops) expect(await f.op("bot", op, { cardId }), op).toMatchObject(asks);
+  });
+
+  scenario("whoever approved one finds it", async (f) => {
+    machineOf(f);
+    f.changed();
+    const spec = {
+      on: "place.wake",
+      where: { subject: cardId },
+      runOn: "studio",
+      handler: { kind: "command", run: "x" },
+    };
+    const send = () => f.op("bot", "subscriptions.create", spec);
+    await both(f, (await send()).askId);
+    const { data } = await send();
+    const seen = async (who: string) =>
+      (await f.op(who, "subscriptions.list", {})).data.subscriptions.map(({ id }: any) => id);
+    // The owner approved it, and controls nothing here any more.
+    f.dropOwner();
+    f.changed();
+    expect(await seen("owner")).toEqual([data.subscriptionId]);
+  });
+
+  for (const op of ["subscriptions.end", "subscriptions.delete", "deliveries.cancel"] as const)
+    scenario(`${op} of somebody else asks once`, async (f) => {
+      machineOf(f);
+      f.changed();
+      const spec = {
+        on: "place.wake",
+        where: { subject: cardId },
+        runOn: "studio",
+        handler: { kind: "command", run: "SECRET-COMMAND" },
+      };
+      // kim set it up, and two people approved that it runs by itself.
+      f.shareAll([
+        { id: "share", targetId: "garden", who: "bot", requirements: TWO },
+        { id: "kims", targetId: "garden", who: "kim", requirements: TWO },
+      ]);
+      const send = () => f.own("kim", "subscriptions.create", spec);
+      await both(f, (await send()).askId);
+      const { subscriptionId } = (await send()).data;
+      const deliveries = async () => (await f.own("kim", "deliveries.list", {})).data.deliveries;
+      f.hears({ id: "e1", type: "place.wake", subject: cardId, data: {} });
+      const input =
+        op === "deliveries.cancel" ? { deliveryId: (await deliveries())[0].id } : { subscriptionId };
+      const asked = await f.op("bot", op, input);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const page = (await f.view("jo", asked.askId!))!.decision!;
+      expect(JSON.stringify(page)).not.toContain("SECRET-COMMAND");
+      expect(page.lines[0]!.text).toContain("Set up by");
+      const list = async () => (await f.own("kim", "subscriptions.list", {})).data.subscriptions;
+      expect(await list()).toHaveLength(1);
+      await both(f, asked.askId);
+      expect(await f.op("bot", op, input)).toMatchObject({ ok: true });
+      const after = await list();
+      if (op === "subscriptions.delete") expect(after).toEqual([]);
+      if (op === "subscriptions.end") expect(after[0].approval.ended).toMatchObject({ why: "end" });
+      if (op === "deliveries.cancel") expect((await deliveries())[0].state).toBe("canceled");
+      // Somebody without a share of the card hears only that there is nothing of theirs.
+      expect((await f.op("dana", op, input)).error?.message ?? "").not.toContain("kim");
+    });
+});
+
+describe("looking at who uses the keys of a card", () => {
+  scenario("names the apps that the caller sees, counts the others, and shows no value", async (f) => {
+    putCard(f.sql, card("vault", { roomId: "garden", capabilities: { values_meta: {} } }));
+    putCard(f.sql, card("hidden", { roomId: "shed" }));
+    const value = "THE-VALUE";
+    await f.op("owner", "secrets.set", { cardId: "vault", key: "TOKEN", value, preview: false });
+    const env = { TOKEN: { kind: "secret", from: "vault" } };
+    const compose = { file: "compose.yml", hostname: "x.example.com" };
+    saveRecipe(f.storage, "42", "acme/shop", {
+      ...RECIPE,
+      at: 1,
+      apps: { seen: { compose, env }, other: { compose, env } },
+      cards: { seen: "app", other: "hidden" },
+    });
+    f.changed();
+    const read = (more: object = {}) => f.op("bot", "stores.consumers", { cardId: "vault", ...more });
+    const asked = await read();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+    expect(lines.map(({ text }) => text).join()).toContain("Shows which apps use its keys");
+    await both(f, asked.askId);
+    const { data } = await read();
+    expect(data.consumers, JSON.stringify(data)).toMatchObject([{ cardId: "app", storeKey: "TOKEN" }]);
+    expect(data.outside).toBe(1);
+    expect(JSON.stringify(data)).not.toMatch(/hidden|THE-VALUE/);
+    // Nobody tries out values on a look.
+    expect((await read({ candidate: { key: "TOKEN", value: "x" } })).ok).toBe(false);
+    expect((await f.op("bot", "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toBeUndefined();
+  });
+});
+
+describe("reading what no look covers", () => {
+  for (const op of ["plugins.list", "identity.status"] as const)
+    scenario(`${op} asks for the one read`, async (f) => {
+      f.grant(KITSHN_ROOM_ID, "jo");
+      f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+      f.changed();
+      const asked = await f.op("bot", op, {});
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      await both(f, asked.askId);
+      expect(await f.op("bot", op, {})).toMatchObject({ ok: true });
+      expect(await f.op("bot", op, {})).toMatchObject(asks);
+    });
+
+  scenario("a stored recipe shows no app that only approvals open", async (f) => {
+    putCard(f.sql, card("hidden", { roomId: "shed" }));
+    const compose = { file: "compose.yml", hostname: "x.example.com" };
+    saveRecipe(f.storage, "42", "acme/shop", {
+      ...RECIPE,
+      at: 1,
+      apps: { one: { compose }, two: { compose } },
+      cards: { one: "app", two: "hidden" },
+    });
+    const read = async (input: object) => JSON.stringify(await f.op("bot", "deploy.recipe_read", input));
+    for (const input of [{ repoId: "42" }, { cardId: "hidden" }, { cardId: "app" }])
+      expect(await read(input)).toContain("No stored recipe");
+    f.grant("garden", "bot", { level: "view" });
+    f.changed();
+    expect(await read({ repoId: "42" })).toContain('"one"');
+    expect(await read({ repoId: "42" })).not.toMatch(/"two"|hidden/);
+  });
 });
