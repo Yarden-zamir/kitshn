@@ -162,7 +162,7 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
     jobId: JobId,
     from: { readonly out: number; readonly err: number },
     maxBytes: number,
-  ) => Promise<unknown>;
+  ) => Promise<JobOutput>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
   /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
@@ -1164,9 +1164,9 @@ function planOf(
               done: true,
             };
           }
-          const output = (await fromDaemon(() =>
+          const output = await fromDaemon(() =>
             runtime.jobOutput(placeId, jobId, from, JOB_OUTPUT_MAX_BYTES),
-          )) as JobOutput;
+          );
           return { out: output.out, err: output.err, next: output.next, done: output.done };
         },
       };

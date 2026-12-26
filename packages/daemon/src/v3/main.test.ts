@@ -765,7 +765,7 @@ describe("the folder of a group plugin socket", () => {
       log: (line) => lines.push(line),
       meshPort: null,
       metricsMs: 0,
-      sessionCheckMs: 20,
+      sessionCheckMs: 1,
       probeEdge: async () => true,
       tunnelWatch: {
         installed: () => true,
