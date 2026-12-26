@@ -421,8 +421,14 @@ export function accessText(access: Access | null, op?: string): string | null {
   if (access === null) return "Access time not stated";
   if (access === "none") return null;
   if (access === "forever") return `${what} forever`;
-  return "until" in access ? `${what} until ${day(access.until)}` : `${what} for ${span(access.ms)}`;
+  return "until" in access ? `Until ${day(access.until)}` : `${what} for ${span(access.ms)}`;
 }
+
+/** The exact end of the access, for the reader and in UTC, or null when it has no date. */
+export const exactEnd = (access: Access | null): string | null =>
+  access === null || typeof access === "string" || !("until" in access)
+    ? null
+    : `${new Date(access.until).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })} · ${new Date(access.until).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /**
  * What the approver read. When it differs from what the Worker holds now, the request changed and takes no decision

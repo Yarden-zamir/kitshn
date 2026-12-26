@@ -162,6 +162,8 @@ const SessionGrant = Schema.Struct({
   stdin: Schema.optionalKey(Schema.Boolean),
   /** The machine checks the bytes of `input` before it starts the command. */
   checksInput: Schema.optionalKey(Schema.Boolean),
+  /** kitshn still makes the address at `direct`, so no dial can reach the machine there yet. */
+  opening: Schema.optionalKey(Schema.Boolean),
   /** Only for a caller on the network of the machine (`LocalRoute`). */
   local: Schema.optionalKey(
     Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),

@@ -48,6 +48,8 @@ export const MachineInfo = Schema.Struct({
   checkAllowed: Schema.optionalKey(Schema.Boolean),
   /** Whether a Session of this caller goes straight to the machine, or why not. Never where the machine is. */
   localRoute: Schema.optionalKey(Schema.Literals(LOCAL_ROUTE_STATES)),
+  /** The machine is connected, and kitshn still makes the address of its Sessions at Cloudflare. */
+  opening: Schema.optionalKey(Schema.Boolean),
   connection: Schema.optionalKey(
     Schema.Struct({
       agent: Schema.Literals(["connected", "legacy", "disconnected"]),

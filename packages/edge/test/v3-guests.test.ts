@@ -756,7 +756,7 @@ describe("sharing with a machine", () => {
     expect((await checks(object, agent, "box-1")).data).toMatchObject({ decision: "approval" });
     const asked = await op(object, agent, "wire.share", input);
     const text = JSON.stringify(await viewAsk(object, ana, asked.askId));
-    expect(text).toContain("gain full use on");
+    expect(text).toContain("Cellar can use ");
     for (const name of ["Attic", "Cellar"])
       expect(text).toContain(`Whoever can run commands on ${name} gets this access too.`);
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });

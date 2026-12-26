@@ -11,7 +11,7 @@ const grant = {
 } satisfies Pick<SessionGrant, "jobId" | "placeId" | "pass" | "direct" | "local">;
 type Behavior = "silent" | "refuse" | "success" | "slow" | "close" | "stall";
 afterEach(() => vi.useRealTimers());
-async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = false) {
+async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = false, opening = false) {
   const key = await sessionKey();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   let asked = false;
@@ -51,8 +51,12 @@ async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = 
       close,
     };
   };
-  const promise = Session.open(grant, key, { kind: "direct", headers: {} }, socket, async (f) =>
-    hungProbe ? new Promise<string>(() => {}) : (f ?? "no reason"),
+  const promise = Session.open(
+    { ...grant, opening },
+    key,
+    { kind: "direct", headers: {} },
+    socket,
+    async (f) => (hungProbe ? new Promise<never>(() => {}) : { text: f ?? "no reason", later: false }),
   ).then(
     (s) => {
       result = s.local ? "local" : "tunnel";
@@ -102,6 +106,16 @@ it.each([
   const r = await race(a, b, 120000);
   expect(r.result, JSON.stringify(r)).toContain("did not answer in 35 s");
   expect(r).toMatchObject({ active: 0, timers: 0 });
+});
+it.each([
+  ["success", "local"],
+  ["slow", "local"],
+  ["refuse", "still makes the address"],
+  ["silent", "still makes the address"],
+] as const)("never asks for an address that kitshn still makes: %s direct", async (local, want) => {
+  const r = await race(local, "success", 4000, false, true);
+  expect(r.result).toContain(want);
+  expect(r).toMatchObject({ opened: ["local"], active: 0, timers: 0 });
 });
 it("cancels the fallback timer if direct wins after tunnel failure", async () => {
   const r = await race("slow", "refuse", 400);

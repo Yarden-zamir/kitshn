@@ -397,8 +397,13 @@ export function approveInput(ask: AskView, choice: Choice, deploy?: DeployAnswer
   };
 }
 
-/** `mm:ss`, or `h:mm:ss` from one hour. */
+const DAY = 86_400_000;
+/** `mm:ss`, `h:mm:ss` from one hour, and `3 days` from one day. */
 export function countdown(ms: number): string {
+  if (ms >= DAY) {
+    const days = Math.round(ms / DAY);
+    return `${days} day${days === 1 ? "" : "s"}`;
+  }
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);

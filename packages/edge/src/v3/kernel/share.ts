@@ -7,7 +7,6 @@ import {
   canonicalJson,
   cardTarget,
   configHostnames,
-  endText,
   addressConfigs,
   ENROLL_REQUIREMENT,
   EVERYONE_MEMBER_ID,
@@ -49,7 +48,8 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
-import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
+import { canText } from "./asks.ts";
+import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { canAnswer, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
@@ -178,16 +178,7 @@ const targetName = (graph: Graph, share: Share) =>
 export function shareEffects(graph: Graph, share: Share, sees: Sees) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
-  const what = [
-    share.ops === null ? `full ${share.level}` : `${share.level} ${share.ops.join(", ")}`,
-    share.needsPasskey ? "with passkey" : null,
-    share.asks === null ? null : `with approval from ${showValue(nameOf(graph, share.asks))}`,
-    `on ${showValue(targetName(graph, share))}`,
-    endText(share.endsAt, share.timeZone),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const headline = `${labels.join(", ")} ${views.length === 1 ? "gains" : "gain"} ${what}.`;
+  const headline = `${labels.join(", ")} ${canText(graph, shareGrant(share))}.`;
   const lines: AskLine[] = [line.change(headline)];
   for (const [index, view] of views.entries()) {
     const label = labels[index]!;

@@ -31,6 +31,16 @@ export function AskDoes({ ask, children }: { readonly ask: AskView; readonly chi
   );
 }
 
+/** The exact end of the access. Above it stands in short. */
+export const AccessEnds = ({ at }: { readonly at: string | null }) =>
+  at && (
+    <section className="ask-part" aria-label="Access ends">
+      <div className="ask-op-line">
+        <span className="label">Access ends</span> {at}
+      </div>
+    </section>
+  );
+
 /** The Why of the caller, quoted and marked as theirs. */
 export function AskSays({ ask }: { readonly ask: AskView }) {
   if (!ask.intent) return null;
