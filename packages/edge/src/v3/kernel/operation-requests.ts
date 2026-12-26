@@ -36,6 +36,7 @@ import { methods } from "../requests/evidence.ts";
 import { decisionReasons, type Source } from "../requests/planning.ts";
 import {
   type Asker,
+  changeReference,
   currentIdentity,
   operationReference,
   type Described,
@@ -43,6 +44,7 @@ import {
   isMapOperation,
   projectIdentity,
   type Projection,
+  readOnce,
   type RecipePart,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
@@ -588,17 +590,13 @@ export function gateSeveral(
     use() {
       explained(() => adapter.take(id));
       if (hooks.login)
-        sql.exec(
-          "UPDATE request_operation_refs SET projection=json_set(projection,'$.usedBy',?) WHERE parent=?",
+        changeReference(
+          sql,
+          id,
+          "json_set(projection,'$.usedBy',?)",
           s.starter(hooks.login.sessionRef).login,
-          id,
         );
-      if (values !== undefined)
-        sql.exec(
-          "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
-          values,
-          id,
-        );
+      if (values !== undefined) changeReference(sql, id, "json_set(projection,'$.values',?)", values);
     },
     again,
   };
@@ -793,7 +791,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
       // A stop before the service is live ends all that its deploy brings.
       if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
-      return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
+      return hooks.enabled() && used
+        ? readOnce(sessions.sql, () => requests().parts(id, partsIn(used, all), at))
+        : null;
     },
     /**
      * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
@@ -832,11 +832,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
       }
       endRestart(sql, id);
-      sql.exec(
-        "UPDATE request_operation_refs SET projection=json_set(projection,'$.takenBackBy',?) WHERE parent=?",
-        memberId,
-        id,
-      );
+      changeReference(sql, id, "json_set(projection,'$.takenBackBy',?)", memberId);
       addChange(sql, {
         at: now,
         member: memberId,

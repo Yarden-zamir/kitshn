@@ -9,6 +9,8 @@ describe("card look names", () => {
     expect(lookName("cf-worker")).toBe("Cloudflare Worker");
     expect(lookName("site.static")).toBe("Static site");
     expect(lookName("external:t3")).toBe("T3 Code");
+    // An allowed plugin that kitshn has no entry for shows under its own name.
+    expect(lookName("external:model-gateway")).toBe("Model gateway");
     expect(lookName("my-plugin.thing_kind")).toBe("My plugin thing kind");
   });
 

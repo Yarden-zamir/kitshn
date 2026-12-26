@@ -12,7 +12,7 @@ import {
 } from "@kitshn/core";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { identityEnabled } from "../db/store.ts";
-import { operationReference, type Projection } from "./operation-references.ts";
+import { changeReference, operationReference, readOnce, type Projection } from "./operation-references.ts";
 
 /** Whether something else than a person at a button starts it. Only such an Action rests on approvals. */
 export const runsAlone = ({ schedule, trigger }: RecipeAction) =>
@@ -39,12 +39,7 @@ export interface StandingEnd {
 }
 
 const write = (sql: SqlStorage, id: string, path: string, value: unknown) =>
-  void sql.exec(
-    "UPDATE request_operation_refs SET projection=json_set(projection,?,json(?)) WHERE parent=?",
-    path,
-    JSON.stringify(value),
-    id,
-  );
+  changeReference(sql, id, "json_set(projection,?,json(?))", path, JSON.stringify(value));
 const projectionOf = (sql: SqlStorage, id: string | undefined): Projection | null =>
   id === undefined || !identityEnabled(sql) ? null : operationReference(sql, id);
 
@@ -100,23 +95,23 @@ export const holdsNeed = (
 
 /** From now on this request keeps these Actions running, and no sweep deletes it. */
 export const standsFor = (sql: SqlStorage, id: string, all: readonly StandingNeeds[]) =>
-  write(
-    sql,
-    id,
-    "$.stands",
-    all.map(({ name, needs }) => ({ name, needs: needs.map((need) => canonicalJson(need)) })),
-  );
+  write(sql, id, "$.stands", all.map(stored));
+const stored = ({ name, needs }: StandingNeeds) => ({
+  name,
+  needs: needs.map((need) => canonicalJson(need)),
+});
 /** What runs by itself, and what each of its runs needs. */
 export interface StandingNeeds {
   readonly name: string;
   readonly needs: readonly Requirement[];
 }
 
-/** One more of them. It ends with the request, also when that is over already. */
-export function standsAlso(sql: SqlStorage, id: string, { name, needs }: StandingNeeds): void {
+/** More of them. They end with the request, also when that is over already. */
+export function standsAlso(sql: SqlStorage, id: string, all: readonly StandingNeeds[]): void {
+  if (all.length === 0) return;
   const stands = projectionOf(sql, id)?.stands ?? [];
-  if (stands.some((each) => each.name === name)) return;
-  write(sql, id, "$.stands", [...stands, { name, needs: needs.map((need) => canonicalJson(need)) }]);
+  const news = all.filter(({ name }) => !stands.some((each) => each.name === name));
+  if (news.length > 0) write(sql, id, "$.stands", [...stands, ...news.map(stored)]);
 }
 /** All that the people of a request approved, for whatever it is about. */
 export const requestNeeds = (sql: SqlStorage, id: string): ReadonlySet<string> =>
@@ -202,10 +197,11 @@ export interface ApprovalView {
 }
 /** Who approved it, and whether it still runs. */
 export function approvalView(sql: SqlStorage, request: string, name: string): ApprovalView {
-  const ended = standingEnd(sql, request, name);
+  const projection = projectionOf(sql, request);
+  const ended = endIn(projection, name);
   const by = ended === undefined ? null : standingBy(sql, request);
   if (by === null) return { request, at: 0, by: [], people: 0, ended: { at: 0, why: "copy" } };
-  const dropped = projectionOf(sql, request)?.stands?.find((each) => each.name === name)?.dropped;
+  const dropped = projection?.stands?.find((each) => each.name === name)?.dropped;
   return { request, ...by, people: by.by.length, ended: ended ?? null, ...(dropped ? { dropped } : {}) };
 }
 /** The same for somebody who sees only these Members. */
@@ -274,11 +270,7 @@ export function endLostStanding(
   let ended = false;
   for (const { id, over } of all) {
     const own = users.get(id);
-    if (!own)
-      sql.exec(
-        "UPDATE request_operation_refs SET projection=json_remove(projection,'$.stands') WHERE parent=?",
-        id,
-      );
+    if (!own) changeReference(sql, id, "json_remove(projection,'$.stands')");
     else if (!over)
       try {
         const current = paused ? null : parts(id);
@@ -289,7 +281,9 @@ export function endLostStanding(
         }
         noteParts(sql, id, current);
         const lost = new Set(current.flatMap(({ each, part }) => (part === null ? [each.name] : [])));
-        for (const each of own) if (!lost.has(each.name) && !each.covers()) lost.add(each.name);
+        readOnce(sql, () => {
+          for (const each of own) if (!lost.has(each.name) && !each.covers()) lost.add(each.name);
+        });
         for (const name of lost) if (endStanding(sql, id, name, { at: now, why: "share" })) ended = true;
       } catch (error) {
         console.error("v3 approvals of an Action not checked", error);

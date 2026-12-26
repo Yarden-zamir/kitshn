@@ -5,7 +5,7 @@ export { APP_FIELDS };
 import { DRIVERS, PLACE_PROVIDERS } from "./drivers.ts";
 export * from "./drivers.ts";
 export * from "./integrations.ts";
-import { BUILT_IN_CAPABILITIES } from "./card.ts";
+import { ACCOUNTS_GONE, BUILT_IN_CAPABILITIES } from "./card.ts";
 
 /** The built-in plugins of the daemon (packages/daemon/src/v3/plugins). Each declares its capability in `PluginReport`. */
 export const MACHINE_BUILT_IN_PLUGINS: readonly string[] = [
@@ -23,7 +23,6 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "secrets",
   "values",
   "proxy",
-  "accounts",
   "actions",
   "clipboard",
   "github",
@@ -58,6 +57,7 @@ export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
   ...BUILT_IN_PLUGINS,
   ...BUILT_IN_CAPABILITIES,
   KITSHN2_PLUGIN,
+  ACCOUNTS_GONE,
 ]);
 
 /** Why an external plugin cannot take this name, or null. `kernelNamespaces`: the namespaces of the kernel ops. */

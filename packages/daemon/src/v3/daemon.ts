@@ -525,7 +525,7 @@ function canonicalSocketPath(path: string): string {
 
 /**
  * Where the link proxy (K-1609) listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
- * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
+ * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 can reach peers.
  */
 export function linkSocketPath(
   data: string,
@@ -1458,25 +1458,19 @@ async function refreshVaultCache(identity: MachineIdentity, log: (text: string) 
   }
 }
 
-/** Matches the Worker's 15-minute debounce for transient warnings (`stats.ts`). */
-export const ISSUE_DEBOUNCE_MS = 15 * 60_000;
 /** Startup grace before sending an empty `card-issue-sync` while local plugins reconnect after daemon restart. */
 export const ISSUE_STARTUP_GRACE_MS = 30_000;
-const TRANSIENT_ISSUE_KINDS: ReadonlySet<string> = new Set(["accounts.expiring", "accounts.error"]);
 
 export interface CardIssueStoreOptions {
   readonly onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
   readonly onSync?: (cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void;
   readonly now?: () => number;
-  readonly debounceMs?: number;
   readonly startupGraceMs?: number;
 }
 
 /**
  * Tracks active plugin-reported card issues per plugin and card:
  * - Merges issues from multiple plugins on the same card without clobbering.
- * - Clamps each issue's `since` to the daemon's own first-seen timestamp so a plugin cannot skip debounce with `since: 0`.
- * - Re-sends a card's issues once a transient warning crosses the 15-minute debounce even if the plugin stays quiet.
  * - Clears a plugin's issues when its socket closes.
  * - Delays an empty `card-issue-sync` on cold startup so reconnecting plugins do not cause a wipe-and-push storm.
  */
@@ -1484,13 +1478,9 @@ export class CardIssueStore {
   readonly #onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
   readonly #onSync: ((cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void) | undefined;
   readonly #now: () => number;
-  readonly #debounceMs: number;
   readonly #startupGraceMs: number;
   readonly #startedAt: number;
   readonly #byPlugin = new Map<string, Map<CardId, readonly CardIssue[]>>();
-  readonly #firstSeen = new Map<string, number>();
-  readonly #timers = new Map<CardId, ReturnType<typeof setTimeout>>();
-  readonly #skewRetries = new Set<CardId>();
   #startupTimer: ReturnType<typeof setTimeout> | null = null;
   #startupSynced = false;
   #stopped = false;
@@ -1499,7 +1489,6 @@ export class CardIssueStore {
     this.#onCardIssue = options.onCardIssue;
     this.#onSync = options.onSync;
     this.#now = options.now ?? Date.now;
-    this.#debounceMs = options.debounceMs ?? ISSUE_DEBOUNCE_MS;
     this.#startupGraceMs = options.startupGraceMs ?? ISSUE_STARTUP_GRACE_MS;
     this.#startedAt = this.#now();
     if (this.#onSync !== undefined && this.#startupGraceMs > 0) {
@@ -1518,57 +1507,30 @@ export class CardIssueStore {
 
   report(plugin: string, cardId: CardId, incoming: readonly CardIssue[]): readonly CardIssue[] {
     const now = this.#now();
-    const prefix = `${plugin}\u0000${cardId}\u0000`;
-    const activeKeys = new Set<string>();
-    const clamped: CardIssue[] = incoming.map((issue) => {
-      const key = `${prefix}${issue.kind}\u0000${issue.slotId ?? ""}`;
-      activeKeys.add(key);
-      const transient = issue.severity === "warning" && TRANSIENT_ISSUE_KINDS.has(issue.kind);
-      if (transient) {
-        // Clamp `since` to daemon first-seen `[seen, now]` only on transient warnings so a plugin cannot bypass the
-        // 15-minute debounce with `since: 0`, without rewriting non-transient issue timestamps across daemon restarts.
-        const seen = this.#firstSeen.get(key) ?? now;
-        this.#firstSeen.set(key, seen);
-        const since = Math.min(Math.max(issue.since, seen), now);
-        return since === issue.since ? issue : { ...issue, since };
-      }
+    const reported: CardIssue[] = incoming.map((issue) => {
       const since = Math.min(issue.since, now);
       return since === issue.since ? issue : { ...issue, since };
     });
-    for (const key of this.#firstSeen.keys()) {
-      if (key.startsWith(prefix) && !activeKeys.has(key)) this.#firstSeen.delete(key);
-    }
     let cards = this.#byPlugin.get(plugin);
     if (cards === undefined) {
       cards = new Map();
       this.#byPlugin.set(plugin, cards);
     }
-    if (clamped.length === 0) cards.delete(cardId);
-    else cards.set(cardId, clamped);
+    if (reported.length === 0) cards.delete(cardId);
+    else cards.set(cardId, reported);
     if (cards.size === 0) this.#byPlugin.delete(plugin);
 
     const merged = this.#mergedFor(cardId);
-    this.#skewRetries.delete(cardId);
-    this.#scheduleDebounce(cardId, merged, now);
     this.#onCardIssue(cardId, merged);
     return merged;
   }
 
   pluginClosed(plugin: string): void {
     const cards = this.#byPlugin.get(plugin);
-    const prefix = `${plugin}\u0000`;
-    for (const key of this.#firstSeen.keys()) {
-      if (key.startsWith(prefix)) this.#firstSeen.delete(key);
-    }
     if (cards === undefined) return;
     const affected = [...cards.keys()];
     this.#byPlugin.delete(plugin);
-    const now = this.#now();
-    for (const cardId of affected) {
-      const merged = this.#mergedFor(cardId);
-      this.#scheduleDebounce(cardId, merged, now);
-      this.#onCardIssue(cardId, merged);
-    }
+    for (const cardId of affected) this.#onCardIssue(cardId, this.#mergedFor(cardId));
   }
 
   /** Drops the reports about cards that left the machine. Without a lease nobody knows which did, so all stay. */
@@ -1577,13 +1539,7 @@ export class CardIssueStore {
     const liveCards = new Set([placeId, ...grants.all().map((table) => table.cardId)]);
     for (const [plugin, cards] of this.#byPlugin) {
       for (const cardId of cards.keys()) {
-        if (liveCards.has(cardId)) continue;
-        cards.delete(cardId);
-        const prefix = `${plugin}\u0000${cardId}\u0000`;
-        for (const key of this.#firstSeen.keys()) {
-          if (key.startsWith(prefix)) this.#firstSeen.delete(key);
-        }
-        this.#clearTimer(cardId);
+        if (!liveCards.has(cardId)) cards.delete(cardId);
       }
       if (cards.size === 0) this.#byPlugin.delete(plugin);
     }
@@ -1615,8 +1571,6 @@ export class CardIssueStore {
       clearTimeout(this.#startupTimer);
       this.#startupTimer = null;
     }
-    for (const timer of this.#timers.values()) clearTimeout(timer);
-    this.#timers.clear();
   }
 
   #mergedFor(cardId: CardId): CardIssue[] {
@@ -1633,49 +1587,5 @@ export class CardIssueStore {
       }
     }
     return out;
-  }
-
-  #clearTimer(cardId: CardId): void {
-    const existing = this.#timers.get(cardId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      this.#timers.delete(cardId);
-    }
-  }
-
-  #scheduleDebounce(cardId: CardId, merged: readonly CardIssue[], now: number): void {
-    this.#clearTimer(cardId);
-    if (this.#stopped) return;
-    let soonest: number | null = null;
-    for (const issue of merged) {
-      if (issue.severity !== "warning" || !TRANSIENT_ISSUE_KINDS.has(issue.kind)) continue;
-      const remaining = this.#debounceMs - (now - issue.since);
-      if (remaining > 0 && (soonest === null || remaining < soonest)) soonest = remaining;
-    }
-    if (soonest === null) return;
-    // Pad by up to 5s (proportionally smaller in tests) plus one follow-up retry 60s later so modest daemon/Worker
-    // clock skew never leaves a transient warning stuck after the 15-minute threshold.
-    const cushion = Math.min(5_000, Math.max(25, Math.ceil(this.#debounceMs * 0.1)));
-    const timer = setTimeout(() => {
-      this.#timers.delete(cardId);
-      if (this.#stopped) return;
-      const current = this.#mergedFor(cardId);
-      if (current.length === 0) return;
-      this.#onCardIssue(cardId, current);
-      this.#scheduleDebounce(cardId, current, this.#now());
-      if (!this.#timers.has(cardId) && this.#debounceMs >= 60_000 && !this.#skewRetries.has(cardId)) {
-        this.#skewRetries.add(cardId);
-        const followUp = setTimeout(() => {
-          this.#timers.delete(cardId);
-          if (this.#stopped) return;
-          const still = this.#mergedFor(cardId);
-          if (still.length > 0) this.#onCardIssue(cardId, still);
-        }, 60_000);
-        followUp.unref?.();
-        this.#timers.set(cardId, followUp);
-      }
-    }, soonest + cushion);
-    timer.unref?.();
-    this.#timers.set(cardId, timer);
   }
 }
