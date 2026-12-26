@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tile Studio</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1 id="title">Tile Studio</h1>
+      <p id="status" role="status" aria-live="polite">Connecting…</p>
+      <ul id="here" aria-label="Here now"></ul>
+    </header>
+    <p id="who"></p>
+    <main>
+      <section aria-labelledby="paint-heading">
+        <h2 id="paint-heading">Paint</h2>
+        <fieldset id="palette">
+          <legend>Color</legend>
+        </fieldset>
+        <div id="grid" role="group" aria-label="Tile, 8 by 8 cells"></div>
+        <p class="hint">Click a cell to paint it. Paper erases. Your last stroke can be taken back.</p>
+        <button id="undo" type="button" disabled>Take back my last stroke</button>
+      </section>
+      <section aria-labelledby="design-heading">
+        <h2 id="design-heading">Design</h2>
+        <form id="design">
+          <label>Name <input name="title" maxlength="60" autocomplete="off" /></label>
+          <label
+            >Symmetry
+            <select name="symmetry">
+              <option value="none">None</option>
+              <option value="mirror">Mirror left and right</option>
+              <option value="quad">Mirror four ways</option>
+            </select>
+          </label>
+          <label>Repeat <input name="repeat" type="range" min="1" max="4" step="1" /> <output name="repeatOut"></output></label>
+          <button id="fresh" type="button">New canvas</button>
+        </form>
+        <div id="wallpaper" aria-label="The tile repeated as wallpaper" role="img"></div>
+      </section>
+      <section aria-labelledby="log-heading">
+        <h2 id="log-heading">Latest strokes</h2>
+        <ol id="log"></ol>
+        <p id="ignored"></p>
+      </section>
+    </main>
+    <details id="agents">
+      <summary>For agents: the same game through kitshn ops</summary>
+      <p>Find this Site's card with <code>kitshn state --json</code> (its hostname is <code id="host"></code>), then:</p>
+      <pre>kitshn op site.kv_get '{"cardId":"&lt;card&gt;","key":"state"}'
+kitshn op site.rows_list '{"cardId":"&lt;card&gt;","collection":"strokes","where":{"epoch":&lt;epoch&gt;},"sort":"createdAt","dir":"asc","limit":200}'
+kitshn op site.rows_mutate '{"cardId":"&lt;card&gt;","collection":"strokes","action":"create","data":{"x":3,"y":2,"color":"coral","epoch":&lt;epoch&gt;}}'
+kitshn op site.kv_patch '{"cardId":"&lt;card&gt;","key":"state","patch":{"symmetry":"quad"}}'</pre>
+      <p>x and y are whole numbers from 0 to 7. Colors: ink, sun, coral, sea, leaf, paper. Symmetry: none, mirror, quad. Repeat: 1 to 4.</p>
+    </details>
+  </body>
+</html>
