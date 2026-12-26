@@ -23,6 +23,7 @@ import {
   execOps,
   kernelOps,
   statsOps,
+  notAsked,
 } from "@kitshn/core";
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
@@ -137,9 +138,9 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringif
 await emit(
   "packages/core/src/card-operations.generated.ts",
   `// ${origin}
-/** The operations that need their level on the card that they name, and nothing else, as they say themselves. */
+/** The operations that need their level on the card that they name, and nothing else, as they say themselves, and that kitshn asks people about. */
 export const CARD_OPERATIONS: ReadonlySet<string> = new Set(${JSON.stringify(
-    entries.filter(([, op]) => "cardAlone" in op).map(([name]) => name),
+    entries.filter(([name, op]) => "cardAlone" in op && !notAsked(name)).map(([name]) => name),
   )});
 `,
 );

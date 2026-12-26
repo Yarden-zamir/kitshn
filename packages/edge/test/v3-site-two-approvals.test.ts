@@ -23,6 +23,8 @@ import {
   type WireRequirement,
   execOps,
   type Verifier,
+  CARD_OPERATIONS,
+  OPERATION_LEVELS,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -46,6 +48,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { approvedFor } from "../src/v3/kernel/standing.ts";
 import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
+import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
@@ -15397,6 +15400,7 @@ describe("what the buttons of a Site keep to", () => {
     for (const [name, button] of Object.entries({
       run,
       apply: { cardId: "svc", op: "service.apply" },
+      entries: { cardId, op: "site.approvals" },
       jobs: { cardId: "app", op: "jobs.list" },
       state: { cardId: "app", op: "state.read" },
       confirm: { cardId: "app", op: "routes.configure" },
@@ -15409,8 +15413,8 @@ describe("what the buttons of a Site keep to", () => {
       expect(await set(f, { ops: { [name]: button } })).toMatchObject({ ok: true });
       expect(await press(f, "owner", {}, name)).toMatchObject({ status: "ok" });
     }
-    // The others need more than their card, so nobody is asked for what a press would refuse.
-    expect(asksFor).toEqual(["jobs"]);
+    // The others need more than their card, or kitshn asks nobody about them.
+    expect(asksFor).toEqual(["entries"]);
   });
 
   scenario("nobody gets more by a button", async (f) => {
@@ -15778,6 +15782,256 @@ describe("what the buttons of a Site keep to", () => {
       expect(answer.message ?? "").not.toMatch(/does not work any more|reaches only the card/);
     },
   );
+
+  scenario("nobody approves a button for what kitshn asks nobody about", async (f) => {
+    await ready(f);
+    for (const op of [
+      "place.update",
+      "cf-app.logs_live",
+      "site.releases",
+      "ssh-agent.identities",
+      "compose.logs",
+    ]) {
+      // The request is only for the write. The button then rests on whoever set it up.
+      const { askId } = await set(f, { ops: { x: { cardId: "app", op } } });
+      expect(await page(f, askId), op).not.toContain('Button "x"');
+    }
+    expect([...CARD_OPERATIONS].filter(notAsked)).toEqual([]);
+  });
+  const group = (op: string) =>
+    ["compose", "service"].includes(op.split(".")[0]!)
+      ? "apps"
+      : ["site", "jobs", "diagnostics"].includes(op.split(".")[0]!)
+        ? "data"
+        : ["github", "cf-app"].includes(op.split(".")[0]!)
+          ? "outside"
+          : "machine";
+  for (const part of ["apps", "data", "outside", "machine"])
+    scenario(`every operation of ${part} that people can approve gets past the button`, async (f) => {
+      await ready(f);
+      const names = [...CARD_OPERATIONS].filter((op) => opButtonOpProblem(op) === null && group(op) === part);
+      const kinds = Object.keys(Object.groupBy(names, (op) => op.split(".")[0]!));
+      const workload = (driver: string) =>
+        ({ workload: { driver }, repo: { repo: "acme/shop", repoId: "777" } }) as never;
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "studio" } } }));
+      putCard(f.sql, card("svc", { roomId: "garden", placeId: "box", capabilities: workload("service") }));
+      putCard(f.sql, card("repo", { roomId: "garden", placeId: "box", capabilities: workload("compose") }));
+      f.sites.plugins = kinds.map((plugin) => ({
+        plugin,
+        version: "3.0.0",
+        external: false,
+        capability: {
+          workload: plugin === "service" ? ["service"] : plugin === "compose" ? ["compose"] : [],
+        },
+        ops: names
+          .filter(
+            (op) =>
+              op.startsWith(plugin + ".") && !["site", "github", "jobs", "exec", "cf-app"].includes(plugin),
+          )
+          .map((name) => ({ name, mode: "call", level: OPERATION_LEVELS[name] })),
+      }));
+      f.awake.add("box");
+      f.restart();
+      f.changed();
+      f.sql.exec("DELETE FROM jobs");
+      putJob(f.sql, {
+        id: "j1",
+        kind: "action",
+        cardId: "app",
+        placeId: "box",
+        caller: "jo",
+        state: "running",
+        summary: "x",
+        createdAt: Date.now(),
+      } as never);
+      const key = "k".repeat(43);
+      const on: Record<string, string> = {
+        service: "svc",
+        compose: "repo",
+        github: "repo",
+        "cf-app": "api",
+        place: "box",
+        ports: "app",
+        localhost: "box",
+        "ssh-agent": "box",
+        exec: "box",
+        beam: "box",
+        files: "box",
+        site: "panel",
+        jobs: "app",
+        diagnostics: "app",
+      };
+      const inputs: Record<string, object> = {
+        "exec.ssh": { key, sshPublicKey: "ssh-ed25519 " + "A".repeat(68), user: "me" },
+        "exec.forward": { key, port: 80 },
+        "ports.connect": { key },
+        "jobs.stop": { jobId: "j1" },
+        "github.dispatch": { workflow: "a.yml" },
+        "github.set_check_run": { name: "x", headSha: "a".repeat(40), status: "queued", sha: "a".repeat(40) },
+        "github.delete_run_logs": { runId: "1", name: "x" },
+        "site.kv_set": { key: "a", value: 1 },
+        "site.kv_delete": { key: "a" },
+        "site.kv_patch": { key: "a", patch: {}, value: {} },
+      };
+      for (const op of names) {
+        const button = { cardId: on[op.split(".")[0]!] ?? "app", op, fixedInput: inputs[op] ?? {} };
+        const id = await passed(f, () => set(f, { ops: { x: button } }));
+        expect(await page(f, id), op).toContain('Button "x"');
+        const answer = await Promise.race([
+          press(f, "owner", {}, "x").catch(String),
+          new Promise((resolve) => setTimeout(resolve, 300, "waits for the machine")),
+        ]);
+        expect(JSON.stringify(answer), op).not.toMatch(/does not work any more|reaches only/);
+        await set(f, {}, "owner");
+      }
+    });
+  for (const [what, later] of [
+    ["the keys of its own card", { secrets: ["app"] }],
+    ["the keys of another card", { secrets: ["vault"] }],
+    ["another level", { level: "control" }],
+  ] as const)
+    scenario(`${what} end the button, and it stays ended when they go again`, async (f) => {
+      await ready(f);
+      await passed(f, () => set(f, { ops: { restart: act } }));
+      const before = await press(f, "owner", {}, "restart");
+      expect(before.message ?? "").not.toMatch(/does not work|reaches only/);
+      actions(f, later);
+      expect((await views(f))["button:restart"]).toMatchObject({ why: "share" });
+      expect((await press(f, "owner", {}, "restart")).message).toMatch(/does not work any more|reaches only/);
+      actions(f, {});
+      expect((await views(f))["button:restart"]).toMatchObject({ why: "share" });
+      expect((await press(f, "owner", {}, "restart")).message).toMatch(/does not work any more/);
+      await passed(f, () => again(f, "button:restart"));
+      expect((await press(f, "owner", {}, "restart")).message ?? "").not.toMatch(
+        /does not work|reaches only/,
+      );
+    });
+  scenario("other keys of the same card, a removed Action, and one that calls an address", async (f) => {
+    await ready(f);
+    actions(f, { secrets: ["app"] });
+    const asked = await set(f, { ops: { restart: act } });
+    await both(f, asked.askId);
+    expect(await set(f, { ops: { restart: act } })).toMatchObject({ ok: true });
+    actions(f, { secrets: ["app"], run: ["other"] });
+    expect((await views(f))["button:restart"]).toBeNull();
+    actions(f, { secrets: ["app", "vault"] });
+    expect((await views(f))["button:restart"]).toMatchObject({ why: "share" });
+    const http = (body: string) => ({
+      run: undefined,
+      kind: "http",
+      url: "https://x.example.org/",
+      method: "POST",
+      body,
+    });
+    const put = (body: string) => {
+      const { run: _run, ...rest } = http(body);
+      const restart = { title: "Restart", level: "use", grantedBy: "owner", ...rest };
+      const workload = { driver: "compose", hostname: "app.example.com" };
+      putCard(
+        f.sql,
+        card("app", {
+          roomId: "garden",
+          placeId: "box",
+          capabilities: { workload, actions: { restart } } as never,
+        }),
+      );
+      f.changed();
+    };
+    put("{secret:A}");
+    await set(f, {}, "owner");
+    await passed(f, () => set(f, { ops: { restart: { ...act, fixedInput: {} } } }));
+    expect((await views(f))["button:restart"]).toBeNull();
+    put("{secret:B}");
+    expect((await views(f))["button:restart"]).toMatchObject({ why: "share" });
+    put("{secret:A}");
+    expect((await views(f))["button:restart"]).toMatchObject({ why: "share" });
+  });
+
+  const ci = {
+    auth: { secretStore: { storeId: "vault", key: "CI" } },
+    target: { kind: "collection", collection: "notes" },
+  };
+  const recipes: Record<string, object> = {
+    button: { ops: { lamp: kv } },
+    action: { ops: { restart: act } },
+    dispatch: { ops: { build: { cardId: "app", op: "github.dispatch", fixedInput: { workflow: "a.yml" } } } },
+    webhook: { collections: { notes: {} }, inbound: { ci } },
+    hook: { hooks: { out: { target: { kind: "external", urlStore: { storeId: "vault", key: "URL" } } } } },
+  };
+  const shares: Record<string, object> = {
+    "one approver": { asks: "jo" },
+    "a passkey": { needsPasskey: true },
+    "a passkey and an approver": { asks: "jo", needsPasskey: true },
+    "a limit in time": { endsAt: Date.now() + 40 * 60 * 60 * 1000 },
+    "one approver and a limit in time": { asks: "jo", endsAt: Date.now() + 40 * 60 * 60 * 1000 },
+    "only use": { level: "use" },
+    "some operations": { ops: ["site.*", "release.*"] },
+  };
+  const deploys = async (f: Fixture, recipe: object, tag: string) => {
+    const files = { ...FILES, "tag.txt": tag };
+    const manifest = await manifestOf(files, { hostnames: [], active: recipe as never });
+    const as = (name: string, input: unknown) =>
+      f.as(
+        {
+          verifier: "person",
+          externalId: "kim@example.com",
+          passkey: true,
+          issuedAt: Math.floor(Date.now() / 1000),
+        },
+        name,
+        input,
+      );
+    const send = () => as("release.deploy", { cardId, manifest });
+    let answer = await send();
+    if (answer.askId && !answer.identityRequest) {
+      const yes = {
+        askId: answer.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      };
+      const given = await f.op("jo", "ask.answer", yes);
+      if (!given.ok) return "answer " + JSON.stringify(given.error);
+      answer = await send();
+    }
+    if (!answer.ok) return `${answer.error?.code}: ${answer.error?.message}`;
+    const { revision } = answer.data;
+    await f.upload(revision, files, "kim");
+    const live = await as("release.activate", { cardId, revision, manifest });
+    return live.ok ? "live" : `activate ${live.error?.code}: ${live.error?.message}`;
+  };
+  const keys = async (f: Fixture) => {
+    for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
+      await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
+  };
+  for (const [share, more] of Object.entries(shares))
+    scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
+      await ready(f);
+      await keys(f);
+      f.grant("garden", "kim", more);
+      f.grant("app", "kim", { targetKind: "card", level: "view" });
+      const out: Record<string, string[]> = {};
+      for (const [name, recipe] of Object.entries(recipes)) {
+        const row: string[] = [];
+        for (const [at, on] of [
+          [1, false],
+          [2, true],
+          [3, true],
+        ] as const) {
+          f.flags.enabled = on;
+          f.changed();
+          row.push(await deploys(f, recipe, `${name}${at}`));
+        }
+        out[name] = row;
+        await set(f, {}, "owner");
+        // New, with the feature on.
+        row.push(await deploys(f, recipe, `${name}4`));
+        await set(f, {}, "owner");
+      }
+      for (const [name, row] of Object.entries(out))
+        expect(new Set(row).size, name + JSON.stringify(row)).toBe(1);
+    });
 });
 
 describe("each entry of a request ends for itself", () => {
