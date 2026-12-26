@@ -1023,7 +1023,7 @@ function planOf(
         // An `http` Action: the call ended inside the Worker, and its summary is all of its output. A run of GitHub
         // Actions keeps its log there, and a stop cancels it there.
         const run = runOfJob(job.id);
-        const check = run === null ? null : checkView(sql, run.deliveryId);
+        const check = run === null ? null : checkView(sql, run.deliveryId, run.attempt);
         if (op === "jobs.attach" || (op === "jobs.stop" && check === null))
           throw invalid(`The Job ${job.id} ran in kitshn itself: it has no process.`);
         const requirements: readonly Requirement[] =
