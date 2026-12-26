@@ -46,6 +46,9 @@ import {
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import {
+  STORAGE_PRICE,
+  dollars,
+  planRefused,
   storageCost,
   topCulprit,
   type StorageKind,
@@ -86,6 +89,8 @@ export type Fix =
   | { readonly kind: "room"; readonly roomId: RoomId }
   | { readonly kind: "settings" | "resume" | "copies" | "return" }
   | { readonly kind: "take-over"; readonly takeover: Takeover }
+  /** Says that the Cloudflare account has the free plan. */
+  | { readonly kind: "free-plan" }
   /** A page of the Cloudflare dashboard. */
   | { readonly kind: "link"; readonly label: string; readonly href: string };
 
@@ -976,8 +981,8 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
     name: "Storage",
     text:
       (cost > 0
-        ? `${storageText(used)} used. The part above the free 10 GB costs ${cost < 0.01 ? "less than $0.01" : `$${cost.toFixed(2)}`} a month.`
-        : `${storageText(used)} of the free 10 GB used. More costs $0.015 per GB a month.`) + most,
+        ? `${storageText(used)} used. The part above the free 10 GB costs ${dollars(cost)} a month.`
+        : `${storageText(used)} of the free 10 GB used. More costs $${STORAGE_PRICE} per GB a month.`) + most,
     facts: [
       ...kinds.map(([kind, bytes]): Fact => [STORAGE_KIND[kind], storageText(bytes)]),
       ...cards.slice(0, 5).map((each): Fact => [title(input.graph, each.id), storageText(each.bytes)]),
@@ -1056,7 +1061,11 @@ function usageIssues(input: HealthInput): Issue[] {
         when: "later",
         icon: "bolt",
         name: quota.label,
-        text: spent ? OVER_FREE_LIMIT : `${quota.percent}% of today's free limit is used. ${resets}`,
+        text: spent
+          ? usage.plan?.assumed
+            ? `${OVER_FREE_LIMIT} If this account has the paid plan, say so below.`
+            : OVER_FREE_LIMIT
+          : `${quota.percent}% of today's free limit is used. ${resets}`,
         facts: [["Used", `${usageAmount(quota, quota.used)} of ${usageAmount(quota, quota.limit)}`]],
         cardId: null,
         fix:
@@ -1076,13 +1085,30 @@ function usageIssues(input: HealthInput): Issue[] {
       when: "later",
       icon: "bolt",
       name: cardId === null ? "Unusual usage" : title(graph, cardId),
-      text: `${anomaly.kind === "spike" ? "Uses more than on other days" : "Uses most of the free plan"}: ${anomaly.reason}`,
+      text: `${anomaly.kind === "spike" ? "Uses more than on other days" : usage.plan?.plan === "paid" ? "Uses far more than on other days" : "Uses most of the free plan"}: ${anomaly.reason}`,
       facts: culprit?.kind === "op" ? [["Operation", culprit.id]] : [],
       cardId,
       fix: cardId === null ? PLAN : { kind: "card", cardId },
     });
   });
-  return [...signInIssues(input), ...quotas, ...anomalies];
+  const refused = planRefused(usage);
+  const plan =
+    refused === null
+      ? []
+      : [
+          issue({
+            id: "usage:plan",
+            kind: "usage_quota",
+            when: "now",
+            icon: "bolt",
+            name: "Cloudflare plan",
+            text: `${refused} So nothing warns before the next time.`,
+            facts: [],
+            cardId: null,
+            fix: { kind: "free-plan" },
+          }),
+        ];
+  return [...plan, ...signInIssues(input), ...quotas, ...anomalies];
 }
 
 /** The way back after a loss is missing. Nobody notices that today. */

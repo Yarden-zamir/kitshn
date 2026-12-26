@@ -346,6 +346,7 @@ export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
   "room.create": false,
   "room.turn_into_room": false,
   "identity.set": false,
+  "diagnostics.set_plan": false,
   "github.link_repo": false,
   // Nobody shares more than they hold themselves (`capWire`).
   "wire.set": false,

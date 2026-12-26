@@ -148,6 +148,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   // Who holds the whole map decides whom this can lock out.
   "identity.set": withAudience(),
   "pause.set": ITSELF,
+  "diagnostics.set_plan": ITSELF,
   "copies.make": ITSELF,
   "copies.recovery_key": ITSELF,
   "copies.keep_on": ITSELF,

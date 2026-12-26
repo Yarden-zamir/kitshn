@@ -2,7 +2,11 @@
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import {
+  CLOUDFLARE_PLANS,
   OVER_FREE_LIMIT,
+  PAID_SHARE,
+  monthLine,
+  planRefused,
   causeLabel,
   estimateNote,
   overFreeLimit,
@@ -2013,6 +2017,7 @@ export const OPTIONS = {
   detach: { type: "boolean" },
   notify: { type: "boolean" },
   json: { type: "boolean" },
+  plan: { type: "string" },
   sh: { type: "string" },
   script: { type: "string" },
   timeout: { type: "string" },
@@ -2347,7 +2352,14 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
     };
     switch (command) {
       case "usage": {
-        if (rest.length) return usage("Use kitshn usage [--json].");
+        if (rest.length) return usage("Use kitshn usage [--plan free|paid] [--json].");
+        if (values.plan !== undefined) {
+          const plan = CLOUDFLARE_PLANS.find((each) => each === values.plan);
+          if (plan === undefined) return usage("--plan takes free or paid.");
+          const data = await callData(withApprovals(direct).client, "diagnostics.set_plan", { plan });
+          io.out(values.json ? JSON.stringify(data) : `kitshn now takes the ${plan} plan.`);
+          return EXIT.ok;
+        }
         const response = await fetcher(new URL("/api/usage", server), {
           method: "GET",
           headers: await auth(),
@@ -2364,7 +2376,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.json) io.out(JSON.stringify(report));
         else {
           const count = (n: number) => n.toLocaleString("en-US");
-          io.out(`Free plan · ${safeText(report.day)} UTC`);
+          const paid = report.plan?.plan === "paid";
+          io.out(`${paid ? "Paid" : "Free"} plan · ${safeText(report.day)} UTC`);
           for (const quota of report.quotas) {
             if (!quota.daily) continue;
             const used = quota.used === null ? "not measured" : count(quota.used);
@@ -2373,7 +2386,18 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
               `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
             );
           }
-          if (overFreeLimit(report)) io.out(OVER_FREE_LIMIT);
+          const month = monthLine(report);
+          if (month !== null) {
+            io.out(PAID_SHARE);
+            io.out(month);
+          }
+          const refused = planRefused(report);
+          if (refused !== null) io.out(`${refused} Change it with kitshn usage --plan free.`);
+          if (overFreeLimit(report)) {
+            io.out(OVER_FREE_LIMIT);
+            if (report.plan?.assumed)
+              io.out("If this account has the paid plan, run kitshn usage --plan paid.");
+          }
           io.out("Top causes counted by kitshn");
           if (!report.causes.length) io.out("Nothing counted yet today.");
           for (const row of report.causes) {

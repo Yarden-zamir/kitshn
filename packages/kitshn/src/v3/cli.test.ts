@@ -104,6 +104,34 @@ it("says what is known once a daily limit is passed, and not that requests fail"
   await cli(["usage"], () => ({ json: { ...json, quotas: [{ ...passed, daily: false }] } }));
   expect(out.filter((line) => line.startsWith("Over the free"))).toHaveLength(1);
 });
+it("names the plan of the account, and then estimates the month", async () => {
+  expect(await cli(["usage", "--plan", "paid"], () => ({ json: { ok: true, data: { plan: "paid" } } }))).toBe(
+    EXIT.ok,
+  );
+  expect(server.calls.map(({ path }) => path)).toEqual(["/op/diagnostics.set_plan"]);
+  expect(out).toEqual(["kitshn now takes the paid plan."]);
+  expect(await cli(["usage", "--plan", "business"], () => ({ json: {} }))).toBe(EXIT.usage);
+
+  const quota = {
+    key: "doRequests",
+    daily: true,
+    label: "Durable Object requests",
+    unit: "requests",
+    used: 75_000,
+    limit: 33_333,
+    percent: 225,
+    tier: 0,
+  };
+  const json = { day: "2026-12-27", causes: [], quotas: [quota], plan: { plan: "paid", refusedAt: 0 } };
+  await cli(["usage"], () => ({ json }));
+  expect(out.slice(1, 6)).toEqual([
+    "Paid plan · 2026-12-27 UTC",
+    "Durable Object requests · 75,000 / 33,333 (225%)",
+    expect.stringMatching(/^The paid plan counts by month, .* Passing one stops nothing\.$/),
+    "A month like today costs about $0.19 above the $5 of the paid plan. Some numbers are missing.",
+    expect.stringMatching(/^Cloudflare refused requests .* Change it with kitshn usage --plan free\.$/),
+  ]);
+});
 it("shows where the rows went, and says when an amount is an estimate or has no cause", async () => {
   const causes = [
     { id: "cli:ask.read", hits: 20000, rowsRead: 3000000, rowsWritten: 0, httpRequests: 0, estimated: true },

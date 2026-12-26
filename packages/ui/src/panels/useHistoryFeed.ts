@@ -32,8 +32,8 @@ export function useHistoryFeed(
   const [stale, setStale] = useState(false);
   /** How often a first page took the place of the feed. */
   const firsts = useRef(0);
-  /** Somebody loads or loaded a page after the first, so only they start again from the top. */
-  const further = useRef(false);
+  /** The filter for which somebody loads or loaded a page after the first, so only they start again from the top. */
+  const further = useRef<object | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const details = useRef(new Map<string, Promise<ChangeDetail>>());
   const queryKey = JSON.stringify(baseQuery);
@@ -41,7 +41,7 @@ export function useHistoryFeed(
   const key = useMemo(() => ({ source, queryKey }), [source, queryKey]);
   const reload = usePanelRead(
     async (current, live) => {
-      const waits = () => live && further.current;
+      const waits = () => live && further.current === key;
       if (waits()) return setStale(true);
       details.current.clear();
       setFeed((before) => (before.status === "ready" ? before : { status: "loading" }));
@@ -50,13 +50,13 @@ export function useHistoryFeed(
         if (!current()) return;
         if (waits()) return setStale(true);
         firsts.current += 1;
-        further.current = false;
+        further.current = null;
         setStale(false);
         setFeed({ status: "ready", page, key: queryKey, query: baseQuery.q ?? "", more: "idle" });
       } catch (error) {
         if (!current() || waits()) return;
         firsts.current += 1;
-        further.current = false;
+        further.current = null;
         setFeed({ status: "failed", message: messageOf(error) });
       }
     },
@@ -70,7 +70,7 @@ export function useHistoryFeed(
     if (page.next === null) return;
     const first = firsts.current;
     const before = further.current;
-    further.current = true;
+    further.current = key;
     setFeed({ ...feed, more: "loading" });
     try {
       const next = await source.history({ ...baseQuery, before: page.next });

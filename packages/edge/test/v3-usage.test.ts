@@ -1,3 +1,4 @@
+import { noteRefusal } from "../src/v3/plan-limit.ts";
 import { publishSeed } from "./kernel.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -503,6 +504,60 @@ describe("free-plan usage", () => {
     });
     // 8,000 s active at 128 MB.
     expect(body.quotas.find((quota) => quota.key === "doGbSeconds")?.used).toBe(1_000);
+  });
+
+  it("takes the plan that an owner names: no warning on the paid one, and the way back once Cloudflare refuses", async () => {
+    const object = await seed();
+    await configure(object, analyticsApi({ doRequests: 95_000 }));
+    const say = (plan: string, who: Who = "ana") =>
+      request(object, who, "/op/diagnostics.set_plan", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ plan }),
+      });
+    const notes = new Map<string, Date>();
+    await runInDurableObject(stub(object), (instance) => {
+      (instance as unknown as { planBucket(): unknown }).planBucket = () => ({
+        head: async (key: string) => (notes.has(key) ? { uploaded: notes.get(key)! } : null),
+      });
+    });
+    expect((await usage(object)).body.plan).toEqual({ plan: "free", assumed: true });
+    expect((await say("paid", "bob")).status).toBe(403);
+    expect((await say("business")).status).toBe(400);
+
+    expect((await say("paid")).status).toBe(200);
+    const day = Date.now();
+    expect(await tick(object, day)).toEqual([]);
+    const { body } = await usage(object);
+    expect(body.plan).toEqual({ plan: "paid" });
+    expect(body.quotas.find(({ key }) => key === "doRequests")).toMatchObject({
+      used: 95_000,
+      limit: 33_333,
+      tier: 0,
+    });
+    const changes = async () =>
+      runInDurableObject(stub(object), (_, { storage }) =>
+        storage.sql
+          .exec<{ summary: string }>("SELECT summary FROM changes WHERE summary GLOB 'diagnostics.*'")
+          .toArray()
+          .map(({ summary }) => summary),
+      );
+    expect(await changes()).toEqual(["diagnostics.set_plan paid"]);
+
+    // A refusal from before somebody said paid says nothing about it.
+    const bucket = { put: async (key: string) => void notes.set(key, new Date(Date.now() - 60_000)) };
+    await noteRefusal(bucket, day);
+    expect((await usage(object)).body.plan).toEqual({ plan: "paid" });
+    const [key] = notes.keys();
+    const refused = new Date(Date.now() + 60_000);
+    notes.set(key!, refused);
+    expect((await usage(object)).body.plan).toEqual({ plan: "paid", refusedAt: refused.getTime() });
+
+    expect((await say("free")).status).toBe(200);
+    expect((await usage(object)).body.plan).toEqual({ plan: "free" });
+    expect((await tick(object, day + USAGE_TICK_MS)).map(({ title }) => title)).toEqual([
+      "Durable Object requests at 90% of the free plan",
+    ]);
   });
 
   it("pushes to an owner whose share needs a passkey of the last minute", async () => {

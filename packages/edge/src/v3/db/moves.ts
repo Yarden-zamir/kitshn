@@ -118,6 +118,8 @@ export const META_FATES = {
   copies_machine: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
+  /** What an owner said about the plan of the account. */
+  cloudflare_plan: "account",
   /** With the zone ids of the account. The names stay as Zone Cards. */
   publishing_zones: "account",
 

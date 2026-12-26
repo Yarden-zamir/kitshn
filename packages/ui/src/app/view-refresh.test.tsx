@@ -165,6 +165,23 @@ it.each(["activity", "history"])(
   },
 );
 
+it("reads a new filter by itself although its first read hangs and somebody looked further back before", async () => {
+  const { history, page, push } = await openView("activity");
+  history.mockResolvedValue({ ...page, items: [], next: "5:1:x" });
+  await push(job("running"));
+  await advance(500);
+  history.mockResolvedValue({ ...page, next: null, counts: null });
+  await act(async () => screen.getByRole("button", { name: LOOK_BACK }).click());
+  history.mockReturnValueOnce(Promise.withResolvers<HistoryResponse>().promise);
+  await act(async () => screen.getByRole("button", { name: "Deploys" }).click());
+  expect(screen.getByText("Loading activity…")).toBeTruthy();
+  history.mockResolvedValue({ ...page, items: [], next: null });
+  await push(job("failed"));
+  await advance(LIVE_GAP_MS + 11_000);
+  expect(screen.queryByText("Loading activity…")).toBeNull();
+  expect(history.mock.lastCall![0]).toMatchObject({ category: "deploys" });
+});
+
 it("keeps a page that somebody asks for while a live read runs", async () => {
   const { history, page, push } = await openView("activity");
   history.mockResolvedValue({ ...page, items: [], next: "5:1:x" });

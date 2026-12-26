@@ -1,7 +1,8 @@
-import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
+import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
+import { planOf, planView } from "./cloudflare-plan.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
-import { dailyLimit, nextReset } from "../plan-limit.ts";
+import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
 import { onTopRoom } from "./top-room.ts";
@@ -3236,6 +3237,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Where the Worker notes that Cloudflare refused (plan-limit.ts). */
+  protected planBucket(): Pick<Notes, "head"> | null {
+    return null;
+  }
+
   /** How a usage poll reaches the analytics API; tests fake it. */
   protected usageFetch(): typeof fetch {
     return fetch;
@@ -3271,7 +3277,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `GET /api/usage`: daily quota estimates and the installation's last use of each operation. */
-  usageRead(now: number) {
+  usageRead(now: number, plan?: PlanView) {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const pending = onlyCards(this.usage.peek(now), (id) => graph.cards.has(id as CardId));
@@ -3285,6 +3291,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.measuredR2Bytes(sql),
       this.usageAnalytics() !== null,
       JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "null") as StorageParts | null,
+      plan,
     );
     const signIn = signInStatus(sql, graph, now);
     return {
@@ -3330,6 +3337,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       r2Bytes: this.measuredR2Bytes(sql),
       analytics,
+      plan: planOf(sql),
     });
     store.putMeta(sql, USAGE_META_KEY, JSON.stringify(state));
     if (alerts.length === 0) return;
@@ -3782,6 +3790,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
+      planChanged: (memberId, plan) => {
+        this.recordChange(memberId, `diagnostics.set_plan ${plan}`);
+        this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
+      },
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deployConfig: DeployPluginConfig = {
@@ -6798,7 +6810,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
       const read =
         path === USAGE_PATH
-          ? this.usageRead(now)
+          ? this.usageRead(now, await planView(sql, this.planBucket()))
           : ({
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),

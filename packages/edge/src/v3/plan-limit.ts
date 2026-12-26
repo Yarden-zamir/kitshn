@@ -11,6 +11,37 @@ export function dailyLimit(error: unknown): boolean {
   );
 }
 
+/** It names no request and no caller. Its age says when Cloudflare refused last. */
+const REFUSED_KEY = "kitshn-plan/refused";
+/** The part of the R2 bucket that this needs. */
+export interface Notes {
+  put(key: string, value: string): Promise<unknown>;
+  head(key: string): Promise<{ readonly uploaded: Date } | null>;
+}
+/** Each instance of the Worker writes it once an hour at most, also while every request gets refused. */
+const REFUSED_EVERY_MS = 60 * 60_000;
+let notedAt = -Infinity;
+/** The object cannot note its own refusal, because a write is what Cloudflare refuses. R2 has limits of its own. */
+export async function noteRefusal(bucket: Pick<Notes, "put"> | undefined, now: number): Promise<void> {
+  if (bucket === undefined || now - notedAt < REFUSED_EVERY_MS) return;
+  notedAt = now;
+  await bucket
+    .put(REFUSED_KEY, "")
+    .catch((error: unknown) => console.error("v3 plan refusal not noted", error));
+}
+/** When Cloudflare refused after `since`, or null. */
+export async function refusedSince(
+  bucket: Pick<Notes, "head"> | null,
+  since: number,
+): Promise<number | null> {
+  const noted = await bucket?.head(REFUSED_KEY).catch((error: unknown) => {
+    console.error("v3 plan refusal not read", error);
+    return null;
+  });
+  const at = noted?.uploaded.getTime() ?? 0;
+  return at > since ? at : null;
+}
+
 export function nextReset(now: number): Date {
   const reset = new Date(now);
   reset.setUTCHours(24, 0, 0, 0);

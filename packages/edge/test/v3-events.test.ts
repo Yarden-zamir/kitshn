@@ -27,6 +27,7 @@ import {
   NOT_APPROVED,
   DELIVERIES_KEPT_MS,
   EVENT_ROWS_PER_DAY,
+  EVENT_ROWS_PER_DAY_PAID,
   EventEngine,
   EventError,
   FALLBACK_AFTER_MS,
@@ -229,6 +230,22 @@ describe("publishing", () => {
       const tomorrow = NOW + 24 * 60 * 60_000;
       expect(world.publish({}, tomorrow).deliveries).toBe(1);
       expect(store.getMeta(world.sql, "event_rows:2026-12-10")).toBeNull();
+    }));
+
+  it("has ten times the budget on the paid plan, and work that waited starts", () =>
+    withWorld((world) => {
+      world.subscribe({});
+      world.publish({ id: "a" });
+      store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY));
+      expect(world.engine.budgetSpent(NOW)).toBe(true);
+      expect(claim(world, MAC)).toBeNull();
+      store.putMeta(world.sql, "cloudflare_plan", JSON.stringify({ plan: "paid", at: NOW }));
+      expect(world.engine.budgetSpent(NOW)).toBe(false);
+      expect(world.engine.wakePlaces(NOW, () => loadGraph(world.sql))).toEqual(new Set([MAC]));
+      expect(claim(world, MAC)).not.toBeNull();
+      store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY_PAID));
+      expect(world.engine.budgetSpent(NOW)).toBe(true);
+      expect(() => world.publish({ id: "b" })).toThrow("its 500000 event rows of today");
     }));
 
   it("dead-letters an event that a chain of handlers made 4 deep", () =>

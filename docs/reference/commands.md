@@ -136,9 +136,10 @@ kitshn ready release.activate menu r1 --json
 
 ~~~text
 kitshn usage [--json]
+kitshn usage --plan free|paid [--json]
 ~~~
 
-**Flags**  `--json`, `--server <url>`, `-h, --help`
+**Flags**  `--plan <free|paid>`, `--json`, `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -146,6 +147,7 @@ kitshn usage [--json]
 
 ~~~text
 kitshn usage
+kitshn usage --plan paid
 ~~~
 
 ### `whoami` (npm and daemon)
