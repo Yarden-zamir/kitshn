@@ -1763,7 +1763,7 @@ scenario("nobody alone waits while Cloudflare hangs, also not to hear of the pas
   expect(await plain({ paused: false })).toMatchObject({ error: { code: "passkey" } });
   // It resumes with an ordinary share of its own.
   putWire(f.sql, admin);
-  await f.map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  f.map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   expect(await plain({ paused: false })).toMatchObject({ ok: true });
 });
 
