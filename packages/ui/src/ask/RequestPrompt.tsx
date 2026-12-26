@@ -18,6 +18,7 @@ import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
+  aboutPeople,
   accessText,
   capital,
   commandMusts,
@@ -324,9 +325,11 @@ function Review(props: RequestPromptProps) {
       why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
-          <Pill icon="card">
-            <RequestText value={namesOf(request).target} />
-          </Pill>
+          {!aboutPeople(request.op) && (
+            <Pill icon="card">
+              <RequestText value={namesOf(request).target} />
+            </Pill>
+          )}
           {access && (
             <Pill icon="clock" tone="info">
               {access}
@@ -337,7 +340,7 @@ function Review(props: RequestPromptProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !aboutPeople(request.op) && <Pill icon="undo">Undo by hand</Pill>}
           {!ended && request.expiresAt - now < 10 * 60_000 && (
             <Pill icon="clock" tone="warning">
               {countdown(request.expiresAt - now)} left to decide

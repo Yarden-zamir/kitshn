@@ -344,7 +344,94 @@ describe("the invite code of a device", () => {
       "power: Pixel then acts as Robin.",
       "change: Pixel gets: Yard (control)",
       "change: bot gets the link and can use it instead. It works once, for 15 minutes.",
-      "change: What it may do changes with Robin.",
+      "change: It can always do what Robin can.",
     ]);
   });
+});
+
+describe("a login that came in because the same caller asked", () => {
+  const toJudges = async (f: Fixture, id: string, by = "bot") => {
+    const asked = await f.op(by, "member.set", set({ memberId: "judges", name: "Judges", memberIds: [id] }));
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const { decision } = (await f.view("jo", asked.askId!))!;
+    return decision!.lines
+      .filter(({ kind }) => kind !== "detail")
+      .map(({ kind, text }) => `${kind}: ${text}`);
+  };
+  const add = async (f: Fixture, by: string, more: object) => {
+    const input = leaf(more);
+    const asked = await f.op(by, "member.set", input);
+    if (asked.ok) return;
+    await both(f, asked.askId);
+    const done = await f.op(by, "member.set", input);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+  };
+  const kim = (f: Fixture) =>
+    f.sql.exec<{ id: string }>("SELECT id FROM members WHERE external_id='kim2@example.com'").one().id;
+  const approves = "power: Kim can then approve requests for: Yard";
+
+  scenario("the page says so, with the address", async (f) => {
+    people(f);
+    await add(f, "bot", {});
+    expect(await toJudges(f, kim(f))).toEqual([
+      "power: Kim (kim2@example.com) came here on a request of bot.",
+      approves,
+    ]);
+  });
+  scenario("nothing when somebody else asked then", async (f) => {
+    people(f);
+    await add(f, "jo", {});
+    expect(await toJudges(f, kim(f))).toEqual([approves]);
+  });
+  scenario("nothing when they only join a group without such a right", async (f) => {
+    people(f);
+    await add(f, "bot", {});
+    const asked = await page(
+      f,
+      "member.set",
+      set({ memberId: "family", name: "Family", memberIds: ["ada", kim(f)] }),
+    );
+    expect(asked).toEqual(["Add Kim to Family", "change: Kim gets: Garden (control), Yard (view)"]);
+  });
+  scenario("another login of the same person counts, also inside a group", async (f) => {
+    people(f);
+    await add(f, "bot", {});
+    putMember(f.sql, { kind: "identity", id: "max", body: { name: "Max" } } as never);
+    person(f, "max-web", "Max on the web");
+    for (const login of ["bot", "max-web"]) addMemberEdge(f.sql, "max", login);
+    f.shareAll([
+      { id: "share-max", targetKind: "room", targetId: "kitshn", who: "max-web", requirements: TWO },
+    ]);
+    putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } } as never);
+    addMemberEdge(f.sql, "crew", kim(f));
+    f.changed();
+    expect(await toJudges(f, "crew", "max-web")).toEqual([
+      "power: Kim (kim2@example.com) came here on a request of bot.",
+      "power: Crew can then approve requests for: Yard",
+    ]);
+  });
+  scenario("a sign-in that the caller changed", async (f) => {
+    people(f);
+    await add(f, "bot", { memberId: "sam", name: "Sam", externalId: "new@example.com" });
+    expect(await toJudges(f, "sam")).toEqual([
+      "power: The sign-in of Sam (new@example.com) changed on a request of bot.",
+      "power: Sam can then approve requests for: Yard",
+    ]);
+  });
+  for (const asker of ["one approver", "several"])
+    scenario(`whoever asks does not read it in their own request: ${asker}`, async (f) => {
+      people(f);
+      await add(f, "bot", {});
+      if (asker === "one approver") {
+        f.sql.exec("DELETE FROM wires WHERE id='share'");
+        f.grant("kitshn", "bot", { id: "share", asks: "jo" });
+        f.changed();
+      }
+      const input = set({ memberId: "judges", name: "Judges", memberIds: [kim(f)] });
+      const { askId } = await f.op("bot", "member.set", input);
+      expect(askId).toBeDefined();
+      const read = JSON.stringify(await f.op("bot", "ask.read", { askId }));
+      expect(read).toContain("update the group");
+      expect(read).not.toContain("kim2@example.com");
+    });
 });

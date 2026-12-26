@@ -193,7 +193,7 @@ export function demoKindAsks(now: number): AskView[] {
         headline: null,
         lines: [
           'The device "Test phone" joins Family, so it gets full control of kitshn without asking.',
-          "Its login lasts one year. What it may do changes with Family.",
+          "Its login lasts one year. It can always do what Family can.",
           `${agent.name} gets the link and can use it instead of a device.`,
         ].map(line.change),
         undo: "call",

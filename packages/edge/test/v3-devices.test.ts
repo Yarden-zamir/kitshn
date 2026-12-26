@@ -234,7 +234,7 @@ describe("device invites (K-1601)", () => {
       expect(effects).toEqual(
         expect.arrayContaining([
           "Claude gets the link and can use it instead. It works once, for 15 minutes.",
-          `What it may do changes with ${homes}.`,
+          `It can always do what ${homes} can.`,
         ]),
       );
     });

@@ -330,6 +330,62 @@ export function joinRows(
   ];
 }
 
+/**
+ * Who of them came here, or signs in with something else, because the caller or another login of the same person asked
+ * for it. The caller may have the login itself, so whoever approves should know. History tells it, for as long as it
+ * keeps changes. Whoever approves this manages all Members, so the page gives the address too.
+ */
+function broughtLines(
+  sql: SqlStorage,
+  { graph, before }: Plan,
+  who: readonly MemberId[],
+  caller: MemberId,
+): readonly AskLine[] {
+  const logins = [...new Set(who.flatMap((id) => loginsOf(before, id)))];
+  const askers = loginsOf(before, graph.identityOf.get(caller) ?? caller);
+  const rows = sql
+    .exec<{ asker: MemberId; id: MemberId; was: string | null }>(
+      `SELECT c.member AS asker, row.value->>'$.id' AS id, row.value->>'$.before.member.externalId' AS was
+       FROM changes c, json_each(c.patch) row
+       WHERE c.member IN (SELECT value FROM json_each(?)) AND row.value->>'$.table'='members'
+         AND row.value->>'$.id' IN (SELECT value FROM json_each(?)) ORDER BY c.id`,
+      JSON.stringify(askers),
+      JSON.stringify(logins),
+    )
+    .toArray();
+  const name = nameIn(graph, before);
+  const address = (id: string) => {
+    const member = before.get(id as MemberId);
+    return member?.kind === "leaf" && member.verifier === "person" && member.externalId !== ""
+      ? said` (${member.externalId})`
+      : said``;
+  };
+  const says = (asker: MemberId, came: boolean) => {
+    const ids = rows.filter((row) => {
+      const member = before.get(row.id);
+      const moved = member?.kind === "leaf" && row.was !== member.externalId;
+      return row.asker === asker && (came ? row.was === null : row.was !== null && moved);
+    });
+    const list = named(
+      ids.map(({ id }) => id),
+      name,
+      ["login", "logins"],
+      () => true,
+      address,
+    );
+    if (list === null) return [];
+    return [
+      line.power(
+        (came
+          ? said`${list} came here on a request of ${name(asker)}.`
+          : said`The sign-in of ${list} changed on a request of ${name(asker)}.`
+        ).text,
+      ),
+    ];
+  };
+  return askers.flatMap((asker) => [...says(asker, true), ...says(asker, false)]);
+}
+
 /** Whom the change names, so that the request ends when one of them is another one, and which shares it gives. */
 export function memberReview(sql: SqlStorage, graph: Graph, input: MemberChange, now: number) {
   const plan = planOf(sql, graph, input);
@@ -405,7 +461,11 @@ export function memberLines(
     const { who } = plan.joins;
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
       lines.push(line.change(said`Signs in as ${input.externalId}`.text));
-    lines.push(...joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, caller, sees, now));
+    const rows = joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, caller, sees, now);
+    // Another sign-in for somebody says the new one itself.
+    if (rows.some(({ kind }) => kind === "power") && !who.includes(plan.joins.acts?.as ?? NEW))
+      lines.push(...broughtLines(sql, plan, who, caller));
+    lines.push(...rows);
   }
   if (plan.full !== null)
     lines.unshift(

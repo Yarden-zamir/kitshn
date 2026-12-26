@@ -211,7 +211,7 @@ function inviteEffects(
         .text,
     ),
     line.change(
-      said`What it may do changes with ${[home.identity, home.set].flatMap((each) => (each ? [said`${each.name}`] : []))}.`
+      said`It can always do what ${[home.identity, home.set].flatMap((each) => (each ? [said`${each.name}`] : []))} can.`
         .text,
     ),
   ];
