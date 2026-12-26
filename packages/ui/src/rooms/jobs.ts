@@ -122,6 +122,9 @@ export const summarySaysWhy = (job: Pick<JobView, "state" | "exitCode" | "signal
 
 /** What a `lost` Job means for people. */
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
+/** Whether a view adds `LOST_TEXT`. The summary of a backup or a restore can say it already. */
+export const saysLost = ({ state, kind, summary }: Pick<JobView, "state" | "kind" | "summary">) =>
+  state === "lost" && (summary === null || (kind !== "backup" && kind !== "restore"));
 
 /**
  * The op that shows the output of a Job: a Session of a running one, the spool of an ended one and of the run of an
