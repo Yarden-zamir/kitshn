@@ -141,6 +141,13 @@ function segmentsToText(segments: readonly Segment[]): string {
   return segments.map((part) => (typeof part === "string" ? part : part.label)).join("");
 }
 
+const PAUSES: Readonly<Record<string, string>> = {
+  "restart-pages": "Restarted public pages",
+  pause: "Paused kitshn",
+  lockdown: "Put kitshn in lockdown",
+  off: "Resumed kitshn",
+};
+
 /** Turns a kernel change summary (e.g. `card.move <uuid> to <roomId>`) into human-readable segments with chips. */
 export function changeSegments(summary: string, graph: Graph, times: Times): Segment[] {
   const parts = summary.split(" ");
@@ -329,7 +336,11 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
         ];
       break;
     case "pause.set":
-      return [parts[1] === "restart-pages" ? "Restarted public pages" : "Changed pause state"];
+      // `pause.set <mode> <who approved it>…`. An entry from before that has no mode.
+      return [
+        PAUSES[parts[1] ?? ""] ?? "Changed pause state",
+        ...parts.slice(2).flatMap((id, at) => [at === 0 ? ", approved by " : " and ", memberPart(id)]),
+      ];
     case "subscriptions.create":
     case "subscriptions.update":
     case "subscriptions.delete":

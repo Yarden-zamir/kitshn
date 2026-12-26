@@ -1,6 +1,8 @@
 // A Pause that somebody asks for: what the page says, that nobody is asked to resume, and what it ends.
+import { changeText } from "@kitshn/core/change-text";
 import { describe, expect } from "vitest";
 import { getMeta } from "../src/v3/db/store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Fixture, TWO, both, scenario } from "./two-approvals.ts";
 
 const mode = (f: Fixture) => getMeta(f.sql, "pause_mode") ?? "off";
@@ -104,6 +106,56 @@ scenario("a code that waits for its computer ends with a Pause that several peop
   await f.op("jo", "pause.set", { paused: false });
   const read = await f.op("bot", "ask.read", { askId: asked.askId });
   expect(JSON.stringify(read.data)).toContain("gives no way in any more");
+});
+
+describe("History of a Pause", () => {
+  const entries = (f: Fixture) =>
+    f.sql
+      .exec<{ id: number; member: string; summary: string }>(
+        "SELECT id, member, summary FROM changes WHERE summary GLOB 'pause.set *' ORDER BY id",
+      )
+      .toArray();
+  const words = (f: Fixture) =>
+    entries(f).map(
+      ({ member, summary }) =>
+        `${member}: ${changeText(summary, loadGraph(f.sql), { full: String, clock: String })}`,
+    );
+  scenario("says who paused, locked down and resumed, also while kitshn is paused", async (f) => {
+    setUp(f, false);
+    for (const input of [{ paused: true }, { paused: true, lockdown: true }, { paused: false }])
+      expect(await f.op("jo", "pause.set", input)).toMatchObject({ ok: true });
+    // The same state again is no news.
+    await f.op("jo", "pause.set", { paused: false });
+    expect(words(f)).toEqual(["jo: Paused kitshn", "jo: Put kitshn in lockdown", "jo: Resumed kitshn"]);
+    const [first] = entries(f);
+    expect(await f.op("jo", "change.undo", { changeId: String(first!.id) })).toMatchObject({ ok: false });
+    // Then its row in History has no button for it either (`undoable` in history.ts).
+    const blocked = f.sql.exec(
+      "SELECT 1 FROM changes WHERE summary GLOB 'pause.set *' AND undo_blocked IS NOT NULL",
+    );
+    expect(blocked.toArray()).toHaveLength(3);
+    expect(mode(f)).toBe("off");
+  });
+  for (const [way, several, who] of [
+    ["one approver", false, "jo"],
+    ["several", true, "jo and owner"],
+  ] as const)
+    scenario(`says who approved it: ${way}`, async (f) => {
+      setUp(f, several);
+      const { askId } = await f.op("bot", "pause.set", { paused: true });
+      expect(entries(f)).toEqual([]);
+      if (several) await both(f, askId);
+      else await answer(f, askId);
+      expect(await f.op("bot", "pause.set", { paused: true })).toMatchObject({ ok: true });
+      expect(words(f)).toEqual([`bot: Paused kitshn, approved by ${who}`]);
+    });
+  scenario("kitshn pauses also when it cannot write that", async (f) => {
+    setUp(f, false);
+    f.sql.exec("CREATE TRIGGER full BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'no room'); END");
+    expect(await f.op("jo", "pause.set", { paused: true })).toMatchObject({ ok: true });
+    expect(mode(f)).toBe("pause");
+    expect(entries(f)).toEqual([]);
+  });
 });
 
 describe("an owner whose share needs a passkey", () => {

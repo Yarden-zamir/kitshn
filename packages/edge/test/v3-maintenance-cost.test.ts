@@ -1,15 +1,17 @@
 import { runInDurableObject } from "cloudflare:test";
+import { KERNEL_SETS } from "@kitshn/core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
-import { getMeta, putCard, putWire } from "../src/v3/db/store.ts";
+import { getMeta, putCard, putWire, type Wire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { kernel, op } from "./worker.ts";
+import { kernel, op, setPause } from "./worker.ts";
 
 /** What the maintenance of the object reads: the reconciler reads each Cloudflare object, so it runs when it has to. */
 
@@ -68,6 +70,41 @@ const wake = (later: number) =>
       read: scope.cursors.reduce((sum, { rowsRead }) => sum + rowsRead, 0),
       reconciler: runs.reconciler - before,
     };
+  });
+
+/** A share of one Site that ends after `minutes`. */
+const share = (id: string, minutes: number, who = "everyone") =>
+  inKernel((_, { sql }) =>
+    putWire(sql, {
+      id,
+      targetKind: "card",
+      targetId: "busy-1",
+      who,
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: Date.now() + minutes * MINUTE,
+    } as Wire),
+  );
+/** Every write is refused, as after the 100,000 rows of a day. */
+const refuseWrites = (on: boolean) =>
+  inKernel((_, { sql }) => {
+    const tables = sql
+      .exec<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'
+          AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`,
+      )
+      .toArray();
+    for (const { name } of tables)
+      for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+        sql.exec(`DROP TRIGGER IF EXISTS "limit_${name}_${action}"`);
+        if (on)
+          sql.exec(
+            `CREATE TRIGGER "limit_${name}_${action}" BEFORE ${action} ON "${name}"
+              BEGIN SELECT RAISE(ABORT, 'daily limit'); END`,
+          );
+      }
   });
 
 async function installation() {
@@ -143,19 +180,7 @@ it("forgets nothing that is due, whatever the object forgets in between", { time
   expect((await wake(MINUTE)).reconciler).toBe(0);
 
   // A change of the map, also one whose own run never came.
-  await inKernel((_, { sql }) =>
-    putWire(sql, {
-      id: "ends",
-      targetKind: "card",
-      targetId: "busy-1",
-      who: "everyone",
-      level: "view",
-      ops: null,
-      needsPasskey: false,
-      asks: null,
-      endsAt: Date.now() + 20 * MINUTE,
-    }),
-  );
+  await share("ends", 20);
   await sleeps();
   expect((await wake(0)).reconciler).toBe(1);
 
@@ -184,6 +209,8 @@ it("forgets nothing that is due, whatever the object forgets in between", { time
   );
   await sleeps();
   expect((await wake(2 * MINUTE)).reconciler).toBe(1);
+  await inKernel((_, { sql }) => sql.exec("UPDATE cf_objects SET retry_at=NULL"));
+  await wake(3 * MINUTE);
 });
 
 it("runs the reconciler after a stop in the middle of an alarm, and after a new version", async () => {
@@ -213,4 +240,96 @@ it("runs the reconciler after a stop in the middle of an alarm, and after a new 
   await sleeps();
   expect(await inKernel(({ alarmOwed }) => alarmOwed)).toBe("unknown");
   expect((await wake(0)).reconciler).toBe(1);
+});
+
+it.each([false, true])(
+  "ends a share at Cloudflare also when no row can be written (after a sleep: %s)",
+  async (sleep) => {
+    await share("limited", 5, "owner");
+    await wake(0);
+    await wake(0);
+    if (sleep) await sleeps();
+    const before = cloudflare.calls.length;
+    await refuseWrites(true);
+    await wake(6 * MINUTE);
+    await refuseWrites(false);
+    expect(cloudflare.calls.slice(before).map((call) => call.op)).toContain("revoke");
+    // The share itself goes as soon as rows can be written again.
+    await wake(7 * MINUTE);
+    expect(
+      await inKernel((_, { sql }) => sql.exec("SELECT 1 FROM wires WHERE id='limited'").toArray()),
+    ).toEqual([]);
+  },
+);
+
+it("brings a lockdown to Cloudflare also when the object stops before it plans the run", async () => {
+  await sleeps();
+  await wake(0);
+  // The step that stores the change, without the one after it that asks for the run.
+  await setPause("lockdown");
+  await sleeps();
+  expect((await wake(0)).reconciler).toBe(1);
+  await setPause("off");
+  expect((await wake(0)).reconciler).toBe(1);
+});
+
+it("does not run at each wake for what the reconciler cannot finish", async () => {
+  await wake(0);
+  await inKernel((_, { sql }) => {
+    // A version that only its deployer can finish, and an old retry of an address that waits for its machine.
+    sql.exec(
+      `INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan,current)
+        VALUES ('stuck','busy-3','owner','r','d','routing',?,1)`,
+      JSON.stringify({
+        hostnames: ["busy-3.example.com"],
+        placeId: "busy-box",
+        roomId: "x",
+        managesData: false,
+        retire: null,
+        tunnelId: null,
+        liveAt: Date.now() - 24 * 60 * MINUTE,
+      }),
+    );
+    sql.exec("INSERT INTO cf_objects(kind,key,retry_at) VALUES ('dns','groceries.example.com',1)");
+  });
+  expect((await wake(0)).reconciler).toBe(0);
+  await sleeps();
+  for (const minute of [1, 2, 3]) expect((await wake(minute * MINUTE)).reconciler, `${minute}`).toBe(0);
+  await inKernel((_, { sql }) => {
+    sql.exec("DELETE FROM site_releases WHERE revision='stuck'");
+    const old = "FROM cf_objects WHERE key='groceries.example.com' AND retry_at=1";
+    expect(sql.exec("SELECT 1 " + old).toArray()).toHaveLength(1);
+    sql.exec("DELETE " + old);
+  });
+});
+
+it.each([
+  { failure: new Error("no answer"), again: true },
+  // A new count cannot help here, so the reconciler does not come every minute.
+  { failure: new CloudflareError(403, "denied"), again: false },
+])("counts the seats again a minute after a count that failed: $again", async ({ failure, again }) => {
+  await inKernel((_, { sql }) => sql.exec("DELETE FROM meta WHERE key='access_seats'"));
+  let counts = 0;
+  await inKernel((instance) => {
+    // The relay token retries by itself, which would hide the answer.
+    Object.assign(instance, {
+      ensureRelayToken: async () => null,
+      accountApi: () => ({
+        accountId: "acc",
+        call: async (_: string, path: string) => {
+          if (!path.includes("/access/users")) return { id: "tok", client_id: "relay", client_secret: "x" };
+          counts += 1;
+          throw failure;
+        },
+      }),
+    });
+  });
+  await share("seats", 600, KERNEL_SETS.signedIn.id);
+  await wake(0);
+  expect(counts).toBe(1);
+  expect((await wake(2 * MINUTE)).reconciler).toBe(again ? 1 : 0);
+  expect(counts).toBe(again ? 2 : 1);
+  await inKernel((_, { sql }) => sql.exec("DELETE FROM wires WHERE id='seats'"));
+  await sleeps();
+  await wake(0);
 });

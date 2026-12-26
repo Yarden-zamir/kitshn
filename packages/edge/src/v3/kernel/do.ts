@@ -8,7 +8,15 @@ import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
-import { countSeats, holdsSignedInWire, seatsDue, seatsMissed, seatsUsed, signInStatus } from "./seats.ts";
+import {
+  SEATS_EVERY_MS,
+  countSeats,
+  holdsSignedInWire,
+  seatsDue,
+  seatsMissed,
+  seatsUsed,
+  signInStatus,
+} from "./seats.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
@@ -3334,7 +3342,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const account = this.accountApi();
     if (account === null || !seatsDue(sql, now)) return;
     const before = signedInOpen(seatsUsed(sql, now));
-    await countSeats(sql, account, now);
+    // Nobody new signs in while the count is unknown, so one that Cloudflare did not answer comes again soon.
+    if (await countSeats(sql, account, now)) await this.scheduleAlarm(now + SEATS_EVERY_MS);
     if (reconcile && before !== signedInOpen(seatsUsed(sql, now)) && holdsSignedInWire(loadGraph(sql), now))
       await this.reconcileSoon();
   }
@@ -3372,9 +3381,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.usageTickAt + this.usage.interval;
   }
 
+  /** What a run of the reconciler works from: the map, and the Pause, which changes no revision of it. */
+  private mapState(): string {
+    const { sql } = this.ctx.storage;
+    return `${store.getMeta(sql, "graph_revision")}/${pauseModeOf(sql)}`;
+  }
+
   /**
-   * Whether the reconciler has to run now: a run or a retry is due, nobody knows what is owed, the map changed since the
-   * last run, or that run is an hour old. The last one finds what changed at Cloudflare alone.
+   * Whether the reconciler has to run now: a run or a retry is due, nobody knows what is owed, the map or the Pause
+   * changed since the last run, or that run is an hour old. The last one finds what changed at Cloudflare alone. A retry
+   * that was due before the last run is one that this run left, for example for a tunnel that waits for its machine.
    */
   private reconcilerDue(now: number, owed = this.alarmOwed): boolean {
     const { sql } = this.ctx.storage;
@@ -3383,9 +3399,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (owed !== null && owed <= now) ||
       this.reconcileAgain ||
       now - this.reconciled.at >= RECONCILE_AGAIN_MS ||
-      store.getMeta(sql, "graph_revision") !== this.reconciled.revision ||
-      sql.exec("SELECT 1 FROM cf_objects WHERE retry_at IS NOT NULL AND retry_at<=? LIMIT 1", now).toArray()
-        .length > 0
+      this.mapState() !== this.reconciled.revision ||
+      sql
+        .exec("SELECT 1 FROM cf_objects WHERE retry_at>? AND retry_at<=? LIMIT 1", this.reconciled.at, now)
+        .toArray().length > 0
     );
   }
 
@@ -7707,7 +7724,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.alarmBy = by;
       this.promised = promised;
       // A change of the map plans its run in the same step. If the object stopped between the two, the revision says so.
-      if (revision !== undefined && revision === store.getMeta(sql, "graph_revision")) {
+      if (revision !== undefined && revision === this.mapState()) {
         this.alarmOwed = owed === "" ? null : Number(owed);
         this.reconciled = { at: Number(at), revision };
       }
@@ -8073,7 +8090,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       this.alarmBegan = now;
-      this.promiseAlarm(now);
+      try {
+        this.promiseAlarm(now);
+      } catch (promiseError) {
+        // At the daily limit a share still has to end at Cloudflare. The row keeps saying what was owed before this run.
+        console.error("v3 start of the alarm not noted", promiseError);
+      }
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
@@ -8159,15 +8181,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sharingSync = store.identityEnabled(this.ctx.storage.sql)
         ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
         : null;
-      const live = unconfirmed(this.ctx.storage.sql).length > 0;
+      const live = unconfirmed(this.ctx.storage.sql);
       // A run that comes only for a clean-up of its own, such as an old Pass, changes nothing at Cloudflare.
-      const reconciles = expired.length > 0 || sharingSync !== null || live || this.reconcilerDue(now, owed);
+      const reconciles =
+        expired.length > 0 ||
+        sharingSync !== null ||
+        live.some(({ itself }) => itself) ||
+        this.reconcilerDue(now, owed);
       let due = typeof owed === "number" ? owed : null;
       const { revision } = this.reconciled;
       if (reconciles) {
         this.reconcileAgain = false;
         this.tokenRetryAt = null;
-        this.reconciled.revision = store.getMeta(this.ctx.storage.sql, "graph_revision") ?? "";
+        this.reconciled.revision = this.mapState();
         try {
           // The K-409 run reconciles the whole map too, so one run serves both.
           due = expired.length > 0 ? await this.expire(expired, now) : await this.reconcile(now, []);
@@ -8183,7 +8209,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.reconciled.revision = revision;
           due = now + ALARM_RETRY_MS;
         }
-      } else this.unconfirmedLive = false;
+      } else this.unconfirmedLive = live.length > 0;
       try {
         await this.pushOfflineMachines(now);
       } catch (offlineError) {

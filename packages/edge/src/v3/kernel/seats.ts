@@ -56,8 +56,11 @@ export const holdsSignedInWire = (graph: Graph, now: number): boolean =>
       signedInLevel(graph, wire.targetId, now) !== null,
   );
 
-/** Counts the seats and keeps the answer. It never throws: a failed count keeps the last one until it is stale. */
-export async function countSeats(sql: SqlStorage, account: AccountApi, now: number): Promise<void> {
+/**
+ * Counts the seats and keeps the answer. It never throws: a failed count keeps the last one until it is stale. true: a
+ * new count can help, which it cannot when the token may not read the seats.
+ */
+export async function countSeats(sql: SqlStorage, account: AccountApi, now: number): Promise<boolean> {
   const keep = (seats: Omit<Seats, "triedAt">) =>
     putMeta(sql, SEATS_META_KEY, JSON.stringify({ ...seats, triedAt: now }));
   try {
@@ -72,6 +75,7 @@ export async function countSeats(sql: SqlStorage, account: AccountApi, now: numb
       if ((users ?? []).length < PER_PAGE) break;
     }
     keep({ used, at: now, error: null });
+    return false;
   } catch (error) {
     const denied = error instanceof CloudflareError && (error.status === 401 || error.status === 403);
     const last = denied ? null : readSeats(sql);
@@ -84,6 +88,7 @@ export async function countSeats(sql: SqlStorage, account: AccountApi, now: numb
     });
     // The error text can hold a path of the account, never a user.
     console.error("v3 sign-in seats not counted", error);
+    return !denied;
   }
 }
 
