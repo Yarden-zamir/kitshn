@@ -5,7 +5,17 @@
 // the folder goes when the run ends. A commit outside the branches and tags of the repo, such as the head of a pull
 // request from a fork, never runs.
 import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets, storageText } from "@kitshn/core";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -28,15 +38,27 @@ const IDLE_MS = 2 * 60_000;
 const SLOW_MS = 30_000;
 /** A partial pack that nobody wrote to for this long belongs to no git that still runs. A build can fetch too. */
 const LEFT_MS = 10 * 60_000;
+/** Git cleans a mirror up at most this often, and not at each fetch. */
+const TIDY_MS = 24 * 3_600_000;
+const TIDY_TIMEOUT_MS = 30 * 60_000;
+/** Each build adds a pack or two. Since 2.54, git by itself never merges those that came without all files. */
+const MANY_PACKS = 50;
+/** A mirror that no run needed for this long goes. The next run fetches it again. */
+const UNUSED_MS = 30 * 24 * 3_600_000;
+/** Empty files in a mirror, whose times say when git cleaned it up and when a run needed it. */
+const [TIDIED, USED] = ["kitshn-tidied", "kitshn-used"] as const;
 
 /** The variables that give git the token as an HTTP header for github.com only. */
 function tokenEnv(token: string): Record<string, string> {
   return {
     ...GIT_ENV,
     GIT_NO_LAZY_FETCH: "0",
-    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_COUNT: "2",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
     GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    // Also for the fetch that a checkout starts. `tidy` does it once a day.
+    GIT_CONFIG_KEY_1: "maintenance.auto",
+    GIT_CONFIG_VALUE_1: "false",
   };
 }
 
@@ -76,6 +98,8 @@ export interface CheckoutOptions {
   readonly remoteUrl?: (fullName: string) => string;
   readonly idleMs?: number;
   readonly slowMs?: number;
+  readonly now?: () => number;
+  readonly manyPacks?: number;
 }
 
 /** The packs that git did not finish: a killed fetch leaves its own, with all that it got. */
@@ -113,8 +137,12 @@ export function checkouts({
   remoteUrl = (fullName) => `https://github.com/${fullName}.git`,
   idleMs = IDLE_MS,
   slowMs = SLOW_MS,
+  now = Date.now,
+  manyPacks = MANY_PACKS,
 }: CheckoutOptions): Checkouts {
   const root = join(data, "event-runs");
+  const mirrors = join(data, "repos");
+  const mirrorOf = (cardId: string) => join(mirrors, `${cardId}.git`);
   /** The folder is private to one run, so nothing waits for its removal, and no lock holds it up. */
   const remove = (folder: string) =>
     rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) =>
@@ -138,12 +166,59 @@ export function checkouts({
     if (signal.aborted) throw new Error("the run stopped before its command started");
     return next;
   };
+  const mark = (mirror: string, name: string) => {
+    const at = new Date(now());
+    writeFileSync(join(mirror, name), "");
+    utimesSync(join(mirror, name), at, at);
+  };
+  /** The time since then. One from before this file existed starts to count now. */
+  const since = (mirror: string, name: string) => {
+    const stat = statSync(join(mirror, name), { throwIfNoEntry: false });
+    if (stat === undefined) mark(mirror, name);
+    return stat === undefined ? 0 : now() - stat.mtimeMs;
+  };
+  const never = new AbortController().signal;
+  /** Nothing else removes a mirror, also not when its card goes. */
+  const dropUnused = async () => {
+    let names: string[];
+    try {
+      names = readdirSync(mirrors).filter((name) => name.endsWith(".git"));
+    } catch {
+      return;
+    }
+    for (const name of names)
+      await locked(name.slice(0, -".git".length), never, async () => {
+        if (since(join(mirrors, name), USED) > UNUSED_MS) await remove(join(mirrors, name));
+      });
+  };
+  /** After a run, at most once a day for each mirror. */
+  const tidy = async (cardId: string) => {
+    const mirror = mirrorOf(cardId);
+    if (since(mirror, TIDIED) < TIDY_MS) return;
+    await locked(cardId, never, async () => {
+      // Two runs can end together.
+      if (since(mirror, TIDIED) < TIDY_MS) return;
+      mark(mirror, TIDIED);
+      const git = (...args: string[]) =>
+        runner.run(["git", "--git-dir", mirror, ...args], { env: GIT_ENV, timeoutMs: TIDY_TIMEOUT_MS });
+      // The mirror forgets the checkouts of the runs that ended. Git decides whether the rest is worth the work.
+      await git("worktree", "prune");
+      const here = ["-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"];
+      const packs = readdirSync(join(mirror, "objects", "pack")).filter((name) => name.endsWith(".pack"));
+      const how = packs.length > manyPacks ? "--task=gc" : "--auto";
+      const ran = await git(...here, "maintenance", "run", "--quiet", how);
+      if (ran.code !== 0) log(`git did not clean up ${mirror}: ${ran.stderr.trim().slice(-300)}`);
+    });
+    await dropUnused();
+  };
+  const later = (work: Promise<void>) =>
+    void work.catch((error: unknown) => log(`a mirror was not cleaned up: ${errorText(error)}`));
+  later(dropUnused());
 
   return async ({ cardId, repo, revision, branch, signal, slow }, work) => {
     const url = remoteUrl(decodeFullName(repo.fullName));
     const masks = expandSecretVariants([repo.token]);
-    const mirrors = join(data, "repos");
-    const mirror = join(mirrors, `${cardId}.git`);
+    const mirror = mirrorOf(cardId);
     const git = (args: readonly string[]) =>
       runner.run(["git", "--git-dir", mirror, ...args], { env: GIT_ENV, timeoutMs: GIT_TIMEOUT_MS });
     const failed = (what: string, said: string) =>
@@ -225,6 +300,8 @@ export function checkouts({
         // Git gets a file that is not there from this address, for the checkout and for a build that looks at old files.
         await ok(["config", "remote.origin.url", url]);
       }
+      mark(mirror, USED);
+      since(mirror, TIDIED);
       for (const { file, at } of partialPacks(mirror))
         if (at < Date.now() - LEFT_MS) rmSync(file, { force: true });
       // Every commit of every branch and tag, for the checks below, and no files. Prune removed refs before them.
@@ -248,8 +325,6 @@ export function checkouts({
         );
       goOn();
       await swept;
-      // The mirror forgets the checkouts of the runs that ended.
-      await git(["worktree", "prune"]);
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const made = mkdtempSync(join(root, "r-"));
       try {
@@ -266,6 +341,7 @@ export function checkouts({
       return await work(folder, commit);
     } finally {
       await remove(folder);
+      later(tidy(cardId));
     }
   };
 }

@@ -51,7 +51,7 @@ function world(
   runner: Runner = bunRunner,
   publish: Publish = noPublish,
   functions: Functions = noFunctions,
-  limits: Pick<CheckoutOptions, "idleMs" | "slowMs"> = {},
+  limits: Pick<CheckoutOptions, "idleMs" | "slowMs" | "now" | "manyPacks"> = {},
 ) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
@@ -550,6 +550,125 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         // The commit gets the lines of the program only.
         expect(run.printed()!.log).toBe("ran");
         expect(steps).toEqual(["gets the code", "has the code"]);
+      },
+      SHIM.timeout,
+    );
+  });
+
+  describe("a mirror", () => {
+    const DAY = 24 * 3_600_000;
+    /** A clock that a test moves, and the git commands of kitshn that are no part of a run. */
+    function days(repo: ReturnType<typeof source>) {
+      let ahead = 0;
+      const cleanups: string[] = [];
+      const runner: Runner = {
+        ...bunRunner,
+        async run(argv, options) {
+          const ran = await bunRunner.run(argv, options);
+          if (argv.includes("maintenance")) cleanups.push(argv.at(-1)!);
+          return ran;
+        },
+      };
+      const limits = { now: () => Date.now() + ahead, manyPacks: 3 };
+      const made = world(repo.dir, runner, noPublish, noFunctions, limits);
+      const mirror = join(made.data, "repos", "shop.git");
+      const build = (sha = repo.main) => made.start("github.pushed", pushed(sha, "main"), "true").end;
+      return { ...made, runner, mirror, build, cleanups, pass: (ms: number) => void (ahead += ms) };
+    }
+    const count = (mirror: string) => {
+      const said = git(mirror, "count-objects", "-v");
+      const of = (name: string) => Number(new RegExp(`^${name}: (\\d+)$`, "m").exec(said)![1]);
+      return { loose: of("count"), packs: of("packs") };
+    };
+
+    it(
+      "gets cleaned up once a day after a run, and never by a fetch",
+      async () => {
+        const repo = source();
+        git(repo.dir, "config", "uploadpack.allowFilter", "true");
+        git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
+        const { build, cleanups, data, mirror, pass } = days(repo);
+        await build();
+        git(mirror, "config", "fetch.unpackLimit", "1");
+        git(repo.dir, "checkout", "--quiet", "main");
+        const change = (text: string) => {
+          writeFileSync(join(repo.dir, "code"), text);
+          git(repo.dir, "commit", "--quiet", "-am", text);
+          return git(repo.dir, "rev-parse", "HEAD");
+        };
+        for (const text of ["a", "b", "c"]) await build(change(text));
+        const old = git(repo.dir, "rev-parse", "HEAD");
+        git(repo.dir, "reset", "--quiet", "--hard", repo.main);
+        const forced = change("d");
+        await build(forced);
+        expect(cleanups).toEqual([]);
+        const before = count(mirror);
+        expect(before.packs).toBeGreaterThan(3);
+        pass(DAY + 1);
+        await build(forced);
+        await until(() => cleanups.length > 0, "the cleanup", SHIM.waitMs);
+        expect(cleanups).toEqual(["--task=gc"]);
+        expect(count(mirror).packs).toBeLessThan(before.packs);
+        // The checkouts of the runs that ended are forgotten.
+        expect(git(mirror, "worktree", "list").split("\n")).toHaveLength(1);
+        // Known limit: git never drops what came from GitHub without all files, also not after a forced push.
+        expect(git(mirror, "cat-file", "-t", old)).toBe("commit");
+        await build(forced);
+        await Bun.sleep(100);
+        expect(cleanups).toHaveLength(1);
+        // Few packs and many loose objects: git decides.
+        const loose = join(data, "loose");
+        mkdirSync(loose);
+        const files = Array.from({ length: 2000 }, (_each, n) => join(loose, String(n)));
+        for (const [n, file] of files.entries()) writeFileSync(file, `loose ${n}`);
+        for (const [key, value] of [
+          ["gc.auto", "100"],
+          ["maintenance.geometric-repack.auto", "1"],
+        ] as const)
+          git(mirror, "config", key, value);
+        git(mirror, "hash-object", "-w", ...files);
+        expect(count(mirror).loose).toBeGreaterThan(1900);
+        pass(DAY + 1);
+        await build(forced);
+        await until(() => cleanups.length > 1, "the second cleanup", SHIM.waitMs);
+        expect(cleanups[1]).toBe("--auto");
+        expect(count(mirror).loose).toBeLessThan(10);
+        expect(await build(forced)).toEqual(passed);
+      },
+      SHIM.timeout,
+    );
+
+    it(
+      "goes after 30 days without a run, also when its card is gone, and comes back with the next run",
+      async () => {
+        const repo = source();
+        const { build, data, mirror, pass, runner } = days(repo);
+        const other = join(data, "repos", "gone.git");
+        await build();
+        git(data, "init", "--quiet", "--bare", other);
+        const open = (ahead: number) =>
+          checkouts({
+            data,
+            runner,
+            log: () => {},
+            remoteUrl: () => repo.dir,
+            now: () => Date.now() + ahead,
+          });
+        // A mirror from before kitshn kept the time counts from now.
+        open(0);
+        await until(() => existsSync(join(other, "kitshn-used")), "the first look");
+        pass(29 * DAY);
+        await build();
+        await Bun.sleep(100);
+        expect([existsSync(mirror), existsSync(other)]).toEqual([true, true]);
+        pass(2 * DAY);
+        await build();
+        await until(() => !existsSync(other), "the end of the other mirror", SHIM.waitMs);
+        expect(existsSync(mirror)).toBe(true);
+        // The daemon looks when it starts too.
+        open(62 * DAY);
+        await until(() => !existsSync(mirror), "the end of this mirror", SHIM.waitMs);
+        expect(await build()).toEqual(passed);
       },
       SHIM.timeout,
     );
