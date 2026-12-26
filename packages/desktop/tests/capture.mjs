@@ -86,7 +86,7 @@ try {
             return {
               account,
               ...(window.notice && { notice: window.notice }),
-              bound: verify ? "device" : null,
+              bound: "device",
               requests:
                 account.id === "studio" && (window.mode === "pending" || verify || long)
                   ? [
@@ -136,8 +136,24 @@ try {
                       },
                     ]
                   : [],
-              sessions: [{ id: "s", label: "Phone", expiresAt: deadline, shared: true }],
-              devices: [],
+              sessions: [
+                { id: "s", label: "Phone", expiresAt: deadline, shared: true },
+                {
+                  id: "c",
+                  label: "Chrome on a Mac",
+                  expiresAt: deadline,
+                  shared: false,
+                  sites: true,
+                  ports: [
+                    { name: "Dev server", card: "dev", until: null },
+                    { name: "Game server", card: "game", ip: "203.0.113.7", until: deadline },
+                  ],
+                },
+              ],
+              devices: [
+                { id: "device", label: "native", expiresAt: null, shared: false },
+                { id: "Zq3xW9ab_more", label: "browser", expiresAt: null, shared: false },
+              ],
             };
           }
           throw new Error(cmd);
@@ -260,6 +276,21 @@ try {
     await question.getByRole("button", { name: "Sign it out" }).click();
     await question.waitFor({ state: "detached" });
     assert.equal(await acted(), true);
+    // What stays open is named, and the device of this login says that the person is signed out here.
+    await first.getByRole("button", { name: "Revoke Chrome on a Mac" }).click();
+    const chrome = first.getByRole("group", { name: "Revoke Chrome on a Mac" });
+    await chrome.getByText("Dev server stays open at its address until somebody stops it.").waitFor();
+    await chrome.getByText(/^Game server stays open for 203\.0\.113\.7 until /).waitFor();
+    await chrome.getByText("If that login signed in to a Site, it stays signed in there.").waitFor();
+    await chrome.getByRole("button", { name: "Keep it" }).scrollIntoViewIfNeeded();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
+    await page.screenshot({ path: out + "/revoke-stays-" + colorScheme + ".png" });
+    await chrome.getByRole("button", { name: "Keep it" }).click();
+    await first.getByRole("button", { name: "Revoke Kitshn Desktop on this computer" }).click();
+    const device = first.getByRole("group", { name: "Revoke Kitshn Desktop on this computer" });
+    await device.getByText(/You are signed in with it, so you are signed out here\./).waitFor();
+    await page.screenshot({ path: out + "/revoke-device-" + colorScheme + ".png" });
+    await device.getByRole("button", { name: "Keep it" }).click();
     await devices.click();
     await first.getByText("Temporary access").click();
     await first.getByText("Alex · Garden · edit").waitFor();

@@ -15,6 +15,10 @@ const message = (e: unknown) =>
   typeof e === "string" ? e : "Kitshn could not confirm the result. Refresh to check.";
 const ENROLLING =
   "Compare the fingerprint in the browser and confirm with your Access passkey. Return here to check enrollment.";
+/** What a trusted device is called: a login has a name, and a device has only the kind of its key and its fingerprint. */
+const deviceName = ({ id, label }: { id: string; label: string }, bound: string | null) =>
+  (({ native: "Kitshn Desktop", browser: "Browser passkey" })[label] ?? label) +
+  (id === bound ? " on this computer" : " · " + id.slice(0, 8));
 const until = (end: number) =>
   new Date(end).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -304,46 +308,49 @@ function Connection({
               <div key={kind}>
                 <h3>{{ devices: "Trusted devices", sessions: "Other sessions" }[kind]}</h3>
                 {snapshot[kind].length === 0 && <p className="muted">None</p>}
-                {snapshot[kind].map((entry) => (
-                  <div key={entry.id} className="line">
-                    <div>
-                      {entry.label}
-                      {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+                {snapshot[kind].map((entry) => {
+                  const name = kind === "sessions" ? entry.label : deviceName(entry, snapshot.bound);
+                  return (
+                    <div key={entry.id} className="line">
+                      <div>
+                        {name}
+                        {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+                      </div>
+                      {revoking !== entry.id && (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          aria-label={"Revoke " + name}
+                          onClick={() => setRevoking(entry.id)}
+                        >
+                          Revoke
+                        </Button>
+                      )}
+                      {revoking === entry.id && (
+                        <SignOut
+                          label={"Revoke " + name}
+                          question={
+                            kind === "sessions"
+                              ? `Sign out ${name}?`
+                              : entry.id === snapshot.bound
+                                ? "Stop trusting this device? You are signed in with it, so you are signed out here."
+                                : "Stop trusting this device, and sign out the login that it is linked to?"
+                          }
+                          running={false}
+                          ports={entry.ports ?? []}
+                          sites={entry.sites === true}
+                          shared={entry.shared === true}
+                          confirm={kind === "sessions" ? "Sign it out" : "Remove it"}
+                          act={async () => {
+                            await run({ type: "revoke", kind, target: entry.id });
+                            setRevoking(null);
+                          }}
+                          onKeep={() => setRevoking(null)}
+                        />
+                      )}
                     </div>
-                    {revoking !== entry.id && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        aria-label={"Revoke " + entry.label}
-                        onClick={() => setRevoking(entry.id)}
-                      >
-                        Revoke
-                      </Button>
-                    )}
-                    {revoking === entry.id && (
-                      <SignOut
-                        label={"Revoke " + entry.label}
-                        question={
-                          kind === "sessions"
-                            ? `Sign out ${entry.label}?`
-                            : entry.id === snapshot.bound
-                              ? "Stop trusting this device? You are signed in with it, so you are signed out here."
-                              : "Stop trusting this device, and sign out the login that it is linked to?"
-                        }
-                        running={false}
-                        ports={entry.ports ?? []}
-                        sites={entry.sites === true}
-                        shared={entry.shared === true}
-                        confirm={kind === "sessions" ? "Sign it out" : "Remove it"}
-                        act={async () => {
-                          await run({ type: "revoke", kind, target: entry.id });
-                          setRevoking(null);
-                        }}
-                        onKeep={() => setRevoking(null)}
-                      />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ))}
             <p>
