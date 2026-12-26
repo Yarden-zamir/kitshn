@@ -673,7 +673,7 @@ it.each([
   const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
   expect(question).toMatch(/^Sign out Chrome on a Mac\?/);
   expect(question).toContain("This also closes what it has open, such as a terminal.");
-  expect(question.includes("It does not take back what the request did.")).toBe(ahead);
+  expect(question.includes("This does not take back what the request did.")).toBe(ahead);
   click("Sign it out");
   await screen.findByText(/^Chrome on a Mac is signed out\. If you don't know/);
   expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
@@ -738,7 +738,7 @@ it("names a port that stays open, before the person signs the login out", () => 
   const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
   expect(question).toContain("A terminal that it joined closes too, also one of yours.");
   expect(question).toContain("Dev server stays open at its address until somebody stops it.");
-  expect(question).toContain("If it signed in to a Site, it stays signed in there.");
+  expect(question).toContain("If that login signed in to a Site, it stays signed in there.");
   expect(screen.getByRole("link", { name: "Dev server" }).getAttribute("href")).toBe("/#card/dev");
   expect(question).toMatch(/Game server stays open for 203\.0\.113\.7 until .+, because its machine cannot/);
 });

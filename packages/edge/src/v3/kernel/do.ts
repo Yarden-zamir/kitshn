@@ -1,4 +1,3 @@
-import { openerOf } from "./openers.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";

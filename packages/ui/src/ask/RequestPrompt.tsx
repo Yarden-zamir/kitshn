@@ -200,13 +200,21 @@ function Disown({
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
         {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-        {
-          " This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login. A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request that this login sent. A command that runs by itself goes on."
-        }
-        {running && " You can stop this one in the Jobs of its card."}
+      </p>
+      <ul className="request-ends">
+        <li>
+          This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
+        </li>
+        <li>
+          A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
+          that this login sent.
+        </li>
+        <li>
+          A command that runs by itself goes on.
+          {running && " You can stop this one in the Jobs of its card."}
+        </li>
         {ports.map(({ name, card, ip, until }) => (
-          <span key={card + ip}>
-            {" "}
+          <li key={card + ip}>
             {onMap ? (
               <a href={"/#card/" + encodeURIComponent(card)}>
                 <RequestText value={name} />
@@ -217,12 +225,12 @@ function Disown({
             {until === null
               ? " stays open at its address until somebody stops it."
               : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
-          </span>
+          </li>
         ))}
-        {sites && " If it signed in to a Site, it stays signed in there."}
-        {ahead && " It does not take back what the request did."}
-        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
-      </p>
+        {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
+        {ahead && <li>This does not take back what the request did.</li>}
+        {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
+      </ul>
       <div className="request-actions">
         <Button size="sm" disabled={busy} onClick={onKeep}>
           Keep it
