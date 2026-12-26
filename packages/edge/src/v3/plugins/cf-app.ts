@@ -1,9 +1,12 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
 // for its hostnames and the ops `deploy`, `assets_upload`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
-import { byThemselves, RUNS_STAY } from "../kernel/standing-page.ts";
-import type { Brought } from "../kernel/brought-events.ts";
+import { onApprovals } from "../kernel/things.ts";
+import { eachEnds, RUNS_STAY } from "../kernel/standing-page.ts";
+import type { Brought, BroughtEvent } from "../kernel/brought-events.ts";
 import {
+  asRow,
+  type ThingFacts,
   leftOut,
   RecipeEventsSchema,
   type MemberId,
@@ -195,6 +198,9 @@ export interface CfAppConfig {
   readonly onDeploy?: (cardId: CardId, deployed: DeployedWorker) => void;
   /** The subscriptions that a deploy of this caller brings, where several people decide about them. */
   readonly brought?: (caller: MemberId, events: RecipeEvents) => Brought | null;
+  readonly nameOf?: (member: MemberId) => string;
+  /** Notes what the approvals of a start stand for, before it is live. */
+  readonly noteBrought?: (request: string, events: readonly BroughtEvent[]) => void;
   /** Stores what this start brings, before its record ends. */
   readonly landStart?: (job: string) => void;
 }
@@ -275,9 +281,21 @@ const assetShows: Shows<typeof AssetsInput.Type> = {
   headers: details.content("File of headers"),
   redirects: details.content("File of redirects"),
 };
+/** The row of the Worker itself, on a page that also names what runs by itself. An ordinary deploy is a plain list. */
+function workerThing(_value: unknown, input: unknown): ThingFacts | null {
+  const { subscriptions, assets } = input as typeof DeployInput.Type;
+  if (subscriptions === undefined) return null;
+  const files = assets?.files.length ?? 0;
+  return {
+    kind: "files",
+    name: files === 0 ? "Worker" : files === 1 ? "Worker and 1 file" : `Worker and ${files} files`,
+    short: "New code, which Cloudflare runs",
+    group: "now",
+  };
+}
 const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
-  module: decides.content("Code"),
+  module: asRow(decides.content("Code"), workerThing),
   hostnames: keptAddresses,
   subscriptions: leftOut(
     "Several people read about them on their own page. Else subscriptions.replace asks for them afterwards.",
@@ -291,26 +309,35 @@ const cfDeployShows: Shows<typeof DeployInput.Type> = {
           ? [deciding(said`It does not start by itself.`)]
           : crons.map((cron) => deciding(said`Starts by itself (UTC): ${cron}`)),
   ),
-  vars: decides.allNames("Variables"),
-  secrets: decides.allNames("Secrets"),
-  assets: parts((assets: typeof AssetsInput.Type | undefined, _input: unknown, names) =>
-    assets === undefined
-      ? [detail(said`It has no files of its own.`)]
-      : inside(said`Files`, assetShows, assets, names),
+  vars: asRow(decides.allNames("Variables"), workerThing),
+  secrets: asRow(decides.allNames("Secrets"), workerThing),
+  assets: asRow(
+    parts((assets: typeof AssetsInput.Type | undefined, _input: unknown, names) =>
+      assets === undefined
+        ? [detail(said`It has no files of its own.`)]
+        : inside(said`Files`, assetShows, assets, names),
+    ),
+    workerThing,
   ),
-  kv: details("KV stores", (names: readonly string[] | undefined) => said`${names ?? []}`),
-  durableObjects: details(
-    "Durable Objects",
-    (objects: Readonly<Record<string, string>> | undefined) =>
-      said`${Object.keys(objects ?? {})
-        .sort()
-        .map((name) => said`${name} of the class ${objects![name]!}`)}`,
+  kv: asRow(
+    details("KV stores", (names: readonly string[] | undefined) => said`${names ?? []}`),
+    workerThing,
   ),
-  compatibilityDate: details(
-    "Compatibility date",
-    (date: string | undefined) => said`${date ?? DEFAULT_COMPATIBILITY_DATE}`,
+  durableObjects: asRow(
+    details(
+      "Durable Objects",
+      (objects: Readonly<Record<string, string>> | undefined) =>
+        said`${Object.keys(objects ?? {})
+          .sort()
+          .map((name) => said`${name} of the class ${objects![name]!}`)}`,
+    ),
+    workerThing,
   ),
-  compatibilityFlags: details("Compatibility flags"),
+  compatibilityDate: asRow(
+    details("Compatibility date", (date: string | undefined) => said`${date ?? DEFAULT_COMPATIBILITY_DATE}`),
+    workerThing,
+  ),
+  compatibilityFlags: asRow(details("Compatibility flags"), workerThing),
 };
 
 /** Default Cloudflare Worker script name for a card id (63 chars max). */
@@ -515,7 +542,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             return (
               events && {
                 needs: events.needs,
-                adds: (...by) => [...events.adds(...by), ...byThemselves(events.count)],
+                adds: (...by) => [
+                  ...events.adds(...by),
+                  onApprovals(config.nameOf?.(caller.memberId) ?? caller.memberId),
+                  ...eachEnds(events.count),
+                ],
                 check: () => events.check(),
                 found: RUNS_STAY,
                 // Going live changes the app, and may not end what it brought. Until then its record compares the app.
@@ -564,7 +595,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         after: BY_CALL,
         async run(context, input) {
           const start = context.start!;
-          start.bring((approval) => eventsOf(input, context.caller)?.on(approval) ?? []);
+          start.bring((approval) => {
+            const events = eventsOf(input, context.caller)?.on(approval) ?? [];
+            config.noteBrought?.(approval, events);
+            return events;
+          });
           const { script, hostnames } = scriptOf(input.cardId);
           const path = `${account}/workers/scripts/${script}`;
           let version: string | null = null;

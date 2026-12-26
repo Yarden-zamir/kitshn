@@ -61,14 +61,6 @@ export const eachEnds = (count: number): AskLine[] =>
   count < 2
     ? []
     : [line.detail("Each of them ends for itself, and the others go on. Only a Pause ends them all.")];
-/** The end of a page of a deploy: what holds for all that it brings, so no line about one of them says it. */
-export const byThemselves = (count: number): AskLine[] =>
-  count === 0
-    ? []
-    : [
-        line.decides("Nobody is asked again for what runs by itself here, however often that is."),
-        ...eachEnds(count),
-      ];
 export const aloneIn = (changed: Actions) => Object.values(changed).filter(runsAlone).length;
 /** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
 export const RUNS_STAY = { lost: "What a run does stays done." } as const;
@@ -90,7 +82,6 @@ export const standingLines =
     const as = said`${who}`.text;
     return [
       ...endedBefore(sql, card, alone).map(line.decides),
-<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
       ...alone.flatMap(([name, action]) => {
         const code = onMachine(action)
           ? "Runs the programs and scripts as they are on the machine at that moment."
@@ -115,10 +106,6 @@ export const standingLines =
       }),
       ...all.flatMap(([name, action]) =>
         onMachine(action) ? [fullAccess(placeId!, quoted(name), names.card(placeId!), as)] : [],
-=======
-      ...alone.map(([name, action]) =>
-        line.decides(`"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}.`),
->>>>>>> HEAD
       ),
       ...(all.length === 0 ? [] : [staysDone("a run did")]),
       ...(all.some(([, action]) => onMachine(action)) ? [keyUse(names.card(placeId!), who)] : []),
@@ -156,7 +143,7 @@ export function standingPage(
       inputs: (names, titled, sees) => [
         ...lines(names, titled, sees),
         ...standingLines(sql, card, placeId, changed, who)(names),
-        ...byThemselves(alone.length),
+        ...eachEnds(alone.length),
       ],
     };
   const [name, action] = one;

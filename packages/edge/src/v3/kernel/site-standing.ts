@@ -395,16 +395,10 @@ function buttonLines(
   ];
 }
 /**
-<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
  * The page of a write that sets up `rests` on approvals: a row for each, what stands open about them, and `lines`, the
  * other lines of the call. Those about one of them go into its row, and the rest is one row of settings.
  */
 export function entriesPage(
-=======
- * The lines of a page with what it says about `rests`. A deploy says first what it changes, and
- * at the end what holds for all of them (`byThemselves`). A change of the settings says these first. The other lines about them say it again, so they become details.
- */
-export function withEntries(
   sql: SqlStorage,
   graph: Graph,
   card: Card,
@@ -412,40 +406,8 @@ export function withEntries(
   rests: Pick<ReadonlySet<string>, "has">,
   who: string,
   names: AskNames,
-  lines: readonly AskLine[],
-  within: "deploy" | null = null,
-): readonly AskLine[] {
-  const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
-  if (entries.length === 0) return lines;
-  const about = ({ text }: AskLine, after: string) =>
-    entries.some(({ kind, name }) =>
-      text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}${after}`),
-    );
-  const others = lines.filter((each) => !about(each, ": ") && !about(each, " · "));
-  const own = [
-    ...entryLines(sql, graph, card, active, entries, who, names, within === null),
-    ...lines
-      // On approvals it works although whoever set it up may not do it.
-      .filter(
-        (each) =>
-          about(each, " · ") && !(each.text.startsWith("Button") && about(each, " · Works only while")),
-      )
-      .concat(lines.filter((each) => about(each, ": ")).map(({ text }) => line.detail(text))),
-  ];
-  return within === null ? [...own, ...others] : [...others, ...own];
-}
-/** What the page says before anything else: where data goes, and who can start it. */
-function entryLines(
->>>>>>> HEAD
-  sql: SqlStorage,
-  graph: Graph,
-  card: Card,
-  active: ActiveConfig,
-  rests: Pick<ReadonlySet<string>, "has">,
-  who: string,
-  names: AskNames,
-<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
   lines: readonly InputLine[],
+  also: readonly string[] = [],
 ): readonly AskLine[] {
   const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
   const rows = entries.map((entry) => {
@@ -463,7 +425,10 @@ function entryLines(
   const calls = entries.some(({ kind }) => kind !== "button");
   const taken = new Set(rows.flatMap(({ about }) => about));
   return [
-    ...settingsRow(lines.filter((each) => !taken.has(each))),
+    ...settingsRow(
+      lines.filter((each) => !taken.has(each)),
+      also,
+    ),
     ...rows.flatMap(({ own, about, thing }) => [
       ...own,
       ...about
@@ -480,53 +445,6 @@ function entryLines(
     ...(names.uses(card.id) ? [] : [opensLater]),
     onApprovals(who),
     line.detail((entries.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
-=======
-  alone: boolean,
-): readonly AskLine[] {
-  const each = resting.flatMap((entry) =>
-    entry.kind === "hook"
-      ? hookLines(entry as SiteEntry & { config: HookConfig }, active, card.id, names)
-      : entry.kind === "button"
-        ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
-        : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
-  );
-  const buttons = resting.filter(({ kind }) => kind === "button");
-  const presses = buttons.length;
-  const it = presses === 1 ? said`"${buttons[0]!.name}"`.text : "these buttons";
-  const calls = resting.some(({ kind }) => kind !== "button");
-  const decides = each.filter(({ kind }) => kind === "decides");
-  const rest = each.filter(({ kind }) => kind !== "decides");
-  return [
-    ...decides,
-    ...(calls
-      ? [
-          line.decides(
-            said`This works on your approvals, as ${who}.`.text +
-              (alone
-                ? ` Nobody is asked again ${presses > 0 ? "at a call or a press" : "when a call comes"}.`
-                : ""),
-          ),
-        ]
-      : []),
-    ...(presses === 0
-      ? []
-      : [
-          line.decides(
-            `Only somebody who is signed in, may use the app and has that right already can press ${it}, and whoever presses gets the answer.${alone && !calls ? " Nobody is asked again at a press." : ""}`,
-          ),
-          line.differs(
-            `The page can press ${it} by itself for such a person. Whoever deploys the app can change that.`,
-          ),
-        ]),
-    ...rest,
-    ...(names.uses(card.id)
-      ? []
-      : [line.differs("Who may open and use the app can change later, also to everybody on the internet.")]),
-    line.final(
-      `Nothing takes back what ${calls ? `a call sent or wrote${presses > 0 ? ", or what a press did" : ""}` : "a press did"}.`,
-    ),
-    line.detail((alone && resting.length > 1 ? ENDS.more : ENDS.one) + (calls ? ENDS.waits : "")),
->>>>>>> HEAD
   ];
 }
 /** The settings of a Site that no approval has to stand for, as one row. */

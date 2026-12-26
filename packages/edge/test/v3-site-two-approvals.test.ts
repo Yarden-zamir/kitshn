@@ -209,7 +209,9 @@ async function fixture(state: DurableObjectState) {
         cards: sqlCards(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
         brought: (caller, events) => this.brought(caller, events),
+        noteBrought: (request, events) => this.noteBrought(request, events),
         landStart: (job) => this.landWorker(job),
+        nameOf: (member) => member,
       });
       const repoPlugin = githubPlugin({
         verify: { audiences: [origin], ownerIds: ["7"] },
@@ -14470,12 +14472,14 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     };
     const { hooks } = active;
     const other = { ...active, hooks: { ...hooks, contact: { ...hooks.contact, maxAttempts: 2 } } };
-    // A deploy brings no new hook on approvals yet, and nobody is asked for it.
-    const refused = await deploy(other);
-    expect(refused).not.toHaveProperty("askId");
-    expect(refused.error!.message).toMatch(
-      /^Hook contact needs permission to read URL of vault .* Run site\.configure with it first/,
-    );
+    // A changed one asks for it, with the deploy.
+    const changed = await deploy(other);
+    expect(changed, JSON.stringify(changed)).toMatchObject(asks);
+    expect((await f.view("jo", changed.askId!))!.decision!.things!.map(({ name }) => name)).toEqual([
+      "2 files",
+      "3 settings",
+      "contact",
+    ]);
     const asked = await deploy(active);
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     await both(f, asked.askId);
@@ -14644,24 +14648,27 @@ describe("what the hooks and webhooks of a Site keep to", () => {
       ]).toEqual([5, 5, 5]);
     });
 
-  scenario("a deploy with a changed webhook refuses, or keeps it working", async (f) => {
+  scenario("a deploy with a changed webhook asks for it, and the old one works until then", async (f) => {
     await ready(f);
-    await passed(f, () => set(f));
-    expect(await calls(f)).toBe(true);
+    const before = await passed(f, () => set(f));
     const next = { ...active, inbound: { ci: { ...ci, maxBodyBytes: 1000 } } };
     const manifest = await manifestOf(FILES, { hostnames: [], active: next as never });
     const deploy = () => f.op("bot", "release.deploy", { cardId, manifest });
     const asked = await deploy();
-    // As for a hook: "A new or changed hook in a deploy is refused as before, and nobody is asked."
-    expect.soft(asked).toMatchObject({ ok: false, error: { message: expect.stringContaining("ci") } });
-    if (!asked.askId) return;
-    expect.soft(await page(f, asked.askId)).toMatch(/ci.*(stops|does not work)/);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect(await page(f, asked.askId)).toContain(
+      "Webhook ci · Each call adds one entry to the collection notes.",
+    );
     await both(f, asked.askId);
     const { revision } = (await deploy()).data;
+    expect(await calls(f)).toBe(true);
+    expect(stored(f).inbound.ci).toMatchObject({ approval: before });
     await f.upload(revision);
     expect(await f.op("bot", "release.activate", { cardId, revision, manifest })).toMatchObject({ ok: true });
-    expect.soft(await calls(f)).toBe(true);
-    expect.soft(stored(f).inbound.ci).toHaveProperty("approval");
+    expect(await calls(f)).toBe(true);
+    expect(stored(f).inbound.ci).toMatchObject({ approval: asked.askId });
+    // What did not change keeps the approvals that it had.
+    expect(stored(f).hooks.contact).toMatchObject({ approval: before });
   });
 
   scenario("Ask again for a webhook refuses somebody who may not read its key", async (f) => {
@@ -15306,10 +15313,7 @@ describe("the buttons of a Site on the approvals of several people", () => {
       expect((await send()).data?.changeId ?? "0").toBe("0");
     const manifest = await manifestOf(FILES, { hostnames: [], active: next as never });
     const deploy = await f.op("bot", "release.deploy", { cardId, manifest });
-    expect(deploy).not.toHaveProperty("askId");
-    expect(deploy.error!.message).toMatch(
-      /^Button lamp needs site\.kv_set on panel .* Run site\.configure with it first/,
-    );
+    expect(deploy, JSON.stringify(deploy)).toMatchObject(asks);
     expect(await press(f)).toMatchObject({ status: "ok" });
     expect((await f.op("owner", "site.approvals", { cardId })).data.approvals[0].approval).toMatchObject({
       request,
@@ -17492,6 +17496,126 @@ describe("a deploy of a Site brings what runs by itself", () => {
     expect(await start(f)).toMatchObject({ ok: true });
   });
 
+  const started = async (f: Fixture, config: object = active) => {
+    const asked = await start(f, { subscriptions }, config);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const answer = await start(f, { subscriptions }, config);
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+    return { request: asked.askId!, revision: answer.data.revision as string };
+  };
+
+  const between: Record<string, (f: Fixture) => unknown> = {
+    "an approver loses their share": (f) => f.sql.exec("DELETE FROM wires WHERE who='jo'"),
+    "the share of the caller changes": (f) => f.share([approval("jo"), approval("kim")]),
+    "somebody changes the settings": async (f) =>
+      expect(
+        await f.op("owner", "site.configure", { cardId, active: { collections: { other: {} } } }),
+      ).toMatchObject({ ok: true }),
+  };
+  for (const [what, change] of Object.entries(between))
+    scenario(`nothing of it goes live when ${what} after the approval`, async (f) => {
+      await ready(f);
+      const { revision } = await started(f);
+      await change(f);
+      f.changed();
+      await f.upload(revision);
+      const live = await f.op("bot", "release.activate", { cardId, revision, manifest: await manifest() });
+      expect(live, JSON.stringify(live)).toMatchObject({ ok: false });
+      expect(await views(f)).toEqual({});
+      expect((await f.site().resolveHook(cardId, "contact", false)).ok).toBe(false);
+    });
+
+  const pause = (f: Fixture) => {
+    f.pause(true);
+    f.changed();
+    f.pause(false);
+    f.changed();
+  };
+  const PAUSED = {
+    "hook:contact": "pause",
+    "webhook:ci": "pause",
+    "button:restart": "pause",
+    welcome: "pause",
+  };
+  scenario("a Pause before it is live ends the approvals of what it brings", async (f) => {
+    await ready(f);
+    const { revision } = await started(f);
+    pause(f);
+    expect(await goLive(f, revision)).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual(PAUSED);
+    expect((await f.site().resolveHook(cardId, "contact", false)).ok).toBe(false);
+    expect(await f.site().inboundSecretMatches(cardId, "ci", "ci-token")).toBe(false);
+  });
+  scenario("a Pause during the upload of a Worker ends the approvals of its functions", async (f) => {
+    await ready(f);
+    const send = () => f.deployWorker(FILES, { subscriptions });
+    await both(f, (await send()).askId);
+    const first = await send();
+    pause(f);
+    await f.uploadWorker(first.data.upload);
+    expect(await send()).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({ welcome: "pause" });
+  });
+
+  scenario("a share that goes later ends only what rests on it", async (f) => {
+    await ready(f);
+    putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+    putCard(f.sql, card("vault", { roomId: "attic" }));
+    f.grant("attic", "jo", { id: "jo-attic" });
+    f.shareAll([{ id: "keys", targetKind: "room", targetId: "attic", requirements: TWO }]);
+    f.changed();
+    await deployed(f);
+    f.sql.exec("DELETE FROM wires WHERE id='jo-attic'");
+    f.changed();
+    expect(await views(f)).toEqual({
+      "hook:contact": "share",
+      "webhook:ci": "share",
+      "button:restart": null,
+      welcome: null,
+    });
+  });
+
+  scenario("the next deploy asks only for what is new, and starts nothing again that ended", async (f) => {
+    await ready(f);
+    const request = await deployed(f);
+    expect(await f.op("jo", "card.look_end", { cardId, request, action: "hook:contact" })).toMatchObject({
+      ok: true,
+    });
+    const files = { "index.html": "two" };
+    const next = {
+      cardId,
+      manifest: await manifestOf(files, { hostnames: [], active: active as never }),
+      subscriptions,
+    };
+    const asked = await f.op("bot", "release.deploy", next);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const text = (await f.view("jo", asked.askId!))!.effects.join("\n");
+    expect(text).not.toMatch(/Hook contact|Button restart|Function welcome/);
+    await both(f, asked.askId);
+    const { revision } = (await f.op("bot", "release.deploy", next)).data;
+    await f.upload(revision, files);
+    expect(await f.op("bot", "release.activate", { ...next, revision })).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({
+      "hook:contact": "end",
+      "webhook:ci": null,
+      "button:restart": null,
+      welcome: null,
+    });
+  });
+
+  scenario("somebody who deploys alone is asked for the hook and nothing else changes", async (f) => {
+    await ready(f);
+    f.grant(cardId, "bot", { targetKind: "card" });
+    f.changed();
+    const plain = await start(f, {}, { collections: { notes: {} } });
+    expect(plain, JSON.stringify(plain)).toMatchObject({ ok: true });
+    const asked = await start(f);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await deployed(f);
+    expect((await views(f))["hook:contact"]).toBeNull();
+  });
+
   scenario("a Pause keeps a call for a hook that is gone, and does not end it for good", async (f) => {
     await ready(f);
     f.pause(true);
@@ -17507,7 +17631,9 @@ describe("a deploy of a Site brings what runs by itself", () => {
     const send = () => f.deployWorker(FILES, { subscriptions });
     const asked = await send();
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
-    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toContain('"welcome" runs each time');
+    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toContain(
+      "Function welcome · Runs when box wakes",
+    );
     await both(f, asked.askId);
     const first = await send();
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true });

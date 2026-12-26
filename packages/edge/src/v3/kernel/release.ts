@@ -2,10 +2,11 @@
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
 import { allOf } from "./passes.ts";
-import { olderConfigs, standingEntries, withEntries } from "./site-standing.ts";
-import { requestNeeds, standsFor } from "./standing.ts";
-import { byThemselves, RUNS_STAY } from "./standing-page.ts";
+import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
+import { requestNeeds, standsAlso, standsFor } from "./standing.ts";
+import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import type { BroughtEvent } from "./brought-events.ts";
+import { onApprovals } from "./things.ts";
 import {
   fresh,
   askBinding,
@@ -121,7 +122,7 @@ import {
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
-import { isSubject, uploadHandlers } from "./pubsub.ts";
+import { isSubject, standingName, uploadHandlers } from "./pubsub.ts";
 import { timeout } from "./site-go-back.ts";
 import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -510,6 +511,15 @@ type ReleaseTakes = (
 const STARTED = "site_releases INDEXED BY site_visible";
 const UNTIL = `state IN ('staging','activating') AND current=0
   AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.until') END`;
+/** The requests of the releases that are not live yet. What such a one brings stands in its plan and not on the card. */
+export const releasesOn = (sql: SqlStorage): string[] =>
+  sql
+    .exec<{ id: string }>(
+      `SELECT json_extract(plan,'$.combinedId') AS id FROM site_releases
+        WHERE state IN ('staging','activating') AND json_extract(plan,'$.combinedId') IS NOT NULL`,
+    )
+    .toArray()
+    .map(({ id }) => id);
 /** When the next move runs out of time, or null while none switches. */
 export const nextHandover = (sql: SqlStorage) =>
   sql
@@ -1219,6 +1229,7 @@ export function releasePlugin(
         : null;
     if (consentId) plan.consentId = consentId;
     const bind = { plan, digest, requestId: id ?? null, ...(brought ? { subscriptions } : {}) };
+    const who = nameOf(graph, caller.memberId);
     const after =
       retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
@@ -1294,7 +1305,8 @@ export function releasePlugin(
     /** Writes the start of the release, and uses its approval up in the same transaction. */
     const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
-      if (manifest.active)
+      const active =
+        manifest.active &&
         granted(caller.memberId, cardId, manifest.active, fresh.graph, combinedId ?? undefined);
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
       const at = Date.now();
@@ -1324,6 +1336,14 @@ export function releasePlugin(
       if (row.revision === revision && plan.approvalId) spendApproval(sql, plan.approvalId, at);
       // Combined approvals checked everything in this transaction.
       if (!combinedId) verify(caller, row);
+      // From here on a Pause or a lost share ends what it brings, also before it is live.
+      else if (row.revision === revision) {
+        const stands = [
+          ...(active ? standingEntries(fresh.graph, active, combinedId) : []),
+          ...events.map(({ id: event, needs }) => ({ name: standingName(event), needs })),
+        ];
+        if (stands.length > 0) standsFor(sql, combinedId, stands);
+      }
       return row;
     };
     let staged: ReleaseRow;
@@ -1348,19 +1368,17 @@ export function releasePlugin(
                 placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
               )
             : []),
-          ...withEntries(
-            sql,
-            graph,
-            card,
-            manifest.active ?? {},
-            rests,
-            nameOf(graph, caller.memberId),
+          ...releaseLines(
+            view,
             names,
-            releaseLines(view, names),
-            "deploy",
+            rests.size === 0
+              ? undefined
+              : (settings, also) =>
+                  entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
           ),
           ...(brought?.adds(names, titled, sees) ?? []),
-          ...byThemselves(rests.size + (brought?.count ?? 0)),
+          ...(brought ? [onApprovals(who)] : []),
+          ...eachEnds(rests.size + (brought?.count ?? 0)),
         ],
         ...pageSays,
       });
@@ -1632,8 +1650,9 @@ export function releasePlugin(
       );
       if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
       if (plan.combinedId) {
-        const stands = active ? standingEntries(after, active, plan.combinedId) : [];
-        if (stands.length > 0) standsFor(sql, plan.combinedId, stands);
+        // A release that an older kitshn started noted none.
+        for (const each of active ? standingEntries(after, active, plan.combinedId) : [])
+          standsAlso(sql, plan.combinedId, each);
         config.combined?.()?.confirm(plan.combinedId);
       }
     });

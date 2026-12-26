@@ -198,7 +198,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
-import { endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
+import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
@@ -220,11 +220,11 @@ import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
-import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
+import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
-import { closedAt, endLostStanding } from "./standing.ts";
+import { standsFor, closedAt, endLostStanding } from "./standing.ts";
 import {
   approvedEntries,
   buttonName,
@@ -1940,6 +1940,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       start.approval !== null && this.landEvents(start.card_id, start.caller, start.approval, events);
     if (wrote || stored) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
+  }
+  /** From its start on, a Pause or a lost share ends what a Worker brings, as for a Compose app (`approveBrought`). */
+  protected noteBrought(request: string, events: readonly BroughtEvent[]): void {
+    if (events.length > 0)
+      standsFor(
+        this.ctx.storage.sql,
+        request,
+        events.map(({ id, needs }) => ({ name: standingName(id), needs })),
+      );
   }
   protected landWorker(job: string): void {
     const start = startOf(this.ctx.storage.sql, job);
@@ -7070,7 +7079,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ({ request }) => request,
         );
         // What a deploy brings is not on the card yet.
-        for (const id of startedOn(sql)) if (!named.has(id)) named.set(id, []);
+        for (const id of [...startedOn(sql), ...releasesOn(sql)]) if (!named.has(id)) named.set(id, []);
         return named;
       },
     });

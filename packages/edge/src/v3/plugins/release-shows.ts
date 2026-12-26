@@ -7,6 +7,7 @@ import {
   detail,
   said,
   type AskLine,
+  type InputLine,
   type AskNames,
   type ThingFacts,
   type Said,
@@ -254,7 +255,12 @@ function leaveLines(
 }
 
 /** What the page of a release says. The title names the app and its address, or its move. */
-export function releaseLines(release: ReleaseView, names: AskNames): readonly AskLine[] {
+export function releaseLines(
+  release: ReleaseView,
+  names: AskNames,
+  /** What it says about its settings. Some of them can rest on approvals (`entriesPage`). */
+  settings: (all: readonly InputLine[], also?: readonly string[]) => readonly AskLine[] = settingsRow,
+): readonly AskLine[] {
   const { cardId, machine, moves, leaves, before, manifest, artifactDigest } = release;
   const features = featureChanges(manifest.active, cardId, names);
   const hosts = addressChanges(release, names);
@@ -299,23 +305,16 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         ];
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
-<<<<<<< 8ac4cca668fd6f450f547f63a89c40b29866a1f0
     ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
     // Where the app answers and whom that lets in stands open.
     ...hosts.lines,
-    ...settingsRow(
+    ...settings(
       what.filter((each) => !hosts.lines.includes(each)),
       [
         ...(serves.lines.length > 0 ? ["how it answers"] : []),
         ...(rules.length > 0 ? ["its _headers and _redirects"] : []),
       ],
     ),
-=======
-    ...summary,
-    ...decides,
-    ...what.filter(({ kind }) => kind === "detail"),
-    ...all.names,
->>>>>>> HEAD
     ...(unused.length === 0
       ? []
       : [detail(said`Has no effect, because the app runs on no machine: ${unused}`)]),
