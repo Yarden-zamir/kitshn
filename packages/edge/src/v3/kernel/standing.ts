@@ -159,14 +159,9 @@ export function endStanding(sql: SqlStorage, id: string, name: string, end: Stan
 export const closedAt = (sql: SqlStorage, id: string): number =>
   sql.exec<{ at: number | null }>("SELECT closed_at AS at FROM request_parents WHERE id=?", id).toArray()[0]
     ?.at ?? 0;
-/** Who said yes to it, and when it began. */
-export function standingBy(
-  sql: SqlStorage,
-  id: string,
-): { readonly at: number; readonly by: readonly MemberId[] } | null {
-  const at = closedAt(sql, id);
-  if (at === 0) return null;
-  const by = sql
+/** Who said yes to it. */
+export const approversOf = (sql: SqlStorage, id: string): readonly MemberId[] =>
+  sql
     .exec<{ id: MemberId }>(
       `SELECT DISTINCT json_extract(a.decision,'$.leaf') AS id FROM request_answers a
         JOIN request_rows r ON r.parent=a.parent AND r.id=a.row_id
@@ -175,7 +170,13 @@ export function standingBy(
     )
     .toArray()
     .map((each) => each.id);
-  return { at, by };
+/** The same, and when it began. */
+export function standingBy(
+  sql: SqlStorage,
+  id: string,
+): { readonly at: number; readonly by: readonly MemberId[] } | null {
+  const at = closedAt(sql, id);
+  return at === 0 ? null : { at, by: approversOf(sql, id) };
 }
 
 /** Whether this person approved the request. It reads the answers only, for a list that asks about many requests. */
