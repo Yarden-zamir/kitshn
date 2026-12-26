@@ -201,6 +201,27 @@ it("waits until a command that is longer than its row was read to the end", asyn
     height.mockRestore();
   }
 });
+it("shows the command of a request about one command once", () => {
+  const things = [
+    { kind: "command", name: "Command", short: "Each tag", group: "runs", command: "make it" },
+  ] as const;
+  const command = { argv: ["make", "it"], service: true, facts: [], variables: [], input: "none" } as const;
+  const show = (more: object) =>
+    render(
+      <RequestPrompt
+        request={{ ...runs, ...more, decision: { ...runs.decision!, things, lines: [] } } as never}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const once = show({ op: "subscriptions.create", command });
+  expect(once.container.textContent!.split("make it")).toHaveLength(2);
+  expect(once.container.querySelector(".ask-row-command")).toBeNull();
+  once.unmount();
+  // A service runs one command, and this row another one.
+  const service = show({ op: "service.apply", command: { ...command, argv: ["./serve"] } });
+  expect(service.container.querySelector(".ask-row-command")!.textContent).toContain("make it");
+});
 it("never folds what can hurt, also when it names a row", () => {
   render(<RequestPrompt request={runs} onRespond={async () => {}} onClose={() => {}} />);
   const care = screen.getByRole("region", { name: "Before you approve" });

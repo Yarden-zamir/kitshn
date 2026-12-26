@@ -446,6 +446,10 @@ summary.ask-row {
   font-size: 0.85rem;
   font-weight: 700;
 }
+.decision-counts .tag {
+  max-width: 100%;
+  white-space: normal;
+}
 /* A strip takes the row under the facts. */
 .decision-counts .seg {
   order: 1;

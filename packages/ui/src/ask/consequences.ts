@@ -107,9 +107,9 @@ const inRow = ({ things = [] }: AskDecision, { of, kind }: AskDecision["lines"][
 export const hasRows = (decision: AskDecision) => (decision.things ?? []).length > 0;
 /**
  * The rows of a request: what the call does, and what runs by itself from then on. A kind that this screen does not know
- * shows without an icon of its own.
+ * shows without an icon of its own. `said`: the page already shows the whole command above them.
  */
-export function rowsOf(decision: AskDecision, op: string): Must[] {
+export function rowsOf(decision: AskDecision, op: string, said = false): Must[] {
   const { things = [], lines, shared = {} } = decision;
   const block = (group: AskThing["group"], title: string, note?: string): Must => {
     const own = things.flatMap((thing, at) =>
@@ -129,7 +129,7 @@ export function rowsOf(decision: AskDecision, op: string): Must[] {
             ? null
             : thing.kind,
         news: thing.news ?? null,
-        command: thing.command ?? null,
+        command: said ? null : (thing.command ?? null),
         more: lines.flatMap((each) =>
           each.of === at && inRow(decision, each) && each.row !== "" ? [each.row ?? each.text] : [],
         ),

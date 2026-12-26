@@ -204,7 +204,9 @@ function RowText(props: {
           {kind && <small>{kind}</small>}
           {news && (
             <Tag tone="info">
-              <RowPieces must={must} index={index} what="news" text={news} />
+              <span>
+                <RowPieces must={must} index={index} what="news" text={news} />
+              </span>
             </Tag>
           )}
         </span>
@@ -290,6 +292,7 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[],
     endOf(must),
   ]);
   const idOf = (target: Element) => (target as HTMLElement).dataset["must"]!;
+  const waits = new Set(all.filter((id) => !seen.has(id)));
   const targets = () => [...(body.current?.querySelectorAll("[data-must]") ?? [])];
   useLayoutEffect(() => {
     if (all.length === 0) return;
@@ -310,7 +313,7 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[],
     return () => observer.disconnect();
   }, [all.join(), measured]);
   return {
-    unread: all.some((id) => !seen.has(id)),
+    unread: waits.size > 0,
     unreadFinal: musts
       .filter(({ title }) => title === FINAL)
       .flatMap((must) =>
@@ -321,11 +324,12 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[],
     measured,
     /** The next thing to read is the rest of a command, behind a tap. */
     folded: () => {
-      const next = targets().find((target) => !seen.has(idOf(target)));
+      // A command that is not cut any more is still on the page while this draws the next one.
+      const next = targets().find((target) => waits.has(idOf(target)));
       return next?.closest(".ask-rows details:not([open])") != null && next.closest("summary") === null;
     },
     readOn: () => {
-      const next = targets().find((target) => !seen.has(idOf(target)));
+      const next = targets().find((target) => waits.has(idOf(target)));
       const row = next?.closest("summary") ? null : next?.closest<HTMLDetailsElement>(".ask-rows details");
       if (row) row.open = true;
       next?.scrollIntoView();

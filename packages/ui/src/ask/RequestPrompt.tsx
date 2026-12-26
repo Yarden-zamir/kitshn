@@ -374,7 +374,12 @@ function Review(props: RequestPromptProps) {
           ? [
               inputsOf(decision),
               ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
-              ...rowsOf(decision, request.op),
+              ...rowsOf(
+                decision,
+                request.op,
+                // The command above is the one of its only row. A service has another one than its rows.
+                request.op === "subscriptions.create" && Boolean(request.command),
+              ),
               ...careOf(decision),
             ]
           : [
