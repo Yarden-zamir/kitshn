@@ -120,7 +120,11 @@ If you did not start the request, select **This wasn't me** and confirm. kitshn 
 
 Once you have a login that kitshn knows, a call on the passkey path that opens something, such as a terminal or a port, has to name it, because only then kitshn can close it later. A command line from before 21 December 2026 cannot do that. kitshn refuses such a call and says what to do: update kitshn on that computer, then run `kitshn login`. Everything else works without it, also an approval on a phone that has no login of kitshn yet.
 
-You can also sign another login out without a request: in Kitshn Desktop, open **Manage access → Devices and sessions** and select **Revoke**. It ends the same things as **This wasn't me** and says the same before you confirm. The other browser or program then needs a new sign-in at Cloudflare. A trusted device that you remove takes the login that it is linked to along.
+You can also sign another login out without a request: in Kitshn Desktop, open **Manage access → Devices and sessions** and select **Revoke**. It ends the same things as **This wasn't me** and closes the open requests of that login. Before you confirm, it names every login that ends and what stays open. If that changes while you read, kitshn asks again once. The other browser or program then needs a new sign-in at Cloudflare. History records it under Access, without the name of the login.
+
+A trusted device that you remove takes the logins that are linked to it along. A browser passkey is linked to no login, so removing one signs nobody out. If you lost a phone, also select **Revoke** on its login under **Other sessions**.
+
+A passkey login names nobody's browser, and Cloudflare keeps it for ten minutes. So after you sign a login out in one of these ways, a passkey login of yours from before counts only together with a kitshn login that goes on. Where you have none, sign in to kitshn there again or wait ten minutes.
 
 If you do not know that login, somebody else may be able to sign in as you. Change the password of the account that you sign in with too.
 

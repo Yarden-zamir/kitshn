@@ -614,21 +614,30 @@ export class Requests {
       if (refusal) return { refusal };
       if (!closed) this.close(review, "cancelled");
       const startedBy = review.startedBy ?? null;
-      const others = this.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-            AND json_extract(frozen,'$.startedBy.login') IN (SELECT value FROM json_each(?))`,
-          actor.leaf,
-          JSON.stringify(logins()),
-        )
-        .toArray();
-      for (const other of others) this.close(this.load(other.id, now).review, "cancelled");
-      for (const each of [id, ...others.map((other) => other.id)])
+      const others = this.endOf(actor.leaf, logins(), now);
+      for (const each of [id, ...others])
         this.sql.exec(
           "UPDATE request_parents SET frozen=json_set(frozen,'$.disowned',json('true')) WHERE id=? AND json_extract(frozen,'$.disowned') IS NULL",
           each,
         );
       return { value: { startedBy, before: closed, undo: review.decision?.undo, others: others.length } };
+    });
+  }
+
+  /** Closes the open requests that these logins of this caller sent, as they are stored, and gives their IDs. */
+  endOf(caller: string, logins: readonly string[], now: number): readonly string[] {
+    return this.storage.transactionSync(() => {
+      const open = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+            AND json_extract(frozen,'$.startedBy.login') IN (SELECT value FROM json_each(?))`,
+          caller,
+          JSON.stringify(logins),
+        )
+        .toArray()
+        .map(({ id }) => id);
+      for (const id of open) this.close(this.load(id, now).review, "cancelled");
+      return open;
     });
   }
 

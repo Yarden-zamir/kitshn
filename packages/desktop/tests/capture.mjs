@@ -81,11 +81,37 @@ try {
               window.response = args.action;
               window.mode = "resolved";
             }
+            const game = { name: "Game server", card: "game", ip: "203.0.113.7", until: deadline };
+            const questions = {
+              s: { logins: ["Phone"], shared: true, seen: "s1" },
+              c: {
+                logins: ["Chrome on a Mac", "A terminal on studio"],
+                shared: false,
+                sites: true,
+                ports: [{ name: "Dev server", card: "dev", until: null }, game],
+                seen: "c1",
+              },
+              device: { logins: [], shared: false, ports: [game], seen: "d1" },
+              Zq3xW9ab_more: { logins: [], shared: false, seen: "z1" },
+            };
+            let question;
+            if (args.action.type === "revoking" && !window.older) question = questions[args.action.target];
+            if (args.action.type === "revoke") {
+              window.revoked = args.action;
+              if (window.moved && args.action.seen !== undefined)
+                question = { ...questions[args.action.target], ports: [game], seen: "s2" };
+              else if (args.action.target === "s") {
+                window.mode = "out";
+                throw "Phone is signed out. You are signed out here too.";
+              }
+            }
+            if (window.mode === "out" && account.id === "studio") throw "Session ended.";
             const verify = window.mode === "verify";
             const long = window.mode === "long";
             return {
               account,
               ...(window.notice && { notice: window.notice }),
+              ...(question && { question }),
               bound: "device",
               requests:
                 account.id === "studio" && (window.mode === "pending" || verify || long)
@@ -137,22 +163,13 @@ try {
                     ]
                   : [],
               sessions: [
-                { id: "s", label: "Phone", expiresAt: deadline, shared: true },
-                {
-                  id: "c",
-                  label: "Chrome on a Mac",
-                  expiresAt: deadline,
-                  shared: false,
-                  sites: true,
-                  ports: [
-                    { name: "Dev server", card: "dev", until: null },
-                    { name: "Game server", card: "game", ip: "203.0.113.7", until: deadline },
-                  ],
-                },
+                { id: "s", label: "Phone", expiresAt: deadline },
+                { id: "c", label: "Chrome on a Mac", expiresAt: deadline },
+                { id: "t", label: "Kitshn Desktop", expiresAt: deadline },
               ],
               devices: [
-                { id: "device", label: "native", expiresAt: null, shared: false },
-                { id: "Zq3xW9ab_more", label: "browser", expiresAt: null, shared: false },
+                { id: "device", label: "native", expiresAt: null },
+                { id: "Zq3xW9ab_more", label: "browser", expiresAt: null },
               ],
             };
           }
@@ -263,35 +280,72 @@ try {
     // It asks once, says what ends and what goes on, and does nothing until the person confirms.
     const devices = first.getByText("Devices and sessions");
     await devices.click();
-    const acted = () => page.evaluate(() => window.acts?.includes("revoke") ?? false);
-    await first.getByRole("button", { name: "Revoke Phone" }).click();
-    const question = first.getByRole("group", { name: "Revoke Phone" });
-    await question.getByText(/^This also closes what it has open/).waitFor();
-    await question.getByText(/This signs you out here too/).waitFor();
-    assert.equal(await acted(), false);
-    await page.screenshot({ path: out + "/revoke-" + colorScheme + ".png" });
-    await question.getByRole("button", { name: "Keep it" }).click();
-    assert.equal(await acted(), false);
-    await first.getByRole("button", { name: "Revoke Phone" }).click();
-    await question.getByRole("button", { name: "Sign it out" }).click();
-    await question.waitFor({ state: "detached" });
-    assert.equal(await acted(), true);
-    // What stays open is named, and the device of this login says that the person is signed out here.
-    await first.getByRole("button", { name: "Revoke Chrome on a Mac" }).click();
-    const chrome = first.getByRole("group", { name: "Revoke Chrome on a Mac" });
+    const revoked = () => page.evaluate(() => window.revoked);
+    const open = async (name) => {
+      await first.getByRole("button", { name: "Revoke " + name }).click();
+      const group = first.getByRole("group", { name: "Revoke " + name });
+      await group.waitFor();
+      return group;
+    };
+    const picture = async (group, name) => {
+      await group.getByRole("button", { name: "Keep it" }).scrollIntoViewIfNeeded();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
+      await page.screenshot({ path: out + "/" + name + "-" + colorScheme + ".png" });
+    };
+    // What ends along and what stays open is named.
+    const chrome = await open("Chrome on a Mac");
+    await chrome.getByText("A terminal on studio is signed out too.").waitFor();
     await chrome.getByText("Dev server stays open at its address until somebody stops it.").waitFor();
     await chrome.getByText(/^Game server stays open for 203\.0\.113\.7 until /).waitFor();
     await chrome.getByText("If that login signed in to a Site, it stays signed in there.").waitFor();
-    await chrome.getByRole("button", { name: "Keep it" }).scrollIntoViewIfNeeded();
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
-    await page.screenshot({ path: out + "/revoke-stays-" + colorScheme + ".png" });
+    await picture(chrome, "revoke-along");
     await chrome.getByRole("button", { name: "Keep it" }).click();
-    await first.getByRole("button", { name: "Revoke Kitshn Desktop on this computer" }).click();
-    const device = first.getByRole("group", { name: "Revoke Kitshn Desktop on this computer" });
+    // The device of this login, with a port of its own that stays open.
+    const device = await open("Kitshn Desktop on this computer");
     await device.getByText(/You are signed in with it, so you are signed out here\./).waitFor();
-    await page.screenshot({ path: out + "/revoke-device-" + colorScheme + ".png" });
+    await device.getByText(/^Game server stays open for/).waitFor();
+    await picture(device, "revoke-device");
     await device.getByRole("button", { name: "Keep it" }).click();
-    await devices.click();
+    // A browser passkey belongs to no login.
+    const passkey = await open("Browser passkey · Zq3xW9ab");
+    await passkey.getByText(/This signs nobody out\./).waitFor();
+    assert.equal(await passkey.getByRole("listitem").count(), 0);
+    await picture(passkey, "revoke-passkey");
+    await passkey.getByRole("button", { name: "Keep it" }).click();
+    // An older kitshn does not say what ends, so nothing is promised.
+    await page.evaluate(() => (window.older = true));
+    const older = await open("Chrome on a Mac");
+    assert.equal(await older.getByRole("listitem").count(), 0);
+    await older.getByText("Sign out Chrome on a Mac?").waitFor();
+    await older.getByRole("button", { name: "Keep it" }).click();
+    // It asks again once if the answer changed, and the second confirmation goes on.
+    await page.evaluate(() => {
+      window.older = false;
+      window.moved = true;
+    });
+    const phone = await open("Phone");
+    await phone.getByText(/This signs you out here too/).waitFor();
+    assert.equal(await revoked(), undefined);
+    await phone.getByRole("button", { name: "Sign it out" }).click();
+    await phone.getByText(/^This changed since you read it\./).waitFor();
+    assert.equal((await revoked()).seen, "s1");
+    await picture(phone, "revoke-again");
+    await phone.getByRole("button", { name: "Sign it out" }).click();
+    // It worked and ended this login too. The refreshes after it fail, and must not hide that.
+    const done = first.getByText("Phone is signed out. You are signed out here too.");
+    await done.waitFor();
+    assert.equal((await revoked()).seen, undefined);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForTimeout(200);
+    assert.ok(await done.isVisible());
+    await page.screenshot({ path: out + "/revoke-done-" + colorScheme + ".png" });
+    await page.evaluate(() => {
+      window.mode = "pending";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByText("Publish the garden notes").first().waitFor();
+    assert.equal(await done.count(), 0);
+    await first.getByRole("button", { name: "Manage access" }).click();
     await first.getByText("Temporary access").click();
     await first.getByText("Alex · Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });

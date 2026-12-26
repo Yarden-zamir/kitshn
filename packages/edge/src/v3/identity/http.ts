@@ -5,15 +5,14 @@ import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
-import { leftOpen } from "./left-open.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
+import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import {
   distinctName,
   refusalNames,
   refusalText,
   type MemberId,
   type Refusal,
-  utcTime,
   wentAhead,
 } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -21,7 +20,6 @@ import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
 import { requestCommand } from "../kernel/operation-requests.ts";
-import { openPorts } from "../kernel/openers.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -150,13 +148,6 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
   );
   wellFormed(views.every((v) => v.installation === viewer.installation));
   const login = s.live(actor.id);
-  const own = s.starter(actor.id).login;
-  const leaves = leftOpen(s, actor);
-  /** What the person reads before they sign these out. `shared`: this login ends too, because it is on their sign-in. */
-  const says = (logins: readonly string[]) => {
-    const others = logins.filter((login) => login !== own);
-    return { shared: others.some((login) => s.endsWith(login).includes(own)), ...leaves(others) };
-  };
   const devices = s.sql
     .exec<{ id: string; method: string }>(
       "SELECT id,method FROM verification_keys WHERE member=? AND authority=? AND revoked=0 ORDER BY id",
@@ -164,12 +155,11 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
       login.authority,
     )
     .toArray()
-    .map(({ id, method }) => ({ id, label: method, expiresAt: null, ...says(s.loginsOf(id)) }));
-  const sessions = otherSessions(s, actor).map(({ reference, login, name, expires }) => ({
+    .map(({ id, method }) => ({ id, label: method, expiresAt: null }));
+  const sessions = otherSessions(s, actor).map(({ reference, name, expires }) => ({
     id: reference,
     label: name,
     expiresAt: expires,
-    ...says([login]),
   }));
   return json({
     person: viewer,
@@ -182,25 +172,12 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     bound: actor.device,
   });
 }
-function otherSessions(s: Sessions, actor: Session) {
-  const login = s.live(actor.id);
-  return s.sql
-    .exec<{ id: string; login: string; name: string; expires: number }>(
-      `SELECT id,handle_hash AS login,name,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
-      actor.member,
-      login.authority,
-      actor.id,
-      s.now(),
-    )
-    .toArray()
-    .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
-}
 /** What the person reads after "This wasn't me". */
 function disowned(
   sql: SqlStorage,
   id: string,
   { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
-  { jobs, closes, looks, outside }: EndedAccess,
+  access: EndedAccess,
 ) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
   const undone =
@@ -215,7 +192,7 @@ function disowned(
             : "";
   const { ran } = requestCommand(sql, id);
   const job = operationReference(sql, id)?.job ?? "";
-  const closed = closes.length + looks.length + outside.filter((each) => "tail" in each).length > 0;
+  const { jobs, closes, looks } = access;
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);
   const did =
@@ -239,48 +216,8 @@ function disowned(
         ? `${login}, and the request is closed.`
         : `The request is closed. ${login}.`,
     ...(did ? [did] : []),
-    ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
-    ...openPorts(sql, outside).map((port) =>
-      port.until === null
-        ? `${port.name} stays open at its address until somebody stops it.`
-        : `${port.name} stays open for ${port.ip} until ${utcTime(port.until)}, because its machine cannot close that before.`,
-    ),
-    ...(others === 0
-      ? []
-      : [
-          `${others === 1 ? "Its other open request is" : `Its ${others} other open requests are`} closed too.`,
-        ]),
-    ...(here ? ["You are signed out here too."] : []),
+    ...afterwards(sql, access, others, "other ", here),
   ].join(" ");
-}
-function revoke(runtime: Transport, actor: Session, body: Body, changed: (ended: EndedAccess) => void) {
-  const { sessions: s, bindings } = runtime;
-  const target = string(body.target);
-  const own = s.starter(actor.id).login;
-  const ended = s.store.transactionSync(() => {
-    let revoked: readonly string[];
-    if (body.kind === "devices") {
-      allow(bindings.authorizeKey?.(actor, "revoke", target) === true, { reason: "device-removed" });
-      revoked = s.loginsOf(target);
-      s.revokeKey(actor.id, target);
-    } else {
-      wellFormed(body.kind === "sessions");
-      const found = otherSessions(s, actor).find((x) => x.reference === target);
-      allow(found, { reason: "session-gone" });
-      revoked = [found.login];
-    }
-    if (revoked.length === 0) return NOTHING_ENDED;
-    // The login that says it ends only with its own device, or with a sign-in that it shares.
-    const others = revoked.filter((login) => login !== own);
-    const who = s.ending(others, actor.member, own);
-    s.end(
-      others.flatMap((login) => s.signIns(login)),
-      who.logins,
-    );
-    return endAccess(s.sql, revoked.includes(own) ? { ...who, logins: [...who.logins, own] } : who, s.now());
-  });
-  changed(ended);
-  return json(accepted);
 }
 async function answer(
   runtime: Transport,
@@ -460,6 +397,7 @@ export async function identityHttp(
       return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
     if (!passkey && path === "inbox") return inbox(runtime, actor, body);
+    if (!passkey && path === "revoking") return json(signOutQuestion(runtime, actor, body));
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);
       wellFormed(client.native === (purpose !== "register-browser"));
@@ -519,7 +457,7 @@ export async function identityHttp(
           string(body.signature),
         ),
       );
-    } else if (!passkey && path === "revoke") reply = revoke(runtime, actor, body, changed);
+    } else if (!passkey && path === "revoke") reply = json(signOut(runtime, actor, body, changed));
     else return json({ error: "unsupported" }, 404);
     if (path !== "challenge" && path !== "requirements") changed();
     return reply;

@@ -439,10 +439,12 @@ scenario("Revoke in Manage access closes the same, and says before what stays op
   const mine = await terminal(f);
   expect(await f.opens(mine)).toMatchObject({ ok: true });
   f.report(mine.jobId, { kind: "start" });
-  type Entry = { id: string; shared: boolean; ports?: object[] };
-  const { sessions } = await f.identity<{ sessions: Entry[] }>("kim", "inbox", {});
-  expect(sessions).toMatchObject([{ shared: false, ports: [{ card: "app", ip: "203.0.113.7" }] }]);
-  await f.identity("kim", "revoke", { kind: "sessions", target: sessions[0]!.id });
+  const { sessions } = await f.identity<{ sessions: { id: string }[] }>("kim", "inbox", {});
+  const body = { kind: "sessions", target: sessions[0]!.id };
+  const question = await f.identity<{ seen: string }>("kim", "revoking", body);
+  expect(question).toMatchObject({ shared: false, ports: [{ card: "app", ip: "203.0.113.7" }] });
+  const done = { accepted: true, message: expect.stringContaining("kitshn closed what it had open") };
+  expect(await f.identity("kim", "revoke", { ...body, seen: question.seen })).toEqual(done);
   expect(closes(f)).toEqual([open.data.jobId]);
   expect(await f.opens(waits.data)).toMatchObject({ ok: false });
   expect(openLooks(f.sql, Date.now())).toEqual([]);

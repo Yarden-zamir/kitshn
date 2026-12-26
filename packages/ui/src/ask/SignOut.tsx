@@ -14,6 +14,9 @@ export function SignOut({
   sites,
   onMap = false,
   shared,
+  also = [],
+  nothing = false,
+  note,
   confirm = "Sign it out",
   act,
   onKeep,
@@ -33,6 +36,12 @@ export function SignOut({
   readonly onMap?: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
+  /** The names of other logins that end too. */
+  readonly also?: readonly string[];
+  /** No login ends, or an older kitshn does not say what does, so there is nothing to list. */
+  readonly nothing?: boolean;
+  /** Right above the buttons, where the person looks after they pressed one. */
+  readonly note?: string | undefined;
   readonly confirm?: string;
   readonly act: () => Promise<void>;
   readonly onKeep: () => void;
@@ -46,36 +55,49 @@ export function SignOut({
   return (
     <div role="group" aria-label={label} ref={group}>
       <p>{question}</p>
-      <ul className="request-ends">
-        <li>
-          This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
-        </li>
-        <li>
-          A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
-          that this login sent.
-        </li>
-        <li>
-          A command that runs by itself goes on.
-          {running && " You can stop this one in the Jobs of its card."}
-        </li>
-        {ports.map(({ name, card, ip, until }) => (
-          <li key={card + ip}>
-            {onMap ? (
-              <a href={"/#card/" + encodeURIComponent(card)}>
-                <RequestText value={name} />
-              </a>
-            ) : (
-              <RequestText value={name} />
-            )}
-            {until === null
-              ? " stays open at its address until somebody stops it."
-              : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
+      {!nothing && (
+        <ul className="request-ends">
+          {also.map((name, n) => (
+            <li key={n}>
+              <RequestText value={name} /> is signed out too.
+            </li>
+          ))}
+          <li>
+            This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
           </li>
-        ))}
-        {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
-        {ahead && <li>This does not take back what the request did.</li>}
-        {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
-      </ul>
+          <li>
+            A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
+            that this login sent.
+          </li>
+          <li>The open requests of that login close too.</li>
+          <li>
+            A command that runs by itself goes on.
+            {running && " You can stop this one in the Jobs of its card."}
+          </li>
+          {ports.map(({ name, card, ip, until }) => (
+            <li key={card + ip}>
+              {onMap ? (
+                <a href={"/#card/" + encodeURIComponent(card)}>
+                  <RequestText value={name} />
+                </a>
+              ) : (
+                <RequestText value={name} />
+              )}
+              {until === null
+                ? " stays open at its address until somebody stops it."
+                : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
+            </li>
+          ))}
+          {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
+          {ahead && <li>This does not take back what the request did.</li>}
+          {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
+        </ul>
+      )}
+      {note !== undefined && (
+        <p role="status">
+          <strong>{note}</strong>
+        </p>
+      )}
       <div className="request-actions">
         <Button size="sm" disabled={busy} onClick={onKeep}>
           Keep it

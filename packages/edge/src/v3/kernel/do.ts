@@ -2,7 +2,7 @@ import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kits
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
-import { digest } from "../identity/session.ts";
+import { digest, passkeyEnded } from "../identity/session.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
@@ -5616,6 +5616,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.identityEnabled(sql) &&
       sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
     if (signedOut()) return error(401, "refused", "Sign in again.");
+    const olderPasskey = () => {
+      if (jwt === null || !forwarded.value.passkey || !store.identityEnabled(sql)) return false;
+      const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
+      const issued = (forwarded.value.issuedAt ?? 0) * 1000;
+      const handle = namedLogin(request.headers);
+      return member !== null && passkeyEnded(sql, { member, issued, handle }, Date.now());
+    };
+    if (olderPasskey())
+      return error(
+        403,
+        "passkey",
+        "You signed a login out after this passkey login, and this browser or program names no login that goes on. Sign in to kitshn here again, or confirm with your passkey in ten minutes.",
+      );
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);
@@ -5976,6 +5989,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId,
       current: () =>
         !signedOut() &&
+        !olderPasskey() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),

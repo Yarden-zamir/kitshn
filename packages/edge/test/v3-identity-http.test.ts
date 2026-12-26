@@ -65,6 +65,7 @@ async function fixture(state: DurableObjectState) {
       return {
         answer: (r) => r.action === "approve" && r.nonce === "row-nonce",
         answerRequirements: () => [],
+        endRequests: () => 0,
         issueProof: (r, m) => issue(sessions, binding(r), m === "access" ? "access" : `key:${m.keyId}`),
         submitProof: async (r, nonce, e) =>
           prove(

@@ -10,11 +10,16 @@ export interface Account {
   fingerprint: string | null;
   expiresAt: number;
 }
-/** `shared`: it uses the same Cloudflare sign-in as this login, so both end together. */
-type Entry = { id: string; label: string; expiresAt: number | null; shared?: boolean } & Pick<
-  NonNullable<RequestView["login"]>,
-  "ports" | "sites"
->;
+type Entry = { id: string; label: string; expiresAt: number | null };
+/** What the person reads before they sign a login out, or stop trusting a device. */
+export interface Question extends Pick<NonNullable<RequestView["login"]>, "ports" | "sites"> {
+  /** The names of all other logins that end, the chosen one first. */
+  logins: string[];
+  /** One of them uses the same Cloudflare sign-in as this login, so this one ends too. */
+  shared: boolean;
+  /** kitshn asks again if this is not the right question any more. */
+  seen: string;
+}
 export interface Snapshot {
   account: Account;
   requests: RequestView[];
@@ -23,12 +28,16 @@ export interface Snapshot {
   bound: string | null;
   /** What the last action did, in the words of kitshn. */
   notice?: string;
+  /** What `revoking` asks, or `revoke` because it changed. An older kitshn has none. */
+  question?: Question;
 }
+export type Kind = "sessions" | "devices";
 export type Action =
   | { type: "refresh" | "reconnect" | "signOut" | "prepare" | "cancelKey" }
   | { type: "bind" | "enroll"; fingerprint: string }
   | { type: "disown"; request: string }
-  | { type: "revoke"; kind: "sessions" | "devices"; target: string }
+  | { type: "revoking"; kind: Kind; target: string }
+  | { type: "revoke"; kind: Kind; target: string; seen?: string }
   | { type: "respond"; reviewed: RequestView; response: RequestResponse };
 
 export function visible(snapshot: Snapshot, now: number) {

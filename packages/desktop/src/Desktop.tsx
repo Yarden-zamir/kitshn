@@ -1,4 +1,4 @@
-import { SignOut } from "../../ui/src/ask/SignOut.tsx";
+import { plain, RequestText } from "../../ui/src/ask/RequestText.tsx";
 import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,7 +7,8 @@ import type { RequestView } from "@kitshn/core/client";
 import { Button } from "../../ui/src/primitives/Button.tsx";
 import { IllustratedHeader } from "../../ui/src/primitives/IllustratedHeader.tsx";
 import { Icon } from "../../ui/src/primitives/Icons.tsx";
-import { Alerts, visible, type Account, type Snapshot, type Action } from "./inbox.ts";
+import { Alerts, visible, type Account, type Snapshot, type Action, type Question } from "./inbox.ts";
+import { Revoke } from "./Revoke.tsx";
 
 import type { RequestPromptProps } from "../../ui/src/ask/RequestPrompt.tsx";
 type Prompt = ComponentType<RequestPromptProps>;
@@ -61,38 +62,49 @@ function Connection({
   const [notice, setNotice] = useState("");
   const [review, setReview] = useState<RequestView | null>(null);
   /** The device or session that the person is about to sign out. */
-  const [revoking, setRevoking] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<{
+    id: string;
+    question: Question | undefined;
+    again: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const settings = useRef<HTMLDialogElement>(null);
   const initialLoad = useRef(true);
   const running = useRef<Promise<void> | null>(null);
+  /** How signing a login out ended. If this one ended with it, every refresh after that fails and must not hide it. */
+  const said = useRef<string | null>(null);
   const queued = useRef(false);
   const removed = useRef(false);
   const account = snapshot?.account ?? current.current;
   const run = useCallback(
-    async function perform(action: Action): Promise<void> {
-      if (removed.current) return;
+    async function perform(action: Action): Promise<Snapshot | undefined> {
+      if (removed.current) return undefined;
       // A tap waits for its turn. The answer of kitshn tells whether what it was about has changed meanwhile.
       while (running.current) {
         if (action.type === "refresh") {
           queued.current = true;
-          return;
+          return undefined;
         }
         await running.current;
       }
       const turn = Promise.withResolvers<void>();
       running.current = turn.promise;
       setBusy(true);
-      setError("");
-      if (action.type !== "refresh") setNotice("");
+      if (action.type !== "refresh") {
+        said.current = null;
+        setError("");
+        setNotice("");
+      }
       try {
         const { id, version } = current.current;
         const result = await invoke<Snapshot | null>("act", { id, version, action });
         if (!result) {
           removed.current = true;
           remove();
-          return;
+          return undefined;
         }
+        said.current = null;
+        setError("");
         setFallback(undefined);
         current.current = result.account;
         setSnapshot(result);
@@ -111,13 +123,16 @@ function Connection({
           void invoke("notify").catch(() =>
             setNotice("System notifications are unavailable. Check this inbox for requests."),
           );
+        return result;
       } catch (e) {
         setReview(null);
         setSnapshot(null);
         settings.current?.close();
         setFallback(action.type === "respond" ? action.reviewed.id : undefined);
-        setError(message(e));
+        if (action.type === "disown" || action.type === "revoke") said.current = message(e);
+        setError(said.current ?? message(e));
         if (action.type === "respond" || action.type === "disown") throw e;
+        return undefined;
       } finally {
         running.current = null;
         turn.resolve();
@@ -313,37 +328,43 @@ function Connection({
                   return (
                     <div key={entry.id} className="line">
                       <div>
-                        {name}
+                        <RequestText value={name} />
                         {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
                       </div>
-                      {revoking !== entry.id && (
+                      {revoking?.id !== entry.id && (
                         <Button
                           size="sm"
                           disabled={busy}
-                          aria-label={"Revoke " + name}
-                          onClick={() => setRevoking(entry.id)}
+                          aria-label={"Revoke " + plain(name)}
+                          onClick={() =>
+                            void run({ type: "revoking", kind, target: entry.id }).then(
+                              (result) =>
+                                result &&
+                                setRevoking({ id: entry.id, question: result.question, again: false }),
+                            )
+                          }
                         >
                           Revoke
                         </Button>
                       )}
-                      {revoking === entry.id && (
-                        <SignOut
-                          label={"Revoke " + name}
-                          question={
-                            kind === "sessions"
-                              ? `Sign out ${name}?`
-                              : entry.id === snapshot.bound
-                                ? "Stop trusting this device? You are signed in with it, so you are signed out here."
-                                : "Stop trusting this device, and sign out the login that it is linked to?"
-                          }
-                          running={false}
-                          ports={entry.ports ?? []}
-                          sites={entry.sites === true}
-                          shared={entry.shared === true}
-                          confirm={kind === "sessions" ? "Sign it out" : "Remove it"}
+                      {revoking?.id === entry.id && (
+                        <Revoke
+                          kind={kind}
+                          name={name}
+                          bound={entry.id === snapshot.bound}
+                          question={revoking.question}
+                          again={revoking.again}
                           act={async () => {
-                            await run({ type: "revoke", kind, target: entry.id });
-                            setRevoking(null);
+                            // It asks again only once. Whoever keeps opening things must not keep the person from this.
+                            const seen = revoking.again ? undefined : revoking.question?.seen;
+                            const result = await run({
+                              type: "revoke",
+                              kind,
+                              target: entry.id,
+                              ...(seen !== undefined && { seen }),
+                            });
+                            const question = result?.question;
+                            setRevoking(question ? { id: entry.id, question, again: true } : null);
                           }}
                           onKeep={() => setRevoking(null)}
                         />
