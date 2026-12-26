@@ -28,6 +28,7 @@ import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/
 import {
   USAGE_META_KEY,
   USAGE_TICK_MS,
+  UsageMeter,
   decodeUsage,
   emptyUsage,
   type UsageState,
@@ -119,10 +120,23 @@ function analyticsApi(answer: {
   denied?: boolean;
   /** Only the zone analytics refuse: a token with Account Analytics: Read and without Zone Analytics: Read. */
   zonesDenied?: boolean;
+  /** Rows read by namespace. Absent: Cloudflare refuses the grouping. */
+  spaces?: Record<string, number>;
 }) {
   const calls: string[] = [];
   const queries: string[] = [];
-  const fetcher = (async (_url: string, init: RequestInit) => {
+  const fetcher = (async (url: string, init: RequestInit) => {
+    if (url.includes("/durable_objects/namespaces")) {
+      calls.push("names");
+      const space = (id: string, script: string, type: string) => ({ id, script, class: type });
+      return Response.json({
+        result: [
+          space("ns-1", "kitshn", "Kitshn"),
+          space("ns-2", "kitshn", "SiteDO"),
+          space("ns-3", "feed", "Store"),
+        ],
+      });
+    }
     const { query } = JSON.parse(init.body as string) as { query: string };
     const name = /query (\w+)/.exec(query)![1]!;
     calls.push(name);
@@ -147,6 +161,25 @@ function analyticsApi(answer: {
           },
         },
       });
+    if (name === "KitshnUsageSpaces")
+      return Response.json(
+        answer.spaces
+          ? {
+              data: {
+                viewer: {
+                  accounts: [
+                    {
+                      spaces: Object.entries(answer.spaces).map(([namespaceId, rowsRead]) => ({
+                        sum: { rowsRead, rowsWritten: 5 },
+                        dimensions: { namespaceId },
+                      })),
+                    },
+                  ],
+                },
+              },
+            }
+          : { data: null, errors: [{ message: "unknown field namespaceId" }] },
+      );
     if (name === "KitshnUsageRows")
       return Response.json({
         data: {
@@ -175,7 +208,7 @@ function analyticsApi(answer: {
 
 const configure = (object: string, api: ReturnType<typeof analyticsApi>) =>
   runInDurableObject(stub(object), (instance) => {
-    instance.analytics = { accountId: "acct", token: "token", zoneIds: ["zone-1"] };
+    instance.analytics = { accountId: "acct", token: "token", zoneIds: ["zone-1"], script: "kitshn" };
     instance.analyticsFetch = api.fetcher;
   });
 const tick = (object: string, now: number) =>
@@ -496,13 +529,78 @@ describe("free-plan usage", () => {
     expect(body.cards.some((row) => row.id === "elsewhere.org")).toBe(false);
   });
 
+  it("says which Durable Objects read the rows, and how much of its own part it cannot explain", async () => {
+    const object = await seed();
+    const api = analyticsApi({
+      rowsRead: 5_300_000,
+      spaces: { "ns-1": 900_000, "ns-2": 4_000_000, "ns-3": 400_000 },
+    });
+    await configure(object, api);
+    const now = Date.now();
+    await tick(object, now);
+    const { body } = await usage(object);
+    expect(body.spaces?.map(({ kind, name, rowsRead }) => [kind, name, rowsRead])).toEqual([
+      ["sites", "kitshn · SiteDO", 4_000_000],
+      ["kitshn", "kitshn · Kitshn", 900_000],
+      ["other", "feed · Store", 400_000],
+    ]);
+    // What kitshn counted itself in this test is far below that.
+    expect(body.unexplained?.rowsRead).toBeGreaterThan(890_000);
+    expect(body.unexplained?.rowsRead).toBeLessThan(900_000);
+    // The names stay known, so the next poll asks only for the numbers.
+    await tick(object, now + USAGE_TICK_MS);
+    expect(api.calls.filter((call) => call === "names")).toHaveLength(1);
+    // Cloudflare does not promise the grouping. Without it the totals still come.
+    const without = await seed();
+    await configure(without, analyticsApi({ rowsRead: 5_300_000 }));
+    await tick(without, now);
+    const { body: plain } = await usage(without);
+    expect(plain).toMatchObject({
+      spaces: null,
+      unexplained: null,
+      analytics: { status: "ok", message: null },
+    });
+    expect(plain.quotas.find(({ key }) => key === "sqlRowsRead")?.used).toBe(5_300_000);
+  });
+
+  it("counts each call under its own name, and only one that does not exist as unknown", async () => {
+    const object = await seed();
+    for (const name of ["exec.run", "deliveries.claim", "action.deploy", "no.such"])
+      await request(object, "ana", `/op/${name}`, { method: "POST", body: "{}" });
+    const { body } = await usage(object);
+    const names = body.ops.map(({ id }) => id);
+    expect(names).toEqual(
+      expect.arrayContaining(["exec.run", "deliveries.claim", "action.run", "op.unknown"]),
+    );
+    expect(body.ops.find(({ id }) => id === "op.unknown")?.hits).toBe(1);
+  });
+
+  it("counts the rows of work that comes after the answer, and of work without a request", async () => {
+    const object = await seed();
+    const causes = await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const meter = (instance as unknown as { usage: UsageMeter }).usage;
+      const read = () => void storage.sql.exec("SELECT value FROM meta LIMIT 3").toArray();
+      await Promise.resolve();
+      meter.take();
+      let later: Promise<void> | undefined;
+      meter.run("content", null, () => {
+        later = Promise.resolve().then(read);
+      });
+      await later;
+      read();
+      await Promise.resolve();
+      return Object.fromEntries(meter.peek().causes);
+    });
+    expect(causes).toEqual({ "visitor:content": [1, 3, 0, 0], "alarm:alarm.other": [0, 3, 0, 0] });
+  });
+
   it("reports a token without analytics read and polls it again only after hours", async () => {
     const object = await seed();
     const api = analyticsApi({ denied: true });
     await configure(object, api);
     const now = Date.now();
     await tick(object, now);
-    expect(api.calls.length).toBe(3);
+    expect(api.calls.length).toBe(4);
     const { body } = await usage(object);
     expect(body.analytics.status).toBe("missing-permission");
     expect(body.analytics.message).toContain("Account Analytics: Read");
@@ -510,9 +608,9 @@ describe("free-plan usage", () => {
     // It still shows what kitshn counted itself.
     expect(body.quotas.find((quota) => quota.key === "doRequests")?.source).toBe("local");
     await tick(object, now + USAGE_TICK_MS);
-    expect(api.calls.length).toBe(3);
+    expect(api.calls.length).toBe(4);
     await tick(object, now + 6 * HOUR);
-    expect(api.calls.length).toBe(6);
+    expect(api.calls.length).toBe(8);
   });
 
   it("does not push an owner who ignored usage alerts", async () => {
@@ -566,21 +664,28 @@ describe("free-plan usage", () => {
     await configure(object, api);
     const now = Date.now();
     await tick(object, now);
-    expect(api.calls.toSorted()).toEqual(["KitshnUsage", "KitshnUsageHosts", "KitshnUsageRows"]);
+    expect(api.calls.toSorted()).toEqual([
+      "KitshnUsage",
+      "KitshnUsageHosts",
+      "KitshnUsageRows",
+      "KitshnUsageSpaces",
+    ]);
     const { body } = await usage(object);
     expect(body.analytics).toMatchObject({ status: "ok", zones: "missing-permission" });
     // The account totals every tick; the zones not before 6 hours.
     await tick(object, now + USAGE_TICK_MS);
     await tick(object, now + 2 * USAGE_TICK_MS);
-    expect(api.calls.slice(3).toSorted()).toEqual([
+    expect(api.calls.slice(4).toSorted()).toEqual([
       "KitshnUsage",
       "KitshnUsage",
       "KitshnUsageRows",
       "KitshnUsageRows",
+      "KitshnUsageSpaces",
+      "KitshnUsageSpaces",
     ]);
     expect((await usage(object)).body.analytics.zones).toBe("missing-permission");
     await tick(object, now + 6 * HOUR);
-    expect(api.calls.slice(7)).toContain("KitshnUsageHosts");
+    expect(api.calls.slice(10)).toContain("KitshnUsageHosts");
   });
 
   it("does not push a usage anomaly of a card that the owner ignored on that card, and pushes the others", async () => {

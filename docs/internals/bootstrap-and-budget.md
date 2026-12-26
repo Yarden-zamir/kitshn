@@ -24,6 +24,7 @@ The [free plan](https://developers.cloudflare.com/durable-objects/platform/prici
 
 - **K-1302** A Durable Object has one alarm, and each `setAlarm` counts as one row written. So kitshn sets it for the next due item, never one per item, and stores no resource samples (K-606).
 - **K-1303** The Usage view shows the use of the whole account against each free plan limit, with a warning at 80%. Daily values count from 00:00 UTC. R2 storage and sign-in seats are levels and never reset. Durable Object requests count WebSocket messages 20:1, as the bill does. A value that kitshn cannot read shows as unknown, never as 0.
+- **budget/usage-samples** The object counts each request in memory, forgets it when it sleeps seconds later, and may not write a row for each request. So a request writes itself down by chance, one time for about 50,000 read or 1,000 written rows, and then stands for that many. The estimate is fair whatever the memory loses, and costs at most about 200 written rows on a day that reaches both limits. Health shows it, with the word "about", where it finds more than the memory kept. The [test](../../packages/edge/src/v3/kernel/usage.test.ts) runs a day at the limit in which every count gets lost. Cloudflare groups the rows by namespace, which its documentation does not promise. It has a query of its own, so without it only that part is missing. What the control plane used there and no cause explains shows as unexplained. See the [usage tests](../../packages/edge/test/v3-usage.test.ts).
 
 ### Daily regression test
 

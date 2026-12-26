@@ -1211,7 +1211,7 @@ function alarmTest(
       app.offlineZones = !reconcile;
       app.backup = backup;
       if (analytics) {
-        app.analytics = { accountId: "test", token: "test", zoneIds: [] };
+        app.analytics = { accountId: "test", token: "test", zoneIds: [], script: "kitshn" };
         app.analyticsFetch = async () =>
           Response.json({
             data: { viewer: { accounts: [{ workers: [], objects: [], periodic: [], r2: [] }] } },

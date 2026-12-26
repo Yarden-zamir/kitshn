@@ -1,6 +1,6 @@
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
-import { OperationUsage } from "./operation-usage.ts";
+import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
@@ -162,6 +162,7 @@ import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import { meterStorageSql, sampleSql } from "../db/cost.ts";
 import {
   USAGE_META_KEY,
+  addSample,
   USAGE_TICK_MS,
   UsageMeter,
   alertKind,
@@ -1210,7 +1211,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Each statement counts for the request that runs it (usage.ts); in memory only.
-    meterStorageSql(ctx.storage);
+    meterStorageSql(ctx.storage, this.usage.outside);
+    this.usage.sample = (cause, counts) => {
+      const { sql } = ctx.storage;
+      const now = Date.now();
+      store.putMeta(
+        sql,
+        USAGE_META_KEY,
+        JSON.stringify(addSample(this.storedUsage(sql, now), now, cause, counts)),
+      );
+    };
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     // A copy comes back before anything else, because it needs an empty database.
@@ -1423,7 +1433,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
    * deliveries that it wrote.
    */
-  githubWebhook(
+  githubWebhook(...args: Parameters<KitshnV3["githubWebhookServed"]>) {
+    return this.usage.run("github.webhook", null, () => this.githubWebhookServed(...args));
+  }
+
+  private githubWebhookServed(
     deliveryId: string,
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
@@ -2376,7 +2390,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Resolve a HEAD for the current viewer without creating an identity, Ask, Pass or Job. */
-  async checkRelay(
+  checkRelay(...args: Parameters<KitshnV3["checkRelayServed"]>) {
+    return this.usage.run("relay", { card: args[1] }, () => this.checkRelayServed(...args));
+  }
+
+  private async checkRelayServed(
     verified: typeof ForwardedCaller.Type,
     placeId: CardId,
     viewer: MemberId,
@@ -2418,7 +2436,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Resolve only the original caller’s Pass. Redemption and proof still decide. */
-  async sessionRelay(
+  sessionRelay(...args: Parameters<KitshnV3["sessionRelayServed"]>) {
+    return this.usage.run("relay", null, () => this.sessionRelayServed(...args));
+  }
+
+  private async sessionRelayServed(
     verified: typeof ForwardedCaller.Type,
     passId: string,
   ): Promise<
@@ -3230,6 +3252,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return { ...state, cloud: { ...cloud, accessSeats: seats } };
   }
 
+  /** The name that a call counts under. An Action has the name of its app, so all of them count as one. */
+  private usageName(name: string): string {
+    if (this.registry().ops.has(name) || builtinOperations.has(name)) return name;
+    return isExecOp(name) ? "action.run" : "op.unknown";
+  }
+
   /** `GET /api/usage`: daily quota estimates and the installation's last use of each operation. */
   usageRead(now: number) {
     const sql = this.ctx.storage.sql;
@@ -3274,7 +3302,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
-        ? await pollAnalytics(config, now, this.usageFetch(), { zones: zonesDue(stored, now) })
+        ? await pollAnalytics(config, now, this.usageFetch(), {
+            zones: zonesDue(stored, now),
+            names: stored.names,
+          })
         : null;
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
@@ -4322,7 +4353,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker: whether `token` is the secret of a webhook that the machine got. Null for another machine. */
-  async machineSiteSecret(
+  machineSiteSecret(...args: Parameters<KitshnV3["machineSiteSecretServed"]>) {
+    return this.usage.run("siteOp", { card: args[1] }, () => this.machineSiteSecretServed(...args));
+  }
+
+  private async machineSiteSecretServed(
     clientId: string,
     cardId: string,
     { name, token }: NonNullable<SiteCall["webhook"]>,
@@ -4380,7 +4415,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ) {
     return this.siteOp(siteId, button, caller, given, recovery);
   }
-  async siteOp(
+  siteOp(...args: Parameters<KitshnV3["siteOpServed"]>) {
+    return this.usage.run("siteOp", { card: args[0] }, () => this.siteOpServed(...args));
+  }
+
+  private async siteOpServed(
     siteId: string,
     button: string,
     caller: { readonly leafId: MemberId; readonly passkey: boolean },
@@ -4572,7 +4611,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: a Web Push from an Active Site (`/_kitshn/notify`) to the devices of its configured recipients
    * only. The title names the site, so a site cannot pass for kitshn itself. Returns how many devices took it.
    */
-  async siteNotify(
+  siteNotify(...args: Parameters<KitshnV3["siteNotifyServed"]>) {
+    return this.usage.run("site.notify", { card: args[0] }, () => this.siteNotifyServed(...args));
+  }
+
+  private async siteNotifyServed(
     siteId: string,
     message: { readonly title: string; readonly body: string; readonly path: string },
   ): Promise<number> {
@@ -5001,7 +5044,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker: whether this machine may read the data of the Site that moves there. */
-  async siteMovesTo(clientId: string, cardId: string, revision: string): Promise<boolean> {
+  siteMovesTo(...args: Parameters<KitshnV3["siteMovesToServed"]>) {
+    return this.usage.run("site.move", { card: args[1] }, () => this.siteMovesToServed(...args));
+  }
+
+  private async siteMovesToServed(clientId: string, cardId: string, revision: string): Promise<boolean> {
     const placeId = this.dropPlace(clientId);
     // A message can wake kitshn, and then nothing else has made the plugins yet.
     this.registry();
@@ -5477,7 +5524,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * `proxy_token` Member still calls the proxy now, and where. Every refusal reads the same (K-418), so a token tells
    * nothing about cards, Members or Wires.
    */
-  async proxyTokenCall(
+  proxyTokenCall(...args: Parameters<KitshnV3["proxyTokenCallServed"]>) {
+    return this.usage.run("proxy", { card: args[1].cardId }, () => this.proxyTokenCallServed(...args));
+  }
+
+  private async proxyTokenCallServed(
     claim: ProxyTokenClaim,
     call: Omit<ProxyCall, "attest" | "cardCall">,
   ): Promise<ProxyTarget> {
@@ -5717,7 +5768,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker (`GET /connect/drops/<id>`): the R2 key of one drop of the machine of `clientId`, or null. */
-  machineDrop(clientId: string, dropId: string): (PendingDrop & { readonly key: string }) | null {
+  machineDrop(...args: Parameters<KitshnV3["machineDropServed"]>) {
+    return this.usage.run("drops", null, () => this.machineDropServed(...args));
+  }
+
+  private machineDropServed(
+    clientId: string,
+    dropId: string,
+  ): (PendingDrop & { readonly key: string }) | null {
     const placeId = this.dropPlace(clientId);
     if (placeId === null) return null;
     const drop = readyDrop(this.ctx.storage.sql, placeId, dropId, Date.now());
@@ -5761,7 +5819,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker: the page itself said that it has no such upload, so the run of this attempt ends as `dropped`. */
-  async dropDeliveryFile(
+  dropDeliveryFile(...args: Parameters<KitshnV3["dropDeliveryFileServed"]>) {
+    return this.usage.run("deliveries.file", null, () => this.dropDeliveryFileServed(...args));
+  }
+
+  private async dropDeliveryFileServed(
     clientId: string,
     lease: FileLease,
   ): Promise<FileAnswer | { readonly kind: "dropped" }> {
@@ -6132,10 +6194,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     if (tool !== null) {
       this.recordOperation(tool.name, "mcp");
-      tag.op = this.registry().ops.has(tool.name) ? tool.name : "op.unknown";
+      tag.op = this.usageName(tool.name);
       tag.card = cardOfInput(tool.arguments);
     } else if (opCall) {
-      tag.op = this.registry().ops.has(opName) ? opName : "op.unknown";
+      tag.op = this.usageName(opName);
       tag.card = cardOfInput(Option.getOrNull(input));
     }
     if (postOp) {
@@ -8010,7 +8072,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker for `/deploy/check`: whether this version of the kernel does its work. A throw means that the
    * map does not load. It writes nothing.
    */
-  async updateCheck() {
+  updateCheck(...args: Parameters<KitshnV3["updateCheckServed"]>) {
+    return this.usage.run("update.check", null, () => this.updateCheckServed(...args));
+  }
+
+  private async updateCheckServed() {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const graph = loadGraph(sql);

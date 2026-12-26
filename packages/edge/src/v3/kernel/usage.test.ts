@@ -9,6 +9,7 @@ import {
   STORED_OPS,
   USAGE_TICK_MS,
   UsageMeter,
+  addSample,
   alertMessage,
   alertUrgency,
   analyticsDue,
@@ -112,6 +113,44 @@ describe("UsageMeter", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("finds what reads the most although the memory forgets every count", () => {
+    // The same numbers each time (mulberry32).
+    let seed = 1;
+    const random = vi.spyOn(UsageMeter, "random").mockImplementation(() => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    });
+    let state = emptyUsage(DAY0);
+    let writes = 0;
+    // A day at the limit: many small reads, few large ones, and writes. Each request finds a new memory.
+    const request = (op: string, read: number, written: number) => {
+      const meter = new UsageMeter();
+      meter.sample = (cause, counts) => {
+        writes += 1;
+        state = addSample(state, DAY0 + HOUR, cause, counts);
+      };
+      meter.run(op, null, () => sqlScope.getStore()!.cursors.push(fakeCursor(read, written)));
+    };
+    for (let i = 0; i < 20_000; i++) request("ask.read", 150, 0);
+    for (let i = 0; i < 2_000; i++) request("alarm", 800, 2);
+    for (let i = 0; i < 3_000; i++) request("deploy", 20, 15);
+    random.mockRestore();
+    const { causes } = usageSummary(state, null, noHosts, DAY0 + HOUR, null, false);
+    const row = (id: string) => causes.find((each) => each.id.endsWith(`:${id}`))!;
+    for (const [id, truth] of [
+      ["ask.read", 3_000_000],
+      ["alarm", 1_600_000],
+    ] as const) {
+      expect(row(id).estimated).toBe(true);
+      expect(Math.abs(row(id).rowsRead / truth - 1), id).toBeLessThan(0.4);
+    }
+    expect(Math.abs(row("deploy").rowsWritten / 45_000 - 1)).toBeLessThan(0.4);
+    // Less than two rows for each of the 96 ticks of a day, on a day that reaches both limits.
+    expect(writes).toBeLessThan(190);
   });
 
   it("counts a run that throws, and marks nothing for a quiet alarm", () => {
@@ -632,7 +671,7 @@ describe("a change of source", () => {
 });
 
 describe("Cloudflare analytics", () => {
-  const config = { accountId: "acct", token: "token", zoneIds: ["zone-1"] };
+  const config = { accountId: "acct", token: "token", zoneIds: ["zone-1"], script: "kitshn" };
   const answer = (handlers: Record<string, () => Response>) =>
     (async (_url: string, init: RequestInit) => {
       const { query } = JSON.parse(init.body as string) as { query: string };
@@ -759,7 +798,7 @@ describe("Cloudflare analytics", () => {
     ];
     const poll = (rows: unknown[]) =>
       pollAnalytics(
-        { ...config, zoneIds: [] },
+        { ...config, zoneIds: [], script: "kitshn" },
         DAY0 + 12 * HOUR,
         answer({
           KitshnUsage: () =>
@@ -818,7 +857,7 @@ describe("Cloudflare analytics", () => {
   });
 
   it("reports a network failure as an error and polls again next tick", async () => {
-    const failed = await pollAnalytics({ ...config, zoneIds: [] }, DAY0, (async () => {
+    const failed = await pollAnalytics({ ...config, zoneIds: [], script: "kitshn" }, DAY0, (async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch);
     expect(failed.status).toBe("error");

@@ -8,16 +8,18 @@ export const storageKey = (sql: SqlStorage) => sources.get(sql) ?? sql;
 /** The cursors of one metered request (`UsageMeter.run` of usage.ts). Their rows count when the request ends. */
 export interface SqlScope {
   readonly cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[];
+  /** Set once the request has its answer: a statement that comes later still counts for it (`waitUntil`). */
+  late?: () => void;
 }
-/** The request whose statements run now, across its awaits. Outside a request, statements count for no one. */
+/** The request whose statements run now, across its awaits. */
 export const sqlScope = new AsyncLocalStorage<SqlScope>();
 
 /**
  * Makes `storage.sql` the one metered copy of itself for the life of the object: every statement adds its cursor to
- * the request that runs it (`sqlScope`), in memory only. Per-object caches still key on the original
- * (`storageKey`). Returns false where the storage takes no own property, and then nothing is metered.
+ * the request that runs it (`sqlScope`), in memory only, or to `outside` when no request runs. Per-object caches still
+ * key on the original (`storageKey`). Returns false where the storage takes no own property, and then nothing is metered.
  */
-export function meterStorageSql(storage: DurableObjectStorage): boolean {
+export function meterStorageSql(storage: DurableObjectStorage, outside?: SqlScope): boolean {
   const raw = storage.sql;
   if (sources.has(raw)) return true;
   const metered = new Proxy(raw, {
@@ -28,7 +30,9 @@ export function meterStorageSql(storage: DurableObjectStorage): boolean {
       }
       return (statement: string, ...args: SqlStorageValue[]) => {
         const cursor = target.exec(statement, ...args);
-        sqlScope.getStore()?.cursors.push(cursor);
+        const scope = sqlScope.getStore() ?? outside;
+        scope?.cursors.push(cursor);
+        scope?.late?.();
         return cursor;
       };
     },
