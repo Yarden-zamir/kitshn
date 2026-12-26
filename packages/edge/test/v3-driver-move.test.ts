@@ -2683,6 +2683,85 @@ describe("a live version whose deployer never comes back", () => {
     });
     expect(read, `${read} rows for one reading of the map`).toBeLessThan(2_000);
   });
+
+  it("can be deployed again after a failure that could not be written down", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    await cutOff(object, input("only"));
+    // As when the rows of the day are used up: every write of a release fails for a while.
+    await inDb(object, (sql) =>
+      sql.exec(
+        "CREATE TRIGGER daily_limit BEFORE UPDATE ON site_releases BEGIN SELECT RAISE(ABORT,'daily limit'); END",
+      ),
+    );
+    await alarm(object).catch(() => {});
+    await inDb(object, (sql) => sql.exec("DROP TRIGGER daily_limit"));
+    data.works();
+    await alarm(object);
+    await (await instance(object)).backgroundDone();
+    const ready = (await live(object)).data_ready;
+    const { data: planned } = (await op(object, ana, "release.deploy", input("again"))).body;
+    const ref = { cardId: "notes", revision: planned!["revision"] };
+    await upload(object, ana, "notes", ref.revision);
+    const answer = await call(object, ana, "/op/release.activate", {
+      method: "POST",
+      body: JSON.stringify({ ...ref, manifest: input("again").manifest }),
+    });
+    expect({ ready, deploy: answer.status }).toEqual({ ready: 1, deploy: 200 });
+  });
+
+  it("never asks for the same deploy again when another Room made that impossible", async () => {
+    const { object } = await site();
+    const ref = await publish(object, ana, toSite("web", ["web.example.com"]));
+    await routed(object, "web");
+    await inDb(object, (sql) => putCard(sql, { ...getCard(sql, "web")!, roomId: "elsewhere" }));
+    const same = await op(object, ana, "release.activate", ref);
+    const text = await says(object, "web");
+    expect([same.body.ok, text]).toEqual([false, expect.not.stringContaining("Run the same deploy again")]);
+  });
+
+  it("sends the newest settings, also when an older set-up takes longer than its time", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    await cutOff(object, input("first"));
+    const kitshn = (await instance(object)) as unknown as Record<
+      string,
+      (...args: unknown[]) => Promise<unknown>
+    >;
+    const slow = Promise.withResolvers<void>();
+    let began = 0;
+    kitshn["syncEdgeIndexes"] = async () => {
+      if (++began === 1) await slow.promise;
+      return true;
+    };
+    data.works();
+    const real = globalThis.setTimeout;
+    const clock = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        real(run, ms === 10_000 ? 200 : ms)) as typeof setTimeout);
+    try {
+      await runInDurableObject(stub(object), (each) => each.alarm());
+      await until(() => began > 0);
+      const next = input("second");
+      const newer = { ...next, manifest: { ...next.manifest, active: configured as never } };
+      const { revision } = await publish(object, ana, newer);
+      slow.resolve();
+      await (await instance(object)).backgroundDone();
+      await until(async () => (await live(object)).state === "confirmed");
+      expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
+      const names = data.applied.map((args) =>
+        (args as [string, { name: string }[]])[1].map(({ name }) => name),
+      );
+      expect(names.length, JSON.stringify(names)).toBeGreaterThan(1);
+      expect(
+        names.every((each) => each.join() === "nightly"),
+        JSON.stringify(names),
+      ).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("map release recovery", () => {

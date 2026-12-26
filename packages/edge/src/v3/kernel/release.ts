@@ -1934,21 +1934,24 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           if (row.data_ready || row.state !== "routing" || inFlight.has(id) || settingUp.has(id)) return;
           if (planOf(row).placeId !== PLACE_EDGE_ID || !asDeployed(sql, row, Date.now())) return;
           // An app that gives no answer holds up no other one, and no deploy of its own.
-          const work = timeout(config.applyData(id), SET_UP_MS).then(
-            () => {
+          const work = timeout(config.applyData(id), SET_UP_MS)
+            .then(() => {
               sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=? AND current=1", row.revision);
               return true;
-            },
-            (error: unknown) => {
+            })
+            .catch((error: unknown) => {
               console.error(`v3 data of ${id} not set up; the alarm tries again`, error);
-              setUpFailed(sql, row.revision, Date.now());
+              try {
+                setUpFailed(sql, row.revision, Date.now());
+              } catch (writeError) {
+                console.error(`v3 failure of ${id} not noted`, writeError);
+              }
               return false;
-            },
-          );
+            })
+            // Also after a write that failed, or every later deploy of this Site would get that old error.
+            .finally(() => settingUp.delete(id));
           settingUp.set(id, work);
-          const ready = await work;
-          settingUp.delete(id);
-          await ended(ready);
+          await ended(await work);
         }),
       );
     },

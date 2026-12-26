@@ -252,9 +252,13 @@ export function unconfirmedWaits(
     const why = () => {
       if (row.state === "cleanup")
         return `The app from before is still there, and only a deploy may remove it. Deploy it again${later}.`;
-      if (!keepsRoute(sql, graph, row, now) || !inItsRoom(plan, card))
+      if (
+        !keepsRoute(sql, graph, row, now) ||
+        !inItsRoom(plan, card) ||
+        (!row.itself && card.roomId !== plan.roomId)
+      )
         // A share that ended by itself changed it too, so this names nobody.
-        return `${row.itself ? "Its settings or its Room" : "The app or who can open it"} changed before kitshn ${done}. Deploy it again${later}.`;
+        return `${row.itself ? "Its settings or its Room" : "The app, its Room or who can open it"} changed before kitshn ${done}. Deploy it again${later}.`;
       if (!row.itself)
         return plan.placeId === PLACE_EDGE_ID
           ? `The app from before is still there, and only a deploy may remove it. Run the same deploy again${later}.`

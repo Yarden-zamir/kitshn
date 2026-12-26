@@ -4548,10 +4548,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (saysWhyNow(rows, now))
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       this.registry();
+      let asked = false;
+      let next = 0;
       // Not awaited, so an app that does not answer holds up no other work of the alarm.
       this.ctx.waitUntil(
         this.release!.setUpData(rows, async (ready) => {
-          if (ready) return this.reconcileSoon();
+          if (ready) {
+            // The first one goes on at once. One run of the reconciler serves all that follow within two seconds.
+            if (asked) return;
+            asked = true;
+            await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - Date.now())));
+            asked = false;
+            next = Date.now() + 2_000;
+            return this.reconcileSoon();
+          }
           // The failure said when to look again.
           this.releaseLook = undefined;
           await this.scheduleAlarm(null);
