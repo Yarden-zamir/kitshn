@@ -314,8 +314,8 @@ function laterTouches(sql: SqlStorage) {
 }
 
 /**
- * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so it never breaks the whole
- * feed. The change detail still throws on it, where one row is all that the reader asked for.
+ * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
+ * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
  */
 function safely<T>(read: () => T, fallback: T, what: string): T {
   try {
@@ -627,7 +627,7 @@ const ASK_STATE = {
   stale: "expired",
   expired: "expired",
 } as const satisfies Record<RequestView["state"], HistoryAskItem["state"]>;
-const list = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+const joined = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 
 /** A request of several people as a row: never more than its page shows this viewer. */
 function requestItem(
@@ -642,7 +642,7 @@ function requestItem(
   const roomId = kind === "room" ? target : cardId === null ? null : roomOf(cardId as CardId);
   const names = view.names ?? { caller: view.caller, target: "" };
   const people = view.rows.filter((row) => row.kind === "approval");
-  const approvers = list(people.map(({ label }) => label));
+  const approvers = joined(people.map(({ label }) => label));
   const state = ASK_STATE[view.state];
   const canceled = view.state === "cancelled";
   const changed = view.state === "stale";
@@ -681,7 +681,7 @@ function requestItem(
     approverId: "",
     approverName: approvers,
     answeredBy: approved.length ? "" : null,
-    answeredByName: approved.length ? list(approved.map(({ label }) => label)) : null,
+    answeredByName: approved.length ? joined(approved.map(({ label }) => label)) : null,
     requestedDuration: "once",
     chosenDuration: null,
     expiresAt: view.expiresAt,

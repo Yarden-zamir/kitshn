@@ -267,6 +267,9 @@ export function runtimeRequests(
         };
       };
     },
+    opens(actor, id) {
+      return !!this.shown!(actor.member as MemberId, null)?.(id);
+    },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {
       if (!kernel.enabled()) return null;
