@@ -75,7 +75,7 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     ]);
   });
 
-  it("asks again when a command starts ten minutes after the last answer", async () => {
+  it("asks again when a command starts a day after the last answer, also with a clock that goes back", async () => {
     const home = realpathSync(tempFolder());
     shellIn(home);
     let now = 1_000_000;
@@ -83,7 +83,7 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     await path.settled();
     const mine = folderIn(home, "new");
     writeFileSync(join(home, ".profile"), `PATH="$PATH:${mine}"\n`);
-    now += 10 * 60_000 - 1;
+    now += 24 * 3600_000 - 1;
     for (let i = 0; i < 5; i++) expect(path.env()["PATH"]).toBe(SYSTEM);
     await path.settled();
     expect(startsOf(home)).toBe(1);
@@ -92,6 +92,10 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     expect(path.env()["PATH"]).toBe(SYSTEM);
     await path.settled();
     expect([startsOf(home), path.env()["PATH"]]).toEqual([2, `${SYSTEM}:${mine}`]);
+    now -= 48 * 3600_000;
+    path.env();
+    await path.settled();
+    expect(startsOf(home)).toBe(3);
   });
 
   it("starts and gives commands their PATH whatever is broken in the home folder", async () => {
@@ -124,7 +128,7 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     const { path, said } = commandPath(home, { now: () => now });
     await path.settled();
     for (let times = 2; times < 4; times++) {
-      now += 3600_000;
+      now += 25 * 3600_000;
       path.env();
       await path.settled();
       expect([startsOf(home), path.env()["PATH"]]).toEqual([times, SYSTEM]);
@@ -258,6 +262,30 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     );
     expect(safeFolders(paths.join(":"))).toEqual([paths[1], paths[2]]);
     expect(safeFolders(good)).toEqual([good]);
+  });
+
+  it("takes links and dots as the system does", () => {
+    const root = realpathSync(tempFolder());
+    for (const name of ["a/b/bin", "bin", "s/mine"]) folderIn(root, name);
+    chmodSync(join(root, "s"), 0o1777);
+    symlinkSync("../a/./b/", join(root, "s/rel"));
+    symlinkSync("../../bin", join(root, "a/b/up"));
+    symlinkSync("l2", join(root, "l1"));
+    symlinkSync("l1", join(root, "l2"));
+    symlinkSync("nowhere", join(root, "dangling"));
+    symlinkSync("/", join(root, "slash"));
+    writeFileSync(join(root, "file"), "");
+    const at = (paths: readonly string[]) => paths.map((path) => `${root}/${path}`);
+    const yes = at(["s/rel/bin", "a/b/up", "a/b/../../bin", "s/mine", `slash${root}/bin`, "a//b/./bin/."]);
+    const no = at(["l1", "l1/bin", "dangling", "file", "s", "s/.", "s/mine/..", "none/../bin"]);
+    expect(safeFolders([...no, ...yes].join(":"))).toEqual(yes);
+  });
+
+  it("does not hold up a command for a PATH that repeats itself", () => {
+    const mine = folderIn(realpathSync(tempFolder()), "a/b/c/bin");
+    const before = performance.now();
+    expect(safeFolders(Array.from({ length: 2000 }, () => mine).join(":"))).toEqual([mine]);
+    expect(performance.now() - before).toBeLessThan(50);
   });
 
   it("looks at a folder again for each command, because somebody can open it", async () => {

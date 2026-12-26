@@ -45,6 +45,16 @@ test("nothing in a script hides from its reader or looks like another line", () 
   expect(scriptLines("a\n\n")).toEqual(["a", ""]);
 });
 
+test("different scripts look different, and each character that looks like nothing shows", () => {
+  const alike = ["a\tb", "a  b", "a b", "a\u00a0b", "a⇥ b", "a\\u0009b", "a↵b", "a\nb"].map(programText);
+  expect(new Set(alike).size).toBe(alike.length);
+  const spaces = Array.from({ length: 11 }, (_, at) => String.fromCharCode(0x2000 + at));
+  const blank = Array.from(
+    "\t\r\v\f\u0085\u00a0\u00ad\u115f\u1680\u200b\u2028\u2029\u202f\u205f\u2800\u3000\u3164\ufeff\uffa0\u{e0020}",
+  );
+  expect([...blank, ...spaces].filter((char) => !/\\u|⇥/.test(programText(`a${char}b`)))).toEqual([]);
+});
+
 test("a call holds a command or a script, never both or none", () => {
   const input = (more: object) => () => decodeExecOpInput("exec.run", { cardId: "box", ...more });
   expect(input({ script: { text: "ls" } })()).toMatchObject({ script: { text: "ls" }, stdin: false });

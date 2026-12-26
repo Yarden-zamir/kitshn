@@ -23,8 +23,11 @@ import { errorText } from "./run.ts";
 
 /** A shell file that needs longer is broken, or waits for a person. */
 const LOOKUP_MS = 10_000;
-/** A command asks the shell again when its last answer is older than this. */
-const LOOKUP_AGE_MS = 10 * 60_000;
+/**
+ * A command asks the shell again when its last answer is older than this. Not more often: a start file can leave a service
+ * behind, such as `ssh-agent`, and each question leaves one more.
+ */
+const LOOKUP_AGE_MS = 24 * 3600_000;
 /** More folders than this come from a loop in a shell file. */
 const MAX_FOLDERS = 100;
 /** The PATH stands behind this mark, whatever else a shell file prints. */
@@ -83,7 +86,7 @@ function trustedGroups(uid: number): ReadonlySet<number> {
 export function safeFolders(path: string, uid = process.getuid?.() ?? -1): readonly string[] {
   const groups = trustedGroups(uid);
   const found = new Set<string>();
-  for (const entry of path.split(delimiter)) {
+  for (const entry of new Set(path.split(delimiter))) {
     if (found.size >= MAX_FOLDERS) break;
     if (!isAbsolute(entry)) continue;
     const folder = entry.replace(/(?<=.)\/+$/, "");
@@ -274,7 +277,12 @@ export class CommandPath {
   /** Asks the shell in the background, unless its last answer is new enough. A failure counts as one too. */
   look(): void {
     const now = (this.options.now ?? Date.now)();
-    if (process.platform === "win32" || this.#running !== null || now - this.#askedAt < LOOKUP_AGE_MS) return;
+    if (
+      process.platform === "win32" ||
+      this.#running !== null ||
+      Math.abs(now - this.#askedAt) < LOOKUP_AGE_MS
+    )
+      return;
     this.#askedAt = now;
     this.#running = this.#ask().finally(() => (this.#running = null));
   }

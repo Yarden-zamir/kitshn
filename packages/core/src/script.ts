@@ -56,5 +56,11 @@ const escaped = (char: string) => `\\u${char.charCodeAt(0).toString(16).padStart
 export const programText = (text: string): string =>
   text
     .split("\n")
-    .map((line) => visibleText(line.replace(/[↵⇥]|[^\S\t ]/g, escaped)).replaceAll("\\u0009", "⇥ "))
+    .map((line) =>
+      line
+        .split("\t")
+        // U+2800 is a braille letter without a dot, so no rule for spaces finds it.
+        .map((part) => visibleText(part.replace(/[↵⇥\u2800]|[^\S ]/g, escaped)))
+        .join("⇥ "),
+    )
     .join("↵\n");
