@@ -274,7 +274,11 @@ export function commandHandler(
           ...(keys ? { branch: repo.defaultBranch } : {}),
         },
         async (folder, commit) => {
-          if (slowly) run.gettingCode((slowly = false));
+          if (slowly) {
+            run.gettingCode((slowly = false));
+            // Else the log ends with an old line about the fetch until the program writes something.
+            jobs.note(id, "kitshn has the code.");
+          }
           // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
           if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
           const log = new PrintedLog([folder, ...(program.input ? [program.input.folder] : [])], maskValues);

@@ -524,9 +524,10 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
             return bunRunner.stream(argv, onChunk, ...rest);
           },
         };
-        const { jobs, start } = world(repo.dir, runner, noPublish, noFunctions, { slowMs: 200 });
+        const { data, jobs, start } = world(repo.dir, runner, noPublish, noFunctions, { slowMs: 200 });
         const steps: string[] = [];
-        const run = start("github.pushed", pushed(repo.main, "main"), "echo ran", { steps });
+        const command = `touch ${data}/began; while [ ! -e ${data}/go ]; do sleep 0.05; done; echo ran; exit 75`;
+        const run = start("github.pushed", pushed(repo.main, "main"), command, { steps });
         const read = (from = 0) => jobs.output(run.id, { out: from, err: 0 }, 10_000, true);
         await until(() => read().out !== "", "the first line");
         const line = "kitshn still gets the code. Receiving objects:  43% (43/100), 5.00 MiB\n";
@@ -534,9 +535,18 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         expect(early).toMatchObject({ out: line, done: false });
         expect(read(early.next.out).out.replaceAll(line, "")).toBe("");
         go.resolve();
-        expect(await run.end).toEqual(passed);
-        expect(run.log().replaceAll(/kitshn still gets the code\..*\n/g, "")).toBe("ran\n");
-        expect(run.log().startsWith(line)).toBe(true);
+        // A program that writes nothing yet: the log does not end with an old line about the fetch.
+        await until(() => existsSync(join(data, "began")), "the program", SHIM.waitMs);
+        expect(read().out.replaceAll(/kitshn still gets the code\..*\n/g, "")).toBe("kitshn has the code.\n");
+        writeFileSync(join(data, "go"), "");
+        // It gives the commit back. Its log is there right after that.
+        expect(await run.end).toEqual({ ...passed, code: 75 });
+        const { out, done } = jobs.output(run.id, { out: 0, err: 0 }, 10_000);
+        expect([out.startsWith(line), out.endsWith("\nkitshn has the code.\nran\n"), done]).toEqual([
+          true,
+          true,
+          true,
+        ]);
         // The commit gets the lines of the program only.
         expect(run.printed()!.log).toBe("ran");
         expect(steps).toEqual(["gets the code", "has the code"]);
