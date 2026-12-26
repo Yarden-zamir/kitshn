@@ -3,10 +3,12 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { storageKey } from "../src/v3/db/cost.ts";
 import { GRAPH_TABLES, type GraphTable, sameRows } from "../src/v3/db/graph-revision.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { forgetGraph } from "../src/v3/kernel/closed.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
 /** A change brings a new revision of exactly the tables that it changed, and only those are read again. */
@@ -90,6 +92,7 @@ function reader(sql: SqlStorage) {
   });
   expect(storageKey(handle)).toBe(handle);
   return {
+    handle,
     rows: () => store.graphRowsAt(handle, revisionOf(sql)),
     read: () => [...new Set(read.splice(0))].toSorted(),
   };
@@ -251,53 +254,168 @@ it("the changes above write each table in each way that the database lets anybod
     expect([...seen, ...Object.keys(refused)].toSorted()).toEqual(ways.toSorted());
   }));
 
-it("many changes, some taken back and some during a sleep, never leave an old row", () =>
+it("a write of any column brings a new revision of its table", () =>
   withDb((sql, storage) => {
-    let state = 7;
-    const pick = <T>(from: readonly T[]) => from[(state = (state * 48271) % 2147483647) % from.length]!;
-    let map = reader(sql);
-    // Without the trust settings nobody can read a combined share.
-    const statements = Object.values(WRITES)
-      .map(([s]) => s)
-      .filter((s) => s !== "DELETE FROM trust_settings");
-    let partly = 0;
-    for (let i = 0; i < 400; i++) {
-      const steps = [pick(statements), pick(statements)];
-      const run = () => {
-        for (const step of steps) {
-          try {
-            sql.exec(step);
-          } catch {
-            /* The row is there already or gone. */
-          }
-          if (pick([true, false])) expect(map.rows()).toEqual(fresh(sql));
+    const refused: string[] = [];
+    const write = (table: GraphTable, what: string, statement: string) => {
+      const before = revisionOf(sql);
+      let parts: GraphTable[] | undefined;
+      try {
+        storage.transactionSync(() => {
+          sql.exec("PRAGMA defer_foreign_keys = ON");
+          expect(sql.exec(statement).rowsWritten, statement).toBeGreaterThan(0);
+          parts = changedParts(before, revisionOf(sql));
+          throw new Error("back");
+        });
+      } catch {
+        if (parts === undefined) refused.push(`${table} ${what}`);
+        else expect(parts, statement).toContain(table);
+      }
+      expect(revisionOf(sql)).toBe(before);
+    };
+    // A share with several approvers takes no update, and kitshn keeps some Members and groups to itself.
+    for (const table of GRAPH_TABLES) {
+      const row = table === "wires" ? "id='plain'" : table === "members" ? "id='a'" : "1";
+      for (const { name } of sql
+        .exec<{ name: string }>("SELECT name FROM pragma_table_info(?)", table)
+        .toArray())
+        write(table, name, `UPDATE ${table} SET ${name}=${name} WHERE ${row}`);
+    }
+    expect(refused).toEqual([
+      "member_edges set_id",
+      "member_edges member_id",
+      "wire_requirements wire_id",
+      "wire_requirements scoped_ops",
+      "wire_requirements conditions",
+    ]);
+  }));
+
+/** What a reader decides from. A map that nobody may read is refused by both, so the refusal is an answer too. */
+const answer = (work: () => object) => {
+  try {
+    return JSON.stringify(work(), (_, each: unknown) =>
+      each instanceof Map ? [...(each as Map<string, unknown>)].sort(([a], [b]) => (a < b ? -1 : 1)) : each,
+    );
+  } catch (error) {
+    return `refused: ${String(error)}`;
+  }
+};
+const READERS = {
+  ordinary: (sql: SqlStorage) =>
+    answer(() => {
+      const { rooms, cards, wires, members } = loadGraph(sql);
+      return { rooms, cards, wires, members };
+    }),
+  combined: (sql: SqlStorage) => answer(() => identitySnapshot(sql)),
+};
+/** A handle that neither reads nor stores a map, so it says what the tables hold now. */
+const uncached = (sql: SqlStorage) =>
+  new Proxy(sql, {
+    get: (target, key) =>
+      key !== "exec"
+        ? Reflect.get(target, key, target)
+        : (statement: string, ...args: SqlStorageValue[]) => {
+            if (statement.startsWith("INSERT") && args.includes("graph_snapshot"))
+              throw new Error("not stored");
+            return target.exec(statement, ...args.map((arg) => (arg === "graph_snapshot" ? "nothing" : arg)));
+          },
+  });
+
+it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+  "both readers see what the tables hold after any changes, ones that are taken back and sleeps (%d)",
+  { timeout: 60_000 },
+  (start) =>
+    withDb((sql, storage) => {
+      let state = start * 7919;
+      const next = () => (state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+      const pick = <T>(from: readonly T[]) => from[Math.floor(next() * from.length)]!;
+      const attempt = (work: () => void) => {
+        try {
+          storage.transactionSync(work);
+        } catch {
+          // The row is there already or gone, or the transaction is taken back.
         }
       };
-      if (pick([true, false, false])) {
-        const back = () =>
-          storage.transactionSync(() => {
-            run();
-            throw new Error("back");
+      let map = reader(sql);
+      let partly = 0;
+      const compare = () => {
+        map.read();
+        const readers =
+          next() < 0.5 ? (["ordinary", "combined"] as const) : (["combined", "ordinary"] as const);
+        const found = readers.map((each) => READERS[each](map.handle));
+        const read = map.read().length;
+        if (read > 0 && read < GRAPH_TABLES.length) partly++;
+        const truth = uncached(sql);
+        // Not `toEqual`: a difference would print the whole map.
+        for (const [i, each] of readers.entries()) expect(found[i] === READERS[each](truth), each).toBe(true);
+        if (sql.exec("SELECT 1 FROM trust_settings").toArray().length) expect(map.rows()).toEqual(fresh(sql));
+      };
+      const ways = [
+        ...Object.values(WRITES).map(
+          ([statement]) =>
+            () =>
+              void sql.exec(statement),
+        ),
+        // Most of the statements above work once, so these bring back what they took.
+        ...Array.from({ length: 12 }, () => () => {
+          sql.exec("INSERT OR IGNORE INTO rooms(id,name) VALUES('empty','again')");
+          for (const id of ["a", "b", "c"])
+            store.putMember(sql, {
+              kind: "leaf",
+              id,
+              verifier: "person",
+              externalId: `${id}@example.com`,
+              body: {},
+            });
+          store.putCard(
+            sql,
+            card("x", {
+              roomId: pick(["r", "empty"]),
+              placeId: "m",
+              capabilities: { workload: { driver: "compose" } },
+            }),
+          );
+          sql.exec("INSERT OR IGNORE INTO trust_settings VALUES(1,'again',600000,'[]')");
+        }),
+        ...Array.from({ length: 6 }, () => () => {
+          const id = pick(["plain", "one", "two"]);
+          sql.exec("DELETE FROM wires WHERE id=?", id);
+          const who = pick(["a", "b", "c", "team"]);
+          if (next() < 0.5) store.putWire(sql, { ...wire, id, who, asks: null, needsPasskey: next() < 0.3 });
+          else store.insertExtendedWire(sql, { ...wire, id, who }, [approval(pick(["a", "b", "c"]))]);
+        }),
+      ];
+      const step = (depth: number): void => {
+        attempt(pick(ways));
+        if (next() < 0.6) compare();
+        if (depth < 3 && next() < 0.35) {
+          const back = next() < 0.6;
+          attempt(() => {
+            for (let i = 0; i < 3; i++) step(depth + 1);
+            if (back) throw new Error("back");
           });
-        expect(back).toThrow("back");
-      } else run();
-      if (pick([true, false, false, false])) map = reader(sql);
-      map.read();
-      expect(map.rows()).toEqual(fresh(sql));
-      const read = map.read().length;
-      if (read > 0 && read < GRAPH_TABLES.length) partly++;
-      if (tablesEmpty(sql)) {
-        sql.exec("DELETE FROM wires");
-        sql.exec("DELETE FROM cards WHERE id!='place-edge'");
-        sql.exec("DELETE FROM members WHERE id IN ('a','b','c','n','team')");
-        sql.exec("DELETE FROM rooms WHERE id IN ('r','empty','n')");
-        sql.exec("DELETE FROM wire_requirements");
-        seed(sql);
-      }
-    }
-    expect(partly).toBeGreaterThan(50);
-  }));
-const tablesEmpty = (sql: SqlStorage) => sql.exec("SELECT 1 FROM cards WHERE id='x'").toArray().length === 0;
+          compare();
+        }
+        // A sleep, also right after changes that were taken back.
+        if (depth === 0 && next() < 0.2) {
+          map = reader(sql);
+          migrateV3({ sql: map.handle, transactionSync: storage.transactionSync.bind(storage) });
+        }
+      };
+      for (let i = 0; i < 40; i++) step(0);
+      expect(partly).toBeGreaterThan(15);
+    }),
+);
+
+it.each(["null", "{", "", "7"])("a stored map that holds %j is built again", (broken) =>
+  withDb((sql) => {
+    const wanted = reader(sql).rows();
+    const stored = store.getMeta(sql, "graph_snapshot")!;
+    store.putMeta(sql, "graph_snapshot", stored.slice(0, stored.indexOf("\n") + 1) + broken);
+    expect(reader(sql).rows()).toEqual(wanted);
+    expect(store.getMeta(sql, "graph_snapshot")).toBe(stored);
+  }),
+);
 
 const all = [...GRAPH_TABLES].toSorted();
 it("everything is read again after an update, a Resume and a revision from before", () =>

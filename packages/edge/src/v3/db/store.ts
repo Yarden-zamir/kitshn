@@ -422,7 +422,8 @@ const GRAPH_READS = {
 >;
 type GraphReads = typeof GRAPH_READS;
 /** What a snapshot stores. */
-type RawGraphRows = { readonly [K in keyof GraphReads]: ReturnType<GraphReads[K]["rows"]> };
+type RawGraphRows = { readonly [K in keyof GraphReads]: Unchanged<ReturnType<GraphReads[K]["rows"]>> };
+type Unchanged<T> = T extends readonly (infer Row)[] ? readonly Readonly<Row>[] : T;
 interface GraphMoment {
   readonly revision: string;
   readonly raw: RawGraphRows;
@@ -512,11 +513,9 @@ function snapshotOf(stored: string | null, schema: readonly (string | null)[]): 
   if (!stored?.startsWith(prefix)) return undefined;
   const end = stored.indexOf('"]\n', prefix.length);
   try {
+    const raw = JSON.parse(stored.slice(end + 3)) as RawGraphRows | null;
     // Refusals of the mappers propagate, because they run later.
-    return {
-      revision: stored.slice(prefix.length, end),
-      raw: JSON.parse(stored.slice(end + 3)) as RawGraphRows,
-    };
+    return isJsonObject(raw) ? { revision: stored.slice(prefix.length, end), raw } : undefined;
   } catch {
     return undefined;
   }
