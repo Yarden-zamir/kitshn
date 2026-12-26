@@ -716,13 +716,12 @@ export function tokensBack(sql: SqlStorage, graph: Graph, patch: readonly RowPat
   return patch.flatMap((entry) => {
     if (entry.table !== "members" || entry.before === null) return [];
     const { id, body } = entry.before.member;
+    const was = (body as JsonObject)["name"];
     const token = serviceTokenIdOf(body as JsonObject);
     const stored = store.getMember(sql, id);
     if (token === null || (stored !== null && serviceTokenIdOf(stored.body) === token)) return [];
     const name =
-      stored === null
-        ? said`${String((body as JsonObject)["name"] ?? id)}`
-        : nameIn(graph, graph.members)(id);
+      stored === null ? said`${typeof was === "string" ? was : id}` : nameIn(graph, graph.members)(id);
     return [line.power(said`Whoever holds the Access token ${token} then opens what ${name} opens.`.text)];
   });
 }
