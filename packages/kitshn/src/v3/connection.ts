@@ -96,6 +96,8 @@ export async function connection(remote: Remote, name: string, json: boolean) {
   let stale = false;
   if (state.lockdown) result = { outcome: "lockdown" };
   else if (machine.checkAllowed === false) result = { outcome: "refused" };
+  // Asked too early, this computer keeps for minutes that the name does not exist.
+  else if (machine.opening) result = { outcome: "unreachable" };
   else if (generation && host && agent === "connected" && state.viewerId && machine.checkAllowed === true) {
     const route = await availableSessionRoute(remote);
     if (!route) result = { outcome: "login" };
@@ -134,13 +136,15 @@ export async function connection(remote: Remote, name: string, json: boolean) {
           ? attemptedAt === null
             ? sessionLoginMessage(remote.client.server)
             : "Sign in with the same identity."
-          : result.outcome === "refused"
-            ? "Check this identity’s route access."
-            : result.outcome === "unreachable"
-              ? "Check the tunnel and try the route again."
-              : result.outcome === "unavailable"
-                ? "This machine has no compatible route check."
-                : null;
+          : machine.opening
+            ? "kitshn still makes its address at Cloudflare. Try again in a moment."
+            : result.outcome === "refused"
+              ? "Check this identity’s route access."
+              : result.outcome === "unreachable"
+                ? "Check the tunnel and try the route again."
+                : result.outcome === "unavailable"
+                  ? "This machine has no compatible route check."
+                  : null;
   remote.io.out(
     json
       ? JSON.stringify({

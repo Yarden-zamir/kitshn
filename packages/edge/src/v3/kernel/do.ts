@@ -273,6 +273,7 @@ import {
   type CardWaits,
   evaluateRule,
   type MachineConnection,
+  type AddressWait,
 } from "@kitshn/core";
 import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
@@ -840,6 +841,12 @@ function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: str
       `The proxy reads ${key} of ${vaultId} as you on each call: you need control with ${op} there with no Ask or passkey. Ask for that Wire first.`,
     );
 }
+
+/** So long after its connection a card may say that the address of its machine is on its way. */
+const SESSION_OPENING_MS = 10 * 60_000;
+const SESSION_OPENING: AddressWait = {
+  text: "kitshn makes its address at Cloudflare now. Commands, terminals and copies wait for that.",
+};
 
 /** Whether this call closes kitshn. An ordinary Pause gives access back when it replaces a lockdown. */
 const pausesNow = (sql: SqlStorage, op: string, input: unknown) =>
@@ -5610,6 +5617,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const sessions = this.sessionWaits(graph);
     const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
@@ -5628,10 +5636,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
-      ...((address || releases?.size) && {
+      ...((address || sessions.length > 0 || releases?.size) && {
         // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
         address: Object.fromEntries(
-          [...(releases ?? []), ...(address ?? [])].filter(([id]) => shown.has(id)),
+          [...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
         ),
       }),
     };
@@ -6275,7 +6283,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           );
           const response = publicOp
             ? anonymousAnswer(outcome)
-            : answer(this.withLocalRoutes(request, opName, outcome));
+            : answer(this.withRoutes(request, opName, outcome));
           response.headers.set("cache-control", "no-store");
           return response;
         } catch (cause) {
@@ -6308,7 +6316,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
       }
       if (memberId === EVERYONE_MEMBER_ID) return anonymousAnswer(outcome);
-      return answer(this.withLocalRoutes(request, opName, outcome));
+      return answer(this.withRoutes(request, opName, outcome));
     }
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -6838,26 +6846,61 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
+  /** The connections, by their time, whose machine had its session host. A new connection or plan looks again. */
+  private readonly sessionReady = new Map<CardId, number>();
+  /**
+   * Whether the session host of a machine is still on its way to Cloudflare. kitshn writes its DNS record last, after the
+   * Access application and the tunnel route, and only once the machine reported the host. A record that Cloudflare
+   * refused is no such wait. A machine that has been connected for some minutes costs no row, also after this object
+   * slept, and any other one costs none once its record was there.
+   */
+  private sessionOpening(placeId: CardId): boolean {
+    const config = this.cloudflare();
+    const bridge = this.bridge();
+    const host = config?.zone ? sessionHostname(placeId, config.zone) : null;
+    if (!config || !bridge || host === null) return false;
+    const since = bridge.connectedSince(placeId);
+    if (since === null || Date.now() - since > SESSION_OPENING_MS) return false;
+    if (this.sessionReady.get(placeId) === since) return false;
+    const row = store.getCfObject(this.ctx.storage.sql, "dns", host);
+    if (row?.applied != null) this.sessionReady.set(placeId, since);
+    if (row?.applied != null || row?.error != null) return false;
+    return config.tunnelOf(placeId) !== null && bridge.takesSessions(placeId);
+  }
+
+  /** What a card says while its session host is on its way. */
+  private sessionWaits(graph: Graph) {
+    return [...graph.cards.values()]
+      .filter((card) => isMachineCard(card) && this.sessionOpening(card.id))
+      .map(({ id }): [string, AddressWait] => [id, SESSION_OPENING]);
+  }
+
   /**
    * Adds the direct route to the answer of a call: where the machine is, beside a Pass for it, and in `state.read` only
-   * whether there is one. Here at the very end, after receipts and History, so nothing ever stores a local address.
+   * whether there is one. Here at the very end, after receipts and History, so nothing ever stores a local address. Both
+   * also say while the session host is on its way (`opening`).
    */
-  private withLocalRoutes(request: Request, name: string, outcome: OpOutcome): OpOutcome {
+  private withRoutes(request: Request, name: string, outcome: OpOutcome): OpOutcome {
     const bridge = this.bridge();
     const { result } = outcome;
     if (bridge === null || !result.ok || !isRecord(result.data)) return outcome;
     const { data } = result;
     const place = (id: unknown) => loadGraph(this.ctx.storage.sql).cards.get(id as CardId);
+    const opening = (id: unknown) => (this.sessionOpening(id as CardId) ? { opening: true } : {});
     if (data["kind"] === "session") {
-      if (!request.headers.has(LOCAL_ROUTE_HEADER)) return outcome;
-      const card = place(data["placeId"]);
+      const card = request.headers.has(LOCAL_ROUTE_HEADER) ? place(data["placeId"]) : undefined;
       const local = card && bridge.invite(card);
-      return local ? { ...outcome, result: { ok: true, data: { ...data, local } } } : outcome;
+      const more = { ...(local ? { local } : {}), ...opening(data["placeId"]) };
+      return { ...outcome, result: { ok: true, data: { ...data, ...more } } };
     }
     if (name !== "state.read" || !Array.isArray(data["places"])) return outcome;
     const places = (data["places"] as (typeof MachineInfo.Type)[]).map((machine) => {
       const card = machine.checkAllowed ? place(machine.placeId) : null;
-      return card ? { ...machine, localRoute: bridge.localRoute(card) } : machine;
+      return {
+        ...machine,
+        ...(card ? { localRoute: bridge.localRoute(card) } : {}),
+        ...opening(machine.placeId),
+      };
     });
     return { ...outcome, result: { ok: true, data: { ...data, places } } };
   }
@@ -7697,7 +7740,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
       : new Map<CardId, string>();
-    const waits = () => JSON.stringify([...(addressWaits(sql, graph, config, now) ?? [])]);
+    const waits = () =>
+      JSON.stringify([...(addressWaits(sql, graph, config, now) ?? []), ...this.sessionWaits(graph)]);
     const waited = waits();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
@@ -7721,7 +7765,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
-    // The card of a page says why its address does not open, so every open map hears of it.
+    // This plan may have taken a record away.
+    this.sessionReady.clear();
+    // A card says why its address does not open, so every open map hears of it.
     if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {
       const held = result.heldCards.get(row.cardId as CardId);

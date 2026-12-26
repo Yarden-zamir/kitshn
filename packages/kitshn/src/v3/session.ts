@@ -180,11 +180,22 @@ export function closeText(code: number, reason: string): string {
 export class SessionError extends CliError {
   /** Whether the work can go on over a new Session. */
   readonly passing: boolean;
-  constructor(message: string, passing = false) {
+  /** No machine answered the dial, so the Pass is unused, nothing started, and the same dial can work in a moment. */
+  readonly unanswered: boolean;
+  constructor(message: string, passing = false, unanswered = false) {
     super(message);
     this.passing = passing;
+    this.unanswered = unanswered;
   }
 }
+
+/** Why a dial failed. `later`: nothing refused it, so the way to the machine may only not be there yet. */
+export interface DialProblem {
+  readonly text: string;
+  readonly later: boolean;
+}
+/** Cloudflare or the tunnel answered for a machine that it does not reach. 404: the tunnel does not know the host yet. */
+const reachesNobody = (status: number) => status === 404 || status >= 500;
 
 /** The longest stdin frame. A smaller frame leaves room for other streams between the frames of a large write. */
 const FRAME_BYTES = 64 * 1024;
@@ -453,14 +464,19 @@ export class Session {
    * A grant with a `local` route dials that first, and the tunnel as well when nothing came in 100 ms or it failed. The
    * first `nonce` wins. Only the winner gets the proof, so the Pass opens one Session, and the others close as dials
    * that came to nothing. A direct dial never fails the Session: then the tunnel says what is wrong.
+   *
+   * With `opening`, kitshn did not write the address yet, so this never asks for it: a computer keeps the answer that a
+   * name does not exist for minutes. Then only a direct dial can open the Session.
    */
   static async open(
-    grant: Pick<SessionGrant, "pass" | "jobId" | "placeId" | "direct" | "local">,
+    grant: Pick<SessionGrant, "pass" | "jobId" | "placeId" | "direct" | "local" | "opening">,
     key: SessionKey,
     route: SessionRoute,
     open: OpenSocket = webSocket,
-    problem: (failure: string | null) => Promise<string> = async (failure) =>
-      `the Session did not open${failure === null ? "" : `: ${failure}`}.`,
+    problem: (failure: string | null) => Promise<DialProblem> = async (failure) => ({
+      text: `the Session did not open${failure === null ? "" : `: ${failure}`}.`,
+      later: false,
+    }),
     diagnosticLog?: (line: string) => void,
   ): Promise<Session> {
     // The WebSocket of Node takes no certificate, so there a Session keeps to the tunnel.
@@ -558,16 +574,16 @@ export class Session {
             }
             // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
             // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
-            const fail = (text: string, passing: boolean) => {
+            const fail = (text: string, passing: boolean, unanswered = false) => {
               if (phase === "nonce" && decided) return;
-              settle(new SessionError(text, passing));
+              settle(new SessionError(text, passing, unanswered));
             };
             if (code !== 1006 || phase !== "nonce") return fail(closeText(code, reason), isPassing(code));
             // A slow direct dial can still win where the tunnel is down.
             if (direct > 0) grace = setTimeout(noDirect.resolve, DIRECT_AFTER_TUNNEL_MS);
             else noDirect.resolve();
             void Promise.all([problem(failure), noDirect.promise]).then(
-              ([text]) => fail(text, isPassing(code)),
+              ([{ text, later }]) => fail(text, isPassing(code), later),
               (error: unknown) => fail(errorText(error), false),
             );
           },
@@ -580,6 +596,8 @@ export class Session {
       const startTunnel = () => {
         if (started || decided) return;
         started = true;
+        if (grant.opening)
+          return settle(new SessionError("kitshn still makes the address of this machine.", true, true));
         void dialOf(grant, route).then(({ url, headers }) => {
           if (decided) return;
           try {
@@ -590,7 +608,7 @@ export class Session {
         }, settle);
       };
       if (local === undefined) return startTunnel();
-      tunnel = setTimeout(startTunnel, LOCAL_ALONE_MS);
+      tunnel = setTimeout(startTunnel, grant.opening ? DIRECT_AFTER_TUNNEL_MS : LOCAL_ALONE_MS);
       const { search } = new URL(grant.direct);
       try {
         for (const address of local.addresses)
@@ -732,6 +750,8 @@ export class Session {
   }
 }
 
+const refused = (text: string): DialProblem => ({ text, later: false });
+
 /**
  * Why a direct dial to the session host of `url` failed, from one `HEAD` of the host with the same credentials. The
  * WebSocket of Node does not say which HTTP status refused the upgrade, so this asks again.
@@ -741,7 +761,7 @@ export async function directProblem(
   headers: Readonly<Record<string, string>>,
   fetcher: Fetch,
   placeId: string,
-): Promise<string> {
+): Promise<DialProblem> {
   const host = new URL(url).host;
   let status: number;
   try {
@@ -751,17 +771,26 @@ export async function directProblem(
       redirect: "manual",
     });
     if (routeResponse(response, "").outcome === "login")
-      return "Sign in with the same identity to reach the Session route.";
+      return refused("Sign in with the same identity to reach the Session route.");
     status = response.status;
   } catch (error) {
-    return `${host} does not answer (${errorText(error)}). The machine has no session host yet, or this network cannot reach it.`;
+    return {
+      text: `${host} does not answer (${errorText(error)}). The machine has no session host yet, or this network cannot reach it.`,
+      later: true,
+    };
   }
   if (status >= 300 && status < 400)
-    return `The Session route redirected (HTTP ${status}). Its status is unknown.`;
-  if (status === 401 || status === 403) return `Access required on ${host} (HTTP ${status}).`;
+    return refused(`The Session route redirected (HTTP ${status}). Its status is unknown.`);
+  if (status === 401 || status === 403) return refused(`Access required on ${host} (HTTP ${status}).`);
   if (status === 502 || status === 503 || status === 530)
-    return `Session route unreachable (HTTP ${status}). Check again with kitshn connection ${placeId}.`;
-  return `the session endpoint of ${host} did not open the Session (HTTP ${status}).`;
+    return {
+      text: `Session route unreachable (HTTP ${status}). Check again with kitshn connection ${placeId}.`,
+      later: true,
+    };
+  return {
+    text: `the session endpoint of ${host} did not open the Session (HTTP ${status}).`,
+    later: reachesNobody(status),
+  };
 }
 
 /**
@@ -774,25 +803,41 @@ export async function relayProblem(
   headers: Readonly<Record<string, string>>,
   fetcher: Fetch,
   placeId: string,
-): Promise<string> {
+): Promise<DialProblem> {
   const probe = new URL(url);
   probe.protocol = probe.protocol === "ws:" ? "http:" : "https:";
   let response: Response;
   try {
     response = await fetcher(probe, { method: "GET", headers: { ...headers }, redirect: "manual" });
   } catch (error) {
-    return `${probe.host} does not answer (${errorText(error)}).`;
+    return { text: `${probe.host} does not answer (${errorText(error)}).`, later: true };
   }
   if (response.status === 426)
-    return `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session. Check again with kitshn connection ${placeId}.`;
+    return {
+      text: `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session. Check again with kitshn connection ${placeId}.`,
+      later: true,
+    };
   const body: unknown = await response.json().catch(() => null);
   const error = isRecord(body) ? body["error"] : undefined;
   const message = isRecord(error) && typeof error["message"] === "string" ? error["message"] : null;
   if (message === null)
-    return `the kitshn at ${probe.host} has no Session relay for GitHub Actions (HTTP ${response.status}). Update kitshn, so its Worker serves ${probe.pathname}.`;
+    return refused(
+      `the kitshn at ${probe.host} has no Session relay for GitHub Actions (HTTP ${response.status}). Update kitshn, so its Worker serves ${probe.pathname}.`,
+    );
   if (response.status === 404)
-    return `kitshn refused the Session relay (HTTP 404): ${message} A Pass lives 60 s and opens one Session, so the dial may have timed out or already reached ${placeId}.`;
-  return `kitshn refused the Session relay (HTTP ${response.status}): ${message}`;
+    return refused(
+      `kitshn refused the Session relay (HTTP 404): ${message} A Pass lives 60 s and opens one Session, so the dial may have timed out or already reached ${placeId}.`,
+    );
+  return refused(`kitshn refused the Session relay (HTTP ${response.status}): ${message}`);
+}
+
+/** Why the link proxy of the daemon opened no Session. Bun names the HTTP status, and a dial that broke has none. */
+export function linkProblem(failure: string | null, placeId: string): DialProblem {
+  const status = /status code: (\d{3})\b/.exec(failure ?? "")?.[1];
+  return {
+    text: `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${placeId}.`,
+    later: status === undefined || reachesNobody(Number(status)),
+  };
 }
 
 /** How a Job Session ends: its exit code, or the signal that ended it, or why it did not start. */

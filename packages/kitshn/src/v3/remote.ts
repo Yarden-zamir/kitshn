@@ -103,6 +103,7 @@ import {
   closeText,
   dialOf,
   directProblem,
+  linkProblem,
   isPassing,
   pumpJob,
   relayProblem,
@@ -194,6 +195,8 @@ export interface Place {
   readonly checkAllowed?: boolean;
   /** Whether a Session from here goes straight to the machine, or why not. An older kitshn sends none. */
   readonly localRoute?: LocalRouteState;
+  /** kitshn still makes the address of its Sessions at Cloudflare. */
+  readonly opening?: boolean;
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
@@ -324,6 +327,7 @@ export async function readState(
       placeId: text(place["placeId"]),
       name: text(place["name"]),
       connected: place["connected"] === true,
+      ...(place["opening"] === true ? { opening: true } : {}),
       ...(isRecord(place["connection"])
         ? {
             connection: place["connection"] as unknown as import("@kitshn/core/client").MachineConnection,
@@ -589,7 +593,88 @@ async function openTimed(
   return session;
 }
 
-export function openSession(
+/** The longest wait for an address that kitshn still makes. */
+const OPENING_MS = 30_000;
+/** The same where kitshn does not say so. A tunnel that is down looks alike, and there no wait helps. */
+const UNREACHED_MS = 10_000;
+/** The time between two tries. */
+const OPENING_PAUSE_MS = 2000;
+/** How a caller ends the wait of `openSession` sooner. */
+export interface OpeningLimit {
+  /** `--timeout`, which counts from the start of the command. */
+  readonly timeoutMs?: number | null;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Opens the Session of a Pass. After a join, a machine is connected some seconds before Cloudflare has the address of its
+ * Sessions, so this waits for it, and says so once. It repeats only a dial that no machine answered: then the Pass is
+ * unused and nothing started. A refusal and a machine that is offline end it at once.
+ */
+export async function openSession(
+  remote: Remote,
+  grant: SessionGrant,
+  key: SessionKey,
+  route: SessionRoute,
+  { timeoutMs = null, signal }: OpeningLimit = {},
+): Promise<Session> {
+  const { io } = remote;
+  const { placeId } = grant;
+  const started = Date.now();
+  const longest = grant.opening ? OPENING_MS : UNREACHED_MS;
+  const limit = Math.min(longest, timeoutMs ?? longest);
+  let paused = 0;
+  let name: string = placeId;
+  let said = false;
+  /** The machine as kitshn sees it now, or null for a caller who may not see it. */
+  const look = async () => {
+    const state = await readState(remote.client, { _passive: true }).catch(() => null);
+    const place = state?.places.find((each) => each.placeId === placeId) ?? null;
+    if (place) name = nameWithId(place.name, placeId);
+    return place;
+  };
+  /** False: the time is over. */
+  const pause = async () => {
+    if (Math.max(Date.now() - started, paused) + OPENING_PAUSE_MS > limit) return false;
+    if (!said)
+      io.err(
+        `kitshn: ${name} is connected, but its address at Cloudflare ${grant.opening ? "is not ready yet" : "does not answer"}. Waiting up to ${Math.round(limit / 1000)} s for it.`,
+      );
+    said = true;
+    await (io.sleep ?? wait)(OPENING_PAUSE_MS);
+    paused += OPENING_PAUSE_MS;
+    signal?.throwIfAborted();
+    return true;
+  };
+  const timedOut = (why: string) =>
+    timeoutMs !== null && timeoutMs <= limit
+      ? new CliError(`Command timed out after ${timeoutMs / 1000} s. Nothing started on ${name}. ${why}`)
+      : null;
+  let opening = grant.opening === true;
+  for (;;)
+    try {
+      return await dialSession(remote, { ...grant, opening }, key, route);
+    } catch (error) {
+      if (!(error instanceof SessionError) || !error.unanswered) throw error;
+      const place = await look();
+      if (!opening) {
+        if (place && !place.connected) throw error;
+        if (!(await pause())) throw timedOut(error.message) ?? error;
+        continue;
+      }
+      if (place && !place.connected) return fail(`The machine ${name} went offline, so nothing started.`);
+      // A caller who may not see the machine cannot ask, so only the pauses count.
+      const still = place ? place.opening === true : paused < 2 * OPENING_PAUSE_MS;
+      // The pause also stands before the first dial, because a new address takes a moment to be known everywhere.
+      if (!(await pause())) {
+        const why = "kitshn still makes its address at Cloudflare.";
+        throw timedOut(why) ?? new CliError(`${why} Nothing started on ${name}. Try again in a minute.`);
+      }
+      opening = still;
+    }
+}
+
+function dialSession(
   remote: Remote,
   grant: SessionGrant,
   key: SessionKey,
@@ -613,7 +698,7 @@ export function openSession(
           return relayProblem(url, headers, remote.fetch, grant.placeId);
         }
         case "link":
-          return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
+          return linkProblem(failure, grant.placeId);
       }
     },
     remote.io.env["KITSHN_SESSION_DIAGNOSTICS"] === "1" ? (line) => remote.io.err(line) : undefined,
@@ -672,6 +757,8 @@ export async function runJobSession(
   shellHint?: string,
   /** The Job that this Session started, which the machine stops when the Session ends. */
   job?: { readonly cardId: string; readonly jobId: string },
+  /** What `timeoutMs` lost already, before the Session was open. */
+  waitedMs = 0,
 ): Promise<number> {
   const check =
     job === undefined
@@ -683,10 +770,13 @@ export async function runJobSession(
   const timer =
     timeoutMs === null
       ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          session.close(SESSION_CLOSE.ended, "command timed out");
-        }, timeoutMs);
+      : setTimeout(
+          () => {
+            timedOut = true;
+            session.close(SESSION_CLOSE.ended, "command timed out");
+          },
+          Math.max(timeoutMs - waitedMs, 1),
+        );
   const stop =
     io.onSignal?.((name: LocalSignal) => {
       if (name === "INT" && ++interrupts > 1)
@@ -889,13 +979,16 @@ async function finishRun(
     return fail(
       "This kitshn cannot check a file before the command starts, so nothing was sent and nothing ran. Update kitshn, or copy the file with kitshn cp first.",
     );
+  const started = Date.now();
+  const session = await openSession(remote, grant, key, route, { timeoutMs: flags.timeoutMs });
   return runJobSession(
     io,
-    await openSession(remote, grant, key, route),
+    session,
     file ? only(file) : flags.stdin && !without,
     flags.timeoutMs,
     shellHint,
     { cardId, jobId: grant.jobId },
+    Date.now() - started,
   );
 }
 
@@ -1490,7 +1583,9 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     const grant = grantOf("exec.run", await passing(call));
     abort.signal.throwIfAborted();
     const { local: _local, ...tunnel } = grant;
-    const session = await openSession(remote, file.tunnelOnly ? tunnel : grant, key, route);
+    const session = await openSession(remote, file.tunnelOnly ? tunnel : grant, key, route, {
+      signal: abort.signal,
+    });
     sessions.push(session);
     session.watchClosely();
     file.ways.add(wayOf(session, route));
