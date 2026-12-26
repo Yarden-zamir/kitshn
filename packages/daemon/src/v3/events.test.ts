@@ -208,6 +208,23 @@ describe("local events", () => {
     expect(ran).toEqual([]);
   });
 
+  it("works beside a type that this machine does not know, online and offline, also after a restart", async () => {
+    const strange = trigger("strange", { on: "place.moon_landing" });
+    const { events, kitshn, ran, data } = setup(
+      () => ({ id: "wake-1", deliveries: 1, skipped: 0 }),
+      [strange, trigger("s1")],
+    );
+    expect(table(data).list.map((each) => each.subscriptionId)).toEqual(["strange", "s1"]);
+    events.online(["accounts.logged_out", "place.moon_landing", "place.wake"]);
+    events.emit(wake("wake-1"));
+    await settle(events);
+    expect(kitshn.calls.map((call) => call.op)).toEqual(["events.publish"]);
+    events.offline();
+    events.emit(wake("wake-2"));
+    await settle(events);
+    expect(ran).toEqual(["s1:wake-2:1"]);
+  });
+
   it("runs the offline triggers while kitshn is unreachable, then reports the runs before it publishes", async () => {
     const { events, kitshn, ran, data } = setup(
       (op, input) =>

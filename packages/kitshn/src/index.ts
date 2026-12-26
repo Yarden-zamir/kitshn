@@ -368,19 +368,6 @@ export type EventPayloads = {
     readonly daysLeft: number;
   };
   readonly "value.expired": { readonly cardId: string; readonly key: string; readonly expiresAt: number };
-  readonly "accounts.logged_out": {
-    readonly cardId: string;
-    readonly slotId: string;
-    readonly provider: string;
-  };
-  readonly "accounts.stale": { readonly cardId: string; readonly slotId: string; readonly provider: string };
-  readonly "accounts.expiring": {
-    readonly cardId: string;
-    readonly slotId: string;
-    readonly provider: string;
-    readonly expiresAt: number | null;
-  };
-  readonly "accounts.ready": { readonly cardId: string; readonly slotId: string; readonly provider: string };
 };
 
 type EventFields = {

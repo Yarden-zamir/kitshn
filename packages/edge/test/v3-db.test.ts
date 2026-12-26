@@ -650,10 +650,11 @@ describe("migrateV3", () => {
           "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB '_cf_*' ORDER BY name",
         )
         .toArray()
-        // A column that came later stands at the end, so only the words count.
+        // A column that came later stands at the end, and SQLite quotes the name of a renamed table, so only the words count.
         .map(
           (each) =>
             `${each.name}: ${each.sql
+              .replaceAll('"', "")
               .split(/[\s,()]+/)
               .toSorted()
               .join(" ")}`,

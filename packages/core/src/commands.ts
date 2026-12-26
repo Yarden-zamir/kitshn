@@ -38,8 +38,7 @@ export const deployOperations = [
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
 /** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
-export const answersOnce = (name: string) =>
-  ["proxy.issue_token", "github.mint_token", "accounts.login"].includes(name);
+export const answersOnce = (name: string) => ["proxy.issue_token", "github.mint_token"].includes(name);
 
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";

@@ -41,6 +41,27 @@ For T3, an allowed machine or device visitor can carry `visitor.displayName`. A 
 
 The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages](../../packages/daemon/src/v3/protocol.ts), routes calls and limits visitor checks and grant updates to the integration's Cards. The daemon uses its current policy snapshot for local checks. The integration can declare a [recipe schema](../../packages/core/src/json-schema.ts).
 
+A plugin connects like this:
+
+- The answer to `register` names every machine that this one reaches (`peers`). After a start of the daemon it waits up to 10 seconds for kitshn, so give it a longer timeout. An empty list means that there is none.
+- If kitshn said nothing in that time, the answer is `ok: false` and the socket closes. Keep the last list and connect again.
+- The socket is there only while the daemon takes connections. After a crash of the daemon an old file can stay, and it refuses each connection at once.
+- `state-set` waits up to 10 seconds for kitshn too. If its answer got lost, a write with `expectedRev` fails, because kitshn may have it already: read the state again.
+
+A plugin reports the problems of a Card that holds its capability, and Health and the notifications show them:
+
+```json
+{
+  "type": "card-issue",
+  "id": "i1",
+  "cardId": "<cardId>",
+  "issues": [{ "kind": "backup.no_space", "severity": "warning", "since": 1700000000000 }]
+}
+```
+
+- Each kind is `<plugin>.<kind>` and stands in `issues` of the plugin's `register`. `slotId` tells several problems of one kind apart.
+- `"issues": []` clears the reports of this plugin for the Card. So does the end of its connection.
+
 [Socket permissions](../internals/providers.md) define a local trust boundary. Other processes under the same OS account can connect. A caller that receives a value must also respect its [key metadata](../../packages/core/src/key-meta.ts).
 
 ### 1.5 Active Sites

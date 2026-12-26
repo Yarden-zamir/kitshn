@@ -501,12 +501,12 @@ const stripAccepts = (plugins: readonly PluginReport[]) =>
   plugins.map(({ accepts: _accepts, ...plugin }) => plugin);
 
 const stripPluginExtras = (plugins: readonly PluginReport[]) =>
-  plugins.map(({ accepts: _accepts, issues: _issues, authOrigins: _origins, ...plugin }) => plugin);
+  plugins.map(({ accepts: _accepts, issues: _issues, ...plugin }) => plugin);
 
 /**
  * The plugins of a status as the socket attachment keeps them. Drop accepts are capped per plugin (protocol.ts), but
  * many external plugins — or non-Latin1 text, which V8 structured-clone stores at 2 bytes per UTF-16 code unit — can
- * still pass the 16 KiB limit; then accepts (and if still over, issue declarations and authOrigins) go, so the rest
+ * still pass the 16 KiB limit; then accepts (and if still over, issue declarations) go, so the rest
  * of the report still lands.
  */
 export function fitAttachment(plugins: readonly PluginReport[]): readonly PluginReport[] {

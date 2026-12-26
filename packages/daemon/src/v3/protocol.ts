@@ -26,12 +26,11 @@ import {
   type MeshProxyTarget,
   type PlaceMeshMode,
   type UidCheckMode,
+  isRecord,
 } from "@kitshn/core/client";
 import {
-  ACCOUNTS_MAX_AUTH_ORIGINS,
   CardHealthSchema,
   CardIssueSchema,
-  EVENT_TYPES,
   HealthcheckSchema,
   OfflineTriggerSchema,
   ScriptText,
@@ -39,7 +38,6 @@ import {
   STATS_MIN_POINTS,
   STATS_WINDOWS,
   WORKLOAD_DRIVERS,
-  authOriginProblem,
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { Schema } from "effect";
@@ -274,7 +272,6 @@ export const CardGrants = Schema.Struct({
           endsAt: Schema.NullOr(Schema.Int),
           source: Schema.optionalKey(Schema.Literals(["oauth", "wire"])),
           externalId: Schema.optionalKey(Text),
-          excluded: Schema.optionalKey(Schema.Array(Text)),
         }),
       ),
     }),
@@ -838,7 +835,8 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("events"),
-    subscribed: Schema.Array(Schema.Literals(EVENT_TYPES)),
+    /** Text, because another version of kitshn can name a type that this daemon does not know and never publishes. */
+    subscribed: Schema.Array(Text),
     triggers: Schema.Array(OfflineTriggerSchema),
     hash: Hash,
   }),
@@ -1041,12 +1039,6 @@ export const PluginIssueDecl = Schema.Struct({
 });
 export type PluginIssueDecl = typeof PluginIssueDecl.Type;
 
-const AuthOrigin = Schema.String.check(
-  Schema.makeFilter((text: string) => authOriginProblem(text) ?? undefined, {
-    expected: "an https origin such as https://claude.ai",
-  }),
-);
-
 export const ExternalManifest = Schema.Struct({
   plugin: PluginName,
   version: Text,
@@ -1070,9 +1062,6 @@ export const ExternalManifest = Schema.Struct({
   issues: Schema.optionalKey(
     Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
   ),
-  authOrigins: Schema.optionalKey(
-    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
-  ),
 });
 export type ExternalManifest = typeof ExternalManifest.Type;
 
@@ -1087,9 +1076,6 @@ export const PluginReport = Schema.Struct({
   capability: Schema.optionalKey(PluginCapability),
   issues: Schema.optionalKey(
     Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
-  ),
-  authOrigins: Schema.optionalKey(
-    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
   ),
 });
 export type PluginReport = typeof PluginReport.Type;
@@ -1348,15 +1334,16 @@ export const PluginMessage = Schema.Union([
     id: Text,
     ...ExternalManifest.fields,
   }),
-  /** Capability 4: may the visitor with these identity headers (or audience-bound `attest`) reach the card? */
+  /** Capability 4: may the visitor with these identity headers reach the card? */
   Schema.Struct({
     type: Schema.Literal("check"),
     id: Text,
     cardId: CardId,
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
-    op: Schema.optionalKey(Text),
-    attest: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384))),
+    /** An older plugin asked with these for an account (#909). The daemon must see them to refuse. */
+    op: Schema.optionalKey(Unknown),
+    attest: Schema.optionalKey(Unknown),
   }),
   /** Report active issues for a card owned by this external plugin (empty list clears). */
   Schema.Struct({
@@ -1388,8 +1375,8 @@ export const PluginMessage = Schema.Union([
     labels: Schema.optionalKey(Labels),
     /** The first call of a new subject puts its leaf in the Member set `<placeId>/<plugin>:<group>`. */
     group: Schema.optionalKey(PluginName),
-    /** Optional audience restriction, such as `accounts:<cardId>`. Rejected by `forward` and `/proxy/*`. */
-    aud: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+    /** The daemon must see an audience to refuse it. A token without the one asked for would open more. */
+    aud: Schema.optionalKey(Unknown),
     ttlMs: Schema.optionalKey(TtlMs),
   }),
   /**
@@ -1631,7 +1618,9 @@ export type DaemonToPlugin =
 
 const decodeSocketMessage = Schema.decodeUnknownSync(PluginMessage);
 const decodeRegistration = Schema.decodeUnknownSync(PluginMessage.members[0], { onExcessProperty: "error" });
-export const decodePluginMessage = (value: unknown): PluginMessage =>
-  typeof value === "object" && value !== null && "type" in value && value.type === "register"
-    ? decodeRegistration(value)
-    : decodeSocketMessage(value);
+export function decodePluginMessage(value: unknown): PluginMessage {
+  if (!isRecord(value) || value["type"] !== "register") return decodeSocketMessage(value);
+  // The sign-in pages of accounts (#909). A plugin that still names them registers without them.
+  const { authOrigins: _, ...registration } = value;
+  return decodeRegistration(registration);
+}

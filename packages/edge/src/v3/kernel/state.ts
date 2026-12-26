@@ -103,7 +103,7 @@ export interface V3State {
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   /**
    * The cards in `cards` with an active issue that a plugin of their machine reported (`card-issue`, stats.ts), such as
-   * an account slot that needs sign-in. A missing card has none. Optional: a Worker before protocol 4.6 sends none.
+   * a full disk of its service. A missing card has none. Optional: a Worker before protocol 4.6 sends none.
    */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
   /**

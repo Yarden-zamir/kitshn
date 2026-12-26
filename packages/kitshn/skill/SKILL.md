@@ -81,7 +81,7 @@ A Compose app also names the key under `environment` in its Compose file. A Site
 
 Check key names with `kitshn vault list <store>`. Pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 
-Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. When you choose how an app calls an API, see `kitshn skill show proxies`: the app can call it without ever holding the credential. For account slots or an attested caller use `kitshn skill show accounts`.
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. When you choose how an app calls an API, see `kitshn skill show proxies`: the app can call it without ever holding the credential.
 
 ## Recover without repeating a write
 
