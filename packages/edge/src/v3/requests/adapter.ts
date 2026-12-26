@@ -492,8 +492,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     });
   }
   function issueProof(response: RequestResponse, method: Method, requirement?: string) {
+    // In a transaction of its own, so a request that this look closes stays closed.
+    const a = binding(response, requirement);
     return s.store.transactionSync(() => {
-      const a = binding(response, requirement);
       if (method === "access") {
         allow(a.methods.includes("access"), { reason: "method-not-allowed" });
         return issue(s, a, "access");
@@ -520,7 +521,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         : evidence.method === "browser"
           ? { ...evidence, adapter: kernel.browser!, verifierSession: login.sessionRef }
           : { ...evidence, verifierSession: login.sessionRef };
-    await prove(s, a, nonce, checked, (id) => {
+    const proved = prove(s, a, nonce, checked, (id) => {
       if (response.action !== "verify")
         return inspect(response, (review, row, plan, actor) => {
           const { proofs } = approval(response.action, review, row, plan, actor);
@@ -537,6 +538,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       if (answered !== true) throw new Refused(answered);
       return true;
     });
+    await proved.catch((error: unknown) => {
+      // As in `issueProof`: a look of its own, which also says why.
+      if (error instanceof Refused) binding(response, requirement);
+      throw error;
+    });
   }
   function signed(response: RequestResponse, providerId: string) {
     return inspect(response, (review, row, plan, actor) => {
@@ -550,6 +556,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     const initial = signed(response, providerId);
     const result = await verifySignedCheck(jwt, initial.provider, initial.c, s.now());
     allow(result, { reason: "check-failed" });
+    // As in `issueProof`: a look of its own.
+    signed(response, providerId);
     return s.store.transactionSync(() => {
       const current = signed(response, providerId);
       const id = reserveSignedCheck(s.sql, result, current.provider, current.c, s.now());
@@ -588,12 +596,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       requests.read(id, context().actor, s.now(), (review) => {
         if (!login || !review.startedBy) return {};
         const mine = current(review);
-        const other = mine ? null : s.liveLogin(review.startedBy.login);
         return {
           login: {
             since: review.startedBy.since,
             current: mine,
-            shared: other !== null && other.digest === s.live(login.sessionRef).digest,
+            shared: !mine && s.shares(login.sessionRef, s.signIns(review.startedBy.login)),
           },
         };
       }),
@@ -604,10 +611,10 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           current(review) ? { reason: "this-login" } : null,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
-        const other = result.value && s.liveLogin(result.value.login);
-        const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
-        if (other) s.end(other);
-        return { name: result.value?.name ?? "The other login", ended: other !== null, here };
+        const signIns = result.value ? s.signIns(result.value.login) : [];
+        const here = login !== null && s.shares(login.sessionRef, signIns);
+        for (const each of signIns) s.end(each);
+        return { name: result.value?.name ?? "The other login", ended: signIns.length > 0, here };
       }),
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),

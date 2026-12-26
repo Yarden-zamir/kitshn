@@ -66,7 +66,7 @@ import {
 } from "./common.ts";
 import { givenByBag } from "./env-rules.ts";
 import { localEnvValue, type EnvSpec } from "./env.ts";
-import { RECIPE_FILE } from "./evaluate.ts";
+import { RECIPE_FILE, insideGit } from "./evaluate.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
 import {
   check,
@@ -486,6 +486,7 @@ const composeNeedsBuild = (compose: NonNullable<App["compose"]>, text: string) =
 /** The commit that a deploy ships, for its release record: `GITHUB_SHA`, else `git rev-parse HEAD`, else none. */
 function commitOf(dir: string, env: Readonly<Record<string, string | undefined>>): string | undefined {
   let sha = env["GITHUB_SHA"];
+  if (sha === undefined && !insideGit(dir)) return undefined;
   if (sha === undefined)
     try {
       sha = execFileSync("git", ["rev-parse", "HEAD"], {
