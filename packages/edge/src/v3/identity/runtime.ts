@@ -1,5 +1,5 @@
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
-import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
@@ -190,6 +190,26 @@ export function runtimeRequests(
             ]
           : [];
       });
+    },
+    shown(memberId, session) {
+      if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
+      let source: ReturnType<Kernel["source"]> | undefined;
+      let names: ReturnType<typeof requestNames> | undefined;
+      const { read, promptView } = requestAdapter(
+        s,
+        { ...kernel, source: () => (source ??= kernel.source()) },
+        {
+          identity: { memberId, plugin: null, preview: false },
+          login: session === null ? null : { sessionRef: session, device: "" },
+        },
+        true,
+      );
+      return (id) => {
+        const view = session === null ? promptView(id) : read(id);
+        if (!view) return null;
+        names ??= requestNames(s.sql, memberId, s.now());
+        return { ...view, names: names(view), ...requestCommand(s.sql, id) };
+      };
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {

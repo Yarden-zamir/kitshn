@@ -42,6 +42,19 @@ function loginCookies(h: Headers) {
 export function hasLoginCookie(h: Headers) {
   return loginCookies(h).length !== 0;
 }
+/** The login that a read of the map comes from, only to say which requests came from another one. It grants nothing. */
+export function readingSession(request: Request, s: Sessions, member: string): string | null {
+  const [login] = loginCookies(request.headers);
+  const handle = login?.slice(cookie.length + 1) ?? request.headers.get("Kitshn-Login");
+  if (!handle) return null;
+  try {
+    const session = byHandle(s, handle);
+    return session.member === member ? session.id : null;
+  } catch (error) {
+    if (error instanceof Refused) return null;
+    throw error;
+  }
+}
 function credentials(request: Request, s: Sessions) {
   const h = request.headers;
   const origin = h.get("origin");

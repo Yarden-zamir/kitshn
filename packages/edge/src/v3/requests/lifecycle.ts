@@ -76,6 +76,8 @@ export class Requests {
   constructor(
     private readonly storage: Storage,
     private readonly authority: RequestAuthority,
+    /** Only for `read`: it says what a look finds, and writes nothing. */
+    private readonly still = false,
   ) {
     this.sql = storage.sql;
   }
@@ -277,6 +279,7 @@ export class Requests {
 
   private close(review: Review, closed: Closed): Snapshot {
     const { id, now, attempt } = review;
+    if (this.still) return { review: { ...review, attempt: null }, closed, closedAt: now };
     check(
       this.sql.exec(
         "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
@@ -340,7 +343,13 @@ export class Requests {
         reset.push(row.id);
       }
     }
-    if (reset.length) {
+    if (reset.length && this.still)
+      review = {
+        ...review,
+        attempt: session === "ended" ? null : review.attempt,
+        rows: review.rows.map((row) => (reset.includes(row.id) ? { ...row, answer: null } : row)),
+      };
+    else if (reset.length) {
       for (const rowId of reset) {
         this.sql.exec("DELETE FROM request_answers WHERE parent=? AND row_id=?", review.id, rowId);
         this.sql.exec(

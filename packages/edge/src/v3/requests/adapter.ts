@@ -98,6 +98,8 @@ class Authority implements RequestAuthority {
   // A review object never survives a transition. Rebuild after any asynchronous verification.
   private sources = new WeakMap<Review["origin"], ReturnType<typeof index>>();
   private plans = new WeakMap<Review["origin"], Plan>();
+  /** A kernel that gives the same source for many requests has it indexed once. */
+  private indexed = new WeakMap<Source, ReturnType<typeof index>>();
   constructor(
     readonly s: Sessions,
     readonly kernel: Kernel,
@@ -107,7 +109,8 @@ class Authority implements RequestAuthority {
     if (cached) return cached;
     const source = this.kernel.source();
     const settings = source.settings;
-    const result = index(
+    const known = this.indexed.get(source);
+    const result = known ?? index(
       {
         input: source.input,
         providers: (row, locator) => source.providers(row, locator),
@@ -123,6 +126,7 @@ class Authority implements RequestAuthority {
       },
       this.s.auth.trustVersion(),
     );
+    this.indexed.set(source, result);
     if (review) this.sources.set(review.origin, result);
     return result;
   }
@@ -316,9 +320,9 @@ type Submission =
   | Omit<Extract<Evidence, { method: "browser" }>, "verifierSession" | "adapter">;
 
 /** Construct per authenticated kernel action. No wire or transport decoder accepts this context. */
-export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated) {
+export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated, still = false) {
   const authority = new Authority(s, kernel);
-  const requests = new Requests(s.store, authority);
+  const requests = new Requests(s.store, authority, still);
   const { identity, login } = auth;
   function context() {
     allow(kernel.enabled() === true, { reason: "switched-off" });
