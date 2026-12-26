@@ -213,6 +213,7 @@ export async function fixture(state: DurableObjectState) {
   }
   return {
     bindings,
+    state,
     storage: state.storage,
     pushes,
     sql,

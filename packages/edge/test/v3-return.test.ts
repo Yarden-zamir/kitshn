@@ -129,11 +129,18 @@ const status = (object: string) =>
 const inside = <R>(object: string, body: (sql: SqlStorage, state: DurableObjectState) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql, state)) as Promise<R>;
 const quiet = (object: string) => runInDurableObject(stub(object), (instance) => instance.stopReconciler());
-/** Whether somebody set an alarm that `alarm` stands in for. One that is due already fires, and is not set any more. */
-const wasSet = async (
-  alarm: { readonly mock: { readonly calls: unknown[] } },
-  storage: DurableObjectStorage,
-) => alarm.mock.calls.length > 0 || (await storage.getAlarm()) !== null;
+/**
+ * Waits until somebody set an alarm that `alarm` stands in for. One that is due fires at any moment, and is not set any
+ * more then. So this looks at the calls last: an alarm that fires between the two looks shows in one of them.
+ */
+const setsAlarm = (object: string, alarm: { readonly mock: { readonly calls: unknown[] } }) =>
+  vi.waitFor(
+    async () => {
+      const next = await inside(object, (_, { storage }) => storage.getAlarm());
+      expect(next !== null || alarm.mock.calls.length > 0).toBe(true);
+    },
+    { timeout: 5000 },
+  );
 const kinds = (sql: SqlStorage) =>
   sql
     .exec<{ kind: string }>("SELECT DISTINCT plugin_kind AS kind FROM plugin_kv")
@@ -634,9 +641,7 @@ describe("a copy that does not come back into an empty kitshn", () => {
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
     // The alarm that fired while kitshn was shut is used up, and the start after it sets the next one.
-    await runInDurableObject(stub(object), async (_, { storage }) =>
-      expect(await wasSet(alarm, storage)).toBe(true),
-    );
+    await setsAlarm(object, alarm);
     await quiet(object);
     await resume(object);
     expect(await inside(object, (sql) => rights(sql))).toEqual(before);
@@ -673,16 +678,16 @@ describe("a copy that does not come back into an empty kitshn", () => {
     expect(await status(object)).toEqual(DONE);
     await quiet(object);
     expect((await resume(object)).ok).toBe(true);
+    const alarm = vi.fn(async () => {});
     await runInDurableObject(stub(object), async (instance, { storage }) => {
       const run = instance.alarm.bind(instance);
       await storage.deleteAlarm();
-      const alarm = vi.fn(async () => {});
       Object.assign(instance, { alarm });
       await run();
-      expect(await wasSet(alarm, storage)).toBe(true);
-      const blob = store.getPluginKv(storage.sql, "moved-sites", "site")!;
-      expect(new TextDecoder().decode(blob)).toBe(note);
     });
+    await setsAlarm(object, alarm);
+    const blob = await inside(object, (sql) => store.getPluginKv(sql, "moved-sites", "site")!);
+    expect(new TextDecoder().decode(blob)).toBe(note);
     expect(said.mock.calls.flat().join()).toContain("Invalid note of a moved site");
   });
 
