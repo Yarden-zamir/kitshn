@@ -30,6 +30,7 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
+import { readsAddresses } from "../src/v3/kernel/shown-members.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
@@ -75,9 +76,27 @@ export type Answer = {
   error?: { code: string; message: string };
 };
 
+/**
+ * Everybody here has an address in their name, as a guest who became a Member. So each test of several approvals also
+ * proves `state/addresses` for every answer and page that it reads.
+ */
+const MARK = "@marked.example";
+async function unmarked(sql: SqlStorage, who: string, path: string, response: Response) {
+  if (!response.headers.get("content-type")?.includes("json")) return response;
+  const text = await response.text();
+  const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
+    ([, name, login]) => (name ?? login) !== who,
+  );
+  if (others.length > 0 && !readsAddresses(loadGraph(sql), who as MemberId, Date.now()))
+    throw new Error(
+      `${who} reads an address in ${path}: ${text.slice(Math.max(0, others[0]!.index - 160), others[0]!.index + 40)}`,
+    );
+  return new Response(text.replaceAll(MARK, ""), response);
+}
+
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-export async function fixture(state: DurableObjectState) {
+export async function fixture(state: DurableObjectState, mark = MARK) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
@@ -88,8 +107,15 @@ export async function fixture(state: DurableObjectState) {
   beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   for (const id of ["owner", "jo", "kim"])
-    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
-  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+    putMember(sql, {
+      kind: "leaf",
+      id,
+      verifier: "person",
+      externalId: id + "@example.com",
+      body: { name: id + mark },
+    });
+  const botName = { name: "bot" + mark };
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: botName });
   putMember(sql, {
     kind: "leaf",
     id: "shop",
@@ -183,7 +209,7 @@ export async function fixture(state: DurableObjectState) {
         brought: (caller, events) => this.brought(caller, events),
         noteBrought: (request, events) => this.noteBrought(request, events),
         landStart: (job) => this.landWorker(job),
-        nameOf: (member) => member,
+        nameOf: this.publicName,
       });
       const repoPlugin = githubPlugin({
         verify: { audiences: [origin], ownerIds: ["7"] },
@@ -340,32 +366,38 @@ export async function fixture(state: DurableObjectState) {
   let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
-    worker.fetch(
-      new Request(origin + path, {
-        method: "POST",
-        body,
-        headers: {
-          "content-type": "application/json",
-          "cf-access-jwt-assertion": await accessToken(
-            "admin",
-            who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" },
-            {
-              issuedAt: Math.floor(Date.now() / 1000),
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ),
-          // The CLI makes a new one for each call.
-          "x-kitshn-request-id": crypto.randomUUID(),
-          ...headers,
-        },
-      }),
-      bindings,
+    unmarked(
+      sql,
+      who,
+      path,
+      await worker.fetch(
+        new Request(origin + path, {
+          method: "POST",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "cf-access-jwt-assertion": await accessToken(
+              "admin",
+              who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" },
+              {
+                issuedAt: Math.floor(Date.now() / 1000),
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              },
+            ),
+            // The CLI makes a new one for each call.
+            "x-kitshn-request-id": crypto.randomUUID(),
+            ...headers,
+          },
+        }),
+        bindings,
+      ),
     );
   /** The page of a request to one person. */
   const page = async (who: string, id: string) => {
     const login = await accessToken("admin", { email: who + "@example.com" });
     const headers = { "cf-access-jwt-assertion": login };
-    return worker.fetch(new Request(`${origin}/api/asks/${id}`, { headers }), bindings);
+    const path = "/api/asks/" + id;
+    return unmarked(sql, who, path, await worker.fetch(new Request(origin + path, { headers }), bindings));
   };
   const op = async (who: string, name: string, input: unknown, body?: string) =>
     (
@@ -824,12 +856,15 @@ export async function fixture(state: DurableObjectState) {
   };
 }
 
-export const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
+const inside = (mark?: string) => (name: string, test: (f: Fixture) => Promise<void>) =>
   it(name, () =>
     runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
-      test(await fixture(state)),
+      test(await fixture(state, mark)),
     ),
   );
+export const scenario = inside();
+/** Without an address in the names, for a test of the words that an owner reads. */
+export const plainScenario = inside("");
 
 export const HOUR = 60 * 60 * 1000;
 

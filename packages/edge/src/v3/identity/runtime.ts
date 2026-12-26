@@ -35,6 +35,8 @@ import { policyMap } from "../sharing/map.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
+import { loadGraph } from "../kernel/graph.ts";
+import { shownRequest } from "../kernel/shown-members.ts";
 import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
@@ -249,6 +251,7 @@ export function runtimeRequests(
           .one().login;
       const api = actions(actor);
       const names = requestNames(s.sql, actor.member as MemberId, s.now());
+      const shown = shownRequest(loadGraph(s.sql), actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
@@ -276,11 +279,11 @@ export function runtimeRequests(
       if (past) {
         const { sender, ...view } = past;
         return [
-          {
+          shown({
             ...view,
             names: names(view),
             ...(view.login ? { login: { ...view.login, ...keepsOpen(view, () => sender!) } } : {}),
-          },
+          }),
           ...waiting(),
         ];
       }
@@ -290,7 +293,7 @@ export function runtimeRequests(
           const view = read(id);
           return view && (id === opened || view.state === "pending" || view.state === "ready")
             ? [
-                {
+                shown({
                   ...view,
                   names: names(view),
                   ...requestRun(s.sql, view),
@@ -305,7 +308,7 @@ export function runtimeRequests(
                         },
                       }
                     : {}),
-                },
+                }),
               ]
             : [];
         });
@@ -323,6 +326,7 @@ export function runtimeRequests(
       const reads = kernelOf(still);
       let source: ReturnType<Kernel["source"]> | undefined;
       let names: ReturnType<typeof requestNames> | undefined;
+      let told: ReturnType<typeof shownRequest> | undefined;
       const look = requestAdapter(
         still,
         { ...reads, source: () => (source ??= reads.source()) },
@@ -336,7 +340,8 @@ export function runtimeRequests(
       return (id) => {
         const named = (view: RequestView) => {
           names ??= requestNames(still.sql, memberId, s.now());
-          return { ...view, names: names(view) };
+          told ??= shownRequest(loadGraph(still.sql), memberId, s.now());
+          return told({ ...view, names: names(view) });
         };
         if (!still.sql.exec(STORED_REQUEST, id).toArray().length) {
           const { sender: _, ...view } = before(id) ?? { sender: undefined };
@@ -344,11 +349,11 @@ export function runtimeRequests(
         }
         const view = session === null ? look.promptView(id) : look.read(id);
         if (!view) return null;
-        return {
-          ...named(view),
+        return named({
+          ...view,
           ...requestCommand(still.sql, id),
           ...takenBack(still.sql, memberId, id, s.now()),
-        };
+        });
       };
     },
     opens(actor, id) {

@@ -269,6 +269,21 @@ describe("device invites (K-1601)", () => {
       expect((await op(object, agent, "device.invite", input)).status).toBe(202);
     });
 
+    it("names the group and the account without an address", async () => {
+      const object = await asking();
+      await inDb(object, (sql) => {
+        putMember(sql, { id: "helpers", kind: "set", body: { name: "Helpers of ana@example.com" } });
+        putMember(sql, { id: "bob-all", kind: "identity", body: { name: "bob@example.com" } });
+      });
+      const input = { name: "My phone", memberSetId: "helpers", identityId: "bob-all" };
+      const { askId } = await ask(object, "device.invite", input);
+      expect((await op(object, ana, "ask.answer", { askId, ...once })).body.ok).toBe(true);
+      expect((await op(object, agent, "device.invite", input)).body.data).toMatchObject({
+        memberSetName: "Helpers of ana",
+        identityName: "bob",
+      });
+    });
+
     it("asks nobody about a group that does not exist", async () => {
       const object = await asking();
       const refused = await op(object, agent, "device.invite", { name: "My phone", memberSetId: "nope" });

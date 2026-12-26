@@ -374,7 +374,9 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       if (row.kind === "leaf") {
         const holder = store.leafIdOf(sql, row.verifier, row.externalId);
         if (holder !== null && holder !== row.id)
-          return `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
+          return row.verifier === "person"
+            ? `Somebody else has the address of ${store.labelOf(row)} now.`
+            : `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
       }
       const gone = memberIds.filter((id) => !member(id));
       if (gone.length > 0) return `The members ${gone.join(", ")} of ${row.kind} ${row.id} are gone.`;

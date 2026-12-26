@@ -1,3 +1,4 @@
+import { publicName } from "../kernel/shown-members.ts";
 import {
   ageLabel,
   asTarget,
@@ -274,7 +275,7 @@ export function index(source: Source, trustVersion: string) {
       assurance,
     ]);
     function label(row: WireRequirement) {
-      if (row.kind === "approval") return graph.members.get(row.memberId)!.name;
+      if (row.kind === "approval") return publicName(graph, row.memberId);
       if (row.kind === "signed-check")
         return [row.predicate, row.subject, canonicalJson(row.parameters)].join(" · ");
       const age = row.maxAgeMs ?? settings.defaultAgeMs;

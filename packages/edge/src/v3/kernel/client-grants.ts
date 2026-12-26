@@ -29,6 +29,7 @@ import { askState } from "./ask-state.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
+import { shownGraph } from "./shown-members.ts";
 import {
   commit,
   createAsk,
@@ -547,7 +548,7 @@ function decide(
     decision: verdict.verdict,
     needsPasskey,
     reason,
-    approver: answerer ? nameOf(graph, answerer) : null,
+    approver: answerer ? nameOf(shownGraph(graph, caller.memberId, now), answerer) : null,
   };
   const result = { ok: true, data } as const;
   if (call.op === "client.preview") return { result, events: [] };

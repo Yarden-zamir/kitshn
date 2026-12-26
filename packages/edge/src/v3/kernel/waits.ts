@@ -13,6 +13,7 @@ import type { WaitingUpdate } from "../../../../daemon/src/v3/protocol.ts";
 import { BEAM_OP, COPY_COMMAND } from "../../../../kitshn/src/beam.ts";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
+import { shownGraph } from "./shown-members.ts";
 import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** What a machine says of its update, before `updateWait` leaves out what a viewer may not see. */
@@ -82,7 +83,7 @@ export const updateWait = (
     return {
       jobId,
       ...(seen
-        ? { what: openWork(job, follows), who: nameOf(graph, job.caller) }
+        ? { what: openWork(job, follows), who: nameOf(shownGraph(graph, viewer, now), job.caller) }
         : { what: null, who: null }),
       ...(goesOn(job) && { stays: app ? cardTitle(app) : null }),
     };

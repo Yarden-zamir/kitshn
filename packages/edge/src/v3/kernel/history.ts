@@ -8,6 +8,7 @@ import {
   jobExecution,
   type CardId,
   type Graph,
+  type Member,
   type MemberId,
   type RoomId,
   type RequestView,
@@ -41,7 +42,15 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { ASK_TTL_MS, decisionDetails, readsAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
+import {
+  ASK_TTL_MS,
+  decisionDetails,
+  readsAsk,
+  typedFor,
+  askTarget,
+  decodeSpec,
+  ownRequest,
+} from "./asks.ts";
 import { askState, endOf } from "./ask-state.ts";
 import {
   decodePatch,
@@ -57,6 +66,7 @@ import {
 } from "./changes.ts";
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
+import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
 import { seesTarget } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -74,6 +84,8 @@ export interface HistoryContext {
   readonly includeChanges: boolean;
   /** Which Jobs and cards the viewer sees. */
   readonly reader: JobReader;
+  /** The map with the names that the viewer may read. */
+  readonly shown: Graph;
   /** What the page of a request of several people shows this viewer, or null. Null without combined approvals. */
   readonly requests?: ((id: string) => RequestView | null) | null;
 }
@@ -262,7 +274,7 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.und
   (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
-function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
+function patchTouches(graph: Graph, patch: readonly RowPatch[], shown = graph) {
   const cards: string[] = [];
   const rooms: string[] = [];
   /** Who a Wire names and its level, as the panel shows a grant: `Granted sam CONTROL on minecraft`. */
@@ -284,7 +296,7 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
         for (const wire of [entry.before, reviewGraph(graph).wires.get(entry.id as never) ?? null])
           if (wire !== null) {
             (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
-            words.push(nameOf(graph, wire.who), wire.level);
+            words.push(nameOf(shown, wire.who), wire.level);
           }
         break;
       case "members":
@@ -329,23 +341,24 @@ function safely<T>(read: () => T, fallback: T, what: string): T {
   }
 }
 
-function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: string): LinkedAsk | null {
+function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary: string): LinkedAsk | null {
   const [, askId, duration] = summary.split(" ");
   if (askId === undefined || duration === undefined) return null;
   const ask = store.getAsk(sql, askId);
   if (ask === null) return null;
   const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${askId}`);
   if (spec === null) return null;
-  return {
+  const told = typedFor(graph, ask, spec, viewer, now);
+  return told({
     ...decisionDetails(graph, ask, spec, viewer, now),
     askId,
     op: spec.op,
     text: ownRequest(ask, spec, viewer)?.text ?? spec.text,
     intent: spec.intent,
     callerId: ask.caller,
-    callerName: nameOf(graph, ask.caller),
+    callerName: nameOf(shown, ask.caller),
     duration,
-  };
+  });
 }
 
 function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
@@ -382,8 +395,8 @@ function changeItems(
     },
     (row): HistoryChangeItem | null => {
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
-      const { cards, rooms, words } = patchTouches(graph, patch);
-      const actorName = nameOf(graph, row.member);
+      const { cards, rooms, words } = patchTouches(graph, patch, context.shown);
+      const actorName = nameOf(context.shown, row.member);
       const op = changeOp(row.summary);
       if (op === "request.cancel" || op === "request.disown") {
         const id = row.summary.split(" ").at(-1)!;
@@ -404,7 +417,12 @@ function changeItems(
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
       ]);
-      const summary = displaySummary(graph, row.summary, patch);
+      const summary = shownText(
+        graph,
+        displaySummary(context.shown, row.summary, patch),
+        context.viewer,
+        context.now,
+      );
       if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
       return {
         kind: "change",
@@ -475,7 +493,7 @@ function jobItems(
     },
     (row): HistoryJobItem | null => {
       const job = store.job(row);
-      const callerName = nameOf(graph, job.caller);
+      const callerName = nameOf(context.shown, job.caller);
       const exit =
         job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
       const touches = touchesOf(
@@ -573,22 +591,24 @@ function askItems(
       const target = mine === null ? askTarget(spec) : undefined;
       const cardId = target?.targetKind === "card" ? target.targetId : null;
       const roomId = target?.targetKind === "room" ? target.targetId : null;
-      const text = mine?.text ?? spec.text;
-      const callerName = nameOf(graph, ask.caller);
-      const approverName = mine?.approver ?? nameOf(graph, ask.approver);
+      const callerName = nameOf(context.shown, ask.caller);
+      const approverName = mine?.approver ?? nameOf(context.shown, ask.approver);
       const state = ask.state === "pending" ? askState(sql, graph, ask, now) : ask.state;
       const canceled = state === "denied" && spec.answer === null;
       // A newer request took its place, or the app that it asked for exists now.
       const instead = spec.exists === true || spec.replaced === true;
       const ended = state === "expired" ? endOf(sql, graph, ask, spec, now) : null;
       const changed = state === "expired" && (instead || ended === "changed" || ended === "paused");
+      const told = typedFor(graph, ask, spec, viewer, now, state === "expired");
+      const text = told(mine?.text ?? spec.text);
+      const intent = told(spec.intent);
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
         canceled ? "canceled" : changed ? "changed" : state,
       ]);
-      if (!inScope(scope, ask.caller, touches, `${spec.op} ${text} ${spec.intent ?? ""} ${callerName}`))
+      if (!inScope(scope, ask.caller, touches, `${spec.op} ${text} ${intent ?? ""} ${callerName}`))
         return null;
-      return {
+      return told({
         ...decisionDetails(graph, ask, spec, viewer, now),
         kind: "ask",
         key: `ask:${ask.id}`,
@@ -605,15 +625,16 @@ function askItems(
         readable,
         op: spec.op,
         text,
-        intent: spec.intent,
+        intent,
         approverId: mine?.approver ?? ask.approver,
         approverName,
         answeredBy: spec.answer === null ? null : (mine?.approver ?? spec.answer.by),
-        answeredByName: spec.answer === null ? null : (mine?.approver ?? nameOf(graph, spec.answer.by)),
+        answeredByName:
+          spec.answer === null ? null : (mine?.approver ?? nameOf(context.shown, spec.answer.by)),
         requestedDuration: spec.requestedDuration,
         chosenDuration: spec.answer?.duration ?? null,
         expiresAt: ask.expiresAt,
-      };
+      });
     },
     filter,
     need,
@@ -868,6 +889,9 @@ export function history(request: Request, source: HistoryContext): Response {
 
 // ── GET /api/changes/<id> ───────────────────────────────────────────────────
 
+/** A Member as the reader of the change may see it. */
+type ShownMember = (member: Member) => Member;
+
 /** With combined requirements, which `toWire` leaves out. */
 const wireRow = ({ requirements, ...wire }: store.Wire & { readonly requirements?: readonly unknown[] }) => ({
   ...toWire(wire),
@@ -875,7 +899,7 @@ const wireRow = ({ requirements, ...wire }: store.Wire & { readonly requirements
 });
 
 /** The live row of a patch entry, in the shape of the graph. */
-function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
+function liveRow(sql: SqlStorage, entry: RowPatch, shown: ShownMember): ChangePatchDiff["after"] {
   switch (entry.table) {
     case "rooms": {
       const row = store.getRoom(sql, entry.id);
@@ -895,13 +919,13 @@ function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
     }
     case "members": {
       const row = store.getMember(sql, entry.id);
-      return row === null ? null : toMember(row, store.membersOf(sql, entry.id));
+      return row === null ? null : shown(toMember(row, store.membersOf(sql, entry.id)));
     }
   }
 }
 
 /** A stored `before` row in the shape of the graph. */
-function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
+function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"] {
   if (entry.before === null) return null;
   switch (entry.table) {
     case "rooms":
@@ -915,7 +939,7 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
     case "wires":
       return wireRow(entry.before);
     case "members":
-      return toMember(entry.before.member as store.Member, entry.before.memberIds);
+      return shown(toMember(entry.before.member as store.Member, entry.before.memberIds));
   }
 }
 
@@ -929,13 +953,15 @@ const undoBlocked = (problem: string | null) =>
  * patch, never a value of a card, so never a secret.
  */
 export async function changeDetail(
-  context: Pick<HistoryContext, "sql" | "graph"> & {
+  context: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now"> & {
     readonly checkSiteFiles?: CheckSiteFiles;
     readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
   },
   rawId: string,
 ): Promise<Response> {
   const { sql, graph } = context;
+  const names = shownGraph(graph, context.viewer, context.now);
+  const shown: ShownMember = (member) => shownMembers(graph, [member], context.viewer, context.now)[0]!;
   const id = Number(rawId);
   const [row] = Number.isSafeInteger(id)
     ? sql.exec<ChangeRow>(`SELECT ${CHANGE_COLUMNS} FROM changes c WHERE c.id = ?`, id).toArray()
@@ -955,8 +981,8 @@ export async function changeDetail(
       table: entry.table,
       id: entry.id,
       ...(entry.table === "card_capabilities" ? { cardId: entry.cardId, capability: entry.capability } : {}),
-      before: graphRow(entry),
-      after: later === undefined ? liveRow(sql, entry) : graphRow(later),
+      before: graphRow(entry, shown),
+      after: later === undefined ? liveRow(sql, entry, shown) : graphRow(later, shown),
     } as ChangePatchDiff;
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
@@ -978,8 +1004,8 @@ export async function changeDetail(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: nameOf(graph, row.member),
-    summary: displaySummary(graph, row.summary, patch),
+    memberName: nameOf(names, row.member),
+    summary: shownText(graph, displaySummary(names, row.summary, patch), context.viewer, context.now),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,
     undoable: blocked === null,

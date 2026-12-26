@@ -37,6 +37,7 @@ import {
   memberReview,
   tokensBack,
   changeWords,
+  loginTaken,
   saysInRed,
   undoGains,
   undoLines,
@@ -265,6 +266,7 @@ import {
   type Proposal,
   fingerprint,
   readsAsk,
+  typedFor,
   askAudience,
   askedAudience,
   askUrl,
@@ -313,6 +315,14 @@ import {
 } from "./ask-state.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
+import {
+  readsAddresses,
+  plainAddresses,
+  publicName,
+  shownGraph,
+  shownRefusal,
+  shownText,
+} from "./shown-members.ts";
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
@@ -840,6 +850,11 @@ type Verifying = SeveralCall | readonly Requirement[] | "in person";
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
 /** Lockdown is a pause too: it also closes public cards. */
+const addressReader = (graph: Graph, { memberId }: Caller, now: number) => {
+  const all = readsAddresses(graph, memberId, now);
+  return (id: MemberId) => all || id === memberId;
+};
+
 const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 
 /** How to resume, in every refusal of a Pause. */
@@ -891,6 +906,22 @@ type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: tru
 
 /** Runs one op for one caller. Daily limits escape to the Worker. Other failures return an op error. */
 export async function runOp(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun | PassiveRun,
+): Promise<OpOutcome> {
+  const outcome = await runUnshown(storage, caller, name, rawInput, now, plugins);
+  const { result } = outcome;
+  if (result.ok || !("error" in result) || !result.error.message.includes("@")) return outcome;
+  const message = shownRefusal(loadGraph(storage.sql), caller.memberId, result.error.message, now);
+  return { ...outcome, result: { ...result, error: { ...result.error, message } } };
+}
+
+/** `runOp` before its refusal reads as its caller may read it (`shownRefusal`). */
+async function runUnshown(
   storage: Storage,
   caller: Caller,
   name: string,
@@ -1323,6 +1354,16 @@ export function machineMember(
   return member;
 }
 
+/**
+ * The call for its trial. Whoever may not read addresses would learn from it that somebody has one, so a free address
+ * stands in its place, and every other fault still shows. The approver reads that the address is taken.
+ */
+function untaken<C extends AnyCall>(graph: Graph, caller: Caller, call: C, now: number): C {
+  if (call.op !== "member.set" || call.input.kind !== "leaf" || call.input.verifier !== "person") return call;
+  if (readsAddresses(graph, caller.memberId, now) || !loginTaken(graph, call.input)) return call;
+  return { ...call, input: { ...call.input, externalId: `${crypto.randomUUID()}.${call.input.externalId}` } };
+}
+
 async function run(
   storage: Storage,
   caller: Caller,
@@ -1661,8 +1702,13 @@ async function run(
     // After the rule, and only for who knows the answer: they see these Wires, or an approval of theirs made them.
     if (wires !== null && verdict.verdict !== "refuse") {
       const seen = new Set(visibleGraph(graph, caller.memberId, now).wires.map((wire) => wire.id));
+      // Whoever sees the Wire of a person still does not know the address of that person.
+      const reads = addressReader(graph, caller, now);
+      const knows = share.who.every(
+        (who, index) => "memberId" in who || reads(graph.wires.get(wires[index]!)!.who),
+      );
       if (
-        wires.every((id) => seen.has(id)) ||
+        (knows && wires.every((id) => seen.has(id))) ||
         ranOnApproval(sql, { caller: caller.memberId, op: call.op, argsHash: hash })
       ) {
         const scoped = siteButtonRefusal(graph, caller, requirements, now);
@@ -1670,7 +1716,7 @@ async function run(
         checkShare(graph, share, now);
         const context = { host: plugins.host ?? null, key: plugins.askKey };
         const data = {
-          ...writeShare(sql, new Writer(sql), graph, share, context),
+          ...writeShare(sql, new Writer(sql), graph, share, context, addressReader(graph, caller, now)),
           changeId: NO_CHANGE,
         };
         plugins.command?.confirm(data);
@@ -1701,7 +1747,9 @@ async function run(
     ...(moved ? { headline: moved.headline } : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
-      ? { headline: memberHeadline(sql, graph, call.input) }
+      ? {
+          headline: ((_, shown) => memberHeadline(sql, shown(graph), call.input)) satisfies Headline,
+        }
       : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
@@ -1729,19 +1777,21 @@ async function run(
           askable,
           onAsk: (id: string) => save(null, id),
           sameCall: sameDrop(plugins.askKey, { ...draft, siteDrop: draft.siteDrop }),
-          ...pageAsk(
-            graph,
-            caller.memberId,
-            {
-              name: draft.name,
-              cardId: null,
-              requestId: draft.siteDrop.requestId,
-              roomId: draft.roomId,
-              addresses: pageAddresses(address),
-              files: draft.siteDrop.files,
-            },
-            now,
-          ),
+          page: (full: Graph, shown: Graph) =>
+            pageAsk(
+              full,
+              shown,
+              caller.memberId,
+              {
+                name: draft.name,
+                cardId: null,
+                requestId: pageDraft!.requestId,
+                roomId: draft.roomId,
+                addresses: pageAddresses(address),
+                files: pageDraft!.files,
+              },
+              now,
+            ),
         }
       : call.op === "card.create"
         ? {
@@ -1838,7 +1888,7 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null, request: string | null = null): OpOutcome => {
+  const write = (used: store.Ask | null, request: string | null = null, run = call): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
@@ -1861,7 +1911,7 @@ async function run(
       sql,
       graph,
       caller,
-      call,
+      run,
       now,
       plugins.capabilityRules ?? rulesOf,
       planned,
@@ -1898,7 +1948,7 @@ async function run(
       ? () =>
           tryOut(storage, () => {
             check(true);
-            return write(null);
+            return write(null, null, untaken(graph, caller, call, now));
           })
       : undefined;
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
@@ -2528,13 +2578,15 @@ export function gate(
     personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
-    headline?: string | ((names: AskNames) => string);
+    headline?: string | Headline;
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
     share?: Share;
     wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
+    /** As in `Describing`. */
+    typed?: unknown;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
     command?: Describing["command"];
@@ -2661,6 +2713,7 @@ export function gate(
     const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
     if (oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
       throw invalid(oauthRefusal);
+    if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
   const wire = call.wireChange;
   if (wire && !allowsWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire))
@@ -3262,6 +3315,7 @@ async function runPrepared(
           {
             op: name,
             text: reviewText,
+            typed: call.input,
             ...(spots.length > 0 ? { spots } : {}),
             ...(reviewText === text ? { named } : {}),
             hash,
@@ -3747,6 +3801,8 @@ function needsPasskey(
 }
 
 /** What makes up a request, whoever approves it. */
+/** `shown`: the map in the names that the readers may see. */
+type Headline = (names: AskNames, shown: (graph: Graph) => Graph) => string;
 export interface Describing {
   client?: AskSpec["client"];
   op: string;
@@ -3769,8 +3825,8 @@ export interface Describing {
   sources?: string;
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
-  /** A release of a page: what the request binds and says, with the names of this map (page.ts). */
-  page?: ((graph: Graph) => ReturnType<typeof pageAsk>) | undefined;
+  /** A release of a page: what the request binds, and what it says in the names that its readers see (page.ts). */
+  page?: ((graph: Graph, shown: Graph) => ReturnType<typeof pageAsk>) | undefined;
   oneUse?: boolean;
   lasting?: true;
   personPasskey?: boolean;
@@ -3791,7 +3847,7 @@ export interface Describing {
   review?: Reviewed | undefined;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
-  headline?: string | ((names: AskNames) => string);
+  headline?: string | Headline;
   /** The access that the caller of this function computed. null: it cannot tell. */
   gained?: Proposal["gained"] | null;
   wire?: string;
@@ -3801,6 +3857,8 @@ export interface Describing {
   subjects?: readonly string[];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
+  /** Where else the call can name an address (`plainAddresses`). */
+  typed?: unknown;
   /** The change that an Undo takes back. */
   undoes?: Made;
 }
@@ -3854,13 +3912,15 @@ export function describeAsk(
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   const plain =
     approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
-  const known = plain ? namedGraph(graph, plain) : graph;
-  const ask = call.page ? { ...call, ...call.page(known) } : call;
+  const shown = shownGraph(graph, readers, now);
+  const known = plain ? namedGraph(shown, plain) : shown;
+  const ask = call.page ? { ...call, ...call.page(graph, known) } : call;
   const { op } = ask;
   const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
   const reads = () => readsOf(sql, graph, { op, readers, caller: caller.memberId }, now);
+  const typed = plainAddresses([ask.share, ask.deploy, ask.memberChange, ask.typed]);
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
@@ -3902,6 +3962,7 @@ export function describeAsk(
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
+    ...(typed.length > 0 ? { typed } : {}),
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
@@ -3938,7 +3999,7 @@ export function describeAsk(
           base,
           now,
           ask.wireChange,
-          next && plain ? namedGraph(next, plain, graph) : next,
+          next && (plain ? namedGraph(next, plain, graph) : shownGraph(next, readers, now)),
           allSee(graph, readers, now),
           approver === null,
           next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,
@@ -3946,12 +4007,15 @@ export function describeAsk(
   // Whoever does not read History keeps the plain title.
   const undoes =
     next && ask.undoes && [readers].flat().every((id) => readsHistory(graph, id, now)) ? ask.undoes : null;
-  const words = undoes && next ? changeWords(graph, next, undoes.summary) : null;
+  const words =
+    undoes && next
+      ? changeWords(shown, shownGraph(next, readers, now), shownText(graph, undoes.summary, readers, now))
+      : null;
   const lines = [
     ...(ask.lead ?? []),
     ...(words !== null && words.text.length > 60 ? [line.detail(said`The change: ${words}`.text)] : []),
     ...(undoes
-      ? [line.change(said`${nameOf(graph, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
+      ? [line.change(said`${nameOf(shown, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
       : []),
     ...proposal.lines,
     ...(next && op === "change.undo"
@@ -3965,7 +4029,7 @@ export function describeAsk(
   ];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
-  if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
+  if (createsRoom) lines.push(...creatorEffects(known, caller, creator, now));
   const { access } = ask.after;
   const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
@@ -3974,7 +4038,7 @@ export function describeAsk(
     (words !== null
       ? said`Undo: ${words}`.text
       : typeof ask.headline === "function"
-        ? ask.headline(names)
+        ? ask.headline(names, (map) => reads().shown(map))
         : ask.headline) ?? proposal.headline;
   const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
@@ -4851,12 +4915,12 @@ function revokeApproval(
   const spec = decodeSpec(ask.spec);
   const answer = spec.answer;
   if (answer?.by !== caller.memberId) throw refused({ reason: "not-your-approval" });
-  const status = grantStatus(graph, spec, now);
+  const status = grantStatus(graph, caller.memberId, spec, now);
   if (!status) throw invalid("This approval has no grants.");
   if (answer.until !== undefined) {
     // The published versions stay. The next one asks again.
     sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
-    const grants = grantStatus(graph, { ...spec, revoked: true }, now);
+    const grants = grantStatus(graph, caller.memberId, { ...spec, revoked: true }, now);
     return {
       result: { ok: true, data: { grants } },
       events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
@@ -4893,7 +4957,7 @@ function revokeApproval(
         )
       : null;
   });
-  const grants = grantStatus(loadGraph(sql), { ...spec, revoked: true }, now);
+  const grants = grantStatus(loadGraph(sql), caller.memberId, { ...spec, revoked: true }, now);
   return {
     result: { ok: true, data: { grants } },
     events: [{ event: { type: "graph.changed", changeId }, to: "all" }],
@@ -5235,7 +5299,9 @@ async function answer(
     const made = applies ? applyShare(sql, askId, now, plugins) : null;
     const after = made === null ? { ...spec, answer } : decodeSpec(store.getAsk(sql, askId)!.spec);
     const status =
-      origins.length || until !== undefined || made !== null ? grantStatus(loadGraph(sql), after, now) : null;
+      origins.length || until !== undefined || made !== null
+        ? grantStatus(loadGraph(sql), caller.memberId, after, now)
+        : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
     return { recorded: answer, data, made };
@@ -5541,6 +5607,7 @@ function readAsk(
   const spec = decodeSpec(ask.spec);
   const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const own = ownRequest(ask, spec, caller.memberId);
+  const shown = shownGraph(graph, caller.memberId, now);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
     state: askState(sql, graph, ask, now, true),
@@ -5548,15 +5615,15 @@ function readAsk(
     op: spec.op,
     text: own?.text ?? spec.text,
     intent: spec.intent,
-    callerName: nameOf(graph, ask.caller),
-    approverName: own?.approver ?? nameOf(graph, ask.approver),
+    callerName: nameOf(shown, ask.caller),
+    approverName: own?.approver ?? nameOf(shown, ask.approver),
     requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:
       spec.answer === null
         ? null
-        : { byName: own?.approver ?? nameOf(graph, spec.answer.by), duration: spec.answer.duration },
+        : { byName: own?.approver ?? nameOf(shown, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
     ...(spec.applied && spec.applied.changeId !== NO_CHANGE
       ? { changeId: spec.applied.changeId as ChangeId }
@@ -5568,7 +5635,8 @@ function readAsk(
         : null,
     ...nextStep(sql, graph, caller, ask, spec, now),
   };
-  return { result: { ok: true, data }, events: [] };
+  const told = typedFor(graph, ask, spec, caller.memberId, now, data.state === "expired")(data);
+  return { result: { ok: true, data: told }, events: [] };
 }
 
 // ── Undo ────────────────────────────────────────────────────────────────────
@@ -6410,7 +6478,8 @@ function execute(
     }
     case "wire.share": {
       const share = call.input;
-      const written = writeShare(sql, writer, graph, share, installation);
+      const reads = addressReader(graph, callerSession, now);
+      const written = writeShare(sql, writer, graph, share, installation, reads);
       return {
         ...written,
         changeId: done(`wire.share ${targetKey(asTarget(share))} ${written.wires.length}`),
@@ -6423,7 +6492,17 @@ function execute(
       return { changeId: done(`wire.delete ${wireId}`) };
     }
     case "member.set":
-      return memberSet(sql, writer, graph, call.input, now, done);
+      return memberSet(
+        sql,
+        writer,
+        graph,
+        call.input,
+        now,
+        done,
+        call.input.kind !== "leaf" ||
+          call.input.verifier !== "person" ||
+          readsAddresses(graph, callerSession.memberId, now),
+      );
     case "member.delete":
       return memberDelete(sql, writer, graph, call.input.memberId, now, done);
     case "pause.set": {
@@ -6461,6 +6540,16 @@ function execute(
   }
 }
 
+/** Left out, the login stays: whoever may rename a person need not see their address (`state/addresses`). */
+function loginGiven(
+  { externalId, verifier }: Extract<OpInput<"member.set">, { readonly kind: "leaf" }>,
+  existing: Member | undefined,
+): string {
+  if (externalId !== undefined) return externalId;
+  if (existing?.kind === "leaf" && existing.verifier === verifier) return existing.externalId;
+  throw invalid("A new Member needs externalId, such as an email address.");
+}
+
 function memberSet(
   sql: SqlStorage,
   writer: Writer,
@@ -6468,6 +6557,8 @@ function memberSet(
   input: OpInput<"member.set">,
   now: number,
   done: (summary: string) => ChangeId,
+  /** The caller may read that somebody has this address. */
+  tellsTaken: boolean,
 ): OpOutput<"member.set"> {
   const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member does not change.");
@@ -6485,7 +6576,7 @@ function memberSet(
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
-  if (guest && input.verifier !== "person") throw invalid(`${existing.name} ${GUEST_MESSAGE}.`);
+  if (guest && input.verifier !== "person") throw invalid(`${publicName(graph, memberId)} ${GUEST_MESSAGE}.`);
   const next: Member =
     input.kind === "leaf"
       ? {
@@ -6493,7 +6584,7 @@ function memberSet(
           id: memberId,
           name: input.name,
           verifier: input.verifier,
-          externalId: input.externalId,
+          externalId: loginGiven(input, existing),
           ...(guest ? { guest } : {}),
         }
       : input.kind === "identity"
@@ -6503,24 +6594,19 @@ function memberSet(
   const visitor = childrenOf(next)
     .map((id) => graph.members.get(id))
     .find(isGuest);
-  if (visitor !== undefined) throw invalid(`${visitor.name} ${GUEST_MESSAGE}.`);
+  if (visitor !== undefined) throw invalid(`${publicName(graph, visitor.id)} ${GUEST_MESSAGE}.`);
   // A set that holds a `place` set would make its self-reported members a security boundary.
   const reported = childrenOf(next).find((id) => isSelfReportedSet(graph.members.get(id)));
-  if (reported !== undefined) throw invalid(`${nameOf(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
+  if (reported !== undefined) throw invalid(`${publicName(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
   // Its Wires mean something on a Site only, so inside another set it would promise access that nobody gets.
   if (childrenOf(next).includes(KERNEL_SETS.signedIn.id))
     throw invalid(`${KERNEL_SETS.signedIn.name} sits in no set.`);
-  if (
-    next.kind === "leaf" &&
-    [...graph.members.values()].some(
-      (member) =>
-        member.kind === "leaf" &&
-        member.id !== memberId &&
-        member.verifier === next.verifier &&
-        member.externalId === next.externalId,
-    )
-  )
-    throw invalid(`Another member already holds ${next.verifier} ${next.externalId}.`);
+  if (input.kind === "leaf" && loginTaken(graph, input))
+    throw invalid(
+      tellsTaken
+        ? `Another member already holds ${input.verifier} ${input.externalId}.`
+        : "This change cannot be made. Ask somebody who manages the Members of this kitshn why.",
+    );
   const issues = validateGraph({
     rooms: [...graph.rooms.values()],
     cards: [...graph.cards.values()],
@@ -6531,9 +6617,9 @@ function memberSet(
   const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
-      input.kind === "leaf"
-        ? { id: memberId, kind: "leaf", verifier: input.verifier, externalId: input.externalId, body }
-        : { id: memberId, kind: input.kind, body },
+      next.kind === "leaf"
+        ? { id: memberId, kind: "leaf", verifier: next.verifier, externalId: next.externalId, body }
+        : { id: memberId, kind: next.kind, body },
     memberIds: childrenOf(next),
   });
   const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
@@ -6551,11 +6637,13 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
     if (held === undefined) throw new OpFailure("not-found", `No member ${leafId}.`);
     if (held.kind !== "leaf" || held.id === EVERYONE_MEMBER_ID)
       throw invalid(
-        `An identity holds only leaves, and ${held.name} is ${held.kind === "leaf" ? "everyone" : `a ${held.kind}`}.`,
+        `An identity holds only leaves, and ${publicName(graph, leafId)} is ${held.kind === "leaf" ? "everyone" : `a ${held.kind}`}.`,
       );
     const other = graph.identityOf.get(leafId);
     if (other !== undefined && other !== identity.id)
-      throw invalid(`${held.name} is in the identity ${nameOf(graph, other)}. Take it out there first.`);
+      throw invalid(
+        `${publicName(graph, leafId)} is in the identity ${publicName(graph, other)}. Take it out there first.`,
+      );
   }
 }
 
@@ -6563,7 +6651,7 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
 function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | null)[]): void {
   for (const memberId of memberIds)
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
-      throw invalid(`${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`);
+      throw invalid(`${publicName(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`);
 }
 
 /** An automated set takes no edit: its keeper (the kernel or a plugin) holds its members, name and life. */
@@ -6595,23 +6683,23 @@ function memberDelete(
   if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
   if (memberId === DEPLOY_SET_ID)
     throw invalid(
-      `${member.name} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,
+      `${publicName(graph, memberId)} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,
     );
   if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
     throw invalid(
-      `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
+      `${publicName(graph, memberId)} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
     );
   // device.revoke also deletes the Access service token of a paired device, which a delete would leave behind.
   if (member.kind === "leaf" && member.verifier === "token")
     throw invalid(
-      `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
+      `${publicName(graph, memberId)} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
     );
   const approves = approvedWires(sql, graph).filter((wire) =>
     wire.approvals.some((each) => each.memberId === memberId),
   );
   if (approves.length > 0)
     throw invalid(
-      `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+      `${publicName(graph, memberId)} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
     );
   for (const holder of graph.members.values()) {
     const children = childrenOf(holder);
@@ -6626,7 +6714,7 @@ function memberDelete(
   const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
-      `Without ${member.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+      `Without ${publicName(graph, memberId)}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
     );
   return { changeId: done(`member.delete ${memberId} ${member.name}`) };
 }

@@ -233,6 +233,28 @@ describe("read-only Wire preview", () => {
       afterProof: { kind: "approval", approverId: "alice", oneUse: true },
     });
   });
+  it("names a person by their address only to somebody who manages all Members", () => {
+    const dana = { ...leaf("dana", "person", "dana@example.com"), name: "dana@example.com" };
+    const graph = buildGraph(
+      world(
+        [
+          owner,
+          wire("kims", onRoom("work"), "kim", { level: "control" }),
+          wire("sees", onRoom("kitshn"), "kim", { level: "control", ops: ["state.read"] }),
+        ],
+        {
+          cards: [journal("first")],
+          members: [leaf("kim", "person"), dana, set("friends", "dana", "kim")],
+        },
+      ),
+    );
+    const effects = (memberId: string) => {
+      const preview = previewWire(graph, propose({ who: M("dana") }), { ...context, memberId: M(memberId) });
+      return "effects" in preview ? preview.effects.join(" ") : preview.kind;
+    };
+    expect(effects("alice")).toContain("dana@example.com can use first");
+    expect(effects("kim")).toContain("dana can use first");
+  });
   it("lists a login once even with overlapping grants and explains replacement", () => {
     const graph = graphOf(wire("edit", onCard("first"), "bob", { level: "use" }));
     const review = previewWire(graph, propose({ needsPasskey: true, level: "control" }), context);

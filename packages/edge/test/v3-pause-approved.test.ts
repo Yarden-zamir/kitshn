@@ -3,7 +3,7 @@ import { changeText } from "@kitshn/core/change-text";
 import { describe, expect } from "vitest";
 import { getMeta } from "../src/v3/db/store.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { type Fixture, TWO, both, scenario } from "./two-approvals.ts";
+import { type Fixture, TWO, both, plainScenario as scenario } from "./two-approvals.ts";
 
 const mode = (f: Fixture) => getMeta(f.sql, "pause_mode") ?? "off";
 const answer = (f: Fixture, askId: string | undefined, duration = "once") =>

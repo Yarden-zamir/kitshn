@@ -140,6 +140,11 @@ export async function shareAccess(
     throw error.with(
       [
         "One approval covers the people and their access. Nothing is shared yet, and the access starts with the approval.",
+        ...(command.who.some((who) => who.includes("@"))
+          ? [
+              "If somebody is here already, share by their name instead of their address. That needs no new person.",
+            ]
+          : []),
         repeatHint(flags.until, input.endsAt) ??
           "Run the same command again after the approval, or add --wait-for-approval to wait here.",
       ],

@@ -76,6 +76,9 @@ import {
 import { useDraftHold, useHold } from "../lib/reload.ts";
 import { plural } from "../lib/format.ts";
 
+/** This viewer may not see the address, so the change leaves it out and the login stays. */
+const shown = (externalId: string) => (externalId === "" ? {} : { externalId });
+
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
   oauth: "Connected app",
@@ -286,6 +289,8 @@ export function WhoInspector(props: WhoInspectorProps) {
                   `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
                 ) : account ? (
                   `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
+                ) : leaf?.externalId === "" ? (
+                  "Only they and whoever manages all Members see the address."
                 ) : (
                   <>
                     <span className="mono clip">{leaf?.externalId}</span>
@@ -496,7 +501,14 @@ export function WhoInspector(props: WhoInspectorProps) {
                 void send([
                   {
                     name: "member.set",
-                    input: { memberId, name, kind: "leaf", verifier: "person", externalId, guest: false },
+                    input: {
+                      memberId,
+                      name,
+                      kind: "leaf",
+                      verifier: "person",
+                      ...shown(externalId),
+                      guest: false,
+                    },
                   },
                 ]);
               }}
@@ -680,7 +692,7 @@ function RenameForm(props: {
         return;
       props.onSave({
         name: "member.set",
-        input: { ...base, kind: "leaf", verifier: member.verifier, externalId: member.externalId },
+        input: { ...base, kind: "leaf", verifier: member.verifier, ...shown(member.externalId) },
       });
       return;
     }

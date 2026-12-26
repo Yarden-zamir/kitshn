@@ -35,7 +35,8 @@ import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission } from "./asks.ts";
 import type { RowPatch } from "./changes.ts";
-import { cardTitle, nameOf, namedGraph, reviewGraph, serviceTokenIdOf, withoutAddresses } from "./graph.ts";
+import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
+import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
@@ -99,7 +100,7 @@ export function readsOf(
   return {
     sees: allSee(graph, readers, now),
     shown: (map) =>
-      manages ? map : withoutAddresses(namedGraph(map, askNames(sql, graph, readers, now, caller))),
+      manages ? map : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
@@ -208,6 +209,8 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
       full: null,
     };
   }
+  // Left out, the login stays (`member.set`).
+  const externalId = input.externalId ?? (old?.kind === "leaf" ? old.externalId : "");
   const guest = old?.kind === "leaf" && old.guest === true;
   const stays = guest && input.guest !== false;
   after.set(id, {
@@ -215,18 +218,17 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
     id,
     name: input.name,
     verifier: input.verifier,
-    externalId: input.externalId,
+    externalId,
     ...(stays ? { guest: true } : {}),
   });
-  const auto = new Set(automaticMemberships(sql, input.verifier, input.externalId, stays));
+  const auto = new Set(automaticMemberships(sql, input.verifier, externalId, stays));
   for (const group of before.values())
     if (group.kind === "set" && group.managedBy?.plugin === "kernel")
       after.set(group.id, {
         ...group,
         memberIds: [...group.memberIds.filter((child) => child !== id), ...(auto.has(group.id) ? [id] : [])],
       });
-  const moved =
-    old?.kind === "leaf" && (old.externalId !== input.externalId || old.verifier !== input.verifier);
+  const moved = old?.kind === "leaf" && (old.externalId !== externalId || old.verifier !== input.verifier);
   return {
     graph,
     before,
@@ -236,7 +238,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
         ? null
         : {
             who: [id],
-            ...(moved ? { acts: signsIn(id, old, input) } : {}),
+            ...(moved ? { acts: signsIn(id, old, { verifier: input.verifier, externalId }) } : {}),
           },
     leaves: [],
     deletes: null,
@@ -883,6 +885,13 @@ const count = (sql: SqlStorage, query: string, ...values: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...values).one().n;
 const many = (n: number, one: string, more = one + "s") => said`${n} ${oneOf(n === 1 ? one : more)}`;
 
+/** Whether another Member has the login that this change gives. */
+export function loginTaken(graph: Graph, input: OpInput<"member.set">): boolean {
+  if (input.kind !== "leaf" || input.externalId === undefined) return false;
+  const holder = findLeaf(graph, input.verifier, input.externalId);
+  return holder !== null && holder !== input.memberId;
+}
+
 export function memberLines(
   sql: SqlStorage,
   graph: Graph,
@@ -895,10 +904,22 @@ export function memberLines(
   const name = nameIn(plan.graph, plan.after);
   const old = nameIn(plan.graph, plan.before);
   const lines: AskLine[] = [];
+  // Its caller may not know it, so nobody told them.
+  if ("kind" in input && loginTaken(graph, input))
+    lines.push(
+      line.power(
+        "Somebody here has this sign-in already, so this change cannot be made. The caller does not know it.",
+      ),
+    );
   if (plan.joins !== null) {
     const { who } = plan.joins;
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
-      lines.push(line.change(said`Signs in as ${loginText(input)}`.text));
+      lines.push(
+        line.change(
+          said`Signs in as ${loginText({ verifier: input.verifier, externalId: input.externalId ?? "" })}`
+            .text,
+        ),
+      );
     // Another sign-in for somebody says the new one itself.
     const brought = () => (plan.joins?.acts?.login === undefined ? broughtLines(sql, plan, who, caller) : []);
     lines.push(...joinRows(plan, plan.joins, caller, sees, now, brought));

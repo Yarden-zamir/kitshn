@@ -890,7 +890,8 @@ export const kernelOps = {
         ...memberFields,
         kind: Schema.Literal("leaf"),
         verifier: Schema.Literals(STANDARD_VERIFIERS),
-        externalId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
+        /** Left out on an edit, the login stays. Whoever does not see an address can still rename its person. */
+        externalId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320))),
         /**
          * Only for a `token` leaf: the id of its Access service token, which Access policies name (K-402). Omitted on
          * an edit of the same client id, the stored one stays.

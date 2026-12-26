@@ -7,6 +7,7 @@ import {
   CommandShown,
   isInputLine,
   canonicalJson,
+  isPlaceCard,
   line,
   DecisionSchema,
   mayFold,
@@ -104,13 +105,15 @@ import {
 import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
-import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
+import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
+import { type Hides, publicName, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
 import {
   STARTS_WITH_CALL,
   machineLine,
   recipientViews,
+  type RecipientView,
   shareEffects,
   shareGrant,
   shareHolders,
@@ -321,6 +324,8 @@ const AskSpec = Schema.Struct({
    * a suggested Room that does not exist yet (the approver's default is to create it), its suggested Wires, and the
    * env keys that it needs. The approver keeps, changes or drops each part.
    */
+  /** The addresses in the call whose form does not say so, such as `kim@intranet` (`plainAddresses`). */
+  typed: Schema.optionalKey(Schema.Array(Schema.String)),
   deploy: Schema.optionalKey(
     Schema.Struct({
       roomId: Schema.String,
@@ -599,7 +604,7 @@ export function appliedRequest(
   if (ask === null || ask.caller !== key.caller) return null;
   const spec = decodeSpec(ask.spec);
   if (spec.applied === undefined) return null;
-  const made = linked === undefined ? grantStatus(graph, spec, now) : null;
+  const made = linked === undefined ? grantStatus(graph, key.caller, spec, now) : null;
   if (linked === undefined && (!made || made.active.length < made.wireIds.length)) return null;
   return { id: ask.id as AskId, data: spec.applied.data };
 }
@@ -735,6 +740,43 @@ export const askTarget = (spec: Pick<AskSpec, "pending" | "requirements">): Requ
  * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so a machine added to
  * a set appears immediately on existing pending Asks.
  */
+/** Nothing waits for this request any more, not even the call that it allows. */
+const isOver = (ask: store.Ask, spec: AskSpec, now: number) =>
+  ask.expiresAt <= now ||
+  (ask.state !== "pending" &&
+    !(
+      ask.state === "approved" &&
+      // With a yes for longer, the caller has the access already.
+      spec.answer?.duration === "once" &&
+      spec.usedAt === null &&
+      !spec.applied &&
+      !spec.superseded &&
+      !spec.revoked
+    ));
+/**
+ * How this reader reads an address that the caller typed (`state/addresses`). Whoever can approve the request needs it
+ * whole while it waits. Somebody else in the group of approvers can only deny it, and reads its domain. Once it is over,
+ * only its caller and whoever reads addresses read more than "somebody", as for a request of several people.
+ */
+export const typedFor = (
+  graph: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  reader: MemberId,
+  now: number,
+  /** Something that it decides on changed, so nobody can approve it any more. */
+  ended = false,
+): (<T>(value: T) => T) => {
+  const waits = !ended && !isOver(ask, spec, now);
+  const whole =
+    reader === ask.caller ||
+    readsAddresses(graph, reader, now) ||
+    (waits && readsAsk(graph, ask, reader, now) && couldApprove(graph, spec, reader, now));
+  if (whole) return (value) => value;
+  const hides: Hides = { domain: waits, typed: spec.typed ?? [] };
+  return (value) => withoutAddresses(value, hides);
+};
+
 export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
   const caller = graph.members.get(ask.caller as MemberId);
@@ -745,30 +787,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
   let choices: AskPlaceChoice[] | null = null;
   if (spec.placeCriteria !== undefined) {
-    const statusOf = options?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
-    // A `runsOn` that names no Member now, because its set is gone, offers no machine; the Approval
-    // page then says which sets to add a machine to, and the answer names the problem.
-    let matches: readonly PlaceCandidate[];
-    try {
-      matches = fittingPlaces(graph, spec.placeCriteria, statusOf);
-    } catch (error) {
-      if (!(error instanceof PluginError)) throw error;
-      matches = [];
-    }
-    const placeOp = (spec.deploy?.hostAccess?.length ?? 0) > 0 ? null : spec.op;
-    choices = matches.map((place) => {
+    choices = placesFor(graph, spec, options?.machineStatus).map((place) => {
       const canApprove =
-        options?.viewer === undefined
-          ? true
-          : evaluateRule(
-              graph,
-              {
-                caller: options.viewer,
-                passkey: true,
-                requirements: [{ ...cardTarget(place.id), level: "control", op: placeOp }],
-              },
-              now,
-            ).verdict === "run";
+        options?.viewer === undefined || holds(graph, options.viewer, onPlace(spec, place.id), now);
       return {
         id: place.id,
         label: place.name,
@@ -811,6 +832,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
+  /** For names only. What the request is bound to comes from `graph`. */
+  const shown = viewer === undefined ? graph : shownGraph(graph, viewer, now);
   const view = {
     ...decision,
     review:
@@ -823,10 +846,10 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     newVersions: spec.publish !== undefined,
     id: ask.id,
     caller: ask.caller,
-    callerName: nameOf(graph, ask.caller),
+    callerName: nameOf(shown, ask.caller),
     callerVerifier: caller?.kind === "leaf" ? caller.verifier : null,
     approver: ask.approver,
-    approverName: nameOf(graph, ask.approver),
+    approverName: nameOf(shown, ask.approver),
     op: spec.op,
     text: spec.text,
     spots: spec.spots ?? [],
@@ -868,18 +891,18 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     lan: spec.placeCriteria?.lan === true,
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
-    deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
+    deploy: deployView(spec, ask, shown, now, viewer, decision.effects.length > 0),
     share: spec.share
       ? {
           level: spec.share.level,
           endsAt: spec.share.endsAt,
           timeZone: spec.share.timeZone ?? null,
           // Only who sees every Member learns which addresses kitshn knows.
-          people: decision.effects.length > 0 ? recipientViews(graph, spec.share) : null,
+          people: decision.effects.length > 0 ? recipientViews(shown, spec.share) : null,
         }
       : null,
     answeredBy: spec.answer?.by ?? null,
-    answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
+    answeredByName: spec.answer === null ? null : nameOf(shown, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
     state: options?.ended ? ("expired" as const) : ask.state,
     /** What it decides on changed, so nobody can approve it, or use its approval, any more. */
@@ -912,7 +935,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   const own = ownRequest(ask, spec, viewer);
   // A repository that asks learns nothing about the map from its own request.
   return own === null
-    ? view
+    ? viewer === undefined
+      ? view
+      : toldView(view, typedFor(graph, ask, spec, viewer, now, options?.ended != null))
     : {
         ...view,
         text: own.text,
@@ -932,6 +957,23 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         answeredByName: spec.answer === null ? null : own.approver,
       };
 }
+
+/** Who got a share keeps a name, where an address would stand cut. */
+const toldView = <V extends { readonly share: { readonly people: readonly RecipientView[] | null } | null }>(
+  view: V,
+  tell: (value: V) => V,
+): V => {
+  const told = tell(view);
+  if (told === view) return view;
+  const people = told.share?.people?.map((each) => ({
+    ...each,
+    address: null,
+    // The same for an address that somebody has as for one that nobody has.
+    name: each.address ?? each.name,
+    notes: [],
+  }));
+  return people ? { ...told, share: { ...told.share, people } } : told;
+};
 
 /** What stands for the names in the request of a new app when its own repository reads it, or null for anyone else. */
 export const ownRequest = (
@@ -985,7 +1027,7 @@ function deployView(
     roomId: deploy.roomId,
     roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
     missingRoom: deploy.missingRoom,
-    wires: deploy.wires.map((wire) => ({
+    wires: suggestedFor(graph, deploy.wires, viewer, now).map((wire) => ({
       ...wire,
       asksName: wire.asks === null ? null : nameOf(graph, wire.asks),
     })),
@@ -1187,7 +1229,10 @@ function approvalRefusal(
     if (allowsOwnRequest(graph, approval, now)) return { reason: "app-cannot-approve" };
     const approver = graph.members.get(approval.approverId);
     // The request names its approver to each reader. One that is this person alone names nobody else.
-    return { reason: "own-request", approver: approver?.kind === "set" ? approver.name : null };
+    return {
+      reason: "own-request",
+      approver: approver?.kind === "set" ? publicName(graph, approver.id) : null,
+    };
   } catch (error) {
     // Its Card or Room is gone, so the request ends (`endOf`).
     if (error instanceof MissingError) return { reason: "request-gone" };
@@ -1709,7 +1754,13 @@ export function grantOrigin(wire: store.Wire, requirements?: readonly WireRequir
   return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, all) };
 }
 
-export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
+/** What an approval gave, in the names that `reader` sees. */
+export function grantStatus(
+  ordinary: Graph,
+  reader: MemberId,
+  spec: AskSpec,
+  now: number,
+): OpOutput<"ask.read">["grants"] {
   const until = spec.answer?.until;
   if (until !== undefined) {
     const live = !spec.revoked && now < until;
@@ -1726,7 +1777,7 @@ export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutp
   }
   const origins = spec.answer?.grants;
   if (!origins?.length) return null;
-  const graph = reviewGraph(ordinary);
+  const graph = reviewGraph(shownGraph(ordinary, reader, now));
   const active: WireId[] = [];
   const changed: WireId[] = [];
   const details: string[] = [];
@@ -1807,6 +1858,72 @@ function withKnownRepo(graph: Graph, spec: AskSpec) {
   };
 }
 
+const holds = (graph: Graph, viewer: MemberId, need: Requirement, now: number) => {
+  try {
+    return (
+      evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"
+    );
+  } catch (error) {
+    if (error instanceof MissingError) return false;
+    throw error;
+  }
+};
+/** Whether this Member could run the call itself, so whether their approval can give it as it stands. */
+const holdsNeeds = (
+  graph: Graph,
+  spec: AskSpec,
+  viewer: MemberId,
+  now: number,
+  instead: (need: Requirement) => boolean = () => false,
+) =>
+  spec.requirements.every((need) => holds(graph, viewer, need, now) || instead(need)) &&
+  // The request of a new app names the other apps of its repository.
+  (!spec.newApp?.owner ||
+    holds(graph, viewer, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null }, now));
+/**
+ * The same, also with another Room or machine that they can choose for a first deploy. That counts only where nobody could
+ * approve it as it stood (`approvalProblem`).
+ */
+const couldApprove = (graph: Graph, spec: AskSpec, viewer: MemberId, now: number) =>
+  holdsNeeds(graph, spec, viewer, now, ({ targetKind, targetId }) => {
+    if (spec.answerable) return false;
+    if (targetKind === "room")
+      return (
+        spec.deploy !== undefined &&
+        spec.deploy.transition === undefined &&
+        cardRooms(graph).some(({ id }) =>
+          holds(graph, viewer, { ...roomTarget(id), level: "control", op: spec.op }, now),
+        )
+      );
+    const card = graph.cards.get(targetId);
+    return (
+      card !== undefined &&
+      isPlaceCard(card) &&
+      placesFor(graph, spec).some(({ id }) => holds(graph, viewer, onPlace(spec, id), now))
+    );
+  });
+/**
+ * The machines that the approver can choose. A `runsOn` that names no Member now, because its set is gone, offers none:
+ * the page then says which sets to add a machine to, and the answer names the problem.
+ */
+const placesFor = (
+  graph: Graph,
+  { placeCriteria }: AskSpec,
+  statusOf: (id: CardId) => PlaceRuntimeInfo = () => ({ online: false, version: null, os: null }),
+): readonly PlaceCandidate[] => {
+  try {
+    return placeCriteria === undefined ? [] : fittingPlaces(graph, placeCriteria, statusOf);
+  } catch (error) {
+    if (error instanceof PluginError) return [];
+    throw error;
+  }
+};
+const onPlace = (spec: AskSpec, id: CardId): Requirement => ({
+  ...cardTarget(id),
+  level: "control",
+  op: (spec.deploy?.hostAccess?.length ?? 0) > 0 ? null : spec.op,
+});
+
 export function decisionDetails(
   graph: Graph,
   ask: store.Ask,
@@ -1818,20 +1935,7 @@ export function decisionDetails(
   const privileged =
     viewer !== undefined &&
     (viewer !== ask.caller || (requestedGrant(spec) !== undefined && readsAsk(graph, ask, viewer, now))) &&
-    // The request of a new app names the other apps of its repository.
-    [
-      ...spec.requirements,
-      ...(spec.newApp?.owner ? [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const, op: null }] : []),
-    ].every((need) => {
-      try {
-        return (
-          evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"
-        );
-      } catch (error) {
-        if (error instanceof MissingError) return false;
-        throw error;
-      }
-    });
+    holdsNeeds(graph, spec, viewer, now);
   // Whoever decides reads what the call sends, whatever else they may see. Its names are those that the approver sees
   // (`askNames`), so another reader needs the whole map for them.
   const decides =
@@ -1853,7 +1957,7 @@ export function decisionDetails(
     effects: lines.map(({ text }) => text),
     /** Who may not see the effects still learns that nothing brings them back. */
     decision: privileged ? decision : { ...decision, headline: null, access: null },
-    grants: mine || privileged ? grantStatus(graph, spec, now) : null,
+    grants: viewer !== undefined && (mine || privileged) ? grantStatus(graph, viewer, spec, now) : null,
     job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
     byYou: mine,
     scopes: spec.answer?.targetScope

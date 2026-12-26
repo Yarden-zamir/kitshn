@@ -43,6 +43,7 @@ import {
   serviceTokenIdOf,
   wholeGraph,
 } from "./graph.ts";
+import { publicName } from "./shown-members.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep, tradeOnce } from "./join.ts";
 import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
@@ -338,7 +339,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
           if (!config.deviceApp()) throw new PluginError("internal", NO_DEVICE_APP);
-          const { identity, set } = deviceHome(loadGraph(sql), context.caller.memberId, input);
+          const graph = loadGraph(sql);
+          const { identity, set } = deviceHome(graph, context.caller.memberId, input);
           const { basis, login, signIn } = context.caller;
           const code = hex(crypto.getRandomValues(new Uint8Array(16)));
           const expiresAt = context.now + DEVICE_INVITE_TTL_MS;
@@ -365,9 +367,9 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             link: host === null ? null : `https://${host}${DEVICE_JOIN_PATH}#code=${code}`,
             name: input.name,
             memberSetId: set?.id ?? null,
-            memberSetName: set?.name ?? null,
+            memberSetName: set && publicName(graph, set.id),
             identityId: identity?.id ?? null,
-            identityName: identity?.name ?? null,
+            identityName: identity && publicName(graph, identity.id),
             expiresAt,
           };
         },
@@ -404,7 +406,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (approves.length > 0)
             throw new PluginError(
               "invalid",
-              `${leaf.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+              `${publicName(graph, leaf.id)} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
             );
           const row = store.getMember(sql, leafId);
           if (row === null) throw new PluginError("not-found", `No member ${input.memberId}.`);
@@ -430,7 +432,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             if (lost.length > 0)
               throw new PluginError(
                 "invalid",
-                `Without ${leaf.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+                `Without ${publicName(graph, leaf.id)}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
               );
             if (deletes) forgetServiceToken(writer, leafId);
             return commit(

@@ -6,7 +6,6 @@ import {
   kernelRequirements,
   LEADS_TO_EVERYTHING,
   OPERATION_LEVELS,
-  DEPLOY_SET_ID,
   mapOperations,
   notAsked,
   unseenApprover,
@@ -18,7 +17,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT } from "jose";
 import { expect, it } from "vitest";
-import { samples } from "../../core/src/op-samples.ts";
+import { inputs, samples, subscription } from "./op-inputs.ts";
 import { contracts } from "../scripts/operations.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
@@ -50,78 +49,6 @@ const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, 
 const verification = (maxAgeMs: number | null, ...methods: string[]) =>
   ({ kind: "verification", methods, maxAgeMs }) as const;
 const TWO = [approval("jo"), approval("owner")];
-
-const PNG =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-const key = "a".repeat(43);
-const subscription = {
-  on: "place.boot",
-  where: { subject: "m1" },
-  runOn: "m1",
-  handler: { kind: "command", run: "true" },
-};
-/** The input of each operation that needs more than a card. */
-const inputs: Record<string, object> = {
-  ...samples,
-  "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: {} },
-  "card.set_place": { cardId: "c1", placeId: "m1" },
-  "card.stage_icon": { cardId: "c1", contentType: "image/png", base64: PNG },
-  "change.undo": { changeId: "1" },
-  "room.create": { name: "Games", parentRoomId: "r1" },
-  "wire.delete": { wireId: "admin" },
-  "exec.run": { cardId: "m1", argv: ["ls"], detach: true },
-  "exec.ssh": { cardId: "m1", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
-  "exec.forward": { cardId: "m1", port: 5432, key },
-  "exec.ssh_key": { cardId: "m1", purpose: "ssh-auth" },
-  "action.run": { cardId: "c1", action: "restart" },
-  "ports.connect": { cardId: "c1", key },
-  "jobs.get": { cardId: "c1", jobId: "j1" },
-  "jobs.output": { cardId: "c1", jobId: "j1" },
-  "jobs.attach": { cardId: "c1", jobId: "j1", key },
-  "jobs.stop": { cardId: "c1", jobId: "j1" },
-  "place.update": { cardId: "m1", jobIds: ["j1"] },
-  "subscriptions.create": subscription,
-  "github.resolve_repo": { repo: "acme/shop" },
-  "secrets.inject": { cardId: "c1", keys: null },
-  "secrets.set": { cardId: "c1", key: "TOKEN", value: "x", preview: false },
-  "secrets.delete": { cardId: "c1", key: "TOKEN", preview: false },
-  "values.set": { cardId: "c1", key: "PORT", value: "1", preview: false },
-  "values.delete": { cardId: "c1", key: "PORT", preview: false },
-  "files.delete": { cardId: "c1", path: "a" },
-  "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
-  "site.configure": { cardId: "c1", active: {} },
-  "site.upload_add": {
-    cardId: "c1",
-    filename: "a.txt",
-    contentType: "text/plain",
-    sizeBytes: 1,
-    sha256: "0".repeat(64),
-  },
-  "site.upload_read": { cardId: "c1", id: "u1" },
-  "site.replay": { cardId: "c1", deliveryId: "d1" },
-  "site.block_visitor": { cardId: "c1", visitorId: `visitor-${"0".repeat(40)}` },
-  "site.unblock_visitor": { cardId: "c1", visitorId: `visitor-${"0".repeat(40)}` },
-  "site.go_back": { cardId: "c1", to: "2026-12-20T10:00:00Z" },
-  "site.rows_mutate": { cardId: "c1", collection: "items", action: "insert", values: {} },
-  "site.sql": { cardId: "c1", sql: "SELECT 1" },
-  "site.kv_set": { cardId: "c1", key: "a", value: 1 },
-  "site.kv_patch": { cardId: "c1", key: "a", patch: {} },
-  "site.kv_delete": { cardId: "c1", key: "a" },
-  "proxy.configure": { cardId: "c1", proxy: { endpoints: {} } },
-  "proxy.issue_token": { cardId: "c1", name: "laptop" },
-  "deploy.start": { cardId: "c1", key: "app", hostnames: [] },
-  "deploy.recipe_save": { source: "acme/shop", inputs: {}, apps: {}, cards: { app: "c1" }, params: {} },
-  "device.invite": { name: "Phone", memberSetId: DEPLOY_SET_ID },
-  "identity.set": { enabled: true },
-  "copies.list": {},
-  "copies.make": {},
-  "copies.recovery_key": {},
-  "copies.returned": {},
-  "copies.machines": {},
-  "copies.keep_on": { cardId: null },
-  "copies.read": { name: "2026-12-22T03-00-00-000Z-daily.json" },
-  "pause.set": { paused: false },
-};
 
 const OWN_CONNECTION = "finds only a connection of the caller";
 const OWN_ASK = "finds only an Ask that the caller made or answers";

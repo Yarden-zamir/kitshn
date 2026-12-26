@@ -2,6 +2,7 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { storeRequirements } from "./action-needs.ts";
 import {
@@ -91,6 +92,7 @@ import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { shownGraph } from "./shown-members.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
@@ -786,7 +788,10 @@ async function sshKeyPlan(
     runsOnApproval: null,
     session: null,
     check,
-    found: () => (check(true), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
+    found: () => (
+      check(true),
+      sshKeySays(publicName(graph, caller.memberId), cardTitle(card), purpose, key!)
+    ),
     from: keyUse(purpose, key?.fingerprint ?? ""),
     write: () => {},
     finish: () => Promise.resolve(key),
@@ -1072,7 +1077,7 @@ function planOf(
         check: () => {},
         write: () => {},
         finish: async () => {
-          const now = loadGraph(sql);
+          const shown = shownGraph(loadGraph(sql), caller.memberId, Date.now());
           if (jobId === null) {
             const ids = sql
               .exec<{ id: string }>(
@@ -1084,14 +1089,14 @@ function planOf(
             return {
               jobs: ids.flatMap(({ id }) => {
                 const job = store.getJob(sql, id);
-                return job === null ? [] : [jobView(now, job)];
+                return job === null ? [] : [jobView(shown, job)];
               }),
             };
           }
           const job = store.getJob(sql, jobId);
           if (job === null || job.cardId !== card.id)
             throw new OpFailure("not-found", `Card ${card.id} has no Job ${jobId}.`);
-          return jobView(now, job);
+          return jobView(shown, job);
         },
       };
     }
@@ -1822,7 +1827,7 @@ function launchPlan(input: LaunchInput): Plan {
         ? {
             terminal: {
               found: () => ({
-                lost: `Undo cannot take back what a command did. ${keyStays(nameOf(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
+                lost: `Undo cannot take back what a command did. ${keyStays(publicName(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
               }),
             },
           }
@@ -2115,7 +2120,7 @@ function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], no
     says: (known
       ? [
           said`Stops the Job: ${job.summary ?? job.kind}`,
-          said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+          said`${publicName(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
         ]
       : [said`Stops the Job ${job.id}. What it does stays unnamed: not everybody here may read Jobs.`]
     ).map(({ text }) => line.decides(text)),

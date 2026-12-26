@@ -1,3 +1,4 @@
+import { publicName } from "./shown-members.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
@@ -470,7 +471,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import {
@@ -2574,11 +2575,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** The name of a Member for a text that anybody may read. */
+  protected readonly publicName = (id: MemberId) => publicName(loadGraph(this.ctx.storage.sql), id);
+
   /** The queue of `files.drop_offline` for the files plugin of a subclass: SQLite, the sender's name, the wakeup. */
   protected dropQueue(sql: SqlStorage): DropQueue {
     return sqlDropQueue(
       sql,
-      (memberId) => nameOf(loadGraph(sql), memberId),
+      this.publicName,
       (placeId) => void this.bridge()?.wakeDrops(placeId),
       () => this.planInBackground(null),
     );
@@ -3867,7 +3871,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store: this.clipboard,
       cards: sqlCards(sql),
       principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
-      nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
+      nameOf: this.publicName,
     });
     const actions = actionsPlugin({
       sql,
@@ -5086,7 +5090,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       problem: (cardId, change, now) => this.goBacks.problem(cardId, change, now),
       last: (cardId, now) => {
         const graph = loadGraph(this.ctx.storage.sql);
-        return lastChange(this.goBacks.read(cardId), now, (id) => nameOf(graph, id));
+        return lastChange(this.goBacks.read(cardId), now, (id) => publicName(graph, id));
       },
       start: (cardId, change, memberId) => {
         const sql = this.ctx.storage.sql;

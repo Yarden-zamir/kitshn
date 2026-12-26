@@ -37,6 +37,7 @@ import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } fro
 import { impactTargets, type PolicyMap } from "../sharing/map.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { allowsWireEdit } from "./oauth-members.ts";
+import { shownGraph } from "./shown-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
 export type WireCall = Extract<KernelCall, { op: "wire.set" | "wire.delete" }>;
@@ -248,6 +249,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     resulting: audience(after, target),
   }));
   const recipient = next && graph.members.get(next.who);
+  const shown = shownGraph(graph, memberId, now);
   const effects =
     next &&
     !unseen.length &&
@@ -258,12 +260,12 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
         receivesWire(next, recipient.verifier)
       : full)
       ? requestedWireEffects(
-          graph,
+          shown,
           next,
           ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
         ).lines.map((each) => each.text)
       : [];
-  if (old) effects.unshift(previousWireEffect(graph, old, next ? "Replace" : "Remove"));
+  if (old) effects.unshift(previousWireEffect(shown, old, next ? "Replace" : "Remove"));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);
   if (next && unseen.includes(next.asks)) effects.push(UNSEEN_APPROVER);
   const pendingProposals = next

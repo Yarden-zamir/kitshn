@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
 import { runsOn } from "./pubsub.ts";
 import {
@@ -52,7 +53,7 @@ import { repoRunOf } from "./asks.ts";
 import { askForBuilds, buildsThatLack } from "./builds.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
-import { loadGraph, nameOf } from "./graph.ts";
+import { loadGraph } from "./graph.ts";
 import { seenMembers } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -520,7 +521,7 @@ function severalPeople(
   if (entries.length > 1) asked.requireAll();
   const check = () => asked.check(engine);
   const [event, ...needs] = requirements;
-  const said = subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId), gone);
+  const said = subscriptionPage(sql, graph, entries, publicName(graph, caller.memberId), gone);
   const page = { ...said, needs, check };
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
   if (rule.verdict !== "refuse") return null;

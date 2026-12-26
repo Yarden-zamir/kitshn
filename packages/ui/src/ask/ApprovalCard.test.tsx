@@ -724,7 +724,7 @@ describe("a share with people", () => {
   it("shows two that carry one label as two, and holds Approve until each was on screen", async () => {
     const name = "dana@example.com";
     const named = { address: null, name, state: "member", notes: [] } as const;
-    screenOf.shows = (target) => !target.textContent!.includes("not an email address");
+    screenOf.shows = (target) => !target.textContent!.includes("lready in kitshn");
     renderCard(share([{ ...newGuest, address: name, notes: [] }, named, named]));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Share Journal with 3 people");
     const who = screen.getByRole("region", { name: "Who gets access" });
@@ -734,8 +734,8 @@ describe("a share with people", () => {
         .map((each) => each.textContent),
     ).toEqual([
       `${name}New guestTyped by claude-laptop`,
-      `${name}A name, not an email address`,
-      `${name}A name, not an email address`,
+      `${name}Already in kitshn`,
+      `${name}Already in kitshn`,
     ]);
     await waitFor(() => expect(screen.getByText(/Read it all to approve/)).toBeTruthy());
     expect(approveButton()).toHaveProperty("disabled", true);

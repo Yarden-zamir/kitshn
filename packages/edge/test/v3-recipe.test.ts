@@ -1927,3 +1927,108 @@ describe("Worker deployment through a phone decision", () => {
     ).toEqual([{ kind: "deploy", caller: "bob", state: "succeeded" }]);
   });
 });
+
+describe("a suggested address (state/addresses)", () => {
+  it("a suggested address says to nobody without the right whether somebody has it", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putMember(sql, {
+        id: "carol",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "carol@example.com",
+        body: { name: "Carol" },
+      }),
+    );
+    const input = (email: string, key: string) => ({
+      key,
+      driver: "cf-worker",
+      hostnames: [key + ".example.com"],
+      suggest: { room: "team", wires: [{ who: { kind: "email", email }, level: "view" }] },
+      envSummary: [],
+    });
+    const seen = [];
+    for (const [email, key] of [
+      ["carol@example.com", "one"],
+      ["nobody@example.com", "two"],
+    ] as const) {
+      const asked = await op(object, shop, "deploy.ensure_card", input(email, key));
+      const askId = asked.body.askId!;
+      const mine = await askView(object, shop, askId);
+      const read = await op(object, shop, "ask.read", { askId });
+      seen.push({
+        status: asked.status,
+        wires: mine.deploy?.["wires"],
+        read: JSON.stringify(read.body).slice(0, 1500),
+      });
+    }
+    const [hit, miss] = seen.map(({ wires }) =>
+      (wires as { memberId: string | null }[] | undefined)?.map(({ memberId }) => memberId),
+    );
+    expect(hit).toEqual(miss);
+  });
+});
+
+describe("a suggested address, on the page and in the answer", () => {
+  it("neither who controls one Room nor the agent that asks them learns who has a suggested address", async () => {
+    const object = await seed();
+    const bobs = { verifier: "person", externalId: "bobby@example.com" };
+    const bot = { verifier: "token", externalId: "bot-x" };
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "carol",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "carol@example.com",
+        body: { name: "Carol" },
+      });
+      putMember(sql, { id: "bobby", kind: "leaf", ...bobs, body: { name: "Bobby" } } as never);
+      putMember(sql, { id: "botx", kind: "leaf", ...bot, body: { name: "botx" } } as never);
+      const w = {
+        targetKind: "room",
+        targetId: "team",
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        endsAt: null,
+      } as const;
+      putWire(sql, { ...w, id: "w-bobby", who: "bobby", asks: null });
+      putWire(sql, { ...w, id: "w-botx", who: "botx", asks: "bobby" });
+    });
+    const input = (email: string, key: string) => ({
+      key,
+      cardId: "app-" + key,
+      driver: "cf-worker",
+      hostnames: [],
+      suggest: { room: "team", wires: [{ who: { kind: "email", email }, level: "view" }] },
+      envSummary: [],
+    });
+    const out = [];
+    for (const [email, key] of [
+      ["carol@example.com", "one"],
+      ["nobody@example.com", "two"],
+    ] as const) {
+      const asked = await op(object, bot as never, "deploy.ensure_card", input(email, key));
+      const direct = await op(object, bobs as never, "deploy.ensure_card", input(email, key + "d"));
+      const askId = asked.body.askId;
+      const page = askId ? await askView(object, bobs as never, askId) : null;
+      out.push({
+        asked: asked.body,
+        direct: direct.body,
+        wires: page?.deploy?.["wires"],
+        effects: (page as { effects?: unknown } | null)?.effects,
+      });
+    }
+    const plain = (value: unknown) =>
+      JSON.stringify(value)
+        .replaceAll("carol", "#")
+        .replaceAll("nobody", "#")
+        .replace(/app-(one|two)d?/g, "app")
+        .replace(/"(one|two)d?/g, '"key')
+        .replace(/\\"(one|two)d?\\"/g, "key")
+        .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id")
+        .replace(/[0-9a-f]{40,}/g, "digest");
+    expect(out[0]!.asked.askId).toBeTruthy();
+    expect(plain(out[0])).toBe(plain(out[1]));
+  });
+});

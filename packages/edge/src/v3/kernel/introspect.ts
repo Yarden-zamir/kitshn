@@ -88,7 +88,8 @@ import { pauseModeOf } from "./op.ts";
 import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import { changeRows } from "./parity.ts";
-import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
+import { shownGraph, shownText } from "./shown-members.ts";
 import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
 
@@ -264,22 +265,21 @@ interface Scope {
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
 function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: PolicyMap) {
   const admin = holdsTopRoom(graph, viewer, op, now);
-  const visible =
-    map?.visible ??
-    (admin
-      ? {
-          rooms: [...graph.rooms.values()],
-          cards: [...graph.cards.values()],
-          wires: [...graph.wires.values()],
-          members: [...graph.members.values()],
-        }
-      : visibleGraph(graph, viewer, now));
+  const visible = map?.visible ?? seenMap(graph, viewer, op, now);
   const wires = new Map<string, Wire[]>();
   for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
   const cards = new Set(visible.cards.map((card) => card.id));
   return {
     visible,
-    scope: { graph, viewer, admin, now, wires, cards, ...(map && { map }) } satisfies Scope,
+    scope: {
+      graph: shownGraph(graph, viewer, now),
+      viewer,
+      admin,
+      now,
+      wires,
+      cards,
+      ...(map && { map }),
+    } satisfies Scope,
   };
 }
 
@@ -441,7 +441,8 @@ export function readStateSummary(
       kind: member.kind,
       name: member.name,
       verifier: member.kind === "leaf" ? member.verifier : null,
-      externalId: member.kind === "leaf" ? member.externalId : null,
+      // An address that this reader may not see (`shownMembers`).
+      externalId: member.kind === "leaf" && member.externalId !== "" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
@@ -806,13 +807,16 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
         ? null
         : machineInfo(place, source.machine(place.id), canCheckRoute(graph, viewer, place.id, now)),
     changes: full
-      ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
-          changeView,
-        )
+      ? changeRows(source.sql, scope.graph, {
+          before: null,
+          cardId: card.id,
+          limit: DIAGNOSTIC_ROWS,
+          text: (text) => shownText(graph, text, viewer, now),
+        }).map(changeView)
       : [],
     jobs: jobViews(
       source.sql,
-      graph,
+      scope.graph,
       `SELECT id FROM jobs WHERE card_id = ? OR (place_id = ? AND ${SHOWN_JOB}) ORDER BY created_at DESC, id LIMIT ?`,
       card.id,
       card.id,
@@ -857,6 +861,7 @@ function cfObjects(sql: SqlStorage, limit: number) {
 /** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
+  const shown = shownGraph(graph, viewer, now);
   let hosts: ReadonlyMap<string, CardId> | undefined;
   /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
   const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
@@ -884,10 +889,15 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
       problems: failed.rows.map((row) => cfView(sql, now, row, cardOf(row))),
       moreProblems: failed.more,
     },
-    changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
+    changes: changeRows(sql, shown, {
+      before: null,
+      cardId: null,
+      limit: DIAGNOSTIC_ROWS,
+      text: (text) => shownText(graph, text, viewer, now),
+    }).map(changeView),
     failedJobs: jobViews(
       sql,
-      graph,
+      shown,
       "SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? ORDER BY created_at DESC, id LIMIT ?",
       now - 7 * DAY,
       DIAGNOSTIC_ROWS,

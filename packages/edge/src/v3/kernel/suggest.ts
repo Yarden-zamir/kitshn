@@ -1,6 +1,7 @@
 // The `suggest` of a recipe on a first deploy (docs/internals/deploys.md K-819): where the new card goes and which
 // Wires it starts with. kitshn resolves each part against this graph, the Ask shows every part, and its approver keeps,
 // changes or drops each one. Only a first deploy reads it; after that the map owns placement and access.
+import { readsAddresses, shownGraph } from "./shown-members.ts";
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
@@ -88,14 +89,21 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
 export function resolveSuggest(
   graph: Graph,
   suggest: Suggest | null | undefined,
+  /**
+   * Whose suggestion it is. Whoever may not read addresses learns from no answer whether somebody has one, so a typed
+   * address reads as a new person to them, as in `wire.share`. The Wire still goes to whoever has it.
+   */
+  { memberId, now }: { readonly memberId: MemberId; readonly now: number },
   /** The new card is a Site on Cloudflare (`access/signed-in`). */
   edgeSite = false,
 ): ResolvedSuggest {
+  const reads = readsAddresses(graph, memberId, now);
+  const names = shownGraph(graph, memberId, now);
   const roomName = suggest?.room;
   const roomId = roomName === undefined ? null : findRoom(graph, roomName);
   const wires: SuggestedWireView[] = [];
   for (const [index, wire] of (suggest?.wires ?? []).entries()) {
-    const asks = wire.asks === undefined ? null : memberByName(graph, wire.asks);
+    const asks = wire.asks === undefined ? null : memberByName(names, wire.asks);
     const base = {
       index,
       level: wire.level,
@@ -132,7 +140,7 @@ export function resolveSuggest(
         });
         break;
       case "member": {
-        const memberId = memberByName(graph, who.name);
+        const memberId = memberByName(names, who.name);
         push({
           label: who.name,
           whoKind: "member",
@@ -149,7 +157,7 @@ export function resolveSuggest(
       }
       case "email": {
         const externalId = who.email.toLowerCase();
-        const memberId = findLeaf(graph, "person", externalId);
+        const memberId = reads ? findLeaf(graph, "person", externalId) : null;
         push({
           label: externalId,
           whoKind: "email",
@@ -386,3 +394,18 @@ export function writeWires(
   }
   return skipped;
 }
+
+/** The suggestions of a request for whoever approves it. Only who reads addresses learns that somebody has one already. */
+export const suggestedFor = (
+  graph: Graph,
+  wires: readonly SuggestedWireView[],
+  viewer: MemberId | undefined,
+  now: number,
+): readonly SuggestedWireView[] =>
+  viewer === undefined || !readsAddresses(graph, viewer, now)
+    ? wires
+    : wires.map((wire) => {
+        const memberId =
+          wire.create?.verifier === "person" ? findLeaf(graph, "person", wire.create.externalId) : null;
+        return memberId === null ? wire : { ...wire, memberId, create: null };
+      });

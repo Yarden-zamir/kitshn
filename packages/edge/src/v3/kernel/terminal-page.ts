@@ -1,5 +1,6 @@
 // What the page of a terminal, a forwarded port or another open connection says before several people approve it. Nobody
 // can read what happens in it, so the page names what it can reach.
+import { publicName } from "./shown-members.ts";
 import {
   cardTarget,
   line,
@@ -16,7 +17,7 @@ import {
 import { shownName, utf8, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import type { Found } from "../plugins/contract.ts";
 import type { Inputs } from "./ask-names.ts";
-import { cardTitle, nameOf } from "./graph.ts";
+import { cardTitle } from "./graph.ts";
 
 const UNSEEN = line.decides("You do not see what happens in it.");
 const decides = (text: string) => line.decides(text);
@@ -112,7 +113,7 @@ export function terminalPage(
     | { readonly port: number }
     | { readonly job: (readers: readonly MemberId[]) => string | null; readonly id: string },
 ): Terminal {
-  const [who, machine] = [nameOf(graph, caller), cardTitle(place)];
+  const [who, machine] = [publicName(graph, caller), cardTitle(place)];
   const often = decides(`${who} can open it as often as they like in this hour.`);
   if ("port" in to)
     return {

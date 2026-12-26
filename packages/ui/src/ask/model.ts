@@ -182,7 +182,8 @@ export interface TransitionPart {
 export interface SharePerson {
   readonly address: string | null;
   readonly name: string | null;
-  readonly state: "new-guest" | "guest" | "member";
+  /** `unknown`: this reader may not see who has the address. */
+  readonly state: "new-guest" | "guest" | "member" | "unknown";
   readonly notes: readonly AddressNote[];
 }
 
