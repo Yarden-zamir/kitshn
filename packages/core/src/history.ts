@@ -297,6 +297,14 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly requestedDuration: AskDuration;
   readonly chosenDuration: AskDuration | null;
   readonly expiresAt: number;
+  /** Several people decide it, on `/ask/<askId>?request=1`. `approverName` and `answeredByName` are what that page shows. */
+  readonly several?: true;
+  /** The other login of the viewer that sent it, such as "Chrome on a Mac". */
+  readonly from?: string;
+  /** Who took it back before it ran. */
+  readonly takenBackBy?: string;
+  /** The person whose name it has said that they did not send it. */
+  readonly disowned?: true;
 }
 
 export type ChangePatchDiff =

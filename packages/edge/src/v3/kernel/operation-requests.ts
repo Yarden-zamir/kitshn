@@ -838,7 +838,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       addChange(sql, {
         at: now,
         member: memberId,
-        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)}`,
+        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)} ${id}`,
         patch: encodePatch([]),
         undoes: null,
         undoBlocked: "The request is closed. Send it again instead.",
@@ -965,8 +965,9 @@ export function requestCommand(
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
   // One that somebody took back never tried to start.
-  const waited = stored?.start && !stored.job && !stored.takenBackBy;
-  const restart = waited ? restartOf(sql, id) : undefined;
+  const cancelled = () =>
+    sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='cancelled'", id).toArray().length > 0;
+  const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
@@ -1023,13 +1024,13 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-        : view.disowned && view.state === "cancelled"
-          ? [
-              STATUS.cancelled[0],
-              "The person whose name this request has did not send it, so nothing ran.",
-              STATUS.cancelled[2],
-            ]
-          : STATUS[view.state];
+          : view.disowned && view.state === "cancelled"
+            ? [
+                STATUS.cancelled[0],
+                "The person whose name this request has did not send it, so nothing ran.",
+                STATUS.cancelled[2],
+              ]
+            : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,

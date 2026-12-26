@@ -9,6 +9,7 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  type RequestView,
   isRecord,
 } from "@kitshn/core";
 import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
@@ -39,7 +40,7 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { decisionDetails, readsAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
+import { ASK_TTL_MS, decisionDetails, readsAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
 import { askState } from "./ask-state.ts";
 import {
   decodePatch,
@@ -65,6 +66,8 @@ export interface HistoryContext {
   /** The viewer holds `state.read` on the top Room: it reads every card, so every job (the rule of `GET /api/jobs`). */
   readonly readsMap: boolean;
   readonly reach: readonly CardId[];
+  /** What the page of a request of several people shows this viewer, or null. Null without combined approvals. */
+  readonly requests?: ((id: string) => RequestView | null) | null;
 }
 
 const PAGE_MAX = 200;
@@ -167,6 +170,8 @@ interface Scope {
   readonly actor: string | null;
   readonly q: string | null;
   readonly shownAsChange: (askId: string) => boolean;
+  /** The row of a request of several people, when it is in this scope. That row also says what became of it. */
+  readonly request: (id: string) => HistoryAskItem | null;
 }
 
 function scopeRooms(graph: Graph, roomId: string | null): ReadonlySet<string> | null {
@@ -208,7 +213,12 @@ function touchesOf(
   return { cards, rooms, words: words.join(" ") };
 }
 
-function inScope(scope: Scope, actorId: string, touches: Touches, text: string): boolean {
+function inScope(
+  scope: Omit<Scope, "request" | "shownAsChange">,
+  actorId: string,
+  touches: Touches,
+  text: string,
+): boolean {
   if (scope.actor !== null && actorId !== scope.actor) return false;
   if (scope.cardId !== null && !touches.cards.has(scope.cardId)) return false;
   const rooms = scope.rooms;
@@ -355,6 +365,11 @@ function changeItems(
       const { cards, rooms, words } = patchTouches(graph, patch);
       const actorName = nameOf(graph, row.member);
       const op = changeOp(row.summary);
+      if (op === "request.cancel" || op === "request.disown") {
+        const id = row.summary.split(" ").at(-1)!;
+        // One line for one request. This one stays for whoever may not open its page, and once kitshn forgot it.
+        if (scope.request(id)) return null;
+      }
       // A look changes no row, so only its text names the card.
       if (op === "card.look" || op === "card.look_end") cards.push(row.summary.split(" ")[1]!);
       if (op === "request.cancel") {
@@ -586,6 +601,110 @@ function askItems(
   );
 }
 
+/** The states of a request of several people in the words of an ordinary one. */
+const ASK_STATE = {
+  pending: "pending",
+  ready: "approved",
+  consumed: "approved",
+  denied: "denied",
+  cancelled: "denied",
+  stale: "expired",
+  expired: "expired",
+} as const satisfies Record<RequestView["state"], HistoryAskItem["state"]>;
+const list = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+
+/** A request of several people as a row: never more than its page shows this viewer. */
+function requestItem(
+  { graph, viewer, readsMap, reach }: HistoryContext,
+  scope: Omit<Scope, "request" | "shownAsChange">,
+  view: RequestView,
+): HistoryAskItem | null {
+  const [kind, target = ""] = view.target.split(", ")[0]!.split(/:(.*)/s);
+  const cardId = kind === "card" ? target : null;
+  const sees = cardId !== null && (readsMap || reach.includes(cardId as CardId));
+  const roomId = kind === "room" ? target : sees ? (graph.cards.get(cardId as CardId)?.roomId ?? null) : null;
+  const names = view.names ?? { caller: view.caller, target: "" };
+  const people = view.rows.filter((row) => row.kind === "approval");
+  const approvers = list(people.map(({ label }) => label));
+  const state = ASK_STATE[view.state];
+  const canceled = view.state === "cancelled";
+  // The page does not say who denied it, so a row does not call that person an approver.
+  const approved = state === "denied" && !canceled ? [] : people.filter(({ answered }) => answered);
+  const touches: Touches = {
+    cards: new Set(cardId === null ? [] : [cardId]),
+    rooms: new Set(roomId === null ? [] : [roomId]),
+    words: [names.target, approvers, canceled ? "canceled" : state, view.takenBackBy ?? ""].join(" "),
+  };
+  const text = `${view.op} ${view.text} ${view.intent ?? ""} ${names.caller}`;
+  if (!inScope(scope, view.caller, touches, text)) return null;
+  return {
+    kind: "ask",
+    key: `ask:${view.id}`,
+    at: view.expiresAt - ASK_TTL_MS,
+    actorId: view.caller,
+    actorName: names.caller,
+    cardId,
+    roomId,
+    askId: view.id,
+    several: true,
+    state,
+    canceled,
+    readable: true,
+    op: view.op,
+    text: view.text,
+    intent: view.intent ?? null,
+    effects: view.effects,
+    approverId: "",
+    approverName: approvers,
+    answeredBy: approved.length ? "" : null,
+    answeredByName: approved.length ? list(approved.map(({ label }) => label)) : null,
+    requestedDuration: "once",
+    chosenDuration: null,
+    expiresAt: view.expiresAt,
+    ...(view.caller === viewer && view.originDevice !== null && view.login?.current !== true
+      ? { from: view.originDevice }
+      : {}),
+    ...(view.takenBackBy === undefined ? {} : { takenBackBy: view.takenBackBy }),
+    ...(view.disowned ? { disowned: true } : {}),
+  };
+}
+
+function requestItems(
+  context: HistoryContext,
+  scope: Scope,
+  filter: Filter,
+  need: number,
+  cursor: Cursor | null,
+) {
+  if (!context.requests) return [];
+  const states =
+    filter.status === "running"
+      ? "AND closed IS NULL"
+      : filter.status === "failed"
+        ? "AND (closed IS NULL OR closed IN ('denied','stale','expired'))"
+        : "";
+  // Its page and `ask.read` count the time from the end as well.
+  const at = `(expires_at - ${ASK_TTL_MS})`;
+  return scan<{ at: number; id: string }>(
+    (bound) => {
+      const [where, args] = boundSql(at, "id", bound);
+      return context.sql
+        .exec<{ at: number; id: string }>(
+          `SELECT id, ${at} AS at FROM request_parents WHERE ${where} ${states}
+            ${scope.actor === null ? "" : "AND caller = ?"} ORDER BY expires_at DESC, id DESC LIMIT ?`,
+          ...args,
+          ...(scope.actor === null ? [] : [scope.actor]),
+          CHUNK,
+        )
+        .toArray();
+    },
+    ({ id }) => scope.request(id),
+    filter,
+    need,
+    boundFor("ask", cursor),
+  );
+}
+
 // ── GET /api/history ────────────────────────────────────────────────────────
 
 const oneOf = <T extends string>(list: readonly T[], value: string | null, fallback: T): T | null =>
@@ -627,11 +746,24 @@ export function history(request: Request, source: HistoryContext): Response {
     const context = { ...source, sql };
     // Share one lazy lookup across the page and both counts. Even a filtered-out change replaces its Ask.
     let answered: ReadonlySet<string> | undefined;
-    const scope: Scope = {
+    const about = {
       cardId: param("cardId"),
       rooms: scopeRooms(context.graph, param("roomId")),
       actor: param("actor"),
       q: q === null ? null : q.toLowerCase(),
+    };
+    // The page and both counts look at each request once.
+    const requests = new Map<string, HistoryAskItem | null>();
+    const scope: Scope = {
+      ...about,
+      request: (id) => {
+        const known = requests.get(id);
+        if (known !== undefined) return known;
+        const view = context.requests?.(id) ?? null;
+        const item = view && requestItem(context, about, view);
+        requests.set(id, item);
+        return item;
+      },
       shownAsChange: (id) => context.includeChanges && (answered ??= answeredByChange(context.sql)).has(id),
     };
     const filter: Filter = {
@@ -650,6 +782,7 @@ export function history(request: Request, source: HistoryContext): Response {
       ...(changes ? changeItems(context, scope, filter, need, cursor) : []),
       ...(jobsOrAsks && category !== "access" ? jobItems(context, scope, filter, need, cursor) : []),
       ...(jobsOrAsks ? askItems(context, scope, filter, need, cursor) : []),
+      ...(jobsOrAsks ? requestItems(context, scope, filter, need, cursor) : []),
     ].sort(compare);
     const items = merged.slice(0, limit);
     const last = items.at(-1);
@@ -657,7 +790,8 @@ export function history(request: Request, source: HistoryContext): Response {
       const filter = { category: "all", status } as const;
       return (
         jobItems(context, scope, filter, Infinity, null).length +
-        askItems(context, scope, filter, Infinity, null).length
+        askItems(context, scope, filter, Infinity, null).length +
+        requestItems(context, scope, filter, Infinity, null).length
       );
     };
     const answer: HistoryResponse = {

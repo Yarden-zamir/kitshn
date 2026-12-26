@@ -17767,6 +17767,9 @@ for (const looked of [false, true])
         200,
       );
       f.pause(false);
+      const page = await f.view("owner", askId!);
+      expect(page).toMatchObject({ state: "cancelled", disowned: true });
+      expect(page).not.toHaveProperty("ran");
       f.sites.offline = false;
       for (const later of [60_000, 5 * 60_000]) {
         f.advance(later);

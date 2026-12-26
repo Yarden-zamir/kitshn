@@ -40,7 +40,7 @@ import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
 import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history } from "./history.ts";
+import { changeDetail, history, type HistoryContext } from "./history.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
@@ -65,6 +65,8 @@ export interface ParityContext {
   readonly machineStatus: (placeId: CardId) => MachineStatus;
   /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
   readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+  /** The requests of several people, as their pages show them to this viewer (`HistoryContext.requests`). */
+  readonly requests?: () => HistoryContext["requests"];
 }
 
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
@@ -116,6 +118,7 @@ export async function parityRoute(request: Request, path: string, context: Parit
   if (path === "/api/history" && method === "GET")
     return history(request, {
       ...context,
+      requests: context.requests?.() ?? null,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
       readsMap: holdsTopRoom(context.graph, context.viewer, READ_MAP, context.now),
       reach: reachableCards(context).map((card) => card.id),

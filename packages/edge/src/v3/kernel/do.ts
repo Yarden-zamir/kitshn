@@ -29,7 +29,7 @@ import {
   type OperationRequest,
   type DeployRequests,
 } from "./operation-requests.ts";
-import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
+import { hasLoginCookie, identityHttp, operationSession, readingSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
@@ -889,6 +889,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
+  }
+  /** What History reads of the requests of several people. null: combined approvals are off, or there are none. */
+  private shownRequests(request: Request, { preview }: Pick<ForwardedCaller, "preview">, member: MemberId) {
+    const combined = preview ? null : this.combined("any");
+    if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_parents LIMIT 1").toArray().length)
+      return null;
+    const { sessions, requests } = combined.runtime;
+    return requests?.shown?.(member, readingSession(request, sessions, member)) ?? null;
   }
   /** Counts each change of a request, whoever made it. */
   private requestChanges = 0;
@@ -6266,6 +6274,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+        requests: () => this.shownRequests(request, forwardedCaller, memberId),
       });
     return error(404, "not-found", "No such kernel route.");
   }

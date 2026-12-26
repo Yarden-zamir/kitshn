@@ -110,22 +110,24 @@ class Authority implements RequestAuthority {
     const source = this.kernel.source();
     const settings = source.settings;
     const known = this.indexed.get(source);
-    const result = known ?? index(
-      {
-        input: source.input,
-        providers: (row, locator) => source.providers(row, locator),
-        settings: {
-          defaultAgeMs: settings.defaultAgeMs,
-          methods: (leaf) =>
-            settings.methods(leaf).filter((method) => {
-              if (method.id === methods.access) return this.s.canPlanPasskey();
-              if (method.id === methods.browser) return !!this.kernel.browser;
-              return method.id === methods.native;
-            }),
+    const result =
+      known ??
+      index(
+        {
+          input: source.input,
+          providers: (row, locator) => source.providers(row, locator),
+          settings: {
+            defaultAgeMs: settings.defaultAgeMs,
+            methods: (leaf) =>
+              settings.methods(leaf).filter((method) => {
+                if (method.id === methods.access) return this.s.canPlanPasskey();
+                if (method.id === methods.browser) return !!this.kernel.browser;
+                return method.id === methods.native;
+              }),
+          },
         },
-      },
-      this.s.auth.trustVersion(),
-    );
+        this.s.auth.trustVersion(),
+      );
     this.indexed.set(source, result);
     if (review) this.sources.set(review.origin, result);
     return result;

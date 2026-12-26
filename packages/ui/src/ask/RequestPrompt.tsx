@@ -245,9 +245,9 @@ function Review(props: RequestPromptProps) {
               .join(" ")
           : request.takenBackBy
             ? `${request.takenBackBy} took it back, so nothing happened.`
-          : request.disowned && request.state === "cancelled"
-            ? `${NOT_THEIRS}, so nothing happened.`
-            : outcomes[request.state]
+            : request.disowned && request.state === "cancelled"
+              ? `${NOT_THEIRS}, so nothing happened.`
+              : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))

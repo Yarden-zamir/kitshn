@@ -210,7 +210,12 @@ export function runtimeRequests(
         const view = session === null ? promptView(id) : read(id);
         if (!view) return null;
         names ??= requestNames(s.sql, memberId, s.now());
-        return { ...view, names: names(view), ...requestCommand(s.sql, id) };
+        return {
+          ...view,
+          names: names(view),
+          ...requestCommand(s.sql, id),
+          ...takenBack(s.sql, memberId, id, s.now()),
+        };
       };
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
