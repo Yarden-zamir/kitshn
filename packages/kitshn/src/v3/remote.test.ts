@@ -1716,6 +1716,36 @@ describe("kitshn jobs and asks", () => {
     expect(lines).toEqual([`kitshn: Job j1 ${says}`]);
   });
 
+  it("says that a Job that goes on has written nothing yet, once, and not after its first line", async () => {
+    const still = "kitshn: Job j1 still runs and has written nothing yet.";
+    expect(await cli(["jobs", "logs", "box", "j1"], () => run({ ...nothing, done: false }), null)).toBe(
+      EXIT.ok,
+    );
+    expect(lines).toEqual([still]);
+    lines = [];
+    const next = { out: 5, err: 0 };
+    const pages = [
+      { ...nothing, done: false },
+      { ...nothing, done: false },
+      { ...nothing, out: "line\n", next, done: false },
+      { ...nothing, next, done: false },
+      { ...nothing, next, done: true },
+    ];
+    const answer = (call: Recorded) =>
+      call.path === "/op/jobs.get" ? run({ state: "succeeded", exitCode: 0 }) : run(pages.shift());
+    expect(
+      await cli(["jobs", "logs", "box", "j1", "--follow"], answer, null, { sleep: async () => {} }),
+    ).toBe(EXIT.ok);
+    expect(Buffer.concat(stdout).toString()).toBe("line\n");
+    expect(lines).toEqual([`${still} Waiting for its output.`, "kitshn: Job j1 succeeded."]);
+    lines = [];
+    // A Job that ended without a word does not go on.
+    expect(await cli(["jobs", "logs", "box", "j1"], () => run({ ...nothing, done: true }), null)).toBe(
+      EXIT.ok,
+    );
+    expect(lines).toEqual([]);
+  });
+
   it("ends for a Job whose output never ends or that has none", async () => {
     // The machine lost the process, so its spool never says that it is complete.
     const lost = (call: Recorded) =>

@@ -541,10 +541,26 @@ export class Jobs {
     await handle.signal(signal);
   }
 
-  /** `jobs.output`: the spool from byte offsets, at most `maxBytes` of stdout and stderr together. */
-  output(jobId: JobId, from: { readonly out: number; readonly err: number }, maxBytes: number): JobOutput {
+  /** Adds a line of kitshn to the output of a program that ended. */
+  note(jobId: JobId, line: string) {
+    const file = join(this.folder(jobId), JOB_FILES.out);
+    const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    const open = size > 0 && readSpool(file, size - 1, 1)[0] !== 10;
+    this.spool(jobId, "stdout", new TextEncoder().encode(`${open ? "\n" : ""}${line}\n`));
+  }
+
+  /**
+   * `jobs.output`: the spool from byte offsets, at most `maxBytes` of stdout and stderr together. `goesOn`: this machine
+   * holds the run of an event, which is a Job before its program starts and after it ended.
+   */
+  output(
+    jobId: JobId,
+    from: { readonly out: number; readonly err: number },
+    maxBytes: number,
+    goesOn = false,
+  ): JobOutput {
     const folder = this.folder(jobId);
-    if (!existsSync(join(folder, JOB_FILES.info)) && !existsSync(join(folder, JOB_FILES.out)))
+    if (!goesOn && !existsSync(join(folder, JOB_FILES.info)) && !existsSync(join(folder, JOB_FILES.out)))
       throw new Error(
         `the Job ${jobId} has no output on this machine (it keeps none, or its folder expired)`,
       );
@@ -566,6 +582,7 @@ export class Jobs {
       err: decoder.decode(err.subarray(0, errEnd)),
       next,
       done:
+        !goesOn &&
         existsSync(join(folder, JOB_FILES.exit)) &&
         next.out >= size(files.out) &&
         next.err >= size(files.err),
