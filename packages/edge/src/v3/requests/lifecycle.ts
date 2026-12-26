@@ -572,21 +572,21 @@ export class Requests {
 
   /**
    * Closes a request for the person whose login started it, and gives that login. It closes the request as it is stored,
-   * with no `refresh`, so it works whatever changed around the request. An earlier look can have closed one that lapsed,
-   * and its login ends all the same.
+   * with no `refresh`, so it works whatever changed around the request. An earlier look can have closed one that lapsed.
+   * That one counts as cancelled from now on, so a repeat finds nothing to do. Only the leaf names the person: an owner
+   * can group their sign-ins into one account later.
    */
   disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
     return this.storage.transactionSync((): Looked<StartedBy | null> => {
       if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
       const { review, closed } = this.load(id, now);
-      const { caller, principal } = review.origin;
-      if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller || actor.principal !== principal)
-        return GONE;
+      if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== review.origin.caller) return GONE;
       const lapsed = closed === "stale" || closed === "expired";
       if (closed && !lapsed) return { refusal: { reason: "request-closed", state: closed } };
       const refusal = refuse(review);
       if (refusal) return { refusal };
-      if (!lapsed) this.close(review, "cancelled");
+      if (lapsed) this.sql.exec("UPDATE request_parents SET closed='cancelled' WHERE id=?", id);
+      else this.close(review, "cancelled");
       return { value: review.startedBy ?? null };
     });
   }

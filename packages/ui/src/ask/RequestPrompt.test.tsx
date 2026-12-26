@@ -621,6 +621,12 @@ it.each(["pending", "ready", "stale"] as const)(
     });
     render(<RequestInbox source={source} opened="one" />);
     fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+    // One that ended has nothing left to close.
+    expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toMatch(
+      state === "stale"
+        ? /^Sign out Chrome on a Mac\?/
+        : /^Close this request and sign out Chrome on a Mac\?/,
+    );
     click("Sign it out");
     // The reply got lost. The page does not guess, and the request itself says what happened.
     await screen.findByText(/did not answer, so this may have worked/);

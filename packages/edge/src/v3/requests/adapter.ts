@@ -540,6 +540,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     const initial = signed(response, providerId);
     const result = await verifySignedCheck(jwt, initial.provider, initial.c, s.now());
     allow(result, { reason: "check-failed" });
+    // As in `issueProof`: a look of its own.
+    signed(response, providerId);
     return s.store.transactionSync(() => {
       const current = signed(response, providerId);
       const id = reserveSignedCheck(s.sql, result, current.provider, current.c, s.now());
@@ -578,12 +580,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       requests.read(id, context().actor, s.now(), (review) => {
         if (!login || !review.startedBy) return {};
         const mine = current(review);
-        const other = mine ? null : s.liveLogin(review.startedBy.login);
         return {
           login: {
             since: review.startedBy.since,
             current: mine,
-            shared: other !== null && other.digest === s.live(login.sessionRef).digest,
+            shared: !mine && s.shares(login.sessionRef, s.signIns(review.startedBy.login)),
           },
         };
       }),
@@ -594,10 +595,10 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           current(review) ? { reason: "this-login" } : null,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
-        const other = result.value && s.liveLogin(result.value.login);
-        const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
-        if (other) s.end(other);
-        return { name: result.value?.name ?? "The other login", ended: other !== null, here };
+        const signIns = result.value ? s.signIns(result.value.login) : [];
+        const here = login !== null && s.shares(login.sessionRef, signIns);
+        for (const each of signIns) s.end(each);
+        return { name: result.value?.name ?? "The other login", ended: signIns.length > 0, here };
       }),
     cancel: (call: Call, id: string) =>
       requests.cancel(

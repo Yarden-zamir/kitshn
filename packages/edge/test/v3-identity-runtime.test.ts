@@ -1709,7 +1709,11 @@ describe("a request stays closed, whatever changed around it", () => {
         const message = "Chrome on a Mac is signed out, and the request is closed.";
         expect(await disown(sam, askId)).toEqual([200, { message }]);
         back();
-        expect(closed(f, askId)).toBe(seen ? "stale" : "cancelled");
+        expect(closed(f, askId)).toBe("cancelled");
+        // A second press finds nothing to do, and adds nothing to History.
+        expect(await disown(sam, askId)).toMatchObject([409, { error: { reason: "request-closed" } }]);
+        const entries = f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray();
+        expect(entries).toHaveLength(1);
         expect((await other.post("inbox")).status).toBe(403);
         expect(await f.admin.inbox()).toEqual([]);
         expect(f.room()).toBe("Garden");
@@ -1738,6 +1742,14 @@ describe("a request stays closed, whatever changed around it", () => {
     expect(closed(f, askId)).toBe("stale");
   });
 
+  scenario("after the person closed it while somebody verified to deny it", async (f) => {
+    const { askId, browser, step } = await denies(f);
+    const { nonce } = await (await browser.post("challenge", step)).json<{ nonce: string }>();
+    expect((await disown(await f.login("sam", true, 5, Date.now() - 60_000), askId))[0]).toBe(200);
+    await over(await browser.post("/op/passkey/identity/respond", { ...step, nonce }));
+    expect(closed(f, askId)).toBe("cancelled");
+  });
+
   scenario("after a Pause that began while they verified", async (f) => {
     const { askId, browser, step } = await denies(f);
     const { nonce } = await (await browser.post("challenge", step)).json<{ nonce: string }>();
@@ -1758,6 +1770,113 @@ describe("a request stays closed, whatever changed around it", () => {
     expect(calls).toBe(2);
     back!();
     expect(closed(f, askId)).toBe("stale");
+  });
+});
+
+describe('who "This wasn\'t me" signs out', () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  type Login = Awaited<ReturnType<F["login"]>>;
+  const sent = async (f: F, at?: number) => {
+    await f.grant([approval]);
+    const other = await f.login("sam", false, 9, at);
+    const sam = await f.login("sam", true, 9, at === undefined ? Date.now() - 60_000 : at);
+    named(f);
+    const { askId } = await (await other.op("room.rename", input)).json<{ askId: string }>();
+    return { other, sam, askId };
+  };
+  const over = async (who: Login) => (await who.post("inbox")).status === 403;
+  /** Cloudflare renewed the sign-in of a login. */
+  const renew = async (login: Login) => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 900;
+    const token = await accessToken("admin", { email: "sam@example.com" }, { expiresAt });
+    const headers = { "cf-access-jwt-assertion": token };
+    expect((await login.post("inbox", {}, headers)).status).toBe(200);
+    return headers;
+  };
+  const signsIn = async (login: Login, headers: Record<string, string> = {}) =>
+    (await login.post("capabilities", { version: 1 }, headers, false)).status === 200;
+
+  for (const seen of [false, true]) {
+    scenario(`after their sign-ins became one account (page open before: ${!seen})`, async (f) => {
+      const { other, sam, askId } = await sent(f);
+      const work = {
+        kind: "leaf",
+        id: "samwork",
+        verifier: "person",
+        externalId: "samwork@example.com",
+      } as const;
+      putMember(f.sql, { ...work, body: {} });
+      putMember(f.sql, { id: "samuel", kind: "identity", body: { name: "Sam" } });
+      for (const id of ["sam", "samwork"]) addMemberEdge(f.sql, "samuel", id);
+      if (seen) await sam.inbox(askId);
+      // The other account of the same person sent nothing.
+      expect((await disown(await f.login("samwork", true), askId))[0]).toBe(409);
+      expect((await disown(sam, askId))[0]).toBe(200);
+      expect([await over(other), await over(sam)]).toEqual([true, false]);
+    });
+
+    scenario(`after its Room is gone (page open before: ${!seen})`, async (f) => {
+      const { other, sam, askId } = await sent(f);
+      f.sql.exec("DELETE FROM wires WHERE target_id='garden'");
+      f.sql.exec("DELETE FROM rooms WHERE id='garden'");
+      if (seen) await sam.inbox(askId);
+      expect((await disown(sam, askId))[0]).toBe(200);
+      expect(await over(other)).toBe(true);
+    });
+
+    scenario(`after its time was over (page open before: ${!seen})`, async (f) => {
+      const { other, sam, askId } = await sent(f);
+      f.sql.exec("UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1)");
+      if (seen) await sam.inbox(askId);
+      expect((await disown(sam, askId))[0]).toBe(200);
+      expect(await over(other)).toBe(true);
+    });
+  }
+
+  scenario("each sign-in of a login that Cloudflare renewed, and nobody else", async (f) => {
+    const { other, sam, askId } = await sent(f);
+    const third = await f.login("sam", true, 7, Date.now() - 120_000);
+    const jo = await f.login("jo", true);
+    const renewed = await renew(other);
+    expect(await sam.inbox(askId)).toMatchObject([{ login: { current: false, shared: false } }]);
+    // Nobody else learns that the request is there.
+    const missing = await disown(jo, crypto.randomUUID());
+    for (const who of [jo, f.admin]) expect(await disown(who, askId)).toEqual(missing);
+    expect(await disown(sam, askId)).toEqual([
+      200,
+      { message: "Chrome on a Mac is signed out, and the request is closed." },
+    ]);
+    expect((await other.post("inbox", {}, renewed)).status).toBe(403);
+    expect([await over(other), await signsIn(other), await signsIn(other, renewed)]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect([await over(sam), await over(third), await over(jo)]).toEqual([false, false, false]);
+  });
+
+  scenario("also the person who presses, with a warning, when they share an older sign-in", async (f) => {
+    const { other, sam, askId } = await sent(f, Date.now());
+    await renew(other);
+    expect(await sam.inbox(askId)).toMatchObject([{ login: { current: false, shared: true } }]);
+    expect(await disown(sam, askId)).toMatchObject([
+      200,
+      { message: expect.stringContaining("You are signed out here too.") },
+    ]);
+    expect(await over(sam)).toBe(true);
+  });
+
+  scenario("once, when two tabs press and somebody approves at the same moment", async (f) => {
+    const { other, sam, askId } = await sent(f);
+    const response = await f.admin.action(askId, "approve");
+    const [one, , two] = await Promise.all([
+      disown(sam, askId),
+      f.admin.post("respond", { response }),
+      disown(sam, askId),
+    ]);
+    expect(new Set([one[0], two[0]])).toEqual(new Set([200, 409]));
+    expect([f.room(), await over(other)]).toEqual(["Garden", true]);
+    expect(f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray()).toHaveLength(1);
   });
 });
 

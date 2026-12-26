@@ -161,11 +161,14 @@ function since(at: number) {
 /** Asks once, and names the login, because it can be the person's own browser. */
 function Disown({
   device,
+  open,
   shared,
   act,
   onKeep,
 }: {
   readonly device: string;
+  /** The request is still to be closed. */
+  readonly open: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -180,7 +183,7 @@ function Disown({
   return (
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
-        Close this request and sign out <RequestText value={device} />?
+        {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">
@@ -561,6 +564,7 @@ function Review(props: RequestPromptProps) {
       {disowning && foreign && (
         <Disown
           device={request.originDevice ?? "that login"}
+          open={request.state !== "stale"}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}
