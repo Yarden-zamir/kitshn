@@ -22,6 +22,8 @@ let request: { state: "pending" | "approved" | "denied" | "used"; input: string 
 /** How long the approval counts. Of one for a time, kitshn never says "send the same call again". */
 let duration: "once" | "1h";
 let asks: boolean;
+/** Several people decide. */
+let several: boolean;
 let lose: boolean;
 let releases: { state: string }[];
 let refusal: string | null;
@@ -44,7 +46,7 @@ beforeEach(async () => {
   [out, err, releases] = [[], [], []];
   [request, refusal, asks, lose, looks] = [null, null, false, false, 0];
   before = () => {};
-  duration = "once";
+  [duration, several] = ["once", false];
   pages = [
     site("report", {
       hostnames: ["old.example.com"],
@@ -97,7 +99,8 @@ beforeEach(async () => {
               denied: "stop",
               used: "verify",
             }[request!.state],
-            reason: "changed",
+            // An approval for a time gave a share, and the change itself did not run.
+            reason: request!.state === "approved" ? "grants" : "consumed",
           },
         });
       case "card.set_capability": {
@@ -110,7 +113,8 @@ beforeEach(async () => {
         const key = JSON.stringify(input);
         if (asks && !(request?.state === "approved" && request.input === key)) {
           if (request?.input !== key) request = { state: "pending", input: key };
-          return ask("ask-1");
+          const reply = ask("ask-1");
+          return several ? { ...reply, json: { ...(reply.json as object), identityRequest: true } } : reply;
         }
         if (request && duration === "once") request.state = "used";
         target.config = input.config;
@@ -394,12 +398,15 @@ describe("kitshn address", () => {
     };
     expect(await cli("report", "new.example.com", "--wait-for-approval", "5")).toBe(EXIT.ok);
     expect(page().version).toBe(4);
+    several = true;
+    expect(await cli("report", "second.example.com", "--wait-for-approval")).toBe(EXIT.ok);
+    expect(said()).toContain("/ask/ask-1?request=1");
     before = (name) => {
       if (name === "ask.read") request!.state = "denied";
     };
     expect(await cli("report", "third.example.com", "--wait-for-approval", "5")).toBe(EXIT.failed);
     expect(said()).toContain("the new address approval denied.");
-    expect(page().version).toBe(4);
+    expect(page().version).toBe(5);
   });
 
   it("finishes after a lost answer without a second change", async () => {

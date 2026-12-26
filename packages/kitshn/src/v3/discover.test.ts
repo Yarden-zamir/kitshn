@@ -401,7 +401,7 @@ describe("scoped Action discovery", () => {
       { ...site, id: "app", name: "App", empty: "publish" },
       { ...site, id: "seen", name: "Seen", empty: "view" },
     ];
-    const missing = "  No file has arrived yet.";
+    const missing = "  Status        No file has arrived yet.";
     expect((await cli("show", "app")).out).toEqual(
       expect.arrayContaining([
         missing,
@@ -416,7 +416,7 @@ describe("scoped Action discovery", () => {
   it("names the live version of a Site and when it was deployed", async () => {
     const release = "20261223160652123-0f2c4d5e6f708192a3b4c5";
     sites = [{ ...card, id: "app", name: "App", look: "site", release }];
-    expect((await cli("show", "app")).out).toContain(`  live version ${release} of 2026-12-23T16:06:52Z`);
+    expect((await cli("show", "app")).out).toContain(`  Live version  ${release}  of 2026-12-23 16:06 UTC`);
     expect(JSON.parse((await cli("show", "app", "--json")).out[0]!)).toMatchObject({ release });
   });
   it("says that an app runs on a machine that you can't see, and nothing for an app that runs nowhere", async () => {
@@ -435,7 +435,7 @@ describe("scoped Action discovery", () => {
     expect(lines.join("\n")).not.toMatch(/attic-box|:hidden/);
   });
   it("uses only visible machines for ls, show and completion", async () => {
-    expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)"]);
+    expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)  offline"]);
     expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);
     expect((await cli("show", "edge", "--kind", "machine")).code).toBe(EXIT.failed);
     expect((await names("ls", "--kind", "machine", "")).out).toEqual([":", "Kitchen"]);
