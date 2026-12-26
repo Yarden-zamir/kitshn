@@ -34,6 +34,8 @@ export const WAIT_STATES = [
   /** `trek-site`: its address at `workers.dev` can ask for a login, or has no room. */
   "address-login",
   "address-full",
+  /** `studio`: it joined just now, and kitshn still makes the address of its Sessions. */
+  "address-machine",
   /** `trek-site`: its new files start nothing. */
   "files",
 ] as const;
@@ -88,6 +90,9 @@ export function demoWaits(state: WaitState | null = stateOf()) {
     "address-full": {
       text: "Your Cloudflare account has no room for another Worker, and each page without a domain needs one. Delete a page or a Worker that you do not need, or give this page an address on a domain of yours.",
     },
+    "address-machine": {
+      text: "kitshn makes its address at Cloudflare now. Commands, terminals and copies wait for that.",
+    },
   };
   const address = state === null ? undefined : addresses[state];
   return {
@@ -131,7 +136,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
                   },
                 }
               : {},
-          ...(address && { address: { "trek-site": address } }),
+          ...(address && { address: { [state === "address-machine" ? "studio" : "trek-site"]: address } }),
           ...(state === "files" && { files: ["trek-site" as CardId] }),
         },
       };

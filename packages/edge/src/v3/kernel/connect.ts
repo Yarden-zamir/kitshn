@@ -547,6 +547,9 @@ export const SILENT_MS = 2.5 * KEEPALIVE_MS;
 /** The same while no ping of its connection is known. Then only its reports count, and one comes each minute. */
 const SILENT_REPORT_MS = 2.5 * 60_000;
 
+/** So long after its connection a machine may still have to say where its Sessions come in. */
+const SESSION_HOST_REPORT_MS = 10_000;
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -1228,6 +1231,28 @@ export class ConnectBridge {
         return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
     }
     return null;
+  }
+
+  /** When kitshn accepted the connection of a machine that is open now, or null. It reads no row. */
+  connectedSince(placeId: CardId): number | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN)
+        return attachment.acceptedAt ?? null;
+    }
+    return null;
+  }
+
+  /**
+   * Whether a connected machine told kitshn where its Sessions come in. It does so right after kitshn accepted it, so
+   * one that connected just now counts too.
+   */
+  takesSessions(placeId: CardId): boolean {
+    const found = this.speaking(placeId);
+    if (found === null) return false;
+    if (Date.now() - (found.attachment.acceptedAt ?? 0) < SESSION_HOST_REPORT_MS) return true;
+    const key = exposureScopeKey(placeId, SESSION_EXPOSURE_PLUGIN);
+    return store.getPluginKv(this.ctx.storage.sql, DAEMON_EXPOSURES_KIND, key) !== null;
   }
 
   /** Whether the daemon of a place checks an input before it starts a command. */
