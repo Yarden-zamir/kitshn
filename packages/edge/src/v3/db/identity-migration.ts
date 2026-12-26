@@ -24,6 +24,8 @@ export const PRIVATE_IDENTITY_TABLES = [
   "signed_check_receipts",
 ] as const;
 
+export const IMMUTABLE_REQUIREMENTS = `CREATE TRIGGER immutable_requirements BEFORE UPDATE ON wire_requirements
+    BEGIN SELECT RAISE(ABORT, 'Extended Wire requires revision'); END`;
 export const IDENTITY_TABLES = ["wire_requirements", "trust_settings"] as const;
 
 // Private migration. Only the validated edit survives while waiting for answers.
@@ -92,8 +94,7 @@ export const identityMigration = [
     CHECK(requirements_id IS NULL OR (requirements_id=id AND ops IS '[]' AND asks IS NULL AND needs_passkey=0))`,
   `CREATE TRIGGER extended_wire_update BEFORE UPDATE ON wires WHEN OLD.requirements_id IS NOT NULL
     BEGIN SELECT RAISE(ABORT, 'Extended Wire requires revision'); END`,
-  `CREATE TRIGGER immutable_requirements BEFORE UPDATE ON wire_requirements
-    BEGIN SELECT RAISE(ABORT, 'Extended Wire requires revision'); END`,
+  IMMUTABLE_REQUIREMENTS,
   `CREATE TRIGGER extended_wire_cleanup AFTER DELETE ON wires WHEN OLD.requirements_id IS NOT NULL
     BEGIN DELETE FROM wire_requirements WHERE wire_id=OLD.id; END`,
   // As with legacy asks, removing an approver retires the entire Wire, even if that ID is later reused.

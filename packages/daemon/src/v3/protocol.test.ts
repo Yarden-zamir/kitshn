@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { PluginReport, decodeWorkerMessage } from "./protocol.ts";
+import { GrantTable, type PlacedGrants } from "./grants.ts";
+import { PluginReport, decodeDaemonMessage, decodeWorkerMessage } from "./protocol.ts";
 import { machineOps, RELEASE_CALLS, validMachineOp } from "./driver-contracts.ts";
 
 it("accepts private release calls only as control operations subject to Pause", () => {
@@ -71,6 +72,51 @@ describe("the ids of the /connect wire", () => {
           ]),
         ),
       ).not.toThrow();
+  });
+});
+
+it("reads the events of a kitshn that names types which this machine does not know", () => {
+  const trigger = { subjects: ["mac"], run: "true", maxAttempts: 1, timeoutMs: 1000, until: null };
+  const message = {
+    type: "events",
+    subscribed: ["accounts.logged_out", "place.moon_landing", "place.boot"],
+    triggers: ["place.moon_landing", "place.boot"].map((on) => ({ ...trigger, subscriptionId: "s1", on })),
+    hash: "h",
+  };
+  expect(decodeWorkerMessage(message)).toEqual(message);
+  expect(() => decodeWorkerMessage({ ...message, subscribed: [7] })).toThrow();
+});
+
+describe("a kitshn or a machine from before accounts left (#909)", () => {
+  it("reads the grants of an older kitshn, and gives a plugin none of an account", () => {
+    const grant = { memberId: "m", entryPlaceId: "m1", connectionId: "w", cardId: "app", placeId: "m1" };
+    const more = { level: "use", endsAt: null, source: "wire", externalId: "m1/t3:a", excluded: ["m1/t3:b"] };
+    const message = grantsFor("app", "ann");
+    const read = decodeWorkerMessage({
+      ...message,
+      tables: message.tables.map((table) => ({
+        ...table,
+        capabilities: ["accounts", "external:manager"],
+        clientGrants: {
+          paused: false,
+          grants: ["accounts.use.max", "manager.read"].map((op) => ({ ...grant, ...more, op })),
+        },
+      })),
+    });
+    if (read.type !== "grants") throw new Error(read.type);
+    const table = new GrantTable();
+    table.replace(read.tables as readonly PlacedGrants[], "h", [], 2);
+    expect(table.clientGrants("manager", "app" as never)?.grants.map(({ op }) => op)).toEqual([
+      "manager.read",
+    ]);
+  });
+
+  it("reads the report of an older machine whose plugin names its sign-in pages", () => {
+    const report = { plugin: "manager", version: "1", external: true, ops: [] };
+    const plugins = [{ ...report, authOrigins: ["https://claude.example"] }];
+    expect(decodeDaemonMessage({ type: "status", version: "4.12.0", os: "linux", plugins })).toMatchObject({
+      plugins: [report],
+    });
   });
 });
 

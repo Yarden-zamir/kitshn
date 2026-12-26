@@ -40,10 +40,6 @@ describe("the event registry", () => {
       "action.recovered": ["control", false],
       "value.expiring": ["control", false],
       "value.expired": ["control", false],
-      "accounts.logged_out": ["control", false],
-      "accounts.stale": ["control", false],
-      "accounts.expiring": ["control", false],
-      "accounts.ready": ["control", false],
     });
   });
 
