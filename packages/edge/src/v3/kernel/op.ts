@@ -839,6 +839,10 @@ const RESUME_HINT =
 export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
 export const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
+/** An approval from before a Pause would end it later. */
+const ONLY_OWNER_RESUMES =
+  "Refused: nobody is asked to resume kitshn. Somebody who controls all of it alone ends a Pause in the map.";
+
 /**
  * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
  * take access away still run, so an operator can close a card that leaks during the pause.
@@ -1715,6 +1719,29 @@ async function run(
           beforeAsk: () => checkShare(graph, share, now),
         }
       : {}),
+    ...(call.op === "pause.set" && !restart
+      ? {
+          // An approval for longer would let the caller resume too.
+          oneUse: true,
+          headline: !call.input.paused
+            ? "Resume kitshn"
+            : call.input.lockdown
+              ? "Pause kitshn, and close every public app"
+              : "Pause kitshn",
+          beforeAsk: () => {
+            if (!call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
+          },
+          ...(call.input.paused
+            ? {
+                lines: [
+                  line.change(
+                    "Only somebody who controls all of kitshn alone can resume. Nobody can ask for it.",
+                  ),
+                ],
+              }
+            : {}),
+        }
+      : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
       ? { memberChange: call.input, gains: () => memberGains(sql, graph, call.input, now) }
       : {}),
@@ -1816,6 +1843,8 @@ async function run(
     (isLocalCall(call) &&
       !draft &&
       !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
+      // Opening again what somebody closed is not asked of several people.
+      !(call.op === "pause.set" && !call.input.paused) &&
       !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0));
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   const attempt =

@@ -16,7 +16,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Repeating what an event started for somebody else: a run has the rights of whoever set it up, so only they start it again.
-- Pause, and how people approve here: only an owner decides that.
+- How people approve here: only an owner decides that.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
 **Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with several approvals: the logs, the Jobs and what they wrote, which events start something there, the problems, which apps use its keys, and the use of memory and processor. The request names each of them. After the last approval, you can read exactly that for an hour, and nobody else can. It ends earlier when a share or an approver that it rests on goes away or changes, and with a Pause. Once it is over, only a new request opens it. "Who has access" of the app shows who looks inside and until when. You can end it there, and so can whoever controls the app. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent: run the same command again after the approvals, or [let it wait](local-cli.md#wait-for-an-approval). Your own Jobs need none. A workflow run on GitHub asks for each read by itself, and the approvals count for that run only. A connected client cannot ask.
@@ -36,6 +36,8 @@ There, everybody has a name and an address, also the people in a group. Only for
 - **Whoever becomes an approver counts for new requests only.**
 - **The link to pair a device** follows the rules of the code for a machine: it works once, and it ends with its approval.
 - **Deleting somebody** says what they lose, what they set up that stops, how many open requests and connected apps of theirs end, and which other logins of the same person go on. Removing a device says the same. If a share needs them as its approver, kitshn refuses, and says which one.
+
+**Pause and Lockdown.** Whoever needs approvals can ask to pause kitshn. After the approvals, send the same call again. The request says what a Pause ends for good: open terminals, ports and looks, unused codes, and what runs by itself, wherever it rests on approvals. **Nobody can ask to resume.** Somebody who controls all of kitshn alone does that. An approval of a Pause counts once, also on a share that asks one person.
 
 **What events start.** `subscriptions.list` and `deliveries.list` with a `cardId` belong to that hour. They show which events start something on the card, and how those runs went. A command stays hidden from whoever may not run commands on its machine. What starts on a card that you do not see shows only as something outside of this. Whoever approved that something runs by itself finds it in the list as long as they can end it. Ending or deleting it, or cancelling one of its runs, asks once if somebody else set it up.
 

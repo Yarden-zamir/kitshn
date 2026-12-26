@@ -441,6 +441,10 @@ const ClientDecision = Schema.Struct({
   approver: Schema.NullOr(Schema.String),
 });
 const Disconnected = Schema.Struct({ ok: Schema.Literal(true) });
+/** What an approver would not expect of a Pause. */
+const PAUSE_ENDS =
+  "Ends for good what rests on approvals: open terminals, ports and looks, unused codes, and what runs by itself. The rest waits.";
+
 export const kernelOps = {
   "client.propose": defineOp({
     input: Schema.Struct({
@@ -1072,7 +1076,7 @@ export const kernelOps = {
       "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504). With Pause off, send paused: false and restartPages with the stop ID from the map to restart public pages.",
     ask: { text: "set the pause to {paused}" },
     shows: {
-      paused: decides.when("Pauses kitshn.", "Ends the Pause."),
+      paused: decides.when(PAUSE_ENDS, "Ends the Pause."),
       lockdown: decides.line((on: boolean | undefined, { paused }) =>
         on === true
           ? said`Puts every app that Everyone may view behind a login too.`
