@@ -318,7 +318,7 @@ import { keepApprovals } from "./ask-keep.ts";
 import { endOpen } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
-import { endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
+import { approversOf as whoApproved, endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -1119,6 +1119,27 @@ const recordLook = (
   now: number,
   stays = "Nothing takes back what somebody read.",
 ) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
+/** Who paused kitshn, locked it down or resumed it, and who approved that. Nothing here may stop a Pause. */
+function recordPause(
+  sql: SqlStorage,
+  by: MemberId,
+  before: PauseMode,
+  used: store.Ask | null,
+  request: string | null,
+  now: number,
+) {
+  const mode = pauseModeOf(sql);
+  if (mode === before) return;
+  try {
+    // Several people have no ordinary request.
+    const one = used && decodeSpec(used.spec).answer?.by;
+    const approvers = one ? [one] : request ? whoApproved(sql, request) : [];
+    const summary = ["pause.set", mode, ...approvers].join(" ");
+    recordChange(sql, new Writer(sql), by, summary, now, null, "Pause and Resume are no change of the map.");
+  } catch (error) {
+    console.error("v3 Pause not written to History", error);
+  }
+}
 const looked = (data: object, changeId: ChangeId): OpOutcome => ({
   result: { ok: true, data: { ...data, changeId } },
   events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
@@ -1805,8 +1826,9 @@ async function run(
       const summary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
+    const mode = pauseModeOf(sql);
     // Only while the mode still says it.
-    if (call.op === "pause.set" && !call.input.paused && isPaused(sql)) endOpen(sql, now);
+    if (call.op === "pause.set" && !call.input.paused && mode !== "off") endOpen(sql, now);
     const data = execute(
       sql,
       graph,
@@ -1819,6 +1841,7 @@ async function run(
       used?.id as AskId | undefined,
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? null);
+    if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
     // so publish unknown impact to push the new bindings.
     const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;

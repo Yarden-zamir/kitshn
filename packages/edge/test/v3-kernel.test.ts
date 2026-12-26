@@ -7280,7 +7280,10 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       counts: { rooms: 5, cards: 5, members: 6 + AUTO_SETS.length + 1, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
-    expect(data.changes.map((change) => change.summary)).toEqual([expect.stringContaining("card.set_data")]);
+    expect(data.changes.map((change) => change.summary)).toEqual([
+      "pause.set pause",
+      expect.stringContaining("card.set_data"),
+    ]);
     expect((await op(object, "ana", "state.read", {})).status).toBe(200);
     expect((await op(object, "ana", "plugins.list", {})).status).toBe(200);
     // A read of the keys still runs; a write waits for Resume.

@@ -126,7 +126,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "wire.delete": "Removed access grant Revoked",
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
-  "pause.set": "Changed pause state",
+  "pause.set": "Paused Resumed Put kitshn in lockdown Restarted public pages Changed pause state",
   "subscriptions.create": "Subscribed to",
   "subscriptions.update": "Changed the subscription",
   "subscriptions.delete": "Deleted the subscription",

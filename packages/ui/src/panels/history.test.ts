@@ -211,7 +211,7 @@ describe("CHANGE_WORDS", () => {
       "wire.delete": "wire.delete w-mc-sam",
       "member.set": "member.set sam",
       "member.delete": "member.delete gone-id Old friend",
-      "pause.set": "pause.set off",
+      "pause.set": "pause.set lockdown jo",
       "sharing.update": "sharing.update",
       "identity.trust": "identity.trust",
       "login.sign_out": "login.sign_out",
