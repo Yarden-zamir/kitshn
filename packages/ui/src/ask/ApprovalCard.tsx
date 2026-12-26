@@ -5,7 +5,7 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { AccessEnds, AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
+import { AccessEnds, Title, AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
 import {
   aboutPeople,
   accessText,
@@ -387,6 +387,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const { ms } = DURATIONS[choice.duration];
   const lasts = ask.lasting ? (ms === null ? "forever" : { ms }) : decision.access;
   const access = accessText(lasts, ask.op);
+  const people = aboutPeople(ask.op, ask.card === null ? ask.room?.id : null);
   const ends = exactEnd(lasts);
   /** The button says all of it. */
   const nothingToChoose = fixed || ask.oneUse === true || ask.caller.verifier === "everyone";
@@ -396,12 +397,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
       key={seen.looks}
       arriving={props.arriving === true || seen.looks > 0}
       who={{ ...ask.caller, open: openCaller }}
-      title={parts.title ?? sentenceOf(ask).text}
+      title={parts.title ?? <Title op={ask.op}>{sentenceOf(ask).text}</Title>}
       why={ask.intent}
       pills={
         <>
           {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}
-          {!ask.lasting && !aboutPeople(ask.op) && (
+          {!ask.lasting && !people && (
             <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
               {targetName(ask)}
             </Pill>
@@ -413,7 +414,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               {!place.online && " · offline"}
             </Pill>
           )}
-          {!ask.lasting && (
+          {!ask.lasting && !people && (
             <Pill icon={level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[level]}>
               {ask.share ? `Can ${level}` : level}
             </Pill>
@@ -428,7 +429,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && !aboutPeople(ask.op) && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !people && <Pill icon="undo">Undo by hand</Pill>}
         </>
       }
       lead={leadOf(decision)}

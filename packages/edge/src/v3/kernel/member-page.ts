@@ -14,8 +14,12 @@ import {
   line,
   Said,
   said,
+  utcTime,
   type AskLine,
+  type Grant,
   type Graph,
+  type JsonObject,
+  type LeafMember,
   type Member,
   type MemberId,
   type OpInput,
@@ -25,10 +29,12 @@ import {
   type Verifier,
   type Wire,
 } from "@kitshn/core";
+import { changeText } from "@kitshn/core/change-text";
 import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission } from "./asks.ts";
+import type { RowPatch } from "./changes.ts";
 import { cardTitle, nameOf, namedGraph, reviewGraph, serviceTokenIdOf, withoutAddresses } from "./graph.ts";
 import { holdsTopRoom } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
@@ -230,15 +236,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
         ? null
         : {
             who: [id],
-            ...(moved
-              ? {
-                  acts: {
-                    as: id,
-                    login: loginText(input),
-                    instead: old.externalId === "" ? said`` : said`, and ${loginText(old)} no longer does`,
-                  },
-                }
-              : {}),
+            ...(moved ? { acts: signsIn(id, old, input) } : {}),
           },
     leaves: [],
     deletes: null,
@@ -247,6 +245,13 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
   };
 }
 
+type Login = { readonly verifier: Verifier; readonly externalId: string };
+/** Another login for the same Member. */
+const signsIn = (as: MemberId, old: Login, next: Login) => ({
+  as,
+  login: loginText(next),
+  instead: old.externalId === "" ? said`` : said`, and ${loginText(old)} no longer does`,
+});
 /** How somebody signs in, and what the login is where it is no person. */
 const loginText = ({
   verifier,
@@ -298,17 +303,18 @@ function newFor(plan: Pick<Plan, "graph" | "before" | "after">, who: MemberId, a
  */
 export function memberGains(sql: SqlStorage, ordinary: Graph, input: MemberChange, now: number): MemberId[] {
   const plan = planOf(sql, ordinary, input);
-  return [
-    ...(plan.joins === null ? [] : gainersOf(plan, plan.joins.who, now)),
-    ...[
-      ...partsOf(plan, now).map(({ approver }) => approver),
-      ...pairsOf(plan, now).flatMap(({ one, other }) => [one, other]),
-    ].filter((login) => !ownsAll(plan, login, now)),
-  ];
+  return [...(plan.joins === null ? [] : gainersOf(plan, plan.joins.who, now)), ...partGainers(plan, now)];
 }
+const partGainers = (plan: Plan, now: number) =>
+  [
+    ...partsOf(plan, now).map(({ approver }) => approver),
+    ...pairsOf(plan, now).flatMap(({ one, other }) => [one, other]),
+  ].filter((login) => !ownsAll(plan, login, now));
 /** The other logins of this person count too, and one login alone where there is no account. */
-const personOf = ({ graph, before }: Pick<Plan, "graph" | "before">, login: MemberId) =>
-  loginsOf(before, graph.identityOf.get(login) ?? login);
+const accountOf = (members: Members, login: MemberId) =>
+  [...members.values()].find((each) => each.kind === "identity" && each.leafIds.includes(login));
+const personOf = ({ before }: Pick<Plan, "before">, login: MemberId) =>
+  loginsOf(before, accountOf(before, login)?.id ?? login);
 const heldBy = (plan: Pick<Plan, "graph" | "before">, login: MemberId, now: number) =>
   personOf(plan, login)
     .flatMap((id) => wiresOf(plan.graph, holdersOf(plan.before, id), now))
@@ -591,7 +597,7 @@ function broughtLines(
   caller: MemberId,
 ): readonly AskLine[] {
   const logins = [...new Set(who.flatMap((id) => loginsOf(before, id)))];
-  const askers = personOf({ graph, before }, caller);
+  const askers = personOf({ before }, caller);
   const rows = sql
     .exec<{ asker: MemberId; id: MemberId; was: string | null }>(
       `SELECT c.member AS asker, row.value->>'$.id' AS id, row.value->>'$.before.member.externalId' AS was
@@ -705,6 +711,167 @@ function apartLines(plan: Plan, sees: Sees, now: number): readonly AskLine[] {
     ...dutyLines(plan.graph, duties, sees),
   ]);
   return [...parts, ...pairs];
+}
+
+/** What an Undo does to people, read from the map before and after it. */
+const undone = (map: Graph, finished: Graph) => {
+  const graph = reviewGraph(finished);
+  return { graph, before: reviewGraph(map).members, after: graph.members };
+};
+type Undone = ReturnType<typeof undone>;
+/** The accounts that lose a login which stays, each as a change of its own. */
+const splitsOf = ({ graph, before, after }: Undone): readonly Plan[] =>
+  [...before.values()].flatMap((account) => {
+    if (account.kind !== "identity") return [];
+    const now = after.get(account.id);
+    const leaves = account.leafIds.filter((id) => after.has(id) && !(now && childrenOf(now).includes(id)));
+    const deletes = now ? null : account.id;
+    return leaves.length === 0
+      ? []
+      : [{ graph, before, after, joins: null, leaves, deletes, changed: account.id, full: null }];
+  });
+/** How a login comes to count as somebody by the Undo, or undefined. */
+function actsAgain({ before, after }: Undone, login: LeafMember): Move["acts"] {
+  const was = before.get(login.id);
+  if (was?.kind === "leaf" && (was.externalId !== login.externalId || was.verifier !== login.verifier))
+    return signsIn(login.id, was, login);
+  const account = accountOf(after, login.id);
+  return account === undefined || accountOf(before, login.id)?.id === account.id
+    ? undefined
+    : { as: account.id };
+}
+const loginsIn = (members: Members) =>
+  [...members.values()].filter(
+    (each): each is LeafMember => each.kind === "leaf" && each.id !== EVERYONE_MEMBER_ID,
+  );
+/** The people who get more by an Undo. As for the change itself, they do not approve it. */
+export function undoGains(map: Graph, finished: Graph, now: number): MemberId[] {
+  const plan = undone(map, finished);
+  return [
+    ...gainersOf(
+      plan,
+      loginsIn(plan.after).map(({ id }) => id),
+      now,
+    ),
+    ...splitsOf(plan).flatMap((split) => partGainers(split, now)),
+  ];
+}
+/** The people of kitshn itself keep their groups, and a guest comes and goes with a share, which says so itself. */
+const isOwn = (member: Member) =>
+  !(member.kind === "set" && member.managedBy !== undefined) && !(member.kind === "leaf" && member.guest);
+interface Difference {
+  readonly member: Member;
+  /** Missing: this Member is new. */
+  readonly was: Member | undefined;
+  readonly joins: readonly MemberId[];
+  readonly leaves: readonly MemberId[];
+}
+/** What is different about people between two maps. */
+const differences = (before: Members, after: Members): readonly Difference[] =>
+  [...after.values()].filter(isOwn).flatMap((member) => {
+    const was = before.get(member.id);
+    const inside = childrenOf(member);
+    const previous = was ? childrenOf(was) : [];
+    const joins = inside.filter((id) => !previous.includes(id));
+    const leaves = previous.filter((id) => !inside.includes(id) && after.has(id));
+    const same =
+      was?.name === member.name &&
+      joins.length + leaves.length === 0 &&
+      !(member.kind === "leaf" && was.kind === "leaf" && loginText(member).text !== loginText(was).text);
+    return same ? [] : [{ member, was, joins, leaves }];
+  });
+const gone = (before: Members, after: Members) =>
+  [...before.values()].filter((member) => isOwn(member) && !after.has(member.id));
+
+/** What the page of an Undo says about people, and who controls everything by it. */
+export function undoLines(
+  map: Graph,
+  finished: Graph,
+  caller: MemberId,
+  { sees, shown }: Reads,
+  now: number,
+): readonly AskLine[] {
+  const plan = undone(shown(map), shown(finished));
+  const { graph, before, after } = plan;
+  const name = nameIn(graph, after);
+  const lines: AskLine[] = [];
+  for (const login of loginsIn(after)) {
+    const acts = actsAgain(plan, login);
+    const joins: Move = { who: [login.id], ...(acts ? { acts } : {}) };
+    const { duties } = newFor(plan, login.id, acts?.login !== undefined, now);
+    lines.push(
+      ...joinRows(plan, joins, caller, sees, now).filter(({ kind }) => kind === "power"),
+      ...dutyLines(graph, duties, sees),
+    );
+  }
+  for (const split of splitsOf(plan)) lines.push(...apartLines(split, sees, now));
+  const add = (text: Said) => lines.push(line.change(text.text));
+  for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(map), before)(id)}`);
+  for (const { member, was, joins, leaves } of differences(before, after)) {
+    if (was === undefined) add(said`Bring back ${name(member.id)}`);
+    else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);
+    if (joins.length > 0) add(said`Add to ${name(member.id)}: ${allBy(joins, name)}`);
+    if (leaves.length > 0) add(said`Take out of ${name(member.id)}: ${allBy(leaves, name)}`);
+  }
+  return lines;
+}
+/** Whether the red part of an Undo says this already: somebody who controls everything by it. */
+export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Grant) => boolean {
+  const plan = undone(map, finished);
+  const whole = new Set(
+    loginsIn(plan.after).flatMap(({ id }) =>
+      newFor(plan, id, false, now)
+        .wires.filter(controlsAll)
+        .map((wire) => `${id} ${wire.id}`),
+    ),
+  );
+  return ({ leafId, source }) => whole.has(`${leafId} ${source.wireId}`);
+}
+
+/** `Ann, Ben and Cleo` */
+const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
+  ids.length < 2 ? said`${ids.map(name)}` : said`${ids.slice(0, -1).map(name)} and ${name(ids.at(-1)!)}`;
+
+const TIMES = { full: utcTime, clock: utcTime };
+/** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
+export function changeWords(map: Graph, finished: Graph, summary: string): Said {
+  // Before the Undo is after the change.
+  const { graph: old, before: after, after: before } = undone(map, finished);
+  const graph = reviewGraph(map);
+  const name = (id: string) =>
+    (graph.members.has(id as MemberId) ? nameIn(graph, after) : nameIn(old, before))(id);
+  const several = (ids: readonly MemberId[]) =>
+    ids.length > 2 ? oneOf(`${ids.length} people`) : allBy(ids, name);
+  const away = gone(before, after);
+  const changed = differences(before, after);
+  const [first] = changed;
+  if (away.length === 1) return said`Deleted ${name(away[0]!.id)}`;
+  const added = changed.filter(({ was }) => was === undefined);
+  if (added.length === 1) return said`Added ${name(added[0]!.member.id)}`;
+  if (away.length + added.length > 0 || changed.length !== 1 || first === undefined)
+    return said`${changeText(summary, graph, TIMES)}`;
+  const { member, was, joins, leaves } = first;
+  if (joins.length > 0 && leaves.length > 0) return said`Changed who is in ${name(member.id)}`;
+  if (joins.length > 0) return said`Added ${several(joins)} to ${name(member.id)}`;
+  if (leaves.length > 0) return said`Took ${several(leaves)} out of ${name(member.id)}`;
+  return was!.name === member.name
+    ? said`Changed the sign-in of ${name(member.id)}`
+    : said`Renamed ${was!.name} to ${member.name}`;
+}
+
+/** The Access tokens that an Undo gives back to logins. */
+export function tokensBack(sql: SqlStorage, graph: Graph, patch: readonly RowPatch[]): readonly AskLine[] {
+  return patch.flatMap((entry) => {
+    if (entry.table !== "members" || entry.before === null) return [];
+    const { id, body } = entry.before.member;
+    const was = (body as JsonObject)["name"];
+    const token = serviceTokenIdOf(body as JsonObject);
+    const stored = store.getMember(sql, id);
+    if (token === null || (stored !== null && serviceTokenIdOf(stored.body) === token)) return [];
+    const name =
+      stored === null ? said`${typeof was === "string" ? was : id}` : nameIn(graph, graph.members)(id);
+    return [line.power(said`Whoever holds the Access token ${token} then opens what ${name} opens.`.text)];
+  });
 }
 
 const losesText = (who: Said, people: number, gone: Said | null) =>

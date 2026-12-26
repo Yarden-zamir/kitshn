@@ -528,3 +528,198 @@ describe("while Cloudflare is slow", () => {
         );
       }
 });
+
+describe("an Undo", () => {
+  const leaf = (id: string, name: string, more: object = {}) => ({
+    kind: "leaf",
+    memberId: id,
+    name,
+    verifier: "person",
+    externalId: id + "@example.com",
+    ...more,
+  });
+  /** `before` stands, jo changes it, and bot asks to undo that. */
+  const undo = async (f: Fixture, op: string, input: object) => {
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+    f.changed();
+    const done = await f.op("jo", op, input);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    const call = { changeId: done.data.changeId };
+    const { lines, askId } = await page(f, "change.undo", call);
+    return { call, askId, lines: lines.filter((each) => each && !each.startsWith("detail: ")) };
+  };
+  const cases: Record<
+    string,
+    { title: string; before: (f: Fixture) => void; op?: string; input: object; says: readonly string[] }
+  > = {
+    "makes somebody an approver again": {
+      title: "Undo: Took Sam out of Judges",
+      before: (f) => {
+        f.grant("yard", "kim", { asks: "judges" });
+        addMemberEdge(f.sql, "judges", "sam");
+      },
+      input: set("judges", "Judges", ["owner"]),
+      says: [
+        "power: Sam (sam@example.com) can then approve requests for: Yard",
+        "change: Add to Judges: Sam",
+      ],
+    },
+    "makes somebody an owner again": {
+      title: "Undo: Took Sam out of Owners",
+      before: (f) => addMemberEdge(f.sql, "owners", "sam"),
+      input: set("owners", "Owners", ["owner"]),
+      says: ["power: Sam (sam@example.com) can then do everything here.", "change: Add to Owners: Sam"],
+    },
+    "puts a login back into its account": {
+      title: "Undo: Took Helper out of Sam",
+      before: (f) => {
+        person(f, "helper", "Helper", "token");
+        account(f, "sams", "Sam", "sam", "helper");
+      },
+      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam"] },
+      says: ["power: Helper (an agent or a device) then acts as Sam.", "change: Add to Sam: Helper"],
+    },
+    "takes a login out of its account again": {
+      title: "Undo: Added Helper to Sam",
+      before: (f) => {
+        person(f, "helper", "Helper", "token");
+        account(f, "sams", "Sam", "sam");
+        addMemberEdge(f.sql, "judges", "helper");
+        f.grant("yard", "sam", { asks: "judges" });
+      },
+      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam", "helper"] },
+      says: [
+        "power: Helper (an agent or a device) then counts as somebody else than Sam, and can approve requests of Sam for: Yard",
+        "change: Take out of Sam: Helper",
+      ],
+    },
+    "brings an address back": {
+      title: "Undo: Changed the sign-in of Sam",
+      before: () => {},
+      input: leaf("sam", "Sam", { externalId: "new@example.com" }),
+      says: [
+        "power: Whoever signs in as sam@example.com then acts as Sam, and new@example.com no longer does.",
+      ],
+    },
+    "brings somebody back": {
+      title: "Undo: Deleted Sam",
+      before: (f) => addMemberEdge(f.sql, "owners", "sam"),
+      op: "member.delete",
+      input: { memberId: "sam" },
+      says: [
+        "power: Sam (sam@example.com) can then do everything here.",
+        "change: Bring back Sam",
+        "change: Add to Owners: Sam",
+      ],
+    },
+    "gives a name back": {
+      title: "Undo: Renamed Sam to Samuel",
+      before: () => {},
+      input: leaf("sam", "Samuel"),
+      says: ["change: Rename Samuel to Sam"],
+    },
+  };
+  for (const [what, { title, before, op = "member.set", input, says }] of Object.entries(cases))
+    scenario(`that ${what}`, async (f) => {
+      setUp(f);
+      before(f);
+      const { lines, askId, call } = await undo(f, op, input);
+      for (const each of says) expect(lines).toContain(each);
+      expect(lines[0]).toBe(title);
+      expect(lines[1]).toMatch(/^change: jo made this change: \d+ \w+ 20\d\d, [\d:]+ UTC$/);
+      // The red part says it, so no line repeats it.
+      expect(lines.join("\n")).not.toContain("gains control via Owners");
+      expect(lines.filter((each) => each!.startsWith("power: "))).toEqual(
+        says.filter((each) => each.startsWith("power: ")),
+      );
+      expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
+      const ran = await f.op("bot", "change.undo", call);
+      expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+    });
+  scenario("that gives a login its Access token back", async (f) => {
+    setUp(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "tablet",
+      verifier: "token",
+      externalId: "tablet.access",
+      body: { name: "Tablet", serviceTokenId: "old-token" },
+    });
+    const next = leaf("tablet", "Tablet", {
+      verifier: "token",
+      externalId: "tablet.access",
+      serviceTokenId: "new-token",
+    });
+    const { lines } = await undo(f, "member.set", next);
+    expect(lines).toContain("power: Whoever holds the Access token old-token then opens what Tablet opens.");
+  });
+  scenario("is not asked of several people yet, and changes nothing", async (f) => {
+    setUp(f);
+    addMemberEdge(f.sql, "owners", "sam");
+    f.changed();
+    const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
+    const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
+    expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(
+      f.sql.exec("SELECT 1 FROM member_edges WHERE member_id='sam' AND set_id='owners'").toArray(),
+    ).toEqual([]);
+  });
+  scenario("nobody approves the one that gives them more", async (f) => {
+    setUp(f);
+    addMemberEdge(f.sql, "owners", "sam");
+    f.grant("kitshn", "sam", { ops: ["member.*", "change.*"] });
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
+    f.changed();
+    const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
+    const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
+    expect(asked.askId).toBeUndefined();
+    expect(asked.error?.message).toContain("would get more by it themselves");
+  });
+  scenario("of a change of two people names both", async (f) => {
+    setUp(f);
+    person(f, "ann", "Ann");
+    for (const id of ["ann", "sam"]) addMemberEdge(f.sql, "owners", id);
+    const { lines } = await undo(f, "member.set", set("owners", "Owners", ["owner"]));
+    expect(lines[0]).toMatch(/^Undo: Took (Ann and Sam|Sam and Ann) out of Owners$/);
+    expect(lines.join("\n")).toMatch(/Add to Owners: (Ann and Sam|Sam and Ann)/);
+  });
+  scenario("counts once, because a change comes back only once", async (f) => {
+    setUp(f);
+    const { askId } = await undo(f, "member.set", leaf("sam", "Samuel"));
+    const long = { askId, answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
+    expect((await f.op("jo", "ask.answer", long)).ok).toBe(false);
+    expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
+  });
+  scenario(
+    "of anything else has the words of History, and the plain title for whoever does not read it",
+    async (f) => {
+      setUp(f);
+      f.unshare();
+      f.grant("yard", "kim");
+      f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+      f.changed();
+      const done = await f.op("jo", "room.rename", { roomId: "yard", name: "Lawn" });
+      const call = { changeId: done.data.changeId };
+      expect((await page(f, "change.undo", call)).lines[0]).toBe('Undo: "Renamed Lawn"');
+      f.sql.exec("DELETE FROM asks");
+      f.sql.exec("DELETE FROM wires WHERE id='bots'");
+      f.grant("yard", "bot", { id: "bots", asks: "kim" });
+      f.changed();
+      const { lines } = await page(f, "change.undo", call);
+      expect(lines.join("\n")).not.toMatch(/Undo: |made this change/);
+    },
+  );
+  scenario("an approval ends when somebody gets the duty in between", async (f) => {
+    setUp(f);
+    addMemberEdge(f.sql, "judges", "sam");
+    const { askId, call } = await undo(f, "member.set", set("judges", "Judges", ["owner"]));
+    expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
+    f.grant("yard", "kim", { asks: "judges" });
+    f.changed();
+    const again = await f.op("bot", "change.undo", call);
+    expect(again.askId).toBeDefined();
+    expect(again.askId).not.toBe(askId);
+  });
+});

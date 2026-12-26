@@ -35,6 +35,11 @@ import {
   memberHeadline,
   memberLines,
   memberReview,
+  tokensBack,
+  changeWords,
+  saysInRed,
+  undoGains,
+  undoLines,
   readsOf,
   reviewedFor,
 } from "./member-page.ts";
@@ -185,6 +190,7 @@ import {
   askText,
   askTextOf,
   said,
+  timeText,
   labeledLines,
   renderAsk,
   type AskSpot,
@@ -292,6 +298,7 @@ import {
   undoesNothing,
   UNDOES_NOTHING,
   undoMoves,
+  type Made,
 } from "./changes.ts";
 import {
   askState,
@@ -1697,7 +1704,9 @@ async function run(
         }
       : {}),
     // One approval lets one computer in, never later ones.
-    ...(requestedWire || call.op === "card.look" || call.op === "machine.join" ? { oneUse: true } : {}),
+    ...(requestedWire || call.op === "card.look" || call.op === "machine.join" || call.op === "change.undo"
+      ? { oneUse: true }
+      : {}),
     ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
@@ -1817,6 +1826,28 @@ async function run(
             return write(null);
           })
       : undefined;
+  const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
+  /** The people whom an Undo puts back as they were. */
+  const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
+  const asked = {
+    ...request,
+    ...(undoes ? { undoes } : {}),
+    ...(people.length > 0 && attempt
+      ? {
+          subjects: people.map(({ id }) => id),
+          lines: tokensBack(sql, graph, people),
+          gains: () => {
+            try {
+              return undoGains(graph, attempt(), now);
+            } catch (error) {
+              // The call itself says why it cannot work, once its caller may know.
+              if (error instanceof OpFailure) return [];
+              throw error;
+            }
+          },
+        }
+      : {}),
+  };
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -1824,7 +1855,7 @@ async function run(
           storage,
           graph,
           caller,
-          { ...request, tryOut: attempt },
+          { ...asked, tryOut: attempt },
           paused,
           now,
           plugins.command,
@@ -1921,7 +1952,7 @@ async function run(
       const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
-        const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
+        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -2453,8 +2484,13 @@ export function gate(
     }
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
-  const gains = call.gains?.() ?? [];
-  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
+  const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  // Nobody is asked for what runs at once.
+  const gains = bare.verdict === "run" ? [] : (call.gains?.() ?? []);
+  const rule =
+    gains.length === 0
+      ? bare
+      : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
   // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
   const verifies =
     rule.verdict === "refuse" &&
@@ -2474,10 +2510,7 @@ export function gate(
           rule,
         );
   if (gated) return gated;
-  if (gains.length > 0 && rule.verdict === "refuse") {
-    const without = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
-    if (without.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
-  }
+  if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -3629,7 +3662,13 @@ export interface Describing {
   subjects?: readonly string[];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
+  /** The change that an Undo takes back. */
+  undoes?: Made;
 }
+/** Whether everybody whom this Member stands for reads all of History. */
+const readsHistory = (graph: Graph, id: MemberId, now: number) =>
+  [...leavesOf(graph, id)].every((leaf) => holdsTopRoom(graph, leaf, "change.read", now));
+
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
 export function describeAsk(
   sql: SqlStorage,
@@ -3730,11 +3769,22 @@ export function describeAsk(
           next && plain ? namedGraph(next, plain, graph) : next,
           allSee(graph, readers, now),
           approver === null,
+          next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,
         ));
+  // Whoever does not read History keeps the plain title.
+  const undoes =
+    next && ask.undoes && [readers].flat().every((id) => readsHistory(graph, id, now)) ? ask.undoes : null;
+  const words = undoes && next ? changeWords(graph, next, undoes.summary) : null;
   const lines = [
     ...(ask.lead ?? []),
+    ...(words !== null && words.text.length > 60 ? [line.detail(said`The change: ${words}`.text)] : []),
+    ...(undoes
+      ? [line.change(said`${nameOf(graph, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
+      : []),
     ...proposal.lines,
-    ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
+    ...(next && op === "change.undo"
+      ? [...undoLines(graph, next, caller.memberId, reads(), now), ...settingsBack(graph, next, names)]
+      : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
     ...reviewedFor(ask.review, reads),
@@ -3749,10 +3799,14 @@ export function describeAsk(
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
   const headline =
-    (typeof ask.headline === "function" ? ask.headline(names) : ask.headline) ?? proposal.headline;
-  const said = new Set(lines.map(({ text }) => text));
+    (words !== null
+      ? said`Undo: ${words}`.text
+      : typeof ask.headline === "function"
+        ? ask.headline(names)
+        : ask.headline) ?? proposal.headline;
+  const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
-  const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
+  const review = classified([...lines, ...inputs.filter(({ text }) => !stated.has(text))], {
     undo,
     access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,

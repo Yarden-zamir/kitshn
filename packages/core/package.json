@@ -16,6 +16,7 @@
     "./backups": "./src/backups.ts",
     "./bundle": "./src/bundle.ts",
     "./history": "./src/history.ts",
+    "./change-text": "./src/change-text.ts",
     "./logs": "./src/logs.ts",
     "./machine": "./src/machine.ts",
     "./media": "./src/media.ts",
