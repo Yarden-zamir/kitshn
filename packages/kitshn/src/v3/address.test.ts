@@ -19,6 +19,8 @@ let err: string[];
 let pages: Page[];
 /** Null: the caller needs no approval. */
 let request: { state: "pending" | "approved" | "denied" | "used"; input: string } | null;
+/** How long the approval counts. Of one for a time, kitshn never says "send the same call again". */
+let duration: "once" | "1h";
 let asks: boolean;
 let lose: boolean;
 let releases: { state: string }[];
@@ -42,6 +44,7 @@ beforeEach(async () => {
   [out, err, releases] = [[], [], []];
   [request, refusal, asks, lose, looks] = [null, null, false, false, 0];
   before = () => {};
+  duration = "once";
   pages = [
     site("report", {
       hostnames: ["old.example.com"],
@@ -86,9 +89,14 @@ beforeEach(async () => {
           job: null,
           used: request!.state === "used",
           expiresAt: Date.now() + 60_000,
-          answer: { duration: "once" },
+          answer: { duration },
           nextAction: {
-            kind: { pending: "wait", approved: "retryExact", denied: "stop", used: "verify" }[request!.state],
+            kind: {
+              pending: "wait",
+              approved: duration === "once" ? "retryExact" : "verify",
+              denied: "stop",
+              used: "verify",
+            }[request!.state],
             reason: "changed",
           },
         });
@@ -104,7 +112,7 @@ beforeEach(async () => {
           if (request?.input !== key) request = { state: "pending", input: key };
           return ask("ask-1");
         }
-        if (request) request.state = "used";
+        if (request && duration === "once") request.state = "used";
         target.config = input.config;
         target.version += 1;
         if (looks > 0) target.connecting = "waiting";
@@ -132,13 +140,16 @@ const cli = (...args: string[]) =>
 const sent = () => server.calls.filter(({ path }) => path === "/op/card.set_capability");
 const said = () => err.join("\n");
 
+const theirs = () => {
+  page().version += 1;
+  page().config = { ...page().config, hostnames: ["theirs.example.com"], address: "theirs.example.com" };
+};
 /** Somebody else gives the page another address before the look number `at` that sees the new one. */
 const replacedAt = (at: number) => {
   let reads = 0;
   before = (name) => {
     if (name !== "state.read" || page().config["address"] !== "new.example.com" || ++reads !== at) return;
-    page().version += 1;
-    page().config = { ...page().config, hostnames: ["theirs.example.com"], address: "theirs.example.com" };
+    theirs();
     delete page().connecting;
   };
 };
@@ -210,11 +221,55 @@ describe("kitshn address", () => {
   it("sends nothing again on an approval that is used, when the page has another address since", async () => {
     asks = true;
     before = (name) => {
-      if (name === "ask.read") request!.state = "used";
+      if (name !== "ask.read") return;
+      request!.state = "used";
+      theirs();
     };
     expect(await cli("report", "new.example.com", "--wait-for-approval", "5")).toBe(EXIT.failed);
     expect(sent()).toHaveLength(1);
     expect(said()).toContain("does not have the address new.example.com now");
+  });
+
+  it("finishes after an approval for an hour, and stops when somebody changed the page during the wait", async () => {
+    [asks, duration] = [true, "1h"];
+    before = (name) => {
+      if (name === "ask.read") request!.state = "approved";
+    };
+    expect(await cli("report", "new.example.com", "--wait-for-approval", "5", "--json")).toBe(EXIT.ok);
+    expect(JSON.parse(out[0]!)).toMatchObject({ state: "live", change: "updated" });
+    expect(sent()).toHaveLength(2);
+    expect(page()).toMatchObject({ version: 4, config: { address: "new.example.com" } });
+    before = (name) => {
+      if (name !== "ask.read") return;
+      request!.state = "approved";
+      theirs();
+    };
+    expect(await cli("report", "third.example.com", "--wait-for-approval", "5")).toBe(EXIT.failed);
+    expect(sent()).toHaveLength(3);
+    expect(page().config["address"]).toBe("theirs.example.com");
+  });
+
+  it("sends once more and no further when an approval for an hour does not run the change", async () => {
+    [asks, duration] = [true, "1h"];
+    before = (name) => {
+      if (name === "ask.read") request!.state = "approved";
+      if (name === "card.set_capability" && request) request.input = "of another call";
+    };
+    server.calls.length = 0;
+    expect(await cli("report", "new.example.com", "--wait-for-approval", "5")).toBe(EXIT.asked);
+    expect(sent()).toHaveLength(2);
+    expect(page().version).toBe(3);
+  });
+
+  it("leaves an address that somebody sets just before its write", async () => {
+    let times = 1;
+    before = (name) => {
+      if (name === "card.set_capability" && times-- > 0) theirs();
+    };
+    expect(await cli("report", "new.example.com")).toBe(EXIT.failed);
+    expect(sent()).toHaveLength(1);
+    expect(page().config["address"]).toBe("theirs.example.com");
+    expect(said()).toContain("somebody changed the page in the meantime");
   });
 
   it("replaces the first of several addresses, and keeps the others", async () => {
@@ -284,7 +339,7 @@ describe("kitshn address", () => {
       "a version that connects",
       ["report", "new.example.com"],
       () => (releases = [{ state: "routing" }]),
-      "Try again in a minute",
+      "look at Health on the map first",
     ],
   ])("refuses %s before anybody is asked", async (_, args, prepare, text) => {
     asks = true;

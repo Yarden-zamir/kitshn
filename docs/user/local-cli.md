@@ -439,13 +439,13 @@ Name the page by its Card ID, its address or its name. **The old address stops a
 
 It asks like `kitshn publish`: the request names the address that comes and the one that stops, the command exits 3, and the same command finishes after the approval. If somebody changes the page while the request waits, the request ends and the command sends a new one. With `--json`, `previous` holds the old address, and `state` is `starting` while kitshn still connects the new one.
 
-The command changes the page once. If somebody gives the page another address in the meantime, it says so and leaves that one. If you name the page by an address that no page has any more, but a page already has the new one, the command changes nothing and names that page. With `--json`, `notFound` then holds the address that you gave.
+The command changes the page once, also after an approval for a longer time. If somebody gives the page another address in the meantime, it says so and leaves that one. If you name the page by an address that no page has any more, but a page already has the new one, the command changes nothing and names that page. With `--json`, `notFound` then holds the address that you gave.
 
 It refuses these before anybody is asked:
 
 - **An address that another Card has,** or one outside the domains of your kitshn.
 - **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
-- **A page whose last version still connects.** Try again in a minute.
+- **A page whose last version still connects.** Try again in a minute. If it stays like this, look at Health on the map.
 - **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.
 - **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
 

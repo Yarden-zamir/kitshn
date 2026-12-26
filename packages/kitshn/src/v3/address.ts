@@ -67,7 +67,7 @@ async function problem(remote: Remote, page: CardRef, host: string, cards: reado
   const input = { cardId: page.id };
   const releases = (await callData(remote.client, "release.inspect", input)) as ReleaseProgress[];
   if (releases.some(({ state }) => state === "routing"))
-    return `kitshn still connects the last version of ${name}. Try again in a minute. If it stays like this, publish the page once more first.`;
+    return `kitshn still connects the last version of ${name}. Try again in a minute. If it stays like this, look at Health on the map first. If it names no problem, publish the page once more.`;
   return null;
 }
 
@@ -88,13 +88,14 @@ export async function address(
     if (lost) say(ASK_RECOVERY_LIMIT);
   };
   const next = options.approvalMs === null ? null : approvals(remote, { ms: options.approvalMs, waiting });
-  let previous: string | null = null;
+  /** The address that the first look found, which this command replaces. */
+  let previous: string | null | undefined;
   /** The page that the first look found. The command never takes another one, whatever its name is later. */
   let id: string | null = null;
   let missing = false;
   let changed = false;
-  /** The change is there, or its approval is used. Then nothing goes out again: somebody else may have changed it since. */
-  let spent = false;
+  /** The version that went out before an approval of which kitshn cannot say whether the change ran on it. */
+  let unsure: { readonly version: number | undefined } | null = null;
   let raced = false;
   const approved = new Set<string>();
   for (;;) {
@@ -125,7 +126,7 @@ export async function address(
             page: { id, name: title, room },
             ...(missing ? { notFound: wanted } : {}),
             address: `https://${host}`,
-            previous: previous === null ? null : `https://${previous}`,
+            previous: previous ? `https://${previous}` : null,
             ...more,
           }),
         );
@@ -146,7 +147,7 @@ export async function address(
       say(
         !changed
           ? `The page ${name} has this address already.`
-          : `The page ${name} has a new address.${previous === null ? "" : ` https://${previous} no longer answers.`}`,
+          : `The page ${name} has a new address.${!previous ? "" : ` https://${previous} no longer answers.`}`,
       );
       if (connecting === "waiting")
         say(
@@ -158,16 +159,20 @@ export async function address(
         );
       return EXIT.ok;
     }
-    if (spent) return replaced();
+    const version = page.versions["workload"];
+    const [first = null, ...others] = at(page);
+    // After its own change nothing goes out again, and never over an address that somebody set since the first look. An
+    // approval for a time answers like a used one, and there the version says whether the change ran.
+    if (changed || (unsure && unsure.version !== version) || (previous !== undefined && previous !== first))
+      return replaced();
     const why = await problem(remote, page, host, state.cards);
     if (why !== null) return fail(why);
-    const [first, ...others] = at(page);
-    previous = first ?? null;
+    previous = first;
     const config = withHostnames(configOf(page, "workload") as JsonObject, [host, ...others]);
-    const input = { cardId: id, capability: "workload", config, version: page.versions["workload"] };
+    const input = { cardId: id, capability: "workload", config, version };
     const answer = await client.call(OP, input);
     if (answer.ok) {
-      changed = spent = true;
+      changed = true;
       continue;
     }
     if (!("askId" in answer)) {
@@ -197,9 +202,9 @@ export async function address(
         if (!step.again) approved.add(askId);
         continue;
       }
-      // The approval was used, so the change was there. The page says whether it still is.
       if (step.stopped === "verify") {
-        spent = true;
+        approved.add(askId);
+        unsure = { version };
         continue;
       }
       if (step.stopped === "denied" || step.stopped === "expired" || step.stopped === "resubmit")

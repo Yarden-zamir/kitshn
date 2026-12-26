@@ -297,7 +297,8 @@ export const CardView = Schema.Struct({
   /**
    * kitshn still connects the addresses that the card has now. `failed`: Cloudflare refused one of its objects or did
    * not answer, and kitshn tries again.
-   * Missing: they are connected, or the card has none.
+   * Missing: nothing waits, or the card has no address. For a Site or a Worker its addresses are connected then. For an
+   * app that a machine runs, it only says that the machine has the settings.
    */
   connecting: Schema.optionalKey(Schema.Literals(["waiting", "failed"])),
   capabilities: Schema.Record(Schema.String, CapabilityView),
