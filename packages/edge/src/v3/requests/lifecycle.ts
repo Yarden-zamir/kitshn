@@ -3,6 +3,7 @@ import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import type { Refusal } from "@kitshn/core";
 import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
+import { audienceOf, forgetAudiences, joinAudience, listRequest } from "./history-index.ts";
 import type {
   Actor,
   Answer,
@@ -84,6 +85,8 @@ export class Requests {
   constructor(
     private readonly storage: Storage,
     private readonly authority: RequestAuthority,
+    /** Only for `read`: it says what a look finds, and writes nothing. */
+    private readonly still = false,
   ) {
     this.sql = storage.sql;
   }
@@ -219,11 +222,19 @@ export class Requests {
           this.authority.current(review) === true &&
           this.authority.feasible(review) === true,
       );
+      const readers = this.authority.readers?.(review) ?? null;
+      const audience = readers && audienceOf(readers);
+      const holder = this.authority.holder?.(origin.caller);
       this.sql.exec(
         "INSERT INTO request_parents(id,caller,frozen,attempt,expires_at) VALUES(?,?,?,?,?)",
         ask.id,
         origin.caller,
-        JSON.stringify({ ...frozen, rowCount: rows.length }),
+        JSON.stringify({
+          ...frozen,
+          rowCount: rows.length,
+          ...(audience && { audience }),
+          ...(holder && { holder }),
+        }),
         attempt && JSON.stringify(attempt),
         ask.expiresAt,
       );
@@ -234,6 +245,8 @@ export class Requests {
         ask.id,
         JSON.stringify(rows),
       );
+      if (readers && audience)
+        listRequest(this.sql, { id: ask.id, expiresAt: ask.expiresAt, audience }, readers);
       this.authority.stage({ requestId: ask.id, dismiss: [], prompt: prompts(review) }, review, false);
     });
   }
@@ -285,6 +298,7 @@ export class Requests {
 
   private close(review: Review, closed: Closed): Snapshot {
     const { id, now, attempt } = review;
+    if (this.still) return { review: { ...review, attempt: null }, closed, closedAt: now };
     check(
       this.sql.exec(
         "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
@@ -348,7 +362,13 @@ export class Requests {
         reset.push(row.id);
       }
     }
-    if (reset.length) {
+    if (reset.length && this.still)
+      review = {
+        ...review,
+        attempt: session === "ended" ? null : review.attempt,
+        rows: review.rows.map((row) => (reset.includes(row.id) ? { ...row, answer: null } : row)),
+      };
+    else if (reset.length) {
       for (const rowId of reset) {
         this.sql.exec("DELETE FROM request_answers WHERE parent=? AND row_id=?", review.id, rowId);
         this.sql.exec(
@@ -506,6 +526,7 @@ export class Requests {
         row.kind === "approval" ? actor.principal : null,
         JSON.stringify(answer),
       );
+      if (review.audience) joinAudience(this.sql, actor.leaf, review.audience);
       const next = this.load(requestId, now);
       if (action === "deny") this.close(next.review, "denied");
       else if (state(next) === "ready" && !needsRetry(review)) {
@@ -728,12 +749,13 @@ export class Requests {
         )
         .toArray();
       for (const { id } of due) this.close(this.load(id, now).review, "expired");
-      this.sql.exec(
+      const { rowsWritten } = this.sql.exec(
         `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents
         WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32)`,
         now - RECEIPT_TTL,
         this.kept(),
       );
+      if (rowsWritten > 0) forgetAudiences(this.sql);
     });
   }
 }

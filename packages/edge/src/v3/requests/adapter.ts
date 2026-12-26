@@ -4,6 +4,7 @@ import {
   type MemberId,
   type RequestAction,
   type RequestResponse,
+  type RequestView,
 } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
@@ -104,6 +105,8 @@ class Authority implements RequestAuthority {
   // A review object never survives a transition. Rebuild after any asynchronous verification.
   private sources = new WeakMap<Review["origin"], ReturnType<typeof index>>();
   private plans = new WeakMap<Review["origin"], Plan>();
+  /** A kernel that gives the same source for many requests has it indexed once. */
+  private indexed = new WeakMap<Source, ReturnType<typeof index>>();
   constructor(
     readonly s: Sessions,
     readonly kernel: Kernel,
@@ -113,22 +116,26 @@ class Authority implements RequestAuthority {
     if (cached) return cached;
     const source = this.kernel.source();
     const settings = source.settings;
-    const result = index(
-      {
-        input: source.input,
-        providers: (row, locator) => source.providers(row, locator),
-        settings: {
-          defaultAgeMs: settings.defaultAgeMs,
-          methods: (leaf) =>
-            settings.methods(leaf).filter((method) => {
-              if (method.id === methods.access) return this.s.canPlanPasskey();
-              if (method.id === methods.browser) return !!this.kernel.browser;
-              return method.id === methods.native;
-            }),
+    const known = this.indexed.get(source);
+    const result =
+      known ??
+      index(
+        {
+          input: source.input,
+          providers: (row, locator) => source.providers(row, locator),
+          settings: {
+            defaultAgeMs: settings.defaultAgeMs,
+            methods: (leaf) =>
+              settings.methods(leaf).filter((method) => {
+                if (method.id === methods.access) return this.s.canPlanPasskey();
+                if (method.id === methods.browser) return !!this.kernel.browser;
+                return method.id === methods.native;
+              }),
+          },
         },
-      },
-      this.s.auth.trustVersion(),
-    );
+        this.s.auth.trustVersion(),
+      );
+    this.indexed.set(source, result);
     if (review) this.sources.set(review.origin, result);
     return result;
   }
@@ -263,6 +270,8 @@ class Authority implements RequestAuthority {
   asked(review: Review, actor: Actor) {
     const { caller, argsHash, identity } = review.origin;
     if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller) return false;
+    // The next person with the same Member ID and address is somebody else.
+    if (review.holder !== undefined && review.holder !== this.holder(caller)) return false;
     // `identity` holds the leaf and the email address or key behind it, and not the account that an owner groups it in.
     // A change of shares keeps no asker once something about it changed. Only a person asks for one.
     const asker = this.kernel.identity(locate(review)) ?? {
@@ -276,15 +285,29 @@ class Authority implements RequestAuthority {
       source.origin(asker, this.s.auth.installation, { op: review.op, argsHash }).identity === identity
     );
   }
+  holder = (caller: string) => this.s.holder(caller);
   visible(review: Review, actor: Actor) {
+    // Also after an owner grouped their sign-ins into another account, or the caller has nothing any more. Of an older
+    // request nobody can say whether the caller is still the same person, so it has to hold as it was sent.
+    if (this.asked(review, actor) && (review.holder !== undefined || this.origin(review))) return true;
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
-    if (actor.leaf === review.origin.caller && actor.principal === review.origin.principal) return true;
     // Whoever answered may read the end of it, also after its effects changed what it was about.
     if (review.rows.some((row) => row.answer?.leaf === actor.leaf)) return true;
     if (!this.plans.has(review.origin) && !this.current(review)) return false;
     const plan = this.plan(review);
     return review.rows.some((row) => recipients(plan, review, row).some((leaf) => leaf === actor.leaf));
+  }
+  readers(review: Review) {
+    const plan = this.plan(review);
+    const rules = [...plan.rows.values()].flatMap((rule): readonly string[] =>
+      rule.kind === "approval"
+        ? [rule.memberId]
+        : rule.kind === "signed-check"
+          ? plan.providers(rule).map(({ leaf }) => leaf)
+          : [],
+    );
+    return [review.origin.caller, ...rules];
   }
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction) {
     return recipients(this.plan(review), review, row, action).some((leaf) => leaf === actor.leaf);
@@ -338,9 +361,9 @@ type Submission =
   | Omit<Extract<Evidence, { method: "browser" }>, "verifierSession" | "adapter">;
 
 /** Construct per authenticated kernel action. No wire or transport decoder accepts this context. */
-export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated) {
+export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated, still = false) {
   const authority = new Authority(s, kernel);
-  const requests = new Requests(s.store, authority);
+  const requests = new Requests(s.store, authority, still);
   const { identity, login } = auth;
   function context() {
     allow(kernel.enabled() === true, { reason: "switched-off" });
@@ -361,6 +384,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     if ("refusal" in result) throw new Refused(result.refusal);
     return result.value;
   }
+  /** For many requests in one look: what the page says of each login that sent some of them. */
+  const logins = new Map<string, NonNullable<RequestView["login"]>>();
   /** Whether the login in use started this request. */
   const current = (review: Review) =>
     login !== null && review.startedBy?.login === s.starter(login.sessionRef).login;
@@ -599,18 +624,20 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       return actor ? requests.read(id, actor, s.now()) : null;
     },
     read: (id: string) =>
-      requests.read(id, context().actor, s.now(), (review) => {
-        if (!login || !review.startedBy) return {};
-        const mine = current(review);
-        const signIns = mine ? [] : s.signIns(review.startedBy.login);
-        return {
-          login: {
-            since: review.startedBy.since,
-            current: mine,
-            shared: !mine && s.shares(login.sessionRef, signIns),
-            ...(mine || s.lives(review.startedBy.login) ? {} : { ended: true as const }),
-          },
+      requests.read(id, context().actor, s.now(), ({ startedBy }) => {
+        if (!login || !startedBy) return {};
+        const known = still ? logins.get(startedBy.login) : undefined;
+        if (known) return { login: known };
+        const mine = startedBy.login === s.starter(login.sessionRef).login;
+        const signIns = mine ? [] : s.signIns(startedBy.login);
+        const view = {
+          since: startedBy.since,
+          current: mine,
+          shared: !mine && s.shares(login.sessionRef, signIns),
+          ...(mine || s.lives(startedBy.login) ? {} : { ended: true as const }),
         };
+        logins.set(startedBy.login, view);
+        return { login: view };
       }),
     /** The person did not start this request: close it if it is open, and end the login that did if it still lives. */
     disown: (id: string) =>

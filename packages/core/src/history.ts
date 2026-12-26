@@ -235,7 +235,13 @@ export interface HistoryResponse {
    * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status.
    * Null on later pages (`before`) or when the caller sets `counts=false`.
    */
-  readonly counts: { readonly running: number; readonly failed: number } | null;
+  readonly counts: {
+    readonly running: number;
+    readonly failed: number;
+    /** There are more than the number says. */
+    readonly moreRunning?: true;
+    readonly moreFailed?: true;
+  } | null;
 }
 
 export type HistoryItem = HistoryChangeItem | HistoryJobItem | HistoryAskItem;
@@ -290,6 +296,8 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly state: AskState;
   /** The caller withdrew it: `denied` with no answer. */
   readonly canceled: boolean;
+  /** `expired`, and not because its time ran out: something that it decides on changed. */
+  readonly changed?: true;
   /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
   readonly readable: boolean;
   readonly op: string;
@@ -302,6 +310,16 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly requestedDuration: AskDuration;
   readonly chosenDuration: AskDuration | null;
   readonly expiresAt: number;
+  /** Several people decide it, on `/ask/<askId>?request=1`. `approverName` and `answeredByName` are what that page shows. */
+  readonly several?: true;
+  /** The login of the viewer that sent it, such as "Chrome on a Mac", unless it is the one that reads. */
+  readonly from?: string;
+  /** kitshn knows the login that reads, and it is another one. */
+  readonly another?: true;
+  /** Who took it back before it ran. */
+  readonly takenBackBy?: string;
+  /** The person whose name it has said that they did not send it. */
+  readonly disowned?: true;
 }
 
 export type ChangePatchDiff =

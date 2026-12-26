@@ -1,5 +1,42 @@
+/**
+ * Who may read which request in History (`requests/history-index.ts`). `request_history` has one row for each request, in
+ * the order of the list, below the people it is for. `failed`: it ended without a run. The triggers keep it right
+ * whatever closes or deletes a request. An older kitshn writes neither table, so each update adds what it left out, for
+ * everybody (`''`): the page of each request still decides who sees it.
+ */
+const FAILED = "('denied','stale','expired')";
+const AUDIENCE = (row: string) => `coalesce(json_extract(${row}.frozen,'$.audience'),'')`;
+const REQUEST_HISTORY_ROWS = `INSERT OR IGNORE INTO request_history
+  SELECT ${AUDIENCE("p")}, p.expires_at, p.id, coalesce(p.closed IN ${FAILED},0) FROM request_parents p`;
+const REQUEST_HISTORY = [
+  `CREATE TABLE request_audiences (
+    member TEXT NOT NULL, audience TEXT NOT NULL, PRIMARY KEY (member,audience)
+  ) STRICT, WITHOUT ROWID`,
+  `CREATE TABLE request_history (
+    audience TEXT NOT NULL, expires_at INTEGER NOT NULL, id TEXT NOT NULL, failed INTEGER NOT NULL,
+    PRIMARY KEY (audience,expires_at,id)
+  ) STRICT, WITHOUT ROWID`,
+  "CREATE INDEX request_history_failed ON request_history(audience,expires_at,id) WHERE failed=1",
+  `CREATE TRIGGER request_history_close AFTER UPDATE OF closed ON request_parents
+    WHEN NEW.closed IN ${FAILED} BEGIN UPDATE request_history SET failed=1
+      WHERE audience=${AUDIENCE("NEW")} AND expires_at=NEW.expires_at AND id=NEW.id; END`,
+  `CREATE TRIGGER request_history_delete AFTER DELETE ON request_parents BEGIN DELETE FROM request_history
+      WHERE audience=${AUDIENCE("OLD")} AND expires_at=OLD.expires_at AND id=OLD.id; END`,
+] as const;
+/** For a kitshn that has combined approvals already. */
+export const REQUEST_HISTORY_ADDITION = {
+  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_parents'
+    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history')`,
+  run: REQUEST_HISTORY,
+} as const;
+export const REQUEST_HISTORY_REPAIR = {
+  when: `SELECT 1 WHERE 2=(SELECT count(*) FROM sqlite_master
+    WHERE type='table' AND name IN ('request_parents','request_history'))`,
+  run: [REQUEST_HISTORY_ROWS],
+} as const;
+
 // Private extension of Ask. Never insert a second, independently spendable legacy approval.
-// The integration migration owns activation and excludes all four tables from backup.
+// The integration migration owns activation and excludes all of its tables from backup.
 export const REQUEST_SCHEMA = [
   `CREATE TABLE request_parents (
     id TEXT PRIMARY KEY,
@@ -40,4 +77,5 @@ export const REQUEST_SCHEMA = [
     parent TEXT PRIMARY KEY REFERENCES request_parents(id) ON DELETE CASCADE,
     outcome TEXT NOT NULL CHECK (outcome IN ('committed','confirmed'))
   ) STRICT`,
+  ...REQUEST_HISTORY,
 ] as const;

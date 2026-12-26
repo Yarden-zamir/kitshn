@@ -1,7 +1,7 @@
 import { dailyLimit } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
-import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
@@ -18,11 +18,12 @@ import {
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
+import { onceSql } from "../db/cost.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
-import { type Session, type Sessions, allow, steady } from "./session.ts";
+import { type Session, Sessions, allow, steady } from "./session.ts";
 import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
@@ -85,13 +86,22 @@ export function operationRequest(
   };
 }
 
+/** Remembers each answer, for one look with no await in it. */
+function once<A extends readonly unknown[], R>(ask: (...given: A) => R): (...given: A) => R {
+  const known = new Map<string, R>();
+  return (...given) => {
+    const key = JSON.stringify(given);
+    if (!known.has(key)) known.set(key, ask(...given));
+    return known.get(key)!;
+  };
+}
+
 export function runtimeRequests(
   s: Sessions,
   policy: RuntimePolicy,
   key: () => Promise<Uint8Array>,
 ): RequestTransport {
   const hooks = operations(s, policy);
-  const local = operationKernel(hooks);
   // Socket invalidation and alarm planning stay synchronous and never create an Ask key.
   let askKey: Uint8Array | undefined;
   // This method reads live enrollment and policy on every call. Resolve the
@@ -130,29 +140,31 @@ export function runtimeRequests(
       return undefined;
     },
   };
-  const edits = sharingKernel(s, sharing);
   // Both kernels read the same graph, pins and methods. Only their frozen references differ.
   // The response path never reserves or commits an originating operation.
-  const owner = (op: string) => {
-    return isSharing(op) ? edits : local;
+  const kernelOf = (s: Sessions): Kernel => {
+    const local = operationKernel(operations(s, policy));
+    const edits = sharingKernel(s, sharing);
+    const owner = (op: string) => (isSharing(op) ? edits : local);
+    return {
+      ...local,
+      identity: (ref) => owner(ref.op).identity(ref),
+      operation: (ref) => owner(ref.op).operation(ref),
+      reserve: () => {
+        throw new Error("Only dispatch may reserve a request");
+      },
+      commit: () => {
+        throw new Error("Only the originating retry may commit");
+      },
+    };
   };
-  const kernel: Kernel = {
-    ...local,
-    identity: (ref) => owner(ref.op).identity(ref),
-    operation: (ref) => owner(ref.op).operation(ref),
-    reserve: () => {
-      throw new Error("Only dispatch may reserve a request");
-    },
-    commit: () => {
-      throw new Error("Only the originating retry may commit");
-    },
-  };
+  const kernel = kernelOf(s);
   const maintenance = requestMaintenance(s, kernel);
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
     async prepare() {
-      await s.preparePlanning();
       askKey = await key();
+      await s.preparePlanning();
     },
     actions,
     deliveries(budget) {
@@ -188,7 +200,9 @@ export function runtimeRequests(
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
         .exec<{ id: string }>(
-          "SELECT id FROM request_parents WHERE closed IS NULL OR id=? ORDER BY expires_at,id LIMIT 257",
+          // Not one condition with OR, and not UNION: both would read every request of the last week.
+          `SELECT id FROM (SELECT id, expires_at FROM request_parents WHERE closed IS NULL
+            UNION ALL SELECT id, expires_at FROM request_parents WHERE id=? AND closed IS NOT NULL) ORDER BY expires_at,id LIMIT 257`,
           opened ?? null,
         )
         .toArray();
@@ -220,10 +234,44 @@ export function runtimeRequests(
           : [];
       });
     },
-    opens: (actor, id) =>
-      kernel.enabled() &&
-      s.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length > 0 &&
-      actions(actor).read(id) !== null,
+    shown(memberId, session) {
+      if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
+      // One look at many requests: the same rows of the map and the logins are read once.
+      const auth = {
+        ...s.auth,
+        person: once((email: string, issued: number) => s.auth.person(email, issued)),
+        trustVersion: once(() => s.auth.trustVersion()),
+      };
+      const still = new Sessions({ sql: onceSql(s.sql), transactionSync: (look) => look() }, auth, s.now);
+      const reads = kernelOf(still);
+      let source: ReturnType<Kernel["source"]> | undefined;
+      let names: ReturnType<typeof requestNames> | undefined;
+      const look = requestAdapter(
+        still,
+        { ...reads, source: () => (source ??= reads.source()) },
+        {
+          identity: { memberId, plugin: null, preview: false },
+          login: session === null ? null : { sessionRef: session, device: "" },
+        },
+        true,
+      );
+      return (id) => {
+        // kitshn forgets a request some days after its end, and History can still name it.
+        if (!still.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
+        const view = session === null ? look.promptView(id) : look.read(id);
+        if (!view) return null;
+        names ??= requestNames(still.sql, memberId, s.now());
+        return {
+          ...view,
+          names: names(view),
+          ...requestCommand(still.sql, id),
+          ...takenBack(still.sql, memberId, id, s.now()),
+        };
+      };
+    },
+    opens(actor, id) {
+      return !!this.shown!(actor.member as MemberId, null)?.(id);
+    },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),
     nextDue() {
       if (!kernel.enabled()) return null;

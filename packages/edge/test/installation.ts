@@ -366,6 +366,8 @@ function identity(storage: DurableObjectStorage) {
   sql.exec("INSERT INTO request_receipts VALUES (?, 'committed')", LEAK);
   sql.exec("INSERT INTO request_operation_refs VALUES (?, '{}')", LEAK);
   sql.exec("INSERT INTO request_prompts VALUES (?, 'row', 'ana', 'nonce', '{}', NULL)", LEAK);
+  sql.exec("INSERT INTO request_audiences VALUES ('ana', ?)", LEAK);
+  sql.exec("INSERT INTO request_history VALUES (?1, 2, ?1, 0)", LEAK);
   sql.exec("INSERT INTO sharing_receipts VALUES ('ana', ?, 'b', NULL, NULL, NULL, 2)", LEAK);
 }
 

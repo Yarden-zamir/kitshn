@@ -208,7 +208,7 @@ const askPill = (item: HistoryAskItem, graph: Graph): Sentence["pill"] => {
     case "approved":
       return null;
     case "expired":
-      return { tone: "stone", text: "No answer" };
+      return { tone: "stone", text: item.changed ? "Something changed" : "No answer" };
     case "denied":
       return {
         tone: "stone",
