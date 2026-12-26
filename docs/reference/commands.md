@@ -430,11 +430,11 @@ kitshn share 3000 --ttl 30m --public
 ### `run` (npm and daemon)
 
 ~~~text
-kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line>)
+kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])
 kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `--sh <line>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--sh <line>`, `--script <file>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -443,6 +443,7 @@ kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [-
 ~~~text
 kitshn run my-box -- df -h
 kitshn run my-box --timeout 60 --sh 'pwd; ls'
+kitshn run my-box --script deploy.sh -- staging
 kitshn run my-box --secrets personal -- ./deploy.sh
 kitshn run my-box --sync --out dist -- npm run build
 ~~~

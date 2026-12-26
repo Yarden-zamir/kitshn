@@ -10,6 +10,8 @@
 //    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
 //    connection at a time: a new one replaces the old. A slow reader slows the program down, as a pipe does.
 // The environment, with the store values that `secrets` named, comes only on stdin and never touches the disk.
+// `machines/whole-script`: a script comes there too, so no process list shows it. It is a file of this user only while its
+// program runs: the shim removes it before it writes the end, and the daemon does when it finds the shim gone.
 import type { DeployReport } from "./protocol.ts";
 import {
   type SessionFrame,
@@ -18,12 +20,13 @@ import {
   decodeFrame,
   encodeFrame,
 } from "@kitshn/core/client";
-import { createSecretByteScrubber } from "@kitshn/core";
+import { SCRIPT_NAME, createSecretByteScrubber } from "@kitshn/core";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  mkdirSync,
   openSync,
   readFileSync,
   renameSync,
@@ -41,6 +44,8 @@ export const JOB_FILES = {
   out: "out",
   err: "err",
   exit: "exit.json",
+  /** The folder of the script of a Job, while its program runs. */
+  script: "script",
   /** A Session with no process (`ssh`, `forward`, `connect`, `op`) while it is open. */
   session: "session.json",
   /** kitshn heard the end of the Job (`job-report`). */
@@ -82,6 +87,8 @@ export interface ShimSpec {
   readonly leavesNothing?: true;
   /** `windowsVerbatimArguments` of the program. */
   readonly verbatim?: true;
+  /** The word `at` of `argv` is the file name of this script, and the program gets its path. */
+  readonly script?: { readonly at: number; readonly text: string };
   /** The start of the spool of stdout: what kitshn said before the program started. */
   readonly early?: string;
 }
@@ -118,6 +125,28 @@ export const shimSocket = (folder: string, platform: NodeJS.Platform = process.p
   platform === "win32"
     ? `\\\\.\\pipe\\kitshn-job-${createHash("sha256").update(folder).digest("hex").slice(0, 24)}`
     : join(folder, "sock");
+
+/** The argv with the path of the script, which this writes. It takes only a new folder and a new file, so no link leads out. */
+function withScript(folder: string, { argv, script }: ShimSpec): readonly string[] {
+  if (script === undefined) return argv;
+  if (process.platform === "win32") throw new Error("a script needs Linux or macOS");
+  const name = argv[script.at] ?? "";
+  if (!SCRIPT_NAME.test(name)) throw new Error("the script has no safe name");
+  mkdirSync(join(folder, JOB_FILES.script), { mode: 0o700 });
+  const path = join(folder, JOB_FILES.script, name);
+  writeFileSync(path, script.text, { flag: "wx", mode: 0o600 });
+  return argv.with(script.at, path);
+}
+
+/** Removes the script of a Job. False: it is still there. */
+export function dropScript(folder: string): boolean {
+  try {
+    rmSync(join(folder, JOB_FILES.script), { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Writes JSON through a rename, mode 0600, so a reader never sees half a file. */
 export function writeJsonFile(file: string, value: unknown) {
@@ -238,6 +267,7 @@ export async function runJobShim(folder: string): Promise<void> {
       signalGroup(known.child.pid, "KILL");
       await known.child.exited;
     }
+    dropScript(folder);
     if (known.spec !== undefined)
       try {
         const exit: ShimExit = {
@@ -264,7 +294,7 @@ export async function runJobShim(folder: string): Promise<void> {
       err: openSync(join(folder, JOB_FILES.err), "w", 0o600),
     };
     if (spec.early !== undefined) writeSync(spool.out, spec.early);
-    const child = Bun.spawn([...spec.argv], {
+    const child = Bun.spawn([...withScript(folder, spec)], {
       cwd: spec.cwd,
       env: { ...spec.env },
       stdin: spec.stdin ? "pipe" : "ignore",
@@ -436,6 +466,7 @@ export async function runJobShim(folder: string): Promise<void> {
   const pumps = Promise.all([pump(child.stdout, "out"), pump(child.stderr, "err")]);
   await child.exited;
   if (posix && spec.leavesNothing === true) signalGroup(child.pid, "KILL");
+  dropScript(folder);
   exited = true;
   for (const grace of reading) grace();
   reading.clear();

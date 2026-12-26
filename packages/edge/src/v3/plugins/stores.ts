@@ -39,6 +39,7 @@ import {
   timeText,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import { previewProblem, type Asking } from "../kernel/preview-access.ts";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
 import { givenByBag } from "../../../../kitshn/src/v3/env-rules.ts";
 import { StoreConsumers as Consumers } from "../shared/reads.ts";
@@ -268,17 +269,17 @@ export const readAllNeed = (cardId: CardId) =>
 type Runs = (target: Target, level: Level, op: string) => boolean;
 
 const runsFor =
-  (graph: Graph, caller: { readonly memberId: string; readonly passkey: boolean }, now: number): Runs =>
-  (target, level, op) =>
-    evaluateRule(
-      graph,
-      {
-        caller: caller.memberId as Parameters<typeof evaluateRule>[1]["caller"],
-        passkey: caller.passkey,
-        requirements: [{ ...target, level, op }],
-      },
-      now,
-    ).verdict === "run";
+  (graph: Graph, caller: Omit<Asking, "memberId"> & { readonly memberId: string }, now: number): Runs =>
+  (target, level, op) => {
+    const memberId = caller.memberId as MemberId;
+    const asker = { caller: memberId, passkey: caller.passkey ?? false };
+    return (
+      evaluateRule(graph, { ...asker, requirements: [{ ...target, level, op }] }, now).verdict === "run" &&
+      // `previewProblem` decides for each card itself.
+      (target.targetKind !== "card" ||
+        previewProblem(graph, { ...caller, memberId }, "stores.env", target.targetId, now) === null)
+    );
+  };
 
 /** A copy without its recovery key keeps the name of a secret and an empty text in place of its value (kernel/return.ts). */
 const lostValue = (row: StoreValue | null) => row !== null && row.encrypted && row.value === "";
@@ -482,7 +483,7 @@ export const kernelProdEnv = (config: StoresConfig, cardId: CardId) =>
 export const callerProdEnv = (
   config: StoresConfig,
   cardId: CardId,
-  caller: { readonly memberId: string; readonly passkey: boolean; readonly now: number },
+  caller: Omit<Asking, "memberId"> & { readonly memberId: string; readonly now: number },
 ) => valueAccess(config).prodEnv(cardId, runsFor(config.graph(), caller, caller.now));
 
 const KeyEntry = Schema.Struct({
@@ -714,11 +715,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     const target = cardTarget(cardId);
     const exists = config.cards.get(cardId) !== null;
     const keysFor = (passkey: boolean) => {
-      const runs = runsFor(
-        config.graph(),
-        { memberId: context.caller.memberId, passkey },
-        context.now ?? Date.now(),
-      );
+      const runs = runsFor(config.graph(), { ...context.caller, passkey }, context.now ?? Date.now());
       const all =
         exists && (context.caller.basis?.kind === "request" || runs(target, "control", "secrets.list"));
       const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
@@ -1020,14 +1017,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
   const viewFor = (context: Pick<OpContext, "caller" | "now">): StoreView => {
     // All keys and preview checks already use the same graph for permission checks.
     const graph = config.graph();
-    return access.view(
-      runsFor(
-        graph,
-        { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-        context.now,
-      ),
-      (id) => graph.cards.has(id as CardId),
-    );
+    return access.view(runsFor(graph, context.caller, context.now), (id) => graph.cards.has(id as CardId));
   };
 
   /** A visitor with no login checks no env: what a card gives is not for the public, even of a public app. */
@@ -1190,11 +1180,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           access.metaOf(input.cardId);
           const graph = config.graph();
           const stores = viewFor(context);
-          const runs = runsFor(
-            graph,
-            { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-            context.now,
-          );
+          const runs = runsFor(graph, context.caller, context.now);
           const consumerApps = apps.appCards().flatMap((appCard) => {
             const stored = apps.envOf(appCard);
             const bindings = apps.bindings(appCard);

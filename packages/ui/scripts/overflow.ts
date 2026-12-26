@@ -167,7 +167,7 @@ const ANSWERED = [
   "ask-changed-run",
   "ask-changed-approved",
 ];
-const REQUESTS = ["request-share", "request-verify"];
+const REQUESTS = ["request-share", "request-verify", "request-script", "request-script-long"];
 
 /** Opens the card panel of `title`, as capture.ts does. */
 async function openCard(page: Page, title: string) {

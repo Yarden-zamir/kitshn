@@ -116,6 +116,7 @@ import {
   speaksDoors,
   speaksApprovedPorts,
   speaksExactInput,
+  speaksScripts,
   type PolicyView,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -202,6 +203,7 @@ import {
   type RedeemResult,
   type StoreEnv,
   allOf,
+  SCRIPT_UPDATE,
 } from "./passes.ts";
 import { executionContext, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
@@ -1228,6 +1230,14 @@ export class ConnectBridge {
   /** Whether the daemon of a place checks an input before it starts a command. */
   checksInput(placeId: CardId): boolean {
     return speaksExactInput(this.socketOf(placeId)?.attachment.protocol ?? "");
+  }
+
+  /** Why the connected daemon of the place takes no script, or null. */
+  scriptProblem(placeId: CardId): string | null {
+    const { os, protocol = "" } = this.socketOf(placeId)?.attachment ?? {};
+    if (os?.startsWith("win32"))
+      return "A script needs Linux or macOS, and this machine runs Windows. Copy the file with kitshn cp, then run the program that starts it.";
+    return speaksScripts(protocol) ? null : SCRIPT_UPDATE;
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */

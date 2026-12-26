@@ -12,6 +12,7 @@ export * from "./compose-ops.ts";
 export * from "./events.ts";
 export * from "./event-ops.ts";
 export * from "./namespaces.ts";
+export * from "./script.ts";
 export * from "./secret-mask.ts";
 
 export * from "./builtin-client.ts";

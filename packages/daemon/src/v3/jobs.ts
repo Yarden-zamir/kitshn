@@ -29,6 +29,7 @@ import {
   type ShimInfo,
   type ShimSpec,
   WireReader,
+  dropScript,
   shimSocket,
   wireFrame,
   writeJsonFile,
@@ -68,6 +69,8 @@ export interface JobProcess {
   readonly leavesNothing?: true;
   /** Windows: the argv is a `cmd.exe` line that is quoted already. */
   readonly verbatim?: true;
+  /** The word `at` of `argv` is the file name of this script. */
+  readonly script?: { readonly at: number; readonly text: string };
 }
 
 /** Where the output of a running Job goes: the Session that started it or attached to it. */
@@ -426,6 +429,7 @@ export class Jobs {
             : `it gave no answer in ${SHIM_START_MS / 1000} s`;
       // A shim that hangs before it answers never gets its Job: it and any program it started go.
       killShim(shim, folder);
+      this.#dropScript(jobId, folder);
       await Promise.race([stderr.done, sleep(SHIM_EXIT_WAIT_MS)]);
       const text = stderr.text().trim();
       problem = text === "" ? end : `${end}: ${text.slice(-500)}`;
@@ -464,12 +468,18 @@ export class Jobs {
     this.#running.set(handle.jobId, handle);
     void handle.ended.then((exit) => {
       this.#running.delete(handle.jobId);
+      this.#dropScript(handle.jobId, handle.folder);
       if (exit.lost === true) {
         writeJsonFile(join(handle.folder, JOB_FILES.exit), exit);
         this.options.log(`the Job ${handle.jobId} is lost: its shim is gone and left no end`);
       }
       this.#report(handle.jobId, handle.folder);
     });
+  }
+
+  /** The shim does it at the end of the program. This is for one that was killed. */
+  #dropScript(jobId: JobId, folder: string) {
+    if (!dropScript(folder)) this.options.log(`the script of the Job ${jobId} could not be removed`);
   }
 
   /** The Job of a folder: its shim, its Session with no process, or its end names it; null when none does. */
@@ -624,6 +634,7 @@ export class Jobs {
         continue;
       }
       if (existsSync(join(folder, JOB_FILES.exit))) {
+        this.#dropScript(jobId, folder);
         this.#report(jobId, folder);
         continue;
       }

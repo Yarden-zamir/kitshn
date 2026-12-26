@@ -1,6 +1,15 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -249,6 +258,11 @@ export default defineApps({
   }
 
   beforeAll(async () => {
+    // The daemon asks the login shell of this person when it starts.
+    const tools = join(home, "tools");
+    mkdirSync(tools);
+    writeFileSync(join(tools, "only-in-my-shell"), '#!/bin/sh\necho "found by $1"\n', { mode: 0o755 });
+    for (const file of [".profile", ".zprofile"]) writeFileSync(join(home, file), `PATH="$PATH:${tools}"\n`);
     // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
     buildRelease(release, (worker) => {
       const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
@@ -315,6 +329,21 @@ globalThis.fetch = Object.assign(
         const card: any = Object.values(cards).find(({ id }: any) => id === cardId);
         return card.capabilities.actions?.config.say_one ?? null;
       });
+    },
+  );
+
+  it(
+    "runs a whole script with a tool of the login shell, and keeps no file",
+    { timeout: TIMEOUT },
+    async () => {
+      writeFileSync(join(app, "tool.sh"), '#!/usr/bin/env -S sh -eu\nonly-in-my-shell "$1"\n');
+      const said = await until("the tool", async () => {
+        const run = await cli(ANA, "run", placeId, "-n", "--script", "tool.sh", "--", "a script");
+        return run.code === 0 ? run.said : null;
+      });
+      expect(said).toContain("found by a script");
+      const left = readdirSync(data, { recursive: true }).filter((file) => String(file).endsWith("tool.sh"));
+      expect(left).toEqual([]);
     },
   );
 

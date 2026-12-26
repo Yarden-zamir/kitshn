@@ -411,7 +411,7 @@ describe.skipIf(process.platform === "win32")("a stream while the daemon leaves"
     const { said } = program(
       `const [version, kept, direct] = process.argv.slice(2).map(Number);
       adopt();
-      const { LocalDoor } = await import(${JSON.stringify(new URL("./v3/local-door.ts", import.meta.url).pathname)});
+      const { LocalDoor } = await import(${JSON.stringify(new URL("./v3/local-door.ts", import.meta.url).href)});
       const server = createServer((socket) => socket.end("v" + version));
       const taken = holds({ host, port: kept });
       await listen(server, { host, port: kept });

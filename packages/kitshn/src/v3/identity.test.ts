@@ -138,6 +138,14 @@ function fixture(...replies: (() => Response)[]) {
   };
 }
 
+it("prints no script in the list of requests", async () => {
+  const text = "run a script of 2 lines with /bin/sh on box:\nTOKEN=hunter2↵\nls↵\n";
+  const f = fixture(() => Response.json({ person, requests: [{ ...view, op: "exec.run", text }] }));
+  await f.run(["requests"]);
+  expect(f.out.join("\n")).toContain("run a script");
+  expect(f.out.join("\n")).not.toContain("hunter2");
+});
+
 it("names the same server on expiry without replaying the operation", async () => {
   const f = fixture();
   f.save({ ...tokens, identity: { ...identity, expiresAt: 1 } });
