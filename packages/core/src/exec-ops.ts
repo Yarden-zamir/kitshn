@@ -27,7 +27,7 @@ import { DeployMetaSchema } from "./compose-ops.ts";
 import { JOB_KINDS, JOB_STATES } from "./jobs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, IdSchema, MemberIdSchema as MemberId, TimeSchema as Time } from "./ops.ts";
-import { SCRIPT_MAX_BYTES, SCRIPT_NAME, isScript } from "./script.ts";
+import { SCRIPT_MAX_BYTES, SCRIPT_MAX_LINES, SCRIPT_NAME, isScript } from "./script.ts";
 
 const JobId = IdSchema.pipe(Schema.brand("JobId"));
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
@@ -46,7 +46,9 @@ const Argv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
 );
 export const ScriptText = Schema.String.check(
   Schema.makeFilter(
-    (text: string) => isScript(text) || `a text of 1 byte to ${SCRIPT_MAX_BYTES / 1024} KB with no zero byte`,
+    (text: string) =>
+      isScript(text) ||
+      `a text of at most ${SCRIPT_MAX_BYTES / 1024} KB and ${SCRIPT_MAX_LINES} lines, with no zero byte`,
   ),
 );
 /**

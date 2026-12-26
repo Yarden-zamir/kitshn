@@ -704,11 +704,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     data: recovery.folder,
     shimCommand: options.shimCommand ?? shimLauncher(log),
     log,
-    report: (jobId, event) => {
-      // It can have installed something.
-      if (event.kind !== "start") commandPath?.look();
-      return current?.reportJob(jobId, event) ?? false;
-    },
+    report: (jobId, event) => current?.reportJob(jobId, event) ?? false,
   });
   // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
   await jobs.recover();

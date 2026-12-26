@@ -5,6 +5,7 @@
 import {
   accessSync,
   constants,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readlinkSync,
@@ -15,52 +16,61 @@ import {
   symlinkSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { delimiter, dirname, isAbsolute, join, normalize } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { daemonEnv } from "./event-command.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { errorText } from "./run.ts";
 
 /** A shell file that needs longer is broken, or waits for a person. */
 const LOOKUP_MS = 10_000;
-/** Something that a start file reads can change without the file, so a day later the shell says it again. */
-const LOOKUP_AGE_MS = 24 * 3600_000;
+/** A command asks the shell again when its last answer is older than this. */
+const LOOKUP_AGE_MS = 10 * 60_000;
 /** More folders than this come from a loop in a shell file. */
 const MAX_FOLDERS = 100;
 /** The PATH stands behind this mark, whatever else a shell file prints. */
 const MARK = "@kitshn-path:";
-/** Every shell reads this line in the same way, also fish. */
-const SAYS_PATH = `sh -c 'printf "\\n${MARK}%s\\n" "$PATH"'`;
-const OUTPUT_MAX = 256 * 1024;
+/**
+ * Every shell reads this line in the same way, also fish. The `sleep` keeps the shell until `shellPath` ends it, so that
+ * what a start file left behind is still below it.
+ */
+const SAYS_PATH = `sh -c 'printf "\\n${MARK}%s\\n" "$PATH"; exec sleep 20'`;
+/** A shell file that prints more than this never comes to an end. */
+const OUTPUT_MAX = 1024 * 1024;
 
-/** The files that a login shell reads first, in the home folder and in the system. */
-const START_FILES = [
-  ".zshenv",
-  ".zprofile",
-  ".zshrc",
-  ".zlogin",
-  ".bash_profile",
-  ".bash_login",
-  ".bashrc",
-  ".profile",
-  ".config/fish/config.fish",
-  "/etc/paths",
-  "/etc/paths.d",
-  "/etc/profile",
-  "/etc/profile.d",
-  "/etc/zshenv",
-  "/etc/zprofile",
-];
-
-/** Whether only this user or root decides what is in `path`: nobody else can write to it, or put another one there. */
+/**
+ * Whether only this user or root decides what is in the folder `path`. It walks as the system does: each folder and each
+ * link on the way counts, also a link that only another link names. It throws when something on the way is not there.
+ */
 function isOurs(path: string, uid: number, adminGroups: ReadonlySet<number>): boolean {
-  for (let folder = path; ; folder = dirname(folder)) {
-    const { mode, uid: owner, gid } = statSync(folder);
+  const todo = path.split("/");
+  let at = "/";
+  for (let links = 0; ;) {
+    const { uid: owner, gid, mode, ...stat } = lstatOf(at);
     if (owner !== uid && owner !== 0) return false;
-    const othersWrite = (mode & 0o002) !== 0 || ((mode & 0o020) !== 0 && !adminGroups.has(gid));
+    if (stat.link !== null) {
+      if (++links > 40) return false;
+      todo.unshift(...stat.link.split("/"));
+      at = isAbsolute(stat.link) ? "/" : dirname(at);
+      continue;
+    }
+    let next = todo.shift();
+    while (next === "" || next === ".") next = todo.shift();
     // In a sticky folder such as /tmp, nobody replaces what is not theirs. The folder of the programs itself is no such.
-    if (othersWrite && (folder === path || (mode & 0o1000) === 0)) return false;
-    if (folder === dirname(folder)) return true;
+    if (next === undefined || (mode & 0o1000) === 0)
+      if ((mode & 0o002) !== 0 || ((mode & 0o020) !== 0 && !adminGroups.has(gid))) return false;
+    if (next === undefined) return stat.folder;
+    at = next === ".." ? dirname(at) : join(at, next);
   }
+}
+function lstatOf(path: string) {
+  const stat = lstatSync(path);
+  return {
+    uid: stat.uid,
+    gid: stat.gid,
+    mode: stat.mode,
+    folder: stat.isDirectory(),
+    link: stat.isSymbolicLink() ? readlinkSync(path) : null,
+  };
 }
 
 /** The groups whose members can become root or this user anyway. A user of Linux often has a group of their own. */
@@ -76,13 +86,9 @@ export function safeFolders(path: string, uid = process.getuid?.() ?? -1): reado
   for (const entry of path.split(delimiter)) {
     if (found.size >= MAX_FOLDERS) break;
     if (!isAbsolute(entry)) continue;
-    const folder = normalize(entry).replace(/(?<=.)\/+$/, "");
+    const folder = entry.replace(/(?<=.)\/+$/, "");
     try {
-      if (
-        statSync(folder).isDirectory() &&
-        [folder, realpathSync(folder)].every((each) => isOurs(each, uid, groups))
-      )
-        found.add(folder);
+      if (isOurs(folder, uid, groups)) found.add(folder);
     } catch {
       // It is not there.
     }
@@ -155,13 +161,16 @@ export async function shellPath(
   void child.exited.then(() => setTimeout(() => void reader.cancel().catch(() => {}), 200));
   const decoder = new TextDecoder();
   let text = "";
+  let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return null;
-      text = (text + decoder.decode(value, { stream: true })).slice(-OUTPUT_MAX);
+      if (done || (size += value.byteLength) > OUTPUT_MAX) return null;
+      text += decoder.decode(value, { stream: true });
       const path = new RegExp(`^${MARK}(.*)\n`, "m").exec(text)?.[1];
       if (path !== undefined) return path;
+      // Only a line that is not whole yet can still become the answer.
+      text = text.slice(text.lastIndexOf("\n") + 1);
     }
   } catch {
     return null;
@@ -194,26 +203,21 @@ export class CommandPath {
   readonly #file: string;
   readonly #own: string | null;
   #path = "";
-  #folders: readonly string[] = [];
-  /** The start files at the last lookup, and when it was. */
-  #read = { files: "", at: Number.NEGATIVE_INFINITY };
+  #askedAt = Number.NEGATIVE_INFINITY;
   #running: Promise<void> | null = null;
+  /** What stands in the log already, so a broken shell file fills it with one line. */
+  #problem = "";
 
   constructor(private readonly options: CommandPathOptions) {
     this.#file = join(options.data, "command-path.json");
     this.#own = this.#link();
     if (process.platform === "win32") return;
     try {
-      this.#take((JSON.parse(readFileSync(this.#file, "utf8")) as Found).path);
+      this.#path = String((JSON.parse(readFileSync(this.#file, "utf8")) as Found).path ?? "");
     } catch {
       // The first start.
     }
     this.look();
-  }
-
-  #take(path: string) {
-    this.#path = path;
-    this.#folders = safeFolders(path);
   }
 
   /** A folder with only the link `kitshn`, or null. Known limit: Windows lets only an administrator make a link. */
@@ -240,14 +244,18 @@ export class CommandPath {
     }
   }
 
-  /** The environment of a command: that of the daemon, with the folders of the person at the end of its PATH. */
+  /**
+   * The environment of a command: that of the daemon, with the folders of the person at the end of its PATH. It looks at
+   * the folders each time, because somebody can open one to others. Known limit: a network folder in the PATH that gives no
+   * answer holds up the daemon here. Revisit with a check outside of the daemon if a machine has one.
+   */
   env(): Record<string, string> {
     this.look();
     const env = (this.options.env ?? daemonEnv)();
     if (process.platform === "win32") return env;
     // As the daemon has it, also with an empty entry.
     const own = env["PATH"] ?? "";
-    const more = this.#folders.filter((folder) => !own.split(delimiter).includes(folder));
+    const more = safeFolders(this.#path).filter((folder) => !own.split(delimiter).includes(folder));
     const path = [this.#own ?? "", own, ...more].filter((part) => part !== "").join(delimiter);
     return path === "" ? env : { ...env, PATH: path };
   }
@@ -263,41 +271,30 @@ export class CommandPath {
     }
   }
 
-  /** Asks the shell again in the background, if one of its files changed or a day passed. A command calls it at its ends. */
+  /** Asks the shell in the background, unless its last answer is new enough. A failure counts as one too. */
   look(): void {
-    if (process.platform === "win32" || this.#running !== null) return;
     const now = (this.options.now ?? Date.now)();
-    const files = this.#files();
-    if (files === this.#read.files && now - this.#read.at < LOOKUP_AGE_MS) return;
-    // Also after a failure, so a broken file costs one lookup and not one for each command.
-    this.#read = { files, at: now };
+    if (process.platform === "win32" || this.#running !== null || now - this.#askedAt < LOOKUP_AGE_MS) return;
+    this.#askedAt = now;
     this.#running = this.#ask().finally(() => (this.#running = null));
   }
 
   /** The end of the lookup that runs now. */
   settled = (): Promise<void> => this.#running ?? Promise.resolve();
 
-  #files(): string {
-    const folders = [this.options.home, process.env["ZDOTDIR"] ?? ""].filter((folder) => folder !== "");
-    const files = START_FILES.flatMap((name) =>
-      isAbsolute(name) ? [name] : folders.map((home) => join(home, name)),
-    );
-    return files
-      .map((file) => {
-        const stat = statSync(file, { throwIfNoEntry: false });
-        return stat === undefined ? "" : `${stat.mtimeMs}:${stat.size}`;
-      })
-      .join();
-  }
-
   async #ask(): Promise<void> {
-    const { home, log, timeoutMs } = this.options;
+    const { home, timeoutMs } = this.options;
+    const log = (problem: string) => {
+      if (problem !== this.#problem) this.options.log(problem);
+      this.#problem = problem;
+    };
     try {
       const shell = (this.options.shell ?? loginShell)();
       const path = await shellPath(shell, (this.options.env ?? daemonEnv)(), home, timeoutMs);
       if (path === null)
         return log("the login shell did not say its PATH, so commands keep the folders that they have");
-      this.#take(path);
+      this.#path = path;
+      this.#problem = "";
       writeJsonFile(this.#file, { path } satisfies Found);
     } catch (error) {
       log(`the login shell could not say its PATH: ${errorText(error)}`);

@@ -3171,6 +3171,56 @@ it.each(
   expect({ code, sent: Boolean(op("exec.run")) }).toEqual({ code: EXIT.usage, sent: false });
 });
 
+it("never prints a script while it waits for its approval", async () => {
+  writeFileSync(join(dir, "s.sh"), "TOKEN=hunter2\nls\n");
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  const text = "run a script of 2 lines with /bin/sh on box, named s.sh:\nTOKEN=hunter2↵\nls↵\n";
+  await cli(
+    ["run", "box", "--json", "--wait-for-approval", "--script", "s.sh"],
+    ({ path }) =>
+      path !== "/op/ask.read"
+        ? { json: { ok: false, identityRequest: true, askId: "example" }, status: 202 }
+        : run({
+            askId: "example",
+            op: "exec.run",
+            state: "pending",
+            job: null,
+            used: false,
+            approverName: "Robin",
+            text,
+            nextAction: { kind: "retryExact" },
+            answer: null,
+            expiresAt: now + 3600000,
+          }),
+    null,
+    {
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  );
+  expect(lines.join("\n")).toContain("Waiting for Robin");
+  expect(lines.join("\n")).not.toContain("hunter2");
+});
+
+it("lets no line of a script pass for another request in the list", async () => {
+  const text =
+    "run a script of 2 lines with /bin/sh on box, named s.sh:\nls\n  Robin → you  run ls on box  exec.run  ask-9";
+  const said: string[] = [];
+  const ask = { id: "ask-1", callerName: "Sam", approverName: "Robin", text, op: "exec.run", effects: [] };
+  const { asks } = await import("./remote.ts");
+  const client = {
+    call: async () => ({ ok: true, data: { myAsks: [ask], asksToAnswer: [] } }),
+    state: async () => ({ myAsks: [ask], asksToAnswer: [] }),
+  };
+  await asks({ client, io: { out: (line: string) => said.push(line), err: () => {} } } as never, false).catch(
+    (e: Error) => said.push(String(e)),
+  );
+  expect(said.join("\n")).not.toContain("ask-9");
+});
+
 describe("run --script", () => {
   const send = async (args: readonly string[], more: Partial<CliIo> = {}) => {
     const machine = fakeMachine(echoJob(0));

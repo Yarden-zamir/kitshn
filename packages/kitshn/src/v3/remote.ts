@@ -8,9 +8,11 @@ import {
   EXACT_INPUT_MAX_BYTES,
   READ_AGAIN,
   SCRIPT_MAX_BYTES,
+  SCRIPT_MAX_LINES,
   SCRIPT_NAME,
   ghAddMaskLines,
   isScript,
+  scriptLines,
   secretValuesOf,
 } from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
@@ -67,6 +69,7 @@ import {
   EXIT,
   AskedError,
   OpFailedError,
+  askLine,
   askStaysOpen,
   callData,
   couldNotRead,
@@ -779,6 +782,10 @@ async function scriptInput(io: CliIo, path: string) {
   } catch {
     return usage("--script takes a text file. Copy a program with kitshn cp, then run it there.");
   }
+  if (scriptLines(text).length > SCRIPT_MAX_LINES)
+    return usage(
+      `--script takes at most ${SCRIPT_MAX_LINES} lines, because somebody can have to read them. Copy a longer one with kitshn cp, then run it there.`,
+    );
   if (!isScript(text)) return usage("--script needs a text file that is not empty.");
   // The system looks for a program whose name ends with it, and its message shows nothing of that.
   if (/^#![^\n]*\r(\n|$)/.test(text))
@@ -1998,7 +2005,7 @@ export async function asks(remote: Remote, json: boolean) {
     return;
   }
   const line = (ask: AskRef) =>
-    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${ask.text}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -2095,7 +2102,7 @@ export async function showAsk(remote: Remote, value: string, json: boolean) {
   const say = (label: string, value: string) => value && io.out(`${label}: ${safeText(value)}`);
   const at = (value: unknown) => (typeof value === "number" ? new Date(value).toISOString() : "");
   const answer = isRecord(data["answer"]) ? data["answer"] : null;
-  io.out(safeText(`${text(data["callerName"])} asks to ${text(data["text"]) || text(data["op"])}`));
+  io.out(`${safeText(text(data["callerName"]))} asks to ${askLine(text(data["text"]) || text(data["op"]))}`);
   for (const line of Array.isArray(data["effects"]) ? data["effects"] : [])
     io.out(`  · ${safeText(text(line))}`);
   say("State", text(data["state"]) + (data["used"] === true ? ", used" : ""));

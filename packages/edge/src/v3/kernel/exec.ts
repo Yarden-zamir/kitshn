@@ -767,7 +767,8 @@ function scriptCall({
     text,
     name,
     at: program.length,
-    runner: programName(program),
+    // Never the name of a program alone, which can stand for something else, such as a copy of files.
+    summary: `script with ${programName(program)}`,
     words: (word: string) => [...program, word, ...args],
     says: {
       lines: count === 1 ? "1 line" : `${count} lines`,
@@ -861,7 +862,7 @@ function planOf(
           app: null,
           notify: notifyOf(input.notify, undefined),
         }),
-        summary: script?.runner ?? argv[0] ?? op,
+        summary: script?.summary ?? argv[0] ?? op,
         now,
         runtime,
         publish,
@@ -1873,6 +1874,10 @@ function launchPlan(input: LaunchInput): Plan {
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
+        // Another daemon can have connected since the plan. An older one drops the script and starts its program alone.
+        const problem =
+          input.spec.script && runtime.connected(placeId) ? runtime.scriptProblem(placeId) : null;
+        if (problem) throw invalid(problem);
         const data = await fromDaemon(() =>
           runtime.startJob(
             placeId,

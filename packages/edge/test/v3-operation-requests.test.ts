@@ -1411,7 +1411,28 @@ test("a script shows whole, and its approvals count for exactly this one", async
     { argv: ["/usr/bin/env", "python3", "deploy.py", "staging"], script: { at: 2, text } },
   ]);
   // History and the list of Jobs name the program and never the script.
-  expect(f.sql.exec("SELECT summary FROM jobs").toArray()).toEqual([{ summary: "python3" }]);
+  expect(f.sql.exec("SELECT summary FROM jobs").toArray()).toEqual([{ summary: "script with python3" }]);
+});
+
+test("a machine that comes back older while kitshn reads the stores gets no script", async (f) => {
+  const { state, call, approve } = machine(f);
+  const script = { text: "ls\n", args: ["x"] };
+  approve(pending(await call({ script })), "owner", "rita");
+  state.onInject = () => void (state.scripts = "Update kitshn on it.");
+  const result = await call({ script });
+  expect([state.started, result.ok]).toEqual([[], false]);
+});
+
+test("a machine that connects as an older one after the plan gets no script", async (f) => {
+  const { state, exec, call, approve } = machine(f);
+  const script = { text: "ls\n", args: ["x"] };
+  approve(pending(await call({ script, secrets: [] })), "owner", "rita");
+  state.scripts = "Update kitshn on it.";
+  // Away while the plan is made, and back before the call goes out.
+  let first = true;
+  (exec as unknown as { connected: () => boolean }).connected = () => (first ? (first = false) : true);
+  const result = await call({ script, secrets: [] });
+  expect([state.started, result.ok]).toEqual([[], false]);
 });
 
 test("a machine that takes no script is named before anybody is asked", async (f) => {

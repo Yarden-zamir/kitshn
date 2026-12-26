@@ -251,3 +251,9 @@ export interface CliIo {
   /** How `asks wait` and `jobs logs --follow` wait between two reads; a timer by default. */
   readonly sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * The text of a request for a terminal or a log: its first line. The rest is a script, which can hold a key, or a line
+ * that looks like another request. The page of the request shows all of it.
+ */
+export const askLine = (text: string) => safeText(text.split("\n", 1)[0]!);

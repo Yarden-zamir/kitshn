@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { CommandPath, safeFolders, shellPath } from "./command-path.ts";
 import { otherKitshnLine } from "./machine-cli.ts";
 import { tempFolder, until } from "./testkit.ts";
@@ -75,35 +75,61 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     ]);
   });
 
-  it("asks again only when a start file changed or a day passed", async () => {
+  it("asks again when a command starts ten minutes after the last answer", async () => {
     const home = realpathSync(tempFolder());
     shellIn(home);
     let now = 1_000_000;
     const { path } = commandPath(home, { now: () => now });
     await path.settled();
-    for (let i = 0; i < 5; i++) path.env();
-    await path.settled();
-    expect(startsOf(home)).toBe(1);
     const mine = folderIn(home, "new");
     writeFileSync(join(home, ".profile"), `PATH="$PATH:${mine}"\n`);
-    // The end of the command that wrote it.
-    path.look();
+    now += 10 * 60_000 - 1;
+    for (let i = 0; i < 5; i++) expect(path.env()["PATH"]).toBe(SYSTEM);
+    await path.settled();
+    expect(startsOf(home)).toBe(1);
+    now += 1;
+    // This one does not wait for the answer. The next one has it.
+    expect(path.env()["PATH"]).toBe(SYSTEM);
     await path.settled();
     expect([startsOf(home), path.env()["PATH"]]).toEqual([2, `${SYSTEM}:${mine}`]);
-    now += 25 * 3600_000;
-    path.env();
-    await path.settled();
-    expect(startsOf(home)).toBe(3);
   });
 
-  it("asks a broken file once, and never logs what a file prints", async () => {
+  it("starts and gives commands their PATH whatever is broken in the home folder", async () => {
+    const home = realpathSync(tempFolder());
+    const closed = folderIn(home, "closed");
+    symlinkSync(join(home, ".zshrc"), join(home, ".zshrc"));
+    symlinkSync(join(closed, "rc"), join(home, ".bashrc"));
+    writeFileSync(join(home, ".config"), "");
+    symlinkSync(join(home, "loop"), join(home, "loop"));
+    mkdirSync(join(home, "data"));
+    const file = join(home, "data", "command-path.json");
+    chmodSync(closed, 0);
+    onTestFinished(() => chmodSync(closed, 0o755));
+    const loops = [`${home}/loop`, `${home}/loop/bin`, `${closed}/bin`, `${home}/.config/bin`].join(":");
+    for (const kept of [JSON.stringify({ path: loops }), "{}", "null", "[", '{"path":7}']) {
+      writeFileSync(file, kept);
+      // Also with a home folder that is gone.
+      const { path } = commandPath(home, { home: join(home, "gone"), shell: () => "/bin/sh" });
+      expect(path.env()["PATH"]).toBe(SYSTEM);
+      await path.settled();
+      expect(path.env()["PATH"]).toBe(SYSTEM);
+      expect(path.other()).toBeNull();
+    }
+  });
+
+  it("never logs what a file prints, and says once that it is broken", async () => {
     const home = realpathSync(tempFolder());
     shellIn(home, "echo token-of-the-person; echo token-of-the-person >&2; exit 1\n");
-    const { path, said } = commandPath(home);
+    let now = 0;
+    const { path, said } = commandPath(home, { now: () => now });
     await path.settled();
-    path.env();
-    await path.settled();
-    expect([startsOf(home), path.env()["PATH"]]).toEqual([1, SYSTEM]);
+    for (let times = 2; times < 4; times++) {
+      now += 3600_000;
+      path.env();
+      await path.settled();
+      expect([startsOf(home), path.env()["PATH"]]).toEqual([times, SYSTEM]);
+    }
+    // One line, however often.
     expect(said).toEqual([expect.stringContaining("did not say its PATH")]);
   });
 
@@ -146,6 +172,22 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     expect(await shellPath("/bin/bash", { PATH: SYSTEM, HOME: home }, home, 1000)).toBeNull();
     const pid = Number(readFileSync(join(home, "pid"), "utf8"));
     await until(() => gone(pid), "the end of the program");
+  });
+
+  it.skipIf(!existsSync("/bin/bash"))("ends such a program also after the answer", async () => {
+    const home = realpathSync(tempFolder());
+    const file = `set -m\nsleep 300 >/dev/null 2>&1 &\necho $! > "${home}/pid"\n`;
+    writeFileSync(join(home, ".bash_profile"), file);
+    expect(await shellPath("/bin/bash", { PATH: SYSTEM, HOME: home }, home)).toContain("/bin");
+    const pid = Number(readFileSync(join(home, "pid"), "utf8"));
+    await until(() => gone(pid), "the end of the program");
+  });
+
+  it.skipIf(!existsSync("/usr/bin/yes"))("gives up on a file that prints without end", async () => {
+    const home = realpathSync(tempFolder());
+    const before = Date.now();
+    expect(await shellPath(shellIn(home, "yes\n"), { PATH: SYSTEM }, home, 10_000)).toBeNull();
+    expect(Date.now() - before).toBeLessThan(5000);
   });
 
   it.each(["/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
@@ -199,6 +241,34 @@ describe.skipIf(process.platform === "win32")("the PATH of a command", { timeout
     expect(safeFolders(mine, 12345)).toEqual([]);
     const many = Array.from({ length: 150 }, (_, at) => folderIn(root, `many/${at}`));
     expect(safeFolders(many.join(":"))).toHaveLength(100);
+  });
+
+  it("follows each link as the system does, and looks at every folder on that way", () => {
+    const root = realpathSync(tempFolder());
+    const good = folderIn(root, "good/bin");
+    const open = folderIn(root, "open", 0o777);
+    symlinkSync(join(root, "good"), join(open, "current"));
+    // Only the second link says that the way leads through a folder of everybody.
+    symlinkSync("open/current", join(root, "tools"));
+    symlinkSync("good", join(root, "mine"));
+    // `..` after a link means the folder above its target.
+    symlinkSync(join(root, "good/bin"), join(root, "deep"));
+    const paths = ["tools/bin", "mine/bin", "deep/../bin", "open/../good/bin"].map(
+      (path) => `${root}/${path}`,
+    );
+    expect(safeFolders(paths.join(":"))).toEqual([paths[1], paths[2]]);
+    expect(safeFolders(good)).toEqual([good]);
+  });
+
+  it("looks at a folder again for each command, because somebody can open it", async () => {
+    const home = realpathSync(tempFolder());
+    const mine = folderIn(home, "tools");
+    shellIn(home, `PATH="$PATH:${mine}"\n`);
+    const { path } = commandPath(home);
+    await path.settled();
+    expect(path.env()["PATH"]).toBe(`${SYSTEM}:${mine}`);
+    chmodSync(mine, 0o777);
+    expect(path.env()["PATH"]).toBe(SYSTEM);
   });
 
   it("puts a link to its own program first, and follows it to another place", () => {

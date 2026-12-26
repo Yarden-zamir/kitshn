@@ -324,6 +324,8 @@ export class Session {
       case "action": {
         if (
           spec.kind === "run" &&
+          // The first line of a script can name any program, and never this one.
+          !spec.script &&
           spec.argv[0] === COPY_COMMAND &&
           spec.stdin &&
           !spec.input &&

@@ -28,6 +28,7 @@ import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
 import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import { Schema } from "effect";
+import { existsSync } from "node:fs";
 import { type JobCommand, JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
 import { largePasses } from "./session-health.ts";
@@ -168,6 +169,22 @@ const run = (script: string, stdin = false): JobSpec => ({
   env: {},
   tty: false,
   stdin,
+});
+
+it("never takes a script for a copy of files", async () => {
+  // What kitshn makes of `#!kitshn-cp-v1 read` in a file named "notes".
+  const spec = {
+    ...run("", true),
+    argv: ["kitshn-cp-v1", "read", "notes"],
+    script: { at: 2, text: "#!kitshn-cp-v1 read\necho hello\n" },
+  } as JobSpec;
+  const { jobs, port } = endpoint(() => ({ jobId: "j" as JobId, spec }) as Redeemed);
+  const c = await client(port);
+  await until(() => c.texts.includes('{"type":"ready"}') || c.closed() !== null, "an answer");
+  await Bun.sleep(300);
+  const opened = existsSync(join(jobs.folder("j"), "session.json"));
+  c.ws.close();
+  expect(opened).toBe(false);
 });
 
 describe("processOf", () => {
