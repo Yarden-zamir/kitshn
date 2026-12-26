@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { demoJob } from "./demo-exec.ts";
 import { machineBack, machineConnected } from "../lib/machine-back.ts";
 import { PlanLimitError } from "../lib/op.ts";
-import { jobMachine, outputOp, spoolStream, type JobsSource } from "./jobs.ts";
+import { jobMachine, outputOp, saysLost, spoolStream, type JobsSource } from "./jobs.ts";
 
 describe("jobMachine", () => {
   it("names the machine of a Job, and none for an http Action that ran in kitshn (place-edge)", () => {
@@ -11,6 +11,16 @@ describe("jobMachine", () => {
     expect(jobMachine({ placeId: PLACE_EDGE_ID })).toBeNull();
     expect(jobMachine({ placeId: null })).toBeNull();
   });
+});
+
+it("explains a lost Job once: a backup can say itself why nobody knows its end", () => {
+  const lost = { state: "lost", kind: "exec.run", summary: "make" } as const;
+  expect(saysLost(lost)).toBe(true);
+  expect(saysLost({ ...lost, kind: "backup", summary: "The machine does not know this backup." })).toBe(
+    false,
+  );
+  expect(saysLost({ ...lost, kind: "restore", summary: null })).toBe(true);
+  expect(saysLost({ ...lost, state: "failed" })).toBe(false);
 });
 
 describe("the log of a run of an event", () => {
