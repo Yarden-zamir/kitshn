@@ -1892,6 +1892,21 @@ describe("GitHub Actions without a free machine", () => {
       expect(await complete(object, second, 0)).toBe("ok");
     });
 
+    it("starts the newer commit at once when somebody stops the older one between two rounds", async () => {
+      const object = await seed(QUEUE, false);
+      await pushes(object, "a");
+      await pushes(object, "b");
+      nothing();
+      // The machine is back, so the next round waits for it.
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      await passes(object, 20 * MINUTE);
+      const [older] = await only(object);
+      expect([older!["state"], built()]).toEqual(["pending", "a"]);
+      await stop(object, older!["id"] as string);
+      // No alarm ran.
+      expect(built()).toBe("ab");
+    });
+
     it("keeps the release of a tag for the older run too", async () => {
       const spec = { ...FALLBACK, files: ["*.dmg"], concurrency: { mode: "queue", limit: 5 } };
       const object = await seed(spec, false);

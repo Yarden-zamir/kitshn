@@ -601,8 +601,9 @@ const startsDeliveries = (name: string, data: unknown) =>
   name === "events.publish"
     ? (data as { readonly deliveries: number }).deliveries > 0
     : name === "deliveries.replay" ||
-      // The machine can have given its run back, or left room for the next one.
+      // The machine can have given its run back. The end of a run leaves room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.cancel" ||
       name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 

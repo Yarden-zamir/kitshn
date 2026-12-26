@@ -852,8 +852,14 @@ const STILL_STOPPING = "state NOT IN ('pending', 'leased') AND next_at IS NOT NU
  * at the runs that no machine had yet, which all wait for the same machine.
  */
 const FIRST_IN_LINE = 0;
-/** Whether a build had its first lease. It keeps its room from then on. */
+/** Whether a build had its first lease. */
 const hasStarted = (row: DeliveryRow, spec: SubscriptionSpec) => oneChance(spec) && row.attempt > 0;
+/**
+ * Whether a build waits also for the ones that started and wait. Only a `fallback` ends such a wait for sure
+ * (`start_by`). Without one, a machine that never takes the older build would stop the queue for good.
+ */
+const waitsForStarted = (row: DeliveryRow, spec: SubscriptionSpec) =>
+  oneChance(spec) && spec.fallback !== undefined && !hasStarted(row, spec);
 /** A build that started and waits for its next machine or its next round. The index `deliveries_queue` finds it at once. */
 const STARTED_AND_WAITS = `state = 'pending' AND target IN ('machine', 'edge-fallback') AND place_id IS NULL AND next_at = ${FIRST_IN_LINE}`;
 /** Marks a Job as `requestJobStop` does, until its machine says that the process is gone. */
@@ -1882,10 +1888,10 @@ export class EventEngine {
   }
 
   /**
-   * The other runs with the `concurrency.key` of this one that have a room. A build that started keeps its room until it
-   * ends, also while it waits for its next machine or its next round. Otherwise a newer commit could build before an
-   * older one ends, and the older one would be the last. A build that started itself looks only at the runs that go on,
-   * so two of them never wait for each other.
+   * The other runs with the `concurrency.key` of this one that have a room. With a `fallback`, a build that started keeps
+   * its room until it ends, also while it waits for its next machine or its next round. Otherwise a newer commit could
+   * build before an older one ends, and the older one would be the last. A build that started itself looks only at the
+   * runs that go on, so two of them never wait for each other.
    */
   #beside(row: DeliveryRow, spec: SubscriptionSpec): number {
     const runs = (where: string) =>
@@ -1896,9 +1902,7 @@ export class EventEngine {
           row.concurrency_key,
         )
         .toArray().length;
-    return (
-      runs("state = 'leased'") + (oneChance(spec) && !hasStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0)
-    );
+    return runs("state = 'leased'") + (waitsForStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0);
   }
 
   /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
@@ -1922,7 +1926,7 @@ export class EventEngine {
       this.#sql
         .exec(
           `${one("deliveries_lease", "state = 'leased'")} UNION ALL ${one("deliveries_stopping", STILL_STOPPING)}
-           ${hasStarted(row, spec) ? "" : `UNION ALL ${one("deliveries_queue", STARTED_AND_WAITS)}`} LIMIT 1`,
+           ${waitsForStarted(row, spec) ? `UNION ALL ${one("deliveries_queue", STARTED_AND_WAITS)}` : ""} LIMIT 1`,
           row.subscription_id,
           ((JSON.parse(row.event) as EventEnvelope).data as EventPayload<"github.tagged">).tag,
         )

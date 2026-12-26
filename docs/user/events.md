@@ -174,7 +174,7 @@ The five minutes do not count while the run waits for its room in a `queue`. `st
 **GitHub can have no free machine either,** for example for a rare macOS runner. It gives up after 15 to 20 minutes and calls the workflow failed, although no job failed. kitshn does not count that as a failed build. It starts again from the beginning: each machine of `runOn` gets one more chance, and then the workflow. After three rounds the check fails with "No machine was free".
 
 - The same check goes on and counts the rounds: "GitHub had no machine free. Trying again (2 of 3)". A newer commit with `cancel-previous` and **Stop** end it as always. If its branch is gone before the next round, it ends as cancelled.
-- With `concurrency: "queue"`, a build that started keeps its place until it ends, also between two rounds and while it waits for its next machine. A newer commit waits for it, so the older one is never the last.
+- With `concurrency: "queue"` and a `fallback`, a build that started keeps its place until it ends, also between two rounds and while it waits for its next machine. A newer commit waits for it, so the older one is never the last. Without a `fallback`, a newer commit can go first while the older one waits for its next machine, because that machine may never take it.
 - It counts only if GitHub cancelled at least one job without a machine, and every other job passed or was skipped. Else the build failed, also when a person rejects the environment of a job. So nobody gets asked again.
 - **Jobs that passed run again** in the next round. So a `fallback` should publish only in its last job, which needs all the others.
 - A last job with `if: always()` that fails because another job did not run makes it a failed build, and then no round follows.
