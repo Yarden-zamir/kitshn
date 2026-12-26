@@ -6665,7 +6665,7 @@ describe("more about a join code", () => {
     const { next } = (await f.op("bot", "ask.read", { askId })).data as { next: string };
     cloudflare(f);
     expect((await trade(f, token)).status).toBe(410);
-    expect([page, next]).toEqual(["ended", expect.stringContaining("ended before")]);
+    expect([page, next]).toEqual(["ended", expect.stringContaining("gives no way in any more")]);
   });
 
   scenario("the page says every place that a machine reaches, or how many more", async (f) => {

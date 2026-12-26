@@ -723,11 +723,14 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         await sleep(500)
       )
         expect(Date.now(), "combined approvals are on").toBeLessThan(end);
-      const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-      const sessions = await cloudflare.login({ email: BOB }, "sessions");
+      // As from before combined approvals: the first command of each gets the new login by itself.
+      for (const email of [ANA, BOB])
+        signedIn.set(email, {
+          kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+          sessions: await cloudflare.login({ email }, "sessions"),
+          passkey: null,
+        });
       await sleep(1100);
-      // As from before combined approvals: his first command gets the new login by itself.
-      signedIn.set(BOB, { kitshn, sessions, passkey: null });
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
@@ -1128,6 +1131,18 @@ export default defineApps({
               await stop();
               await start(there, added);
               await says(added, "hello from the second one");
+              // The new computer calls kitshn as its machine, with what the join gave it and no login of a person.
+              const machine = JSON.parse(readFileSync(join(other, ".config/kitshn/machine.json"), "utf8"));
+              const answer = await fetch(`${kitshn}/op/state.read`, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "cf-access-client-id": machine.clientId,
+                  "cf-access-client-secret": machine.clientSecret,
+                },
+                body: "{}",
+              });
+              expect(await answer.json(), log).toMatchObject({ ok: true });
             },
             roomId,
             "room",
