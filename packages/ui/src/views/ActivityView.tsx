@@ -14,7 +14,7 @@ import type { KernelState } from "../lib/state.ts";
 import { HistoryDetail } from "../panels/HistoryDetail.tsx";
 import { groupByDay } from "../panels/history.ts";
 import type { PanelsSource } from "../panels/source.ts";
-import { useHistoryFeed } from "../panels/useHistoryFeed.ts";
+import { LOOK_BACK, NOTHING_NEW, useHistoryFeed } from "../panels/useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -23,7 +23,6 @@ import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, type JobsSource, summarySaysWhy } from "../rooms/jobs.ts";
 import {
   ACTIVITY_LANES,
-  ACTIVITY_PAGE,
   LANE_LABEL,
   adviceOf,
   foldEqual,
@@ -73,12 +72,17 @@ export function ActivityView(props: ActivityViewProps) {
   const { source, graph, cardId, onCard, liveTick, undo, nav, now } = props;
   const [lane, setLane] = useState<ActivityLane>("all");
   const [opened, setOpened] = useState<Opened | null>(null);
-  const { feed, current, notice, setNotice, reload, loadMore, loadChange, undoOne } = useHistoryFeed(
-    source,
-    laneQuery(lane, cardId),
-    undo,
-    liveTick,
-  );
+  const {
+    feed,
+    current,
+    stale: newer,
+    notice,
+    setNotice,
+    reload,
+    loadMore,
+    loadChange,
+    undoOne,
+  } = useHistoryFeed(source, laneQuery(lane, cardId), undo, liveTick);
   const stale = feed.status === "ready" && !current;
   const page = feed.status === "ready" && current ? feed.page : null;
   const items = page?.items ?? [];
@@ -103,7 +107,8 @@ export function ActivityView(props: ActivityViewProps) {
             label:
               each === "recovery" && counts !== null && counts.failed > 0 ? (
                 <>
-                  {LANE_LABEL[each]} <span className="view-count">{counts.failed}</span>
+                  {LANE_LABEL[each]}{" "}
+                  <span className="view-count">{counts.failed + (counts.moreFailed ? "+" : "")}</span>
                 </>
               ) : (
                 LANE_LABEL[each]
@@ -124,7 +129,9 @@ export function ActivityView(props: ActivityViewProps) {
           </Button>
         </span>
       )}
-      {counts !== null && counts.running > 0 && <Tag tone="info">{`${counts.running} running`}</Tag>}
+      {counts !== null && counts.running > 0 && (
+        <Tag tone="info">{`${counts.running}${counts.moreRunning ? "+" : ""} running`}</Tag>
+      )}
     </>
   );
 
@@ -134,6 +141,14 @@ export function ActivityView(props: ActivityViewProps) {
         {(lane === "all" || lane === "recovery" || lane === "deploys") && props.recovery}
         {page !== null && (lane === "deploys" || (lane === "all" && cardId !== null)) && (
           <LiveNow {...props} items={items} />
+        )}
+        {newer && page !== null && (
+          <div className="panel-note" role="status">
+            <p>New activity</p>
+            <Button size="sm" onClick={reload}>
+              Refresh
+            </Button>
+          </div>
         )}
         {(feed.status === "loading" || stale) && <p className="label view-empty">Loading activity…</p>}
         {feed.status === "failed" && (
@@ -146,11 +161,13 @@ export function ActivityView(props: ActivityViewProps) {
         )}
         {page !== null && items.length === 0 && (
           <p className="muted view-empty">
-            {lane === "recovery"
-              ? "Nothing failed, and nobody was refused."
-              : props.recovery
-                ? "No history entries yet."
-                : "Nothing happened here yet."}
+            {page.next !== null
+              ? NOTHING_NEW
+              : lane === "recovery"
+                ? "Nothing failed, and nobody was refused."
+                : props.recovery
+                  ? "No history entries yet."
+                  : "Nothing happened here yet."}
           </p>
         )}
         {items.length > 0 && (
@@ -171,11 +188,11 @@ export function ActivityView(props: ActivityViewProps) {
             ))}
           </section>
         )}
-        {page !== null && items.length > 0 && (
+        {page !== null && (items.length > 0 || page.next !== null) && (
           <div className="view-foot">
             {page.next !== null ? (
               <Button size="sm" disabled={more} onClick={() => void loadMore()}>
-                {more ? "Loading…" : `Load ${ACTIVITY_PAGE} more`}
+                {more ? "Loading…" : items.length === 0 ? LOOK_BACK : "Load more"}
               </Button>
             ) : (
               <span className="muted">Jobs are kept for 30 days, changes for 90.</span>

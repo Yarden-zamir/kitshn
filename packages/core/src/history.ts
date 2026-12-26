@@ -227,7 +227,10 @@ export function historySearch(query: HistoryQuery): string {
 
 export interface HistoryResponse {
   readonly items: readonly HistoryItem[];
-  /** The `before` cursor of the next page; null at the end. */
+  /**
+   * The `before` cursor of the next page; null at the end. A page with few entries or none can have one too: kitshn
+   * stops after so many rows, and older entries can follow.
+   */
   readonly next: string | null;
   /** False for a viewer who does not read changes: the UI hides `Map & Cards` and `Undoable`. */
   readonly includeChanges: boolean;

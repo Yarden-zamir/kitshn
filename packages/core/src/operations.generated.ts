@@ -792,7 +792,7 @@ export type AdapterOperations = {
     readonly output: { readonly changeId: string; readonly serviceTokenDeleted: boolean };
   };
   readonly "diagnostics.read": {
-    readonly input: { readonly cardId?: string | null };
+    readonly input: { readonly cardId?: string | null; readonly changes?: boolean };
     readonly output:
       | {
           readonly scope: "card";

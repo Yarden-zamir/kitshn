@@ -173,7 +173,7 @@ describe("view nav", () => {
       return query.category === "all" ? { ...first, next: "older" } : { ...first, items: [], next: null };
     });
     render(<App demo source={source} />);
-    await userEvent.click(await screen.findByText("Load 50 more"));
+    await userEvent.click(await screen.findByText("Load more"));
     await userEvent.click(screen.getByText("Deploys"));
     const empty = "Nothing happened here yet.";
     expect(await screen.findByText(empty)).toBeTruthy();

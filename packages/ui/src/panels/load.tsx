@@ -20,14 +20,17 @@ export type Load<T> =
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const LIVE_WINDOW_MS = 250;
+/** The least time between two live reads. A build moves many Jobs, one after the other, and each read costs rows. */
+export const LIVE_GAP_MS = 5_000;
 const MAX_READ_WAIT_MS = 10_000;
 
 /**
  * Filters and manual reloads take effect immediately. Group live events in a fixed window from the first
- * event. If a read takes longer, show its result and read once more so a busy stream cannot starve the view.
+ * event, and wait longer after a live read that just ran. If a read takes longer, show its result and read once more so a busy stream cannot starve the view.
  */
 export function usePanelRead(
-  read: (current: () => boolean) => Promise<void>,
+  /** `live`: a live event started it, and nobody asked for it. */
+  read: (current: () => boolean, live: boolean) => Promise<void>,
   key: string | object,
   liveTick: number,
 ) {
@@ -38,26 +41,31 @@ export function usePanelRead(
   useEffect(() => {
     seen.current = liveTick;
     let generation = 0;
-    const start = () => {
+    const start = (live = false) => {
       const id = ++generation;
-      return run(() => id === generation);
+      return run(() => id === generation, live);
     };
     let loading = start();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastLive = -Infinity;
     schedule.current = () => {
       if (timer !== undefined) return;
-      timer = setTimeout(() => {
-        const id = generation;
-        const next = () => {
-          if (id !== generation) return;
-          clearTimeout(timer);
-          timer = undefined;
-          loading = start();
-        };
-        // A stuck request must not block later updates. Ignore its reply once the next read starts.
-        timer = setTimeout(next, MAX_READ_WAIT_MS);
-        void loading.then(next);
-      }, LIVE_WINDOW_MS);
+      timer = setTimeout(
+        () => {
+          const id = generation;
+          const next = () => {
+            if (id !== generation) return;
+            clearTimeout(timer);
+            timer = undefined;
+            lastLive = Date.now();
+            loading = start(true);
+          };
+          // A stuck request must not block later updates. Ignore its reply once the next read starts.
+          timer = setTimeout(next, MAX_READ_WAIT_MS);
+          void loading.then(next);
+        },
+        Math.max(LIVE_WINDOW_MS, lastLive + LIVE_GAP_MS - Date.now()),
+      );
     };
     return () => {
       generation += 1;

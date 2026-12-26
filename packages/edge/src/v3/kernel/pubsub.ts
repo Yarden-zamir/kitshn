@@ -82,7 +82,7 @@ import {
 import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
-import { sqlList } from "../db/schema.ts";
+import { NEWEST_FIRST, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import {
@@ -109,6 +109,7 @@ export const FALLBACK_AFTER_MS = 5 * 60_000;
 export const DEFAULT_MAX_ATTEMPTS = 4;
 const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 60 * 60_000;
+const OPEN_RUNS: ReadonlySet<DeliveryState> = new Set(["pending", "leased"]);
 /** The final states that `deliveries.replay` runs again. */
 const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "canceled", "dropped"]);
 /** Final deliveries stay a week for `deliveries.list` and `deliveries.replay`, then the alarm deletes them. */
@@ -3119,17 +3120,24 @@ export class EventEngine {
     subscriptionIds: readonly string[],
     filter: { readonly state?: DeliveryState; readonly limit: number },
   ): DeliveryView[] {
-    if (subscriptionIds.length === 0) return [];
-
-    return this.#sql
-      .exec<DeliveryRow>(
-        `SELECT * FROM deliveries WHERE subscription_id IN (SELECT value FROM json_each(?)) ${filter.state === undefined ? "" : "AND state = ?"}
-         ORDER BY created_at DESC, id LIMIT ?`,
-        JSON.stringify(subscriptionIds),
-        ...(filter.state === undefined ? [] : [filter.state]),
-        filter.limit,
+    // Few runs are open, and `deliveries_queue` finds them. The others come newest first from `deliveries_newest`. The
+    // "+" keeps SQLite from the wrong one.
+    const { state, limit } = filter;
+    const open = state !== undefined && OPEN_RUNS.has(state);
+    const which = open ? "state = ?" : NEWEST_FIRST + (state === undefined ? "" : " AND +state = ?");
+    return subscriptionIds
+      .flatMap((id) =>
+        this.#sql
+          .exec<DeliveryRow>(
+            `SELECT * FROM deliveries WHERE subscription_id = ? AND ${which} ORDER BY created_at DESC, id LIMIT ?`,
+            id,
+            ...(state === undefined ? [] : [state]),
+            limit,
+          )
+          .toArray(),
       )
-      .toArray()
+      .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
       .map(toView);
   }
 

@@ -4069,7 +4069,7 @@ export function createAsk(
     const id = same ?? crypto.randomUUID();
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
     storage.sql.exec(
-      "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true'), '$.newer', ?) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
+      "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true'), '$.newer', ?) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND +expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
       id,
       caller.memberId,
       op,

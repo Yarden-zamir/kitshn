@@ -828,6 +828,15 @@ export const VERSION_APPROVALS = `${APPROVED_UNTIL} IS NOT NULL`;
 /** A change that touched a Member. */
 export const CHANGES_MEMBERS = `patch GLOB '*"table":"members"*'`;
 
+/**
+ * True of every row. An index for a list that starts with the newest has it, and so has the query of that list. SQLite
+ * takes such an index for no other query, where it can cost a look at every row: it prefers an index that saves a sort.
+ */
+export const NEWEST_FIRST = "created_at > 0";
+
+/** The requests that nobody approved: what History shows as open or failed. The words of the index and of the query. */
+export const UNAPPROVED_ASKS = "state IN ('pending', 'denied', 'expired')";
+
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
@@ -842,7 +851,12 @@ const BUDGET_INDEXES = [
   "passes_job ON passes(job_id)",
   // A card that goes looks for the cards that run on it. Without this it reads all cards.
   "cards_place ON cards(place_id) WHERE place_id IS NOT NULL",
-  // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
+  // Asks stay for good, so without these History reads all of them for each step back (kernel/history.ts), and a call
+  // that asks reads each approval of its caller (kernel/asks.ts).
+  `asks_created ON asks(created_at DESC,id DESC) WHERE ${NEWEST_FIRST}`,
+  `asks_unapproved ON asks(created_at DESC,id DESC) WHERE ${UNAPPROVED_ASKS}`,
+  "asks_approved_call ON asks(caller,shape,args_hash) WHERE state='approved'",
+  // A publish finds its approval among the few of its own page (kernel/page.ts).
   "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
   // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
   "site_card ON site_releases(card_id)",
@@ -912,6 +926,8 @@ export const ADDITIONS: readonly Addition[] = [
   // at (kernel/pubsub.ts). It takes the place of an index with the same first columns, so a delivery writes no more rows.
   "CREATE INDEX IF NOT EXISTS deliveries_queue ON deliveries (subscription_id, state, target, place_id, next_at, created_at)",
   "DROP INDEX IF EXISTS deliveries_subscription",
+  // The list of runs, newest first (kernel/pubsub.ts). Without it that reads and sorts all that ran in a week.
+  `CREATE INDEX IF NOT EXISTS deliveries_newest ON deliveries (subscription_id, created_at DESC, id) WHERE ${NEWEST_FIRST}`,
   // Each policy with a key finds the runs of that key alone. Only a subscription with the policy writes to its index.
   {
     when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('deliveries') WHERE name = 'throttle_key')",

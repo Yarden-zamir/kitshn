@@ -11,7 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { type CheckoutOptions, type CheckoutRequest, checkouts } from "./event-checkout.ts";
 import { type Runner, bunRunner } from "./run.ts";
@@ -140,7 +140,9 @@ it.skipIf(process.platform === "win32")("removes only mirrors that the daemon ma
   const copy = old("copy", "aaa");
   const odd = old("my own backup");
   start();
-  await until(() => mirrors.every((each) => !existsSync(each)), "the look");
+  // The look takes the entries in the order of the file system, so a link can go after both mirrors.
+  const gone = [...mirrors.map((each) => basename(each)), "linked.git", "dangling.git"];
+  await until(() => !readdirSync(repos).some((name) => gone.includes(name)), "the look");
   expect(readdirSync(repos).toSorted()).toEqual(
     ["closed.git", "copy.git", "file.git", "my own backup.git", "own.git"].toSorted(),
   );

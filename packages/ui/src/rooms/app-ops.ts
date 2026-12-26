@@ -56,7 +56,7 @@ const appClient = (opts?: GateCall & ReadCall) =>
   builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, opts));
 export const httpAppOps: AppOpsSource = {
   diagnostics: async (cardId, call = BACKGROUND) =>
-    cardDiagnostics(pluginData(await appClient(call)("diagnostics.read", { cardId }))),
+    cardDiagnostics(pluginData(await appClient(call)("diagnostics.read", { cardId, changes: false }))),
   remove: (cardId, volumes) => appClient()("compose.remove", { cardId, volumes }),
   teardown: (cardId) => appClient()("cf-app.teardown", { cardId }),
   restart: (cardId, opts) => appClient(opts)("compose.restart", { cardId }),

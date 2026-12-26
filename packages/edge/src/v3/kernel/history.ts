@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   ACTIVE_JOB_STATES,
   cardTarget,
+  isPlaceCard,
   jobExecution,
   type CardId,
   type Graph,
@@ -16,12 +17,11 @@ import {
 import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { sqlList } from "../db/schema.ts";
+import { NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
 import {
   CHANGE_WORDS,
   DEPLOY_CHANGE_OP,
   DEPLOY_JOB_KINDS,
-  FAILED_ASK_STATES,
   FAILED_JOB_STATES,
   HISTORY_CATEGORIES,
   HISTORY_QUERY_MAX,
@@ -82,9 +82,16 @@ const PAGE_MAX = 200;
 const PAGE_DEFAULT = 50;
 /** Rows read per query while a filter in code skips some of them. */
 const CHUNK = 100;
+/**
+ * How many rows of a source one page looks at. A quiet card would else cost every change and request there is, with each
+ * live update. The page then ends early and names where the next one goes on.
+ */
+export const HISTORY_LOOKS = 1_000;
+/** A search looks further: a person waits for it, and it runs once. */
+const SEARCH_LOOKS = 5_000;
 
-/** How many requests of several people the counts look for. */
-const REQUESTS_COUNTED = 99;
+/** The highest number of running or failed entries that a page counts. */
+const COUNTED = 99;
 interface Counted {
   readonly count: number;
   readonly more: boolean;
@@ -100,7 +107,7 @@ interface Cursor {
   readonly id: string;
 }
 
-const cursorOf = (item: HistoryItem): string => `${item.at}:${RANK[item.kind]}:${idOf(item)}`;
+const cursorText = ({ at, rank, id }: Cursor): string => `${at}:${rank}:${id}`;
 const idOf = (item: HistoryItem) =>
   item.kind === "change" ? item.changeId : item.kind === "job" ? item.job.jobId : item.askId;
 
@@ -115,12 +122,14 @@ function parseCursor(text: string): Cursor | null {
 }
 
 /** Newest first: by time, then jobs before Asks before changes, then the higher id. */
-function compare(a: HistoryItem, b: HistoryItem): number {
+function comparePlaces(a: Cursor, b: Cursor): number {
   if (a.at !== b.at) return b.at - a.at;
-  if (a.kind !== b.kind) return RANK[a.kind] - RANK[b.kind];
-  if (a.kind === "change") return Number(idOf(b)) - Number(idOf(a));
-  return idOf(a) < idOf(b) ? 1 : idOf(a) > idOf(b) ? -1 : 0;
+  if (a.rank !== b.rank) return a.rank - b.rank;
+  if (a.rank === RANK.change) return Number(b.id) - Number(a.id);
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
 }
+const placeOf = (item: HistoryItem): Cursor => ({ at: item.at, rank: RANK[item.kind], id: idOf(item) });
+const compare = (a: HistoryItem, b: HistoryItem) => comparePlaces(placeOf(a), placeOf(b));
 
 /**
  * The rows of one source after the cursor: `at < bound.at`, or the same time with a lower id, or (`sameAt`) every
@@ -152,26 +161,36 @@ interface Filter {
   readonly status: HistoryStatus;
 }
 
-/** Reads one source page by page until `need` rows pass the filter, or the rows run out. */
+/** What a look at one source found. `stopped`: the last row that it looked at, when more rows can follow. */
+interface Found {
+  readonly items: HistoryItem[];
+  readonly stopped: Cursor | null;
+}
+
+/** Reads one source page by page until `need` rows pass the filter, the rows run out, or it looked at `looks` of them. */
 function scan<R extends { readonly at: number; readonly id: string | number }>(
   read: (bound: Bound | null) => R[],
   toItem: (row: R) => HistoryItem | null,
   filter: Filter,
   need: number,
-  first: Bound | null,
-): HistoryItem[] {
+  source: Source,
+  cursor: Cursor | null,
+  looks: number,
+): Found {
   const out: HistoryItem[] = [];
-  let bound = first;
-  for (;;) {
+  let bound = boundFor(source, cursor);
+  for (let looked = CHUNK; ; looked += CHUNK) {
     const rows = read(bound);
     for (const row of rows) {
       const item = toItem(row);
       if (item !== null && inCategory(item, filter.category) && hasStatus(item, filter.status))
         out.push(item);
-      if (out.length >= need) return out;
+      if (out.length >= need) return { items: out, stopped: null };
     }
     const last = rows.at(-1);
-    if (rows.length < CHUNK || last === undefined) return out;
+    if (rows.length < CHUNK || last === undefined) return { items: out, stopped: null };
+    if (looked >= looks)
+      return { items: out, stopped: { at: last.at, rank: RANK[source], id: String(last.id) } };
     bound = { at: last.at, id: last.id, sameAt: false };
   }
 }
@@ -184,6 +203,8 @@ interface Scope {
   readonly rooms: ReadonlySet<string> | null;
   readonly actor: string | null;
   readonly q: string | null;
+  /** How many rows of each source one look may read. */
+  readonly looks: number;
   readonly shownAsChange: (askId: string) => boolean;
   /** The audiences of requests of several people that the viewer belongs to. */
   readonly audiences: () => readonly string[];
@@ -430,7 +451,9 @@ function changeItems(
     },
     filter,
     need,
-    boundFor("change", cursor),
+    "change",
+    cursor,
+    scope.looks,
   );
 }
 
@@ -456,6 +479,10 @@ function jobItems(
       ? `AND kind ${filter.category === "deploys" ? "IN" : "NOT IN"} (${sqlList([...DEPLOY_JOB_KINDS])})`
       : "";
   const sees = (cardId: string) => reader.cards === null || reader.cards.has(cardId);
+  // A machine also has the Jobs that ran on it, and those are many of all Jobs. Any other card has only its own.
+  const { cardId } = scope;
+  const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
+  const own = card !== undefined && !isPlaceCard(card);
   return scan(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
@@ -465,9 +492,11 @@ function jobItems(
            WHERE ${SHOWN_JOB}
              ${states}
              ${kind}
+             ${own ? "AND card_id = ?" : ""}
              AND ${where}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
           ...shownJobArgs(reader),
+          ...(own ? [cardId] : []),
           ...args,
           CHUNK,
         )
@@ -517,20 +546,25 @@ function jobItems(
     },
     filter,
     need,
-    boundFor("job", cursor),
+    "job",
+    cursor,
+    scope.looks,
   );
 }
 
 // ── Asks ────────────────────────────────────────────────────────────────────
 
-/** The Asks whose approval wrote an `ask.answer` change: that change shows them, once. */
-const answeredByChange = (sql: SqlStorage): ReadonlySet<string> =>
-  new Set(
-    sql
-      .exec<{ summary: string }>("SELECT summary FROM changes WHERE summary GLOB 'ask.answer *'")
-      .toArray()
-      .flatMap((row) => row.summary.split(" ")[1] ?? []),
-  );
+/**
+ * Whether the approval of this Ask wrote an `ask.answer` change: that change shows it, once. Its ID ends the summary or
+ * stands before a space, and "!" is the next character after the space. An OR would keep SQLite from the index.
+ */
+const answeredByChange = (sql: SqlStorage, id: string): boolean =>
+  sql
+    .exec(
+      "SELECT 1 FROM changes WHERE summary GLOB 'ask.answer *' AND summary >= ?1 AND summary < ?1 || '!' LIMIT 1",
+      `ask.answer ${id}`,
+    )
+    .toArray().length > 0;
 
 function askItems(
   context: HistoryContext,
@@ -540,20 +574,17 @@ function askItems(
   cursor: Cursor | null,
 ) {
   const { sql, graph, viewer, now, includeChanges } = context;
-  // askState can turn a pending Ask into an expired one before the sweep.
+  // askState can turn a pending Ask into an expired one before the sweep. Without its name SQLite takes the index of the
+  // states, reads all of them for each step and sorts.
   const states =
-    filter.status === "failed"
-      ? ["pending", ...FAILED_ASK_STATES]
-      : filter.status === "running"
-        ? ["pending"]
-        : null;
+    filter.status === "failed" ? UNAPPROVED_ASKS : filter.status === "running" ? "state = 'pending'" : null;
   return scan(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
       return sql
         .exec<store.AskRow & { at: number }>(
-          `SELECT *, created_at AS at FROM asks WHERE ${where}
-           ${states === null ? "" : `AND state IN (${sqlList(states)})`}
+          `SELECT *, created_at AS at FROM asks ${filter.status === "failed" ? "INDEXED BY asks_unapproved" : ""} WHERE ${where}
+           AND ${states ?? NEWEST_FIRST}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
           ...args,
           CHUNK,
@@ -562,7 +593,6 @@ function askItems(
     },
     (row): HistoryAskItem | null => {
       const ask = store.ask(row);
-      if (ask.state === "approved" && scope.shownAsChange(row.id)) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
       const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
       const readable = own || readsAsk(graph, ask, viewer, now);
@@ -588,6 +618,7 @@ function askItems(
       ]);
       if (!inScope(scope, ask.caller, touches, `${spec.op} ${text} ${spec.intent ?? ""} ${callerName}`))
         return null;
+      if (ask.state === "approved" && scope.shownAsChange(row.id)) return null;
       return {
         ...decisionDetails(graph, ask, spec, viewer, now),
         kind: "ask",
@@ -617,7 +648,9 @@ function askItems(
     },
     filter,
     need,
-    boundFor("ask", cursor),
+    "ask",
+    cursor,
+    scope.looks,
   );
 }
 
@@ -763,13 +796,12 @@ export function history(request: Request, source: HistoryContext): Response {
     status === "failed" ? "history.failed" : category === "deploys" ? "history.deploys" : "history";
   return sampleSql(source.sql, operation, (sql, json) => {
     const context = { ...source, sql };
-    // Share one lazy lookup across the page and both counts. Even a filtered-out change replaces its Ask.
-    let answered: ReadonlySet<string> | undefined;
     const about = {
       cardId: param("cardId"),
       rooms: scopeRooms(context.graph, param("roomId")),
       actor: param("actor"),
       q: q === null ? null : q.toLowerCase(),
+      looks: q === null ? HISTORY_LOOKS : SEARCH_LOOKS,
     };
     // The page and both counts look at each request once.
     const requests = new Map<string, HistoryAskItem | null>();
@@ -807,7 +839,8 @@ export function history(request: Request, source: HistoryContext): Response {
         requests.set(id, item);
         return item;
       },
-      shownAsChange: (id) => context.includeChanges && (answered ??= answeredByChange(context.sql)).has(id),
+      // Even a filtered-out change replaces its Ask.
+      shownAsChange: (id) => context.includeChanges && answeredByChange(sql, id),
     };
     const filter: Filter = {
       category,
@@ -821,33 +854,42 @@ export function history(request: Request, source: HistoryContext): Response {
     const jobsOrAsks =
       status !== "undoable" && category !== "map" && !(category === "failures" && status === "running");
     const need = limit + 1;
+    const found = [
+      ...(changes ? [changeItems(context, scope, filter, need, cursor)] : []),
+      ...(jobsOrAsks && category !== "access" ? [jobItems(context, scope, filter, need, cursor)] : []),
+      ...(jobsOrAsks ? [askItems(context, scope, filter, need, cursor)] : []),
+    ];
+    // Nobody looked at the rows of a source that stopped, so nothing older than its stop can stand on this page.
+    const [stop = null] = found
+      .flatMap(({ stopped }) => (stopped === null ? [] : [stopped]))
+      .sort(comparePlaces);
     const merged = [
-      ...(changes ? changeItems(context, scope, filter, need, cursor) : []),
-      ...(jobsOrAsks && category !== "access" ? jobItems(context, scope, filter, need, cursor) : []),
-      ...(jobsOrAsks ? askItems(context, scope, filter, need, cursor) : []),
+      ...found.flatMap(({ items }) => items),
       ...(jobsOrAsks ? requestItems(context, scope, filter, need, cursor) : []),
-    ].sort(compare);
+    ]
+      .filter((item) => stop === null || comparePlaces(placeOf(item), stop) <= 0)
+      .sort(compare);
     const items = merged.slice(0, limit);
     const last = items.at(-1);
-    const count = (status: "running" | "failed") => {
+    const next = merged.length > limit && last !== undefined ? placeOf(last) : stop;
+    // It looks for one more than the panel shows, and then the panel says "more".
+    const count = (status: "running" | "failed"): Counted => {
       const filter = { category: "all", status } as const;
-      return (
-        jobItems(context, scope, filter, Infinity, null).length +
-        askItems(context, scope, filter, Infinity, null).length
-      );
+      const enough = COUNTED + 1;
+      const both = [
+        jobItems(context, scope, filter, enough, null),
+        askItems(context, scope, filter, enough, null),
+      ];
+      const all =
+        both.reduce((sum, { items }) => sum + items.length, 0) +
+        requestItems(context, scope, filter, enough, null).length;
+      return {
+        count: Math.min(all, COUNTED),
+        more: all > COUNTED || both.some(({ stopped }) => stopped !== null),
+      };
     };
     const countBoth = () => {
-      const [running, failed] = (["running", "failed"] as const).map((status) => {
-        // Whether a reader sees one takes a look at it, so it stops where the panel says "more".
-        const some = requestItems(
-          context,
-          scope,
-          { category: "all", status },
-          REQUESTS_COUNTED + 1,
-          null,
-        ).length;
-        return { count: count(status) + Math.min(some, REQUESTS_COUNTED), more: some > REQUESTS_COUNTED };
-      }) as [Counted, Counted];
+      const [running, failed] = [count("running"), count("failed")];
       return {
         running: running.count,
         failed: failed.count,
@@ -857,7 +899,7 @@ export function history(request: Request, source: HistoryContext): Response {
     };
     const answer: HistoryResponse = {
       items,
-      next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
+      next: next === null ? null : cursorText(next),
       includeChanges: context.includeChanges,
       // The counts cover the whole scope, so a later page (`before`) leaves them to the first page.
       counts: cursor !== null || counts === "false" ? null : countBoth(),
