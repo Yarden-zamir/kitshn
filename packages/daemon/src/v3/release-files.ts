@@ -21,6 +21,8 @@ export interface ReleaseJob {
   /** Whether this machine still holds the run. Throws when kitshn cannot be reached. */
   readonly holds: () => Promise<boolean>;
   readonly signal: AbortSignal;
+  /** A line for the log of the run. */
+  readonly says: (line: string) => void;
 }
 
 /** Answers what the release got, or why it did not get all of it. Throws only when the run stopped. */
@@ -159,7 +161,7 @@ export function releasePublisher({
   retryMs = RETRY_MS,
   idleMs = IDLE_MS,
 }: PublishOptions = {}): Publish {
-  return async ({ folder, files, tag, commit, token, holds, signal }) => {
+  return async ({ folder, files, tag, commit, token, holds, signal, says }) => {
     /** One step, with a few more tries while the fault may pass. */
     const tries = async <T>(step: () => Promise<T>): Promise<T> => {
       for (let tried = 0; ; tried++) {
@@ -377,6 +379,8 @@ export function releasePublisher({
     let what = "the release";
     try {
       const found = find(folder, files);
+      const count = found.length === 1 ? "1 file" : `${found.length} files`;
+      says(`kitshn puts ${count} into the release of ${tag}.`);
       await held();
       const into = await tries(release);
       const done: { name: string; size: number }[] = [];
@@ -385,6 +389,7 @@ export function releasePublisher({
         await held();
         done.push(await publish(into, file));
       }
+      says(`The release has ${count === "1 file" ? "the file" : `all ${count}`}.`);
       return { url: into.url, files: done };
     } catch (error) {
       signal.throwIfAborted();
