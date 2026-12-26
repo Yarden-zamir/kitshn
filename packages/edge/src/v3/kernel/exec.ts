@@ -353,10 +353,41 @@ export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
   return true;
 }
 
+/** The stops that wait for the answer of a machine. A restart of kitshn ends those calls too. */
+const stopsOut = new Set<string>();
+
+/** Sends the stop of a Job and keeps that its machine heard it. */
+export async function sendJobStop(
+  sql: SqlStorage,
+  runtime: Pick<ExecRuntime, "stopJob">,
+  placeId: CardId,
+  jobId: JobId,
+) {
+  stopsOut.add(jobId);
+  try {
+    await runtime.stopJob(placeId, jobId);
+  } finally {
+    stopsOut.delete(jobId);
+  }
+  const job = store.getJob(sql, jobId);
+  if (job && isRecord(job.progress) && jobExecution(job).state === "stopping")
+    store.putJob(sql, { ...job, progress: { ...job.progress, stopHeard: true } });
+}
+
+const isStopping = (job: store.Job | null) => job !== null && jobExecution(job).state === "stopping";
+
+/** Whether somebody stopped this Job, and no machine heard it and none will. */
+export function stopGotLost(sql: SqlStorage, jobId: string): boolean {
+  const job = store.getJob(sql, jobId);
+  return (
+    isStopping(job) && isRecord(job!.progress) && job!.progress["stopHeard"] !== true && !stopsOut.has(jobId)
+  );
+}
+
 export function clearJobStop(sql: SqlStorage, jobId: string) {
   const job = store.getJob(sql, jobId);
   if (!job || !isRecord(job.progress) || jobExecution(job).state !== "stopping") return;
-  const { stopped: _stopped, ...rest } = job.progress;
+  const { stopped: _stopped, stopHeard: _heard, ...rest } = job.progress;
   store.putJob(sql, { ...job, progress: Object.keys(rest).length === 0 ? null : rest });
 }
 
@@ -1108,6 +1139,7 @@ function planOf(
       // The machine keeps no log of a program that never started, and kitshn knows why it did not.
       const never = job.endedAt == null ? null : neverStarted(job);
       let sendStop = false;
+      let first = false;
       // A run stops in kitshn first, so no other machine starts it, and its own machine hears it also after a cut.
       const run = runOfJob(jobId);
       return {
@@ -1132,13 +1164,15 @@ function planOf(
           : {}),
         write: () => {
           if (op !== "jobs.stop") return;
-          sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
+          first = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
+          // The machine may not have heard the last one, and only the person knows that they want it once more.
+          sendStop = first || isStopping(store.getJob(sql, jobId));
         },
         finish: async () => {
           if (op === "jobs.stop") {
             if (!sendStop) return {};
             try {
-              await fromDaemon(() => runtime.stopJob(placeId, jobId));
+              await fromDaemon(() => sendJobStop(sql, runtime, placeId, jobId));
             } catch (error) {
               // The machine also learns it at its next heartbeat.
               if (run !== null) return {};
@@ -1149,7 +1183,7 @@ function planOf(
                 if (ended !== null) publish([jobEvent(ended)]);
                 return {};
               }
-              if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
+              if (first && !(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
             return {};

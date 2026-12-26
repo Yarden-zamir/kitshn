@@ -504,6 +504,13 @@ export const RELEASE_CALLS: ReadonlySet<string> = new Set([
   "compose.retire_release",
 ]);
 
+/** Calls that change nothing on the machine, so kitshn may send one again when nobody answered it. */
+export const READ_CALLS: ReadonlySet<string> = new Set([
+  ...Object.entries(machineOps).flatMap(([name, { after }]) => (after === READS ? [name] : [])),
+  "site.release_ready",
+  "compose.release_identity",
+]);
+
 /** A report only announces a contract. It cannot lower its level, claim another mode or exempt it from Pause. */
 export function validMachineOp(spec: Omit<import("./protocol.ts").OpSpec, "ask">) {
   // A machine from before protocol 4.13 still announces it. Nothing calls it (`retiredOp`).

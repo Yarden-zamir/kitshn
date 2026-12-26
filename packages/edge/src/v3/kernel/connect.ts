@@ -15,7 +15,7 @@ import {
 //    one of another major, gets no rights, plugin state or ops until it has its update (`UpgradeDaemonMessage`, K-724).
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
-import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { machineOps, READ_CALLS, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
 import {
   CONFIGURE_OP,
@@ -162,6 +162,7 @@ import { appKey, lanCardsOf } from "../reconcile/plan.ts";
 import {
   CardIdSchema,
   PluginError,
+  UnconfirmedCall,
   callOp,
   stillAllowed,
   type Found,
@@ -805,8 +806,20 @@ const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
 const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
+const LOOK_AT_JOB = "Look at that Job before you try again.";
+/** Whoever repeats the command of a release gets its next step, and one that happened already changes nothing. */
+const RELEASE_STEPS: ReadonlySet<string> = new Set([
+  "site.check_shapes",
+  "site.take",
+  "site.activate_release",
+]);
+
 interface PendingCall {
+  /** The connection that it went out on. No other one brings its answer. */
+  socket: WebSocket;
   readonly unanswered: (reason: string) => void;
+  /** Sends a read again, on a new connection. Null: nobody knows whether the machine did it already. */
+  readonly again: ((on: WebSocket) => void) | null;
   readonly placeId: CardId;
   readonly resolve: (data: unknown) => void;
   readonly reject: (error: Error) => void;
@@ -1383,9 +1396,25 @@ export class ConnectBridge {
       protocol,
     };
     socket.serializeAttachment(accepted);
+    // The daemon drops what it did for its old connection, and the close of that one can come much later, or never.
+    const reads = this.leaveOld(attachment.placeId, socket);
+    try {
+      await this.welcome(socket, accepted, before.fingerprint, graph);
+    } finally {
+      for (const read of reads) read();
+    }
+  }
+
+  private async welcome(
+    socket: WebSocket,
+    accepted: Attachment,
+    fingerprint: string,
+    graph: () => Graph,
+  ): Promise<void> {
+    const attachment = accepted;
     this.cameOnline(attachment.placeId, true);
     this.publishConnection(accepted);
-    const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
+    const handshake = { type: "accepted", fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3" || this.withheld(accepted)) return send(socket, handshake);
     const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {
       console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
@@ -1555,7 +1584,7 @@ export class ConnectBridge {
         return void keep(socket, { ...attachment, local: message.at });
       case "result": {
         const pending = this.calls.get(message.id);
-        if (pending === undefined || pending.placeId !== attachment.placeId) return;
+        if (pending?.socket !== socket) return;
         this.calls.delete(message.id);
         clearTimeout(pending.timer);
         if (message.ok) pending.resolve(message.data);
@@ -2032,10 +2061,38 @@ export class ConnectBridge {
     return true;
   }
 
-  /** The socket closed: every call of its place fails. */
+  /**
+   * A new connection takes the place of the others: their calls end now, and the reads move to it. Returns what sends
+   * those, once the machine is ready for them.
+   */
+  private leaveOld(placeId: CardId, socket: WebSocket): (() => void)[] {
+    const reads: (() => void)[] = [];
+    for (const [id, pending] of this.calls) {
+      if (pending.placeId !== placeId || pending.socket === socket) continue;
+      if (pending.again === null)
+        this.endCall(id, pending, `The machine ${placeId} connected again before it answered.`);
+      else {
+        const { again } = pending;
+        pending.socket = socket;
+        reads.push(() => again(socket));
+      }
+    }
+    return reads;
+  }
+
+  private endCall(id: string, pending: PendingCall, reason: string) {
+    this.calls.delete(id);
+    clearTimeout(pending.timer);
+    pending.unanswered(reason);
+  }
+
+  /** The socket closed: every call on it fails. */
   closed(socket: WebSocket) {
     const attachment = attachmentOf(socket);
     if (attachment === null) return;
+    for (const [id, pending] of this.calls)
+      if (pending.socket === socket)
+        this.endCall(id, pending, `The machine ${attachment.placeId} disconnected before it answered.`);
     // A replaced socket closes after its successor is accepted; only sockets past the challenge keep the place online.
     const others = this.ctx.getWebSockets(placeTag(attachment.placeId)).filter((other) => {
       if (other === socket || other.readyState !== WebSocket.OPEN) return false;
@@ -2062,13 +2119,6 @@ export class ConnectBridge {
       this.wentOffline(attachment.placeId);
       this.publishGone(attachment.placeId);
     }
-    const gone = new Error(`The machine ${attachment.placeId} disconnected.`);
-    for (const [id, pending] of this.calls)
-      if (pending.placeId === attachment.placeId) {
-        this.calls.delete(id);
-        clearTimeout(pending.timer);
-        pending.unanswered(gone.message);
-      }
   }
 
   /**
@@ -3230,17 +3280,19 @@ export class ConnectBridge {
   ): Promise<unknown> {
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
-    return this.request(
-      placeId,
-      (id) => ({ type: "job-start", id, jobId, spec, wait }),
-      "job-start",
-      timeout,
-    );
+    return this.request(placeId, (id) => ({ type: "job-start", id, jobId, spec, wait }), {
+      what: `the start of Job ${jobId}`,
+      advice: LOOK_AT_JOB,
+      timeoutMs: timeout,
+    });
   }
 
   /** `job-stop`: TERM to the process group of the Job. */
   stopJob(placeId: CardId, jobId: JobId): Promise<unknown> {
-    return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), "job-stop");
+    return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), {
+      what: `the stop of Job ${jobId}`,
+      advice: LOOK_AT_JOB,
+    });
   }
 
   /**
@@ -3311,12 +3363,9 @@ export class ConnectBridge {
 
   /** `stats`: a window of the metrics that the daemon keeps in memory. */
   stats: StatsRuntime["stats"] = (placeId, target, windowMs, maxPoints) =>
-    this.request(
-      placeId,
-      (id) => ({ type: "stats", id, target, windowMs, maxPoints }),
-      "stats",
-      STATS_TIMEOUT_MS,
-    );
+    this.request(placeId, (id) => ({ type: "stats", id, target, windowMs, maxPoints }), {
+      timeoutMs: STATS_TIMEOUT_MS,
+    });
 
   /**
    * `job-output`: reads the spool of the Job from byte offsets. An answer shows only once all of it is here, so kitshn asks
@@ -3338,10 +3387,7 @@ export class ConnectBridge {
         piece = (await this.request(
           placeId,
           (id) => ({ type: "job-output", id, jobId, from: at, maxBytes: size }),
-          "job-output",
-          OUTPUT_PIECE_MS,
-          undefined,
-          `The machine ${placeId} did not answer within ${OUTPUT_PIECE_MS / 1000} seconds. ${READ_AGAIN}`,
+          { timeoutMs: OUTPUT_PIECE_MS },
         )) as JobOutput;
       } catch (error) {
         // The reader gets what is here, and its next read says what is wrong.
@@ -3452,10 +3498,9 @@ export class ConnectBridge {
       return await run();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      throw new PluginError(
-        error instanceof PluginError ? error.code : "internal",
-        `${error.message.replace(/\.?$/, ".")} The approvals count until ${utcTime(until)}, so try the same call again.`,
-      );
+      const text = `${error.message.replace(/\.?$/, ".")} The approvals count until ${utcTime(until)}, so try the same call again.`;
+      if (error instanceof UnconfirmedCall) throw new UnconfirmedCall(text);
+      throw new PluginError(error instanceof PluginError ? error.code : "internal", text);
     }
   }
 
@@ -3498,49 +3543,83 @@ export class ConnectBridge {
     return this.request(
       placeId,
       (id) => ({ type: "op", id, ...message }),
-      message.op,
-      MACHINE_CALL_TIMEOUT_MS,
-      message.op === SERVICE_APPLY_OP && message.cardId
-        ? () => holdServicePlace(this.ctx.storage.sql, message.cardId!, placeId)
-        : undefined,
+      READ_CALLS.has(message.op)
+        ? {}
+        : {
+            what: message.op,
+            advice: RELEASE_STEPS.has(message.op)
+              ? "Run the same command again: it continues the release."
+              : `Look at ${message.cardId ?? placeId} before you try again.`,
+            ...(message.op === SERVICE_APPLY_OP && message.cardId
+              ? { onUnanswered: () => holdServicePlace(this.ctx.storage.sql, message.cardId!, placeId) }
+              : {}),
+          },
     );
   }
 
-  /** Sends a message that the daemon answers with `result` of the same id, and waits for that answer. */
+  /**
+   * Sends a message that the daemon answers with `result` of the same id, and waits for that answer. A call without `what`
+   * is a read. It goes out again when the machine connects again meanwhile, in the time that is left. Any other one never
+   * goes out twice: its error says that nobody confirmed `what`, and the `advice` for a person.
+   */
   private request(
     placeId: CardId,
     build: (id: string) => WorkerMessage,
-    what: string,
-    timeoutMs: number = MACHINE_CALL_TIMEOUT_MS,
-    onUnanswered?: () => void,
-    late = `${placeId} did not answer ${what} in time.`,
+    {
+      what,
+      advice,
+      timeoutMs = MACHINE_CALL_TIMEOUT_MS,
+      onUnanswered,
+    }: { readonly timeoutMs?: number } & (
+      | { readonly what: string; readonly advice: string; readonly onUnanswered?: () => void }
+      | { readonly what?: undefined; readonly advice?: undefined; readonly onUnanswered?: undefined }
+    ),
   ): Promise<unknown> {
     const connected = this.speaking(placeId);
     if (connected === null)
       return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
+    const message = build(id);
     return new Promise<unknown>((resolve, reject) => {
       const unanswered = (reason: string) => {
+        if (what === undefined) return reject(new PluginError("internal", `${reason} ${READ_AGAIN}`));
         onUnanswered?.();
-        reject(
-          what === "job-start" || what === "job-stop"
-            ? new UnconfirmedJobRequest(reason)
-            : new PluginError("internal", reason),
-        );
+        const text = `${reason} Nobody knows whether ${what} happened. ${advice}`;
+        reject(message.type === "op" ? new UnconfirmedCall(text) : new UnconfirmedJobRequest(text));
       };
-      const timer = setTimeout(() => {
-        this.calls.delete(id);
-        unanswered(late);
-      }, timeoutMs);
-      this.calls.set(id, { placeId, resolve, reject, timer, unanswered });
-      try {
-        send(connected.socket, build(id));
-      } catch (sendError) {
-        // The socket closed meanwhile: no answer comes, so nothing waits for one.
+      const long =
+        timeoutMs < 60_000 ? `${timeoutMs / 1000} seconds` : `${Math.ceil(timeoutMs / 60_000)} minutes`;
+      const timer = setTimeout(
+        () => this.endCall(id, pending, `The machine ${placeId} did not answer within ${long}.`),
+        timeoutMs,
+      );
+      /** No answer comes, so nothing waits for one. */
+      const away = (why: string) => {
         clearTimeout(timer);
         this.calls.delete(id);
-        reject(new PluginError("offline", `The machine ${placeId} is not connected: ${String(sendError)}`));
-      }
+        reject(new PluginError("offline", `The machine ${placeId} is not connected${why || "."}`));
+      };
+      const sendOn = (socket: WebSocket) => {
+        // It can be over, or wait for a still newer connection.
+        if (this.calls.get(id) !== pending || pending.socket !== socket) return;
+        try {
+          if (this.socketOf(placeId)?.socket !== socket) return away("");
+          send(socket, message);
+        } catch (sendError) {
+          away(`: ${String(sendError)}`);
+        }
+      };
+      const pending: PendingCall = {
+        socket: connected.socket,
+        placeId,
+        resolve,
+        reject,
+        timer,
+        unanswered,
+        again: what === undefined ? sendOn : null,
+      };
+      this.calls.set(id, pending);
+      sendOn(connected.socket);
     });
   }
 }
