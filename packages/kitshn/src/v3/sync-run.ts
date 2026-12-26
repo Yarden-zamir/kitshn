@@ -198,14 +198,24 @@ function packLocal(dir: string, files: readonly string[]) {
 
 /** So long after the end of the command the local `tar` may still take for its own. */
 const TAR_END_MS = 5000;
+/** Two blocks of zeros end an archive. A `tar` that unpacks one without them says nothing. */
+const END_MARKER_BYTES = 1024;
 
 /**
  * The output of the local `tar`. The machine can be done before the padding at the end arrived. Then the rest is read and
  * dropped, because `tar` would fail at a broken pipe or wait at a full one, and its exit code would say nothing.
+ * `sent.zeros` counts the zero bytes at the end of what went out, up to the end marker of an archive.
  */
-async function* wholeOutput(output: Readable): AsyncGenerator<Uint8Array, void> {
+async function* wholeOutput(output: Readable, sent: { zeros: number }): AsyncGenerator<Uint8Array, void> {
   try {
-    yield* output.iterator({ destroyOnReturn: false }) as AsyncIterableIterator<Uint8Array>;
+    for await (const bytes of output.iterator({
+      destroyOnReturn: false,
+    }) as AsyncIterableIterator<Uint8Array>) {
+      const tail = bytes.subarray(-END_MARKER_BYTES);
+      const zeros = tail.length - 1 - tail.findLastIndex((byte) => byte !== 0);
+      sent.zeros = Math.min(zeros === bytes.length ? sent.zeros + zeros : zeros, END_MARKER_BYTES);
+      yield bytes;
+    }
   } finally {
     output.resume();
   }
@@ -417,35 +427,40 @@ export async function syncRun(
     const packed = exitOf(tar, "kitshn run --sync needs tar on this machine.");
     packed.catch(() => {});
     let code: number = EXIT.remote;
+    const sent = { zeros: 0 };
+    /** Whether `tar` still ran when the command ended. Node can hear of its end a moment later. */
+    let ran = false;
     try {
       const job = { cardId, jobId: grant.jobId };
       code = await runJobSession(
         io,
         session,
-        wholeOutput(tar.stdout!),
+        wholeOutput(tar.stdout!, sent),
         flags.timeoutMs,
         undefined,
         job,
         waited,
       );
+      ran = tar.exitCode === null && tar.signalCode === null;
     } finally {
       // After a success the machine has the whole archive, and this tar can still need a moment to end. Then its own
       // exit code counts, because a kill would look like a failure of tar.
       if (code !== 0 && tar.exitCode === null) tar.kill();
     }
-    // A `tar` that never ends had sent everything too, or the machine could not have unpacked it.
     let late: ReturnType<typeof setTimeout> | undefined;
     const stopLate = new Promise<number>((resolve) => {
       late = setTimeout(() => {
         tar.kill();
         tar.stdout!.destroy();
-        resolve(0);
+        // The machine unpacked what it got. Without the end marker, that can be a part.
+        resolve(sent.zeros === END_MARKER_BYTES ? 0 : EXIT.remote);
       }, TAR_END_MS);
     });
-    const packCode = await Promise.race([packed, stopLate]);
-    clearTimeout(late);
-    // After a success, a signal from outside ended it once it had sent everything.
-    if (packCode !== 0 && code === 0 && tar.signalCode === null) {
+    const packCode = await Promise.race([packed, stopLate]).finally(() => clearTimeout(late));
+    // The machine may have run the command on a part of the files, unless it got the whole archive before the signal.
+    // Ctrl-C reaches this tar too, and then the answer of the command counts.
+    const whole = tar.signalCode !== null && ran && sent.zeros === END_MARKER_BYTES;
+    if (packCode !== 0 && code === 0 && !whole && !signalled) {
       io.err(`kitshn: the local tar failed (exit ${packCode}).`);
       code = EXIT.remote;
     }

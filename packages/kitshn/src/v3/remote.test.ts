@@ -3720,6 +3720,36 @@ describe.skipIf(process.platform === "win32")("the local tar of kitshn run --syn
     expect(await sync(`${CLOSES} sleep 0.1; kill -TERM $$`)).toMatchObject({ code: 0, failed: undefined });
   });
 
+  it.each([
+    // The file and its header take the first two blocks, and the end marker comes after them.
+    ["between two files", 'tar "$@" | head -c 1024; kill -KILL $$'],
+    ["after one of the two blocks of the end marker", 'tar "$@" | head -c 1536; kill -KILL $$'],
+  ])(
+    "fails the call when a signal ended it %s, because a machine unpacks a part without a word",
+    async (_, script) => {
+      expect(await sync(script)).toMatchObject({
+        code: EXIT.remote,
+        failed: "kitshn: the local tar failed (exit 137).",
+      });
+    },
+  );
+
+  it("holds the call no longer when this computer has none", async () => {
+    vi.stubEnv("PATH", dir);
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(["run", "box", "--sync", "--", "ls"], (call) => machine.grant(call), machine);
+    expect([code, lines.at(-1)]).toEqual([
+      EXIT.remote,
+      expect.stringContaining("kitshn run --sync needs tar on this machine."),
+    ]);
+    const at = set.mock.calls.findIndex(([, ms]) => ms === 5000);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(clear).toHaveBeenCalledWith(set.mock.results[at]!.value);
+    vi.restoreAllMocks();
+  });
+
   it("gets some seconds to end, and no more", { timeout: 15_000 }, async () => {
     const { code, ms, failed } = await sync(`${CLOSES} exec sleep 12`);
     expect([code, failed]).toEqual([0, undefined]);
