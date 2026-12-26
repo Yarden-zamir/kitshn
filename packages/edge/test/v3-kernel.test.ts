@@ -1005,7 +1005,11 @@ describe("Asks", () => {
       const done = await op(object, "ana", name, input);
       expect(done.body.error?.message).toBeUndefined();
       const { says } = await page(object, "change.undo", { changeId: done.body.data?.changeId });
-      return ["change", "decides", "detail"].flatMap(says).filter((text) => !text.startsWith("control on"));
+      const [made, ...rest] = says("change");
+      expect(made).toMatch(/^ana made this change: /);
+      return [...rest, ...["decides", "detail"].flatMap(says)].filter(
+        (text) => !text.startsWith("control on"),
+      );
     };
     const keys = (allowInPreviews: boolean) => ({
       cardId: "vault",
