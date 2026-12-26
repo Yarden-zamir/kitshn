@@ -3025,10 +3025,9 @@ for (const what of ["pause", "unshare"] as const)
 
 describe("a look inside for an hour", () => {
   const LOOK_LINES = [
-    "Shows its Jobs, of everybody: what ran, who started it, and how it ended.",
-    "Reads what its Jobs wrote, also those of other people.",
-    "Shows its settings, its addresses, and its last changes and Jobs. For a machine, those of all its apps.",
-    "Shows the memory and processor time that it uses, and its deploys.",
+    "Jobs and their output, of everybody",
+    "Settings, addresses and last changes",
+    "Memory, processor and deploys",
   ];
   const cardId = "app";
   const all = ["jobs.list", "jobs.output", "diagnostics.read", "compose.stats"] as const;

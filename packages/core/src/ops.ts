@@ -27,7 +27,7 @@ import {
   VERSION,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookSays, type LookOp } from "./look.ts";
+import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookRows, lookSays, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
   LEVELS,
@@ -721,9 +721,10 @@ export const kernelOps = {
     ask: { text: "{look} the card {cardId} for an hour" },
     shows: {
       cardId: TARGET,
-      ops: decides.line((ops: readonly LookOp[], input: unknown) =>
-        lookSays(ops, (input as { readonly level?: typeof Level.Type }).level),
-      ),
+      ops: parts((ops: readonly LookOp[], input: unknown) => {
+        const { level } = input as { readonly level?: typeof Level.Type };
+        return [...lookRows(ops, level).map(deciding), ...lookSays(ops, level).map(detail)];
+      }),
       level: leftOut("The lines about the data say it."),
     },
     after: ({ ops }) => ({
