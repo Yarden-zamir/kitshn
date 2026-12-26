@@ -29,11 +29,12 @@ import {
   OTHER_EVENT,
   standingName,
   writesCheck,
+  type Edited,
   type EventEngine,
   type Subscription,
   type IsOnline,
 } from "./pubsub.ts";
-import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
+import { approvalStands, endedByHand, requestNeeds, standsAlso, type StandingNeeds } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 import { listed, quoted } from "./things.ts";
 
@@ -307,7 +308,8 @@ export function landEvents(
   graph: Graph,
   isOnline: IsOnline,
 ): number {
-  let stored = 0;
+  const stored: StandingNeeds[] = [];
+  const edited: (readonly [string, Edited])[] = [];
   for (const { id, spec, needs, old } of brought) {
     const all = engine.allSubscriptions().filter((sub) => sub.owner === owner);
     const ids = new Set(recipeSubscriptions(all, owner, spec.recipe!).map((sub) => sub.id));
@@ -317,10 +319,10 @@ export function landEvents(
     if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
     if (own && own.id !== id) engine.deleteSubscription(own.id, now, OTHER_EVENT);
     const createdAt = own?.id === id ? own.createdAt : now;
-    const open = engine.putSubscription(id, owner, spec, now, createdAt, request);
-    standsAlso(sql, request, { name: standingName(id), needs });
-    engine.carryOver(graph, id, open, now, isOnline);
-    stored += 1;
+    edited.push([id, engine.putSubscription(id, owner, spec, now, createdAt, request)]);
+    stored.push({ name: standingName(id), needs });
   }
-  return stored;
+  standsAlso(sql, request, stored);
+  for (const [id, open] of edited) engine.carryOver(graph, id, open, now, isOnline);
+  return stored.length;
 }

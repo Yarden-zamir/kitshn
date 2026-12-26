@@ -2383,6 +2383,70 @@ describe("an edit of a subscription that builds no commit", () => {
       expect(beat(world, lease)).toBe("canceled");
     }));
 
+  it("never runs two at once in a queue of one", () =>
+    withWorld((world) => {
+      const id = world.subscribe({ concurrency: { mode: "queue" } });
+      world.publish({}, NOW - 2);
+      world.publish({}, NOW - 1);
+      const old = claim(world, MAC)!;
+      expect(claim(world, MAC)).toBeNull();
+      world.subscribe({ concurrency: { mode: "queue" }, ...OTHER }, id);
+      expect(claim(world, MAC)).toBeNull();
+      world.engine.stopped(MAC, leaseOf(old), NOW);
+      expect(claim(world, MAC)).not.toBeNull();
+    }));
+
+  it.each([false, true])("leaves a try to the machine that it waits for, edited: %s", (edited) =>
+    withWorld((world) => {
+      const id = world.subscribe({ runOn: ["mac", "pi"] });
+      world.publish({});
+      claim(world, MAC);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      world.online.delete(MAC);
+      expect(claim(world, PI, NOW + LEASE_MS)).toBeNull();
+      if (edited) world.subscribe({ runOn: ["mac", "pi"], concurrency: { mode: "queue" } }, id);
+      expect(claim(world, PI, NOW + LEASE_MS)).toBeNull();
+    }),
+  );
+
+  it.each([{ timeout: 60_000 }, { concurrency: { mode: "queue" } }, { startTimeout: 60_000 }])(
+    "keeps the checkpoint while the handler is the same: %j",
+    (more) =>
+      withWorld((world) => {
+        const id = world.subscribe({ handler: A });
+        world.publish({});
+        const lease = claim(world, MAC)!;
+        world.engine.complete(
+          MAC,
+          { ...leaseOf(lease), checkpoint: { done: 3 } },
+          { _tag: "retry", delay: 1000 },
+          NOW,
+        );
+        world.subscribe({ handler: A, ...more }, id);
+        expect(claim(world, MAC, NOW + 1000)?.row.checkpoint).toBe('{"done":3}');
+      }),
+  );
+
+  it.each([false, true])("starts nothing for a card that left the Room, edited: %s", (edited) =>
+    withWorld((world) => {
+      const spec = { where: { subject: { room: "team" } } };
+      const id = world.subscribe(spec);
+      world.publish({});
+      store.putRoom(world.sql, { id: "attic", parentRoomId: null, name: "attic" });
+      store.putCard(
+        world.sql,
+        fixture("app", {
+          roomId: "attic",
+          placeId: MAC,
+          capabilities: { workload: { driver: "compose", repoId: "42" } },
+        }),
+      );
+      expect(world.publish({})).toMatchObject({ deliveries: 0 });
+      if (edited) world.subscribe({ ...spec, ...OTHER }, id);
+      expect(claim(world, MAC)).toBeNull();
+    }),
+  );
+
   it("counts what moved for the new concurrency", () =>
     withWorld((world) => {
       const id = world.subscribe({ concurrency: { mode: "queue" } });

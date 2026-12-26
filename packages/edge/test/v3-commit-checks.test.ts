@@ -2090,6 +2090,7 @@ describe("GitHub Actions without a free machine", () => {
 
 describe("an edit of a build", () => {
   const FALLBACK = { fallback: "build.yml" };
+  const QUEUE = { on: "github.pushed", concurrency: { mode: "queue" } };
   const OTHER = { handler: { kind: "command", run: "make other" } };
   const AGAIN = "in_progress: The settings of this build changed, so it starts again";
   const listOf = async (object: string) => {
@@ -2177,7 +2178,7 @@ describe("an edit of a build", () => {
       expect(github.said.at(-1)).toBe(online ? "success: Passed" : "success: Passed on GitHub Actions");
       expect(github.said.filter((said) => said.startsWith("cancelled"))).toEqual([]);
       expect(github.runs).toHaveLength(before + (online ? 0 : 1));
-      const old = ["canceled", "The settings of this build changed, so it started again."];
+      const old = ["canceled", "The settings of this build changed, and a new run took its place."];
       // What only waited is still the same run.
       const ran = lease !== null || !online;
       expect((await runs(object)).map(({ state, error }) => [state, error])).toEqual([
@@ -2389,10 +2390,10 @@ describe("an edit of a build", () => {
         )
         .toArray(),
     );
-  const pushes = async (object: string, letter: string) => {
+  const pushes = async (object: string, letter: string, branch = "main") => {
     offset += 1000;
     await sends(object, "push", {
-      ref: "refs/heads/main",
+      ref: `refs/heads/${branch}`,
       after: letter.repeat(40),
       pusher: { name: "ann" },
     });
@@ -2640,4 +2641,120 @@ describe("an edit of a build", () => {
     await passes(object, 24 * 60 * MINUTE);
     expect(await claim(object)).toMatchObject({ handler: { run: "make third" } });
   });
+
+  it.each(["filter", "too often"])(
+    "keeps the room of a queue until the stopped build is gone: %s",
+    async (how) => {
+      const object = await seed(QUEUE);
+      await pushes(object, "a", "release");
+      if (how === "too often")
+        for (let each = 0; each < 3; each++) {
+          const lease = (await claim(object))!;
+          await edit(object, { handler: { kind: "command", run: `make ${each}` } });
+          await op(object, mac, "deliveries.stopped", lease);
+        }
+      await pushes(object, "b");
+      const old = (await claim(object))!;
+      expect(old).toMatchObject({ event: { data: { branch: "release" } } });
+      if (how === "filter") await edit(object, { where: { subject: "shop", match: { branch: "main" } } });
+      else await edit(object, OTHER);
+      // The process of the first one can still write.
+      expect(await claim(object)).toBeNull();
+      await op(object, mac, "deliveries.stopped", old);
+      expect(await claim(object)).toMatchObject({ event: { data: { branch: "main" } } });
+    },
+  );
+
+  it("keeps the room also when a second edit changes the key", async () => {
+    const object = await seed(QUEUE);
+    await pushes(object, "a");
+    await pushes(object, "b");
+    const old = (await claim(object))!;
+    await edit(object, OTHER);
+    expect(await claim(object)).toBeNull();
+    await edit(object, { concurrency: { mode: "queue", key: "branch" } });
+    expect(await claim(object)).toBeNull();
+    await op(object, mac, "deliveries.stopped", old);
+    expect(await claim(object)).not.toBeNull();
+  });
+
+  it.each(["down", "refuses"])(
+    "waits an hour at most for a GitHub that does not end the workflow: %s",
+    async (how) => {
+      const object = await seed({ ...QUEUE, ...FALLBACK }, false);
+      await pushes(object, "a");
+      expect(github.runs).toHaveLength(1);
+      if (how === "down") github.down = true;
+      else
+        github.refuses = {
+          path: /actions\/runs/,
+          status: 403,
+          message: "Resource not accessible by integration",
+        };
+      await edit(object, OTHER);
+      await pushes(object, "b");
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      let hours = 0;
+      for (; hours < 100; hours++) {
+        const open = await inDb(object, (sql) =>
+          sql.exec("SELECT 1 FROM deliveries WHERE state = 'canceled' AND next_at IS NOT NULL").toArray(),
+        );
+        if (open.length === 0) break;
+        await passes(object, 60 * MINUTE);
+      }
+      expect(hours).toBeGreaterThan(0);
+      expect(hours).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it("waits for a machine that is away when an edit names it, also after another one gave it back", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await addMachine(object, "nas");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    await edit(object, { runOn: ["mac", "pi"] });
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+    await edit(object, { runOn: "nas" });
+    await passes(object, MINUTE);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+  });
+
+  it("waits for it as one that never started", async () => {
+    const object = await seed();
+    await addMachine(object, "nas");
+    await tag(object);
+    await edit(object, { runOn: "nas" });
+    await passes(object, MINUTE);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+  });
+
+  it.each(["a Stop of the new run", "an edit without the queue"])(
+    "gives the room free while GitHub does not end the old workflow: %s",
+    async (how) => {
+      const object = await seed({ ...QUEUE, ...FALLBACK }, false);
+      await pushes(object, "a");
+      const message = "Resource not accessible by integration";
+      github.refuses = { path: /actions\/runs/, status: 403, message };
+      await edits(object, OTHER);
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      await pushes(object, "b");
+      if (how === "a Stop of the new run") {
+        const { id } = (await runs(object)).find(
+          ({ state, version }) => state === "pending" && version === 2,
+        )!;
+        await stop(object, id);
+        // The old workflow can still write, for an hour at most.
+        expect(await claim(object)).toBeNull();
+        expect(github.runs).toHaveLength(1);
+        await passes(object, 61 * MINUTE);
+        // No machine took it for five minutes, so GitHub builds it.
+        expect(github.runs[1]!.inputs["sha"]).toBe("b".repeat(40));
+      } else {
+        await edits(object, { concurrency: undefined });
+        expect(await claim(object)).toMatchObject({ event: { data: { sha: "b".repeat(40) } } });
+      }
+    },
+  );
 });

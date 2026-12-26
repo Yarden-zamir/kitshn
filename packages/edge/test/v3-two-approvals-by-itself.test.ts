@@ -178,7 +178,7 @@ describe("an event that runs something by itself on the approvals of several peo
     await both(f, asked.askId);
     expect(await update(f, id, edited)).toMatchObject({ ok: true });
     expect((await beat(f, run)).data.status).toBe("canceled");
-    const old = "canceled: The settings of this build changed, so it started again.";
+    const old = "canceled: The settings of this build changed, and a new run took its place.";
     expect((deliveries(f) as string[]).toSorted()).toEqual([old, "pending", "pending"]);
     // The first one waits until its old run is gone, so the second one goes first.
     expect(await claim(f)).toMatchObject({
