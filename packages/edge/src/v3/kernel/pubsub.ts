@@ -184,6 +184,10 @@ export interface EndedDelivery {
   readonly type: EventType;
   readonly subject: CardId;
   readonly state: "succeeded" | "failed" | "dead";
+  /** Its name in the recipe, else the event. */
+  readonly name: string;
+  /** The subscription says itself who hears of it (`notify`), and does not only follow the default. */
+  readonly asked: boolean;
 }
 
 /** One run of an offline trigger that a machine reports (`deliveries.report`). */
@@ -1146,6 +1150,8 @@ export class EventEngine {
       type,
       subject: subject as CardId,
       state,
+      name: sub.spec.recipe?.name ?? type,
+      asked: sub.spec.notify !== undefined,
     });
   }
 

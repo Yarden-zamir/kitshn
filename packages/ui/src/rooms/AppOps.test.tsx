@@ -222,6 +222,21 @@ describe("CardOps", () => {
     expect(jobs.stop).toHaveBeenCalledWith("riffle", "g1", expect.anything());
   });
 
+  it("reads the log of a run of an event that goes on, and attaches to nothing", async () => {
+    const run = job("d1_1", { kind: "exec.run", state: "running" });
+    const jobs = fakeJobs([{ ...run, execution: { ...run.execution, origin: "event" } }]);
+    jobs.output.mockResolvedValue({
+      ok: true,
+      data: { out: "", err: "", next: { out: 0, err: 0 }, done: false },
+    });
+    renderOps({ jobs });
+    await userEvent.click(await screen.findByRole("button", { name: "Output" }));
+    const viewer = await screen.findByRole("region", { name: "Output of d1_1" });
+    expect(await within(viewer).findByText("LIVE")).toBeTruthy();
+    expect(within(viewer).getByText("Waiting for output.")).toBeTruthy();
+    expect(jobs.attach).not.toHaveBeenCalled();
+  });
+
   it("attaches to a running Job of the viewer and stops it, with no gate", async () => {
     const jobs = fakeJobs([job("j1", { kind: "action", state: "running" })]);
     renderOps({ jobs });

@@ -1856,6 +1856,7 @@ export async function jobs(
       };
       let over = null as Record<string, unknown> | null;
       let quiet = 0;
+      let saidEmpty = false;
       let failures = 0;
       let pause = POLL_MS;
       const worked = () => {
@@ -1897,6 +1898,12 @@ export async function jobs(
         if (err !== "") await stderr(encoder.encode(err));
         from = { out: Number(data["next"]["out"]), err: Number(data["next"]["err"]) };
         const idle = out === "" && err === "";
+        if (from.out + from.err === 0 && data["done"] !== true && over === null && !saidEmpty) {
+          saidEmpty = true;
+          io.err(
+            `kitshn: Job ${jobId} still runs and has written nothing yet.${flags.follow ? " Waiting for its output." : ""}`,
+          );
+        }
         if (data["done"] === true || (idle && (!flags.follow || over !== null))) {
           if (!flags.follow) return EXIT.ok;
           // The machine tells kitshn the end a moment after it writes the last output.

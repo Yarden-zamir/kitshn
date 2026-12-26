@@ -192,7 +192,7 @@ export interface Functions {
  * goes. A command of any other event runs in the home folder.
  */
 export function commandHandler(
-  jobs: Pick<Jobs, "start">,
+  jobs: Pick<Jobs, "start" | "note">,
   checkouts: Checkouts,
   publish: Publish,
   functions: Functions,
@@ -289,6 +289,7 @@ export function commandHandler(
               token: () => run.releaseToken(),
               holds: async () => (await run.heartbeat()) === "ok",
               signal,
+              says: (line) => jobs.note(execution.id as JobId, log.clean(line)),
             });
             return {
               ...end,

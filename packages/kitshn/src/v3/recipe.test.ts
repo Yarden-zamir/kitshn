@@ -665,6 +665,16 @@ describe("the subscriptions of a recipe (section 1.6)", () => {
     ).toEqual([]);
   });
 
+  it("takes who hears of the end of a build, and gives it to the subscription", () => {
+    const build = { ...command, on: "github.tagged", fallback: "build.yml" };
+    for (const notify of ["on-fail", "always", "never"])
+      expect(validateRecipe(box({ build: { ...build, notify } }))).toEqual([]);
+    expect(validateRecipe(box({ build: { ...build, notify: "sometimes" } }))).not.toEqual([]);
+    const at = { appCard: "app-1", machine: null, source: "o/app" };
+    const spec = { ...build, notify: "on-fail" } as unknown as RecipeSubscription;
+    expect(subscriptionSpecOf("build", spec, at)).toMatchObject({ notify: "on-fail" });
+  });
+
   it("gives a build the keys of its own app for `secrets: true`", () => {
     const own = { ...command, secrets: true } as const;
     expect(validateRecipe(box({ login: own }))).toEqual([]);

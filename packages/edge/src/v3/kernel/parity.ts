@@ -8,6 +8,7 @@ import {
   cardTarget,
   checkK105,
   effectiveAudience,
+  evaluateRule,
   everyoneViews,
   isIssueMuted,
   isRecord,
@@ -37,7 +38,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
-import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
 import { placeMachines } from "./connect.ts";
@@ -845,9 +846,35 @@ export function keyExpiryPush(
 }
 
 /**
+ * The push of a run of a repository, to each person who controls its card. A passkey counts as given, as nobody can prove
+ * one while the run ends, and the share of an owner often needs it. So this reads the whole graph, and not the one of
+ * schedules, which leaves such shares out.
+ */
+function repoPush(sql: SqlStorage, { deliveryId, subject, name, state }: EndedDelivery, now: number) {
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(subject);
+  if (card === undefined) return null;
+  const requirements = [{ ...cardTarget(card.id), level: "control", op: "deliveries.list" }] as const;
+  const targets = reachPushTargets(
+    sql,
+    graph,
+    "job",
+    now,
+    (_reach, viewer) =>
+      evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run",
+  );
+  if (targets.length === 0) return null;
+  const id = `delivery:${deliveryId}`;
+  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : "failed"}`;
+  return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
+}
+
+/**
  * The push of a delivery that ended, to the devices of its subscriber (`notify` of the subscription), unless the
  * subscriber muted Jobs: a delivery is the run of a handler. The message never holds the command, the input or any
- * output: the event type, how it ended, and the title of the subject card only when the subscriber sees that card.
+ * output: the event type, how it ended, and the title of the subject card only when the subscriber sees that card. A
+ * repository has no devices, so the people who control the card hear of its runs, and only when the recipe asks for it:
+ * otherwise each red pull request would ring.
  */
 export function deliveryPush(
   sql: SqlStorage,
@@ -856,6 +883,9 @@ export function deliveryPush(
   now: number,
 ): PushBatch | null {
   const { owner } = ended;
+  const subscriber = graph.members.get(owner);
+  if (subscriber?.kind === "leaf" && subscriber.verifier === "repo")
+    return ended.asked ? repoPush(sql, ended, now) : null;
   if (activeMutes(readMutes(sql, owner), now).job !== undefined) return null;
   const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
   if (targets.length === 0) return null;

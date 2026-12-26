@@ -7521,8 +7521,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       failCapabilitySync(sql, [row], held, result.nextRetryAt);
       return false;
     });
-    if (result.settled) settleCapabilitySync(sql, ready);
-    else failCapabilitySync(sql, ready, "Cloudflare objects wait for a retry.", result.nextRetryAt);
+    // One application that Cloudflare refuses keeps only its own card waiting.
+    const { complete = [], waiting = [] } = Object.groupBy(ready, ({ cardId }) =>
+      result.settled || result.unguarded?.every((key) => !key.startsWith(`${cardId}:`))
+        ? "complete"
+        : "waiting",
+    );
+    settleCapabilitySync(sql, complete);
+    failCapabilitySync(sql, waiting, "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants(undefined, true);
     return result.nextRetryAt;

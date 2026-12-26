@@ -12,6 +12,7 @@ import { type Functions, commandHandler } from "./event-command.ts";
 import { isolatedEnv } from "./binary-fixture.ts";
 import { Jobs } from "./jobs.ts";
 import type { Publish } from "./release-files.ts";
+import { SessionServer, execPort } from "./sessions.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { selfCommand } from "./self.ts";
 import { SHIM, git, noFunctions, noPublish, tempFolder, testJobs, until } from "./testkit.ts";
@@ -271,6 +272,64 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     expect(reports).toEqual([]);
     expect(left()).toEqual([]);
   });
+
+  it(
+    "has a log from the lease to the end: nothing yet, the lines so far, and what kitshn does after the program",
+    async () => {
+      const repo = source();
+      const fetching = Promise.withResolvers<void>();
+      const uploading = Promise.withResolvers<void>();
+      const runner: Runner = {
+        ...bunRunner,
+        async run(argv, options) {
+          if (argv.includes("fetch")) await fetching.promise;
+          return bunRunner.run(argv, options);
+        },
+      };
+      const { data, start, jobs } = world(repo.dir, runner, async ({ says }) => {
+        says("kitshn puts 1 file into the release of v1.");
+        await uploading.promise;
+        return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
+      });
+      const server = new SessionServer({ jobs } as never);
+      const port = execPort(jobs, server, { home: data } as never);
+      const open = server.openRun()!;
+      const read = async (from = { out: 0, err: 0 }) => port.output(id, from, 10_000);
+      const go = join(data, "go");
+      const run = start(
+        "github.tagged",
+        tagged(repo.tag, "v1"),
+        `echo one; while [ ! -e ${go} ]; do sleep 0.05; done; printf two`,
+        { files: ["*.dmg"] },
+      );
+      const { id } = run;
+      // Of a Job that this machine does not hold, it still says that it has nothing.
+      await expect(read()).rejects.toThrow("has no output on this machine");
+      open.started(id, () => {});
+      const nothing = { out: "", err: "", next: { out: 0, err: 0 }, done: false };
+      expect(await read()).toEqual(nothing);
+      fetching.resolve();
+      await until(() => jobs.get(id) !== null && run.log() !== "", "the first line", SHIM.waitMs);
+      const first = await read();
+      expect(first).toEqual({ ...nothing, out: "one\n", next: { out: 4, err: 0 } });
+      expect(await read(first.next)).toEqual({ ...nothing, next: first.next });
+      writeFileSync(go, "");
+      await until(() => run.log().includes("kitshn puts"), "the line of kitshn", SHIM.waitMs);
+      expect(await read(first.next)).toMatchObject({
+        out: "two\nkitshn puts 1 file into the release of v1.\n",
+        done: false,
+      });
+      uploading.resolve();
+      await run.end;
+      expect(await read()).toMatchObject({ done: false });
+      open.ended();
+      expect(await read()).toMatchObject({
+        out: expect.stringMatching(/^one\ntwo\nkitshn puts/),
+        done: true,
+      });
+    },
+    SHIM.timeout,
+  );
 
   it(
     "leaves no folder of a checkout that failed, and lets no other fetch hold up its end",
