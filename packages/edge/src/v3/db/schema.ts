@@ -37,7 +37,7 @@ import {
   PROJECTION_DRAIN_KEY,
   REQUEST_STANDING,
 } from "./identity-migration.ts";
-import { GRAPH_TABLES, graphTriggers } from "./graph-revision.ts";
+import { GRAPH_TABLES, graphTriggers, repairGraphTriggers, tellLostTrust } from "./graph-revision.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
 import {
   PAST_REQUESTS_ADDITION,
@@ -790,7 +790,6 @@ function checkIdentitySchema(sql: SqlStorage) {
       "immutable_requirements",
       "extended_wire_cleanup",
       "extended_approver_cleanup",
-      "graph_trust",
       "request_history_close",
       "request_history_delete",
       "past_request_delete",
@@ -836,6 +835,8 @@ const BUDGET_INDEXES = [
   `changes_members ON changes(member) WHERE ${CHANGES_MEMBERS}`,
   "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
   "passes_job ON passes(job_id)",
+  // A card that goes looks for the cards that run on it. Without this it reads all cards.
+  "cards_place ON cards(place_id) WHERE place_id IS NOT NULL",
   // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).
   "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
   // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
@@ -1159,11 +1160,15 @@ export function migrateV3(
       .toArray();
     if (stamp?.value === ADDITIONS_STAMP) {
       if (active) checkIdentitySchema(sql);
-      wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
+      const tables = active ? GRAPH_TABLES : GRAPH_TABLES.filter((table) => !isIdentityTable(table));
+      // A repair gives another revision, so the next reader looks for itself.
+      if (!repairGraphTriggers(storage, tables))
+        wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
       return from;
     }
   }
   if (from > 0) before?.();
+  if (active) tellLostTrust(sql);
   let installed = active ? from : target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(steps(from), steps(target)))

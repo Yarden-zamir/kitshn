@@ -1,5 +1,5 @@
 // The update of a kitshn that turned combined approvals on before History listed their requests.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { REQUEST_HISTORY_ADDITION, REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { approval, input, scenario, type Fixture } from "./identity-login.ts";
@@ -97,20 +97,18 @@ describe("an update with combined approvals on", () => {
     expect(made(f)).toEqual([]);
   });
 
-  scenario(
-    "makes the triggers of the map again, and between updates it refuses to start without",
-    async (f) => {
-      await before(f);
-      f.sql.exec("DROP TRIGGER graph_trust");
-      migrateV3(f.storage);
-      const revision = () => f.sql.exec("SELECT value FROM meta WHERE key='graph_revision'").one()["value"];
-      const was = revision();
-      f.sql.exec("UPDATE trust_settings SET default_age_ms=1000");
-      expect(revision()).not.toBe(was);
-      f.sql.exec("DROP TRIGGER graph_trust");
-      expect(() => migrateV3(f.storage)).toThrow("incomplete");
-    },
-  );
+  scenario("makes a lost trigger of the map again and says so", async (f) => {
+    await before(f);
+    f.sql.exec("DROP TRIGGER graph_trust");
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    migrateV3(f.storage);
+    expect(said.mock.calls).toEqual([["v3 made lost triggers of the map again: graph_trust"]]);
+    said.mockRestore();
+    const revision = () => f.sql.exec("SELECT value FROM meta WHERE key='graph_revision'").one()["value"];
+    const was = revision();
+    f.sql.exec("UPDATE trust_settings SET default_age_ms=1000");
+    expect(revision()).not.toBe(was);
+  });
 
   scenario("finds a trigger of History that is gone", async (f) => {
     f.sql.exec("DROP TRIGGER request_history_close");

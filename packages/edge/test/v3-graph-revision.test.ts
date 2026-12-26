@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
-import { storageKey } from "../src/v3/db/cost.ts";
+import { expect, it, vi } from "vitest";
+import { storageKey, trackSql } from "../src/v3/db/cost.ts";
 import { GRAPH_TABLES, type GraphTable, sameRows } from "../src/v3/db/graph-revision.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
@@ -418,6 +418,78 @@ it.each(["null", "{", "", "7"])("a stored map that holds %j is built again", (br
 );
 
 const all = [...GRAPH_TABLES].toSorted();
+const ordinaryTables = GRAPH_TABLES.filter(
+  (table) => table !== "wire_requirements" && table !== "trust_settings",
+);
+const triggerNames = (sql: SqlStorage) =>
+  sql
+    .exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='trigger' AND sql LIKE '%substr(value,1,%'",
+    )
+    .toArray()
+    .map(({ name }) => name)
+    .toSorted();
+it.each([
+  ["combined approvals", "activate-identity", GRAPH_TABLES.length * 3],
+  ["the ordinary rules", undefined, ordinaryTables.length * 3],
+] as const)("each start finds any lost trigger of the map and makes it again, with %s", (_, mode, count) =>
+  within((storage) => {
+    const { sql } = storage;
+    migrateV3(storage, mode);
+    sql.exec("UPDATE rooms SET name=name");
+    const names = triggerNames(sql);
+    expect(names).toHaveLength(count);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const start = () => {
+      const meter = trackSql(reader(sql).handle);
+      migrateV3({ sql: meter.sql, transactionSync: storage.transactionSync.bind(storage) });
+      return meter.cost();
+    };
+    expect(start()).toMatchObject({ rowsWritten: 0 });
+    expect(start().rowsRead).toBeLessThanOrEqual(3);
+    expect(said).not.toHaveBeenCalled();
+    for (const name of names) {
+      sql.exec("UPDATE rooms SET name=name");
+      const before = revisionOf(sql);
+      sql.exec(`DROP TRIGGER ${name}`);
+      start();
+      expect(said.mock.calls.splice(0)).toEqual([[`v3 made lost triggers of the map again: ${name}`]]);
+      expect(triggerNames(sql)).toEqual(names);
+      expect(changedParts(before, revisionOf(sql))).toEqual(all);
+      expect(start().rowsWritten).toBe(0);
+    }
+    said.mockRestore();
+  }),
+);
+
+it("a share that ended without its trigger counts for nobody after the next start", () =>
+  withDb((sql, storage) => {
+    const map = reader(sql);
+    const has = (handle: SqlStorage) => loadGraph(handle).wires.has("plain" as never);
+    sql.exec("UPDATE rooms SET name=name");
+    expect(has(map.handle)).toBe(true);
+    sql.exec("DROP TRIGGER graph_wires_DELETE");
+    sql.exec("DELETE FROM wires WHERE id='plain'");
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The running object that starts again, and a new one.
+    for (const { handle } of [map, reader(sql)]) {
+      migrateV3({ sql: handle, transactionSync: storage.transactionSync.bind(storage) });
+      expect(has(handle)).toBe(false);
+      expect(identitySnapshot(handle).wires.map(({ id }) => id)).not.toContain("plain");
+    }
+    expect(said).toHaveBeenCalledTimes(1);
+    said.mockRestore();
+  }));
+
+it("a card that goes does not read all other cards", () =>
+  withDb((sql) => {
+    const remove = (id: string) => sql.exec("DELETE FROM cards WHERE id=?", id).rowsRead;
+    for (const id of ["one", "two"]) store.putCard(sql, card(id, { roomId: "r" }));
+    const few = remove("one");
+    for (let i = 0; i < 150; i++) store.putCard(sql, card(`more${i}`, { roomId: "r", placeId: "m" }));
+    expect(remove("two") - few).toBeLessThan(5);
+  }));
+
 it("everything is read again after an update, a Resume and a revision from before", () =>
   withDb(async (sql, storage) => {
     const map = reader(sql);
