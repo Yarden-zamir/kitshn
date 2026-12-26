@@ -34,6 +34,6 @@
     "babel-plugin-react-compiler": "1.0.0",
     "happy-dom": "21.0.4",
     "playwright": "1.66.1",
-    "vite": "8.4.4"
+    "vite": "8.4.6"
   }
 }
