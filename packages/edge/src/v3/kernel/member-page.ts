@@ -810,8 +810,8 @@ export function undoLines(
   for (const { member, was, joins, leaves } of differences(before, after)) {
     if (was === undefined) add(said`Bring back ${name(member.id)}`);
     else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);
-    if (joins.length > 0) add(said`Add to ${name(member.id)}: ${joins.map(name)}`);
-    if (leaves.length > 0) add(said`Take out of ${name(member.id)}: ${leaves.map(name)}`);
+    if (joins.length > 0) add(said`Add to ${name(member.id)}: ${allBy(joins, name)}`);
+    if (leaves.length > 0) add(said`Take out of ${name(member.id)}: ${allBy(leaves, name)}`);
   }
   return lines;
 }
@@ -828,6 +828,10 @@ export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Gra
   return ({ leafId, source }) => whole.has(`${leafId} ${source.wireId}`);
 }
 
+/** `Ann, Ben and Cleo` */
+const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
+  ids.length < 2 ? said`${ids.map(name)}` : said`${ids.slice(0, -1).map(name)} and ${name(ids.at(-1)!)}`;
+
 const TIMES = { full: utcTime, clock: utcTime };
 /** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
 export function changeWords(map: Graph, finished: Graph, summary: string): Said {
@@ -837,7 +841,7 @@ export function changeWords(map: Graph, finished: Graph, summary: string): Said 
   const name = (id: string) =>
     (graph.members.has(id as MemberId) ? nameIn(graph, after) : nameIn(old, before))(id);
   const several = (ids: readonly MemberId[]) =>
-    ids.length > 2 ? oneOf(`${ids.length} people`) : said`${ids.map(name)}`;
+    ids.length > 2 ? oneOf(`${ids.length} people`) : allBy(ids, name);
   const away = gone(before, after);
   const changed = differences(before, after);
   const [first] = changed;

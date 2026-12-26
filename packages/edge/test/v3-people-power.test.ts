@@ -677,6 +677,14 @@ describe("an Undo", () => {
     expect(asked.askId).toBeUndefined();
     expect(asked.error?.message).toContain("would get more by it themselves");
   });
+  scenario("of a change of two people names both", async (f) => {
+    setUp(f);
+    person(f, "ann", "Ann");
+    for (const id of ["ann", "sam"]) addMemberEdge(f.sql, "owners", id);
+    const { lines } = await undo(f, "member.set", set("owners", "Owners", ["owner"]));
+    expect(lines[0]).toMatch(/^Undo: Took (Ann and Sam|Sam and Ann) out of Owners$/);
+    expect(lines.join("\n")).toMatch(/Add to Owners: (Ann and Sam|Sam and Ann)/);
+  });
   scenario("counts once, because a change comes back only once", async (f) => {
     setUp(f);
     const { askId } = await undo(f, "member.set", leaf("sam", "Samuel"));
