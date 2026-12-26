@@ -15,7 +15,7 @@ A machine is a Member of kitshn: its `place` leaf. An integrated agent can use a
 
 ## Connected apps
 
-- **access/oauth-member** Readers must recognize an OAuth Member before an issuer can create one. A connection has no ordinary caller authority, including Everyone, group membership and machine grants. The [policy tests](../../packages/core/src/oauth.test.ts) cover direct, expiring Card reads. The [kernel tests](../../packages/edge/test/v3-kernel.test.ts) cover manual edits and revocation. This foundation issues no credentials and adds no public route.
+- **access/oauth-member** An app that a person connects with OAuth is an ordinary Member. OAuth says only which Member calls. The one rule, Wires, groups, Everyone, requests and Pause say what it may do, as for an agent with a service token. A rule of its own would hide a condition where no map shows it. Apart stays only what follows from its proof, which is its connection and no login. Nobody makes, renames or changes such a Member with `member.set`. It belongs to no account, a copy leaves it out, and Undo never makes it again. It approves nothing and counts as no owner, because a request must not wait for a Member that ends with its connection. A Wire that needs a passkey gives it nothing. Access and the tables of a machine leave it out, because neither can check its proof. Deleting the Member revokes every token in the same transaction, through a trigger, so no way to delete it can forget that. The last Wire that goes ends nothing: the app then sees what everyone sees. The [policy tests](../../packages/core/src/oauth.test.ts) and the [kernel tests](../../packages/edge/test/v3-kernel.test.ts) cover both sides.
 
 ## Calls and approvals
 

@@ -14,6 +14,7 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  isStandardVerifier,
   isGuest,
   isSelfReportedSet,
   newStarts,
@@ -118,7 +119,12 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     allow(
       member &&
         !isSelfReportedSet(member) &&
-        !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+        !(
+          member.kind === "leaf" &&
+          (reason === "cannot-approve"
+            ? !isStandardVerifier(member.verifier)
+            : isRestrictedVerifier(member.verifier))
+        ),
       { reason, who: id },
     );
     return [...graph.leavesOf.get(id)!];
