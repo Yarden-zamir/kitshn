@@ -44,11 +44,6 @@ export interface AttestPayload {
    * Worker puts its new leaf in the Member set of `<placeId>/<plugin>:<group>`, never again after that.
    */
   readonly group?: string;
-  /**
-   * Optional audience restriction, such as `accounts:<cardId>`. An audience-scoped attestation is rejected by
-   * `plugins.sock` `forward` and `/proxy/*` and accepted only by the matching local audience check.
-   */
-  readonly aud?: string;
   /** Epoch ms. The token is valid while `now < exp`. */
   readonly exp: number;
 }
@@ -142,13 +137,6 @@ export function acceptProblem(
   return null;
 }
 
-/** Why an audience claim is not valid, or null: 1 to 128 characters, no whitespace or control character. */
-export function audProblem(aud: string): string | null {
-  if (aud.length < 1 || aud.length > MAX_SUBJECT) return `an audience has 1 to ${MAX_SUBJECT} characters`;
-  if (hasWhitespace(aud) || hasControl(aud)) return "an audience has no whitespace or control character";
-  return null;
-}
-
 /** Why a group name is not valid, or null. A group name has the form of a plugin name. */
 export const groupProblem = (group: string): string | null =>
   PLUGIN_NAME.test(group) ? null : "a group name has the form of a plugin name, such as agents";
@@ -230,7 +218,6 @@ export async function signAttestation(
     readonly subject: string;
     readonly labels?: Readonly<Record<string, string>> | undefined;
     readonly group?: string | undefined;
-    readonly aud?: string | undefined;
   },
   now: number,
   ttlMs?: number,
@@ -239,8 +226,7 @@ export async function signAttestation(
   const problem =
     subjectProblem(claim.subject) ??
     (claim.labels === undefined ? null : labelsProblem(claim.labels)) ??
-    (claim.group === undefined ? null : groupProblem(claim.group)) ??
-    (claim.aud === undefined ? null : audProblem(claim.aud));
+    (claim.group === undefined ? null : groupProblem(claim.group));
   if (problem !== null) throw new Error(problem);
   const exp = now + attestTtl(ttlMs);
   const payload: AttestPayload = {
@@ -250,7 +236,6 @@ export async function signAttestation(
     subject: claim.subject,
     ...(claim.labels === undefined ? {} : { labels: claim.labels }),
     ...(claim.group === undefined ? {} : { group: claim.group }),
-    ...(claim.aud === undefined ? {} : { aud: claim.aud }),
     exp,
   };
   return { token: await signToken(key, ATTEST_DOMAIN, payload), exp };
@@ -263,12 +248,12 @@ function decodeAttestPayload(value: Record<string, unknown>): AttestPayload | st
   if (typeof plugin !== "string" || !PLUGIN_NAME.test(plugin)) return "the token names no valid plugin";
   if (typeof subject !== "string") return "the token names no subject";
   if (group !== undefined && typeof group !== "string") return "the token names a group that is no text";
-  if (aud !== undefined && typeof aud !== "string") return "the token names an audience that is no text";
+  // A daemon from before #909 signs one for a single local use, which must never pass as the subject itself.
+  if (aud !== undefined) return "the token is bound to an audience, and kitshn takes no such token";
   const problem =
     subjectProblem(subject) ??
     (labels === undefined ? null : labelsProblem(labels)) ??
-    (group === undefined ? null : groupProblem(group)) ??
-    (aud === undefined ? null : audProblem(aud));
+    (group === undefined ? null : groupProblem(group));
   if (problem !== null) return problem;
   if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return "the token has no expiry";
   return {
@@ -278,7 +263,6 @@ function decodeAttestPayload(value: Record<string, unknown>): AttestPayload | st
     subject,
     ...(labels === undefined ? {} : { labels: labels as Record<string, string> }),
     ...(group === undefined ? {} : { group }),
-    ...(aud === undefined ? {} : { aud }),
     exp,
   };
 }

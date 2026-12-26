@@ -1,5 +1,5 @@
-// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`,
-// `claude-proxy` or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
+// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`
+// or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
 // a Unix socket (macOS, Linux) or a named pipe (Windows).
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
@@ -15,17 +15,13 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
-//   An attestation with an audience (`aud`) never goes on: it proves one local use, such as `accounts:<cardId>`.
-// - `check` with `attest` and `op` (`accounts.use.<slotId>`) answers whether an attested subject may spend one
-//   account slot of an `accounts` card, from the lease alone (`checkAttestedOp`), with no call to the Worker.
-// - `card-issue` reports the active issues of a card of the plugin (`accounts.*` or `<plugin>.<kind>`).
+// - `card-issue` reports the active issues of a card of the plugin (`<plugin>.<kind>`).
 import {
   INTENT_HEADER,
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
   REPEAT_HEADER,
   REQUEST_HEADER,
-  atLeast,
   externalCapability,
   type CardId,
   type CardIssue,
@@ -56,7 +52,7 @@ import {
   STATE_WAIT_MS,
   setStateOverLink,
 } from "./connect.ts";
-import { ACCOUNT_USE_OP, type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
+import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { Until } from "./opening.ts";
 import type {
@@ -84,7 +80,7 @@ import { errorText } from "./run.ts";
 export const MAX_LINE_BYTES = 1024 * 1024;
 
 /** The external plugins that may register when the machine names none (`KITSHN_ALLOWED_PLUGINS`, `allowedPlugins`). */
-export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"];
+export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3"];
 
 /** The attestation of one `call-op` lives this long: it proves one call, not a session. */
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
@@ -150,13 +146,9 @@ export interface SocketDeps {
   readonly onPluginClosed?: (plugin: string) => void;
 }
 
-/** The audience of an attestation that may spend the account slots of one `accounts` card, and nothing else. */
-export const accountsAudience = (cardId: string) => `accounts:${cardId}`;
-
 /**
  * Why a plugin may not report these issues for a card, or null. The card must be on this machine and hold the plugin's
- * own `external:<plugin>` capability; each kind is a standard `accounts.*` kind on a card with `accounts`, or a kind
- * of the plugin itself (`<plugin>.<kind>`).
+ * own `external:<plugin>` capability, and each kind is one of the plugin itself (`<plugin>.<kind>`).
  */
 export function cardIssueProblem(
   plugin: string,
@@ -167,12 +159,9 @@ export function cardIssueProblem(
 ): string | null {
   const problem = exposureProblem(plugin, table, cardId);
   if (problem !== null) return problem.replace("exposes only", "reports issues only of");
-  const accounts = (table?.capabilities ?? []).includes("accounts");
   for (const { kind } of issues) {
-    if (kind.startsWith("accounts.")) {
-      if (!accounts) return `the card ${cardId} keeps no accounts, so it has no ${kind} issue`;
-    } else if (!kind.startsWith(`${plugin}.`)) {
-      return `the plugin ${plugin} reports only accounts.* kinds or its own ${plugin}.<kind> kinds, not ${kind}`;
+    if (!kind.startsWith(`${plugin}.`)) {
+      return `the plugin ${plugin} reports only its own ${plugin}.<kind> kinds, not ${kind}`;
     } else if (declaredKinds !== undefined && !declaredKinds.has(kind)) {
       return `the plugin ${plugin} did not declare issue kind ${kind} in its manifest`;
     }
@@ -379,10 +368,7 @@ class PluginSession {
         case "check":
           return this.#reply(message.id, {
             ok: true,
-            data:
-              message.attest !== undefined || message.op !== undefined
-                ? await this.#checkOp(name, message)
-                : await this.#check(name, message),
+            data: await this.#check(name, message),
           });
         case "card-issue": {
           const problem = cardIssueProblem(
@@ -575,6 +561,9 @@ class PluginSession {
     const ownsCard = () =>
       this.deps.grants.get(message.cardId)?.capabilities?.includes(externalCapability(plugin));
     const refused = { allowed: false, visitor: null, reason: "the card is outside this integration's scope" };
+    // Never answer another question than the one asked: a public card would let everybody in.
+    if (message.op !== undefined || message.attest !== undefined)
+      return { ...refused, reason: "kitshn checks visitors only. It keeps no accounts any more." };
     if (!ownsCard()) return refused;
     const verified = await verifyVisitor(
       this.deps.access,
@@ -596,60 +585,13 @@ class PluginSession {
     };
   }
 
-  /**
-   * `check` of one op, for now only `accounts.use.<slotId>` by an attested subject: the token must carry this machine's
-   * signature and the audience `accounts:<cardId>` of this very card, and the lease must hold a current Wire grant of
-   * the op for the subject or its group (`checkAttestedOp`). Anything else fails closed, and no call leaves the machine.
-   */
-  async #checkOp(plugin: string, message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {
-    const refused = (reason: string, visitor: Checked["visitor"] = null): Checked => ({
-      allowed: false,
-      visitor,
-      reason,
-    });
-    const { cardId, op, attest } = message;
-    if (op === undefined || !ACCOUNT_USE_OP.test(op))
-      return refused("an op check names one accounts.use.<slotId> op");
-    if (attest === undefined)
-      return refused(`${op} needs an attestation with the audience ${accountsAudience(cardId)}`);
-    const owns = () =>
-      this.deps.grants.get(cardId)?.capabilities?.includes(externalCapability(plugin)) === true;
-    if (!owns()) return refused("the card is outside this integration's scope");
-    const { identity, allowedPlugins } = this.deps;
-    const key = identity.attestKey();
-    if (key === null) return refused("this machine has no machine.key, so it cannot check an attestation");
-    const check = await verifyAttestation(
-      attest,
-      (placeId) => (placeId === identity.machineId ? key.x : null),
-      (this.deps.now ?? Date.now)(),
-    );
-    if (!check.ok) return refused(`the attestation is not valid: ${check.reason}`);
-    const { payload } = check;
-    // A token of another card, or one with no audience (as `/op` takes it), never spends an account.
-    if (payload.aud !== accountsAudience(cardId))
-      return refused(`the attestation is not bound to the audience ${accountsAudience(cardId)}`);
-    if (!allowedPlugins.has(payload.plugin))
-      return refused(`the attestation names the plugin ${payload.plugin}, which this machine does not allow`);
-    if (!owns()) return refused("the card is outside this integration's scope");
-    const visitor = {
-      verifier: "place" as const,
-      externalId: attestedExternalId(payload.placeId, payload.plugin, payload.subject),
-      passkey: false,
-    };
-    const result = this.deps.grants.checkAttestedOp(plugin, cardId, op, payload);
-    if (!result.allowed || result.grant === undefined) return refused(result.reason ?? "refused", visitor);
-    if (!atLeast(result.grant.level, message.level))
-      return refused(`the subject holds less than ${message.level}`, visitor);
-    return { allowed: true, visitor, reason: null };
-  }
-
   async #attest(
     plugin: string,
     claim: {
       readonly subject: string;
       readonly labels?: Readonly<Record<string, string>> | undefined;
       readonly group?: string | undefined;
-      readonly aud?: string | undefined;
+      readonly aud?: unknown;
     },
     ttlMs: number | undefined,
   ): Promise<Attested> {
@@ -660,9 +602,10 @@ class PluginSession {
     const now = (this.deps.now ?? Date.now)();
     const placeId = identity.machineId;
     const { subject, labels, group, aud } = claim;
+    if (aud !== undefined) throw new Error("kitshn signs no attestation for an audience any more");
     const { token, exp } = await signAttestation(
       key,
-      { placeId, plugin, subject, labels, group, aud },
+      { placeId, plugin, subject, labels, group },
       now,
       ttlMs,
     );
@@ -684,7 +627,6 @@ class PluginSession {
       "CF-Access-Client-Secret": identity.clientSecret,
     };
     const { subject, labels, group } = claim;
-    // Never an audience: a call to kitshn would be refused with one, and a message's other fields stay out.
     if (subject !== undefined)
       headers[ATTEST_HEADER] = (
         await this.#attest(plugin, { subject, labels, group }, CALL_ATTEST_TTL_MS)
@@ -832,10 +774,6 @@ class PluginSession {
       now,
     );
     if (!check.ok) return `the attestation is not valid: ${check.reason}.`;
-    // An audience-bound token proves one local use, such as `accounts:<cardId>`: a local manager that holds it must
-    // not replay it to `/op` or `/mcp` as the subject.
-    if (check.payload.aud !== undefined)
-      return `the attestation is bound to the audience ${check.payload.aud}, so the daemon forwards it nowhere.`;
     if (!allowedPlugins.has(check.payload.plugin))
       return `the attestation names the plugin ${check.payload.plugin}, which this machine does not allow.`;
     return { url, headers: { ...machineToken, [ATTEST_HEADER]: message.attest } };

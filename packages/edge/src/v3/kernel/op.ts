@@ -59,6 +59,7 @@ import {
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
+  goneWireProblem,
   signedInGrantProblem,
   signedInWireProblem,
   isSelfReportedSet,
@@ -264,6 +265,8 @@ import {
   restoreConflict,
   touchedLater,
   undoProblem,
+  undoesNothing,
+  UNDOES_NOTHING,
   undoMoves,
 } from "./changes.ts";
 import {
@@ -1259,6 +1262,8 @@ async function run(
       return storage.transactionSync(() => endLook(storage.sql, caller.memberId, call.input, now));
   }
   // Before the gate, so no one is asked to approve an op that can only fail.
+  const gone = call.op === "wire.set" || call.op === "wire.share" ? goneWireProblem(call.input.ops) : null;
+  if (gone !== null) throw invalid(gone);
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
@@ -5166,6 +5171,7 @@ function undo(
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
+  if (undoesNothing(sql, change.patch)) throw new OpFailure("invalid", UNDOES_NOTHING);
   const problem = undoProblem(sql, change.patch, rulesFor);
   if (problem !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
   for (const entry of change.patch)

@@ -361,7 +361,8 @@ const Lease = Schema.Struct({ deliveryId: Id, attempt: Schema.Int.check(Schema.i
  */
 export const OfflineTriggerSchema = Schema.Struct({
   subscriptionId: Id,
-  on: EventTypeSchema,
+  /** Text, because another version of kitshn can name a type that this machine does not know. Nothing fires it here. */
+  on: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   /** The cards of this machine that the subscription's subject covers. */
   subjects: Schema.Array(CardId),
   match: Schema.optionalKey(Match),
