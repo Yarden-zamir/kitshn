@@ -1,11 +1,11 @@
 import type { SubscriptionSpec, SubscriptionView } from "@kitshn/core";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpClient } from "./client.ts";
-import { recipeSource } from "./evaluate.ts";
+import { insideGit, recipeSource } from "./evaluate.ts";
 import type { Apps } from "./recipe.ts";
 import { snapshotOf, type LoadedRecipe } from "./recipe-cli.ts";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
@@ -380,6 +380,7 @@ describe("snapshotOf", () => {
 describe("recipeSource", () => {
   it("keeps two recipe subdirectories inside one GitHub repo distinct", () => {
     const root = mkdtempSync(join(tmpdir(), "kitshn-sub-dirs-"));
+    const outside = mkdtempSync(join(tmpdir(), "kitshn-no-repo-"));
     try {
       const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
       execFileSync("git", ["init", "-q"], { cwd: root, env });
@@ -394,8 +395,32 @@ describe("recipeSource", () => {
       expect(recipeSource(root, {})).toBe("acme/mono");
       expect(recipeSource(web, {})).toBe("acme/mono:apps/web");
       expect(recipeSource(api, {})).toBe("acme/mono:apps/api");
+      // A linked worktree has a file with this name, and a link leads to where the folder really is.
+      const commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty"];
+      execFileSync("git", [...commit, "-m", "one"], { cwd: root, env });
+      execFileSync("git", ["worktree", "add", "-q", join(root, "linked")], { cwd: root, env });
+      const linked = join(root, "linked", "apps", "web");
+      mkdirSync(linked, { recursive: true });
+      expect(recipeSource(linked, {})).toBe("acme/mono:apps/web");
+      const link = join(outside, "link");
+      symlinkSync(web, link);
+      expect(recipeSource(link, {})).toBe("acme/mono:apps/web");
+      // Outside, only GIT_DIR names a repo.
+      const named = { GITHUB_REPOSITORY: "acme/other" };
+      expect(recipeSource(outside, named)).toBe("acme/other");
+      expect([insideGit(outside), insideGit(web), insideGit(join(root, "nothing"))]).toEqual([
+        false,
+        true,
+        false,
+      ]);
+      vi.stubEnv("GIT_DIR", join(root, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", root);
+      expect(insideGit(outside)).toBe(true);
+      expect(recipeSource(web, named)).toBe("acme/other:apps/web");
     } finally {
+      vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

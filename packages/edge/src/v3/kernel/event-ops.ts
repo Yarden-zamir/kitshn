@@ -81,6 +81,7 @@ import {
   keyNeeds,
   EventEngine,
   EventError,
+  OTHER_EVENT,
   codeProblem,
   eventProblem,
   fromMachine,
@@ -98,6 +99,7 @@ import {
   subscriberProblem,
   uploadSubscriptionProblem,
   waitsForMachine,
+  type Edited,
   type IsOnline,
   type Subscription,
 } from "./pubsub.ts";
@@ -799,16 +801,17 @@ function run(
       );
       const changeId = storage.transactionSync(() => {
         const stand: StandingNeeds[] = [];
-        const edited: { readonly id: string; readonly stopped: readonly string[] }[] = [];
+        const edited: (readonly [string, Edited])[] = [];
         for (const step of steps) {
-          if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
+          if (step.kind === "delete") engine.deleteSubscription(step.id, now);
+          if (step.kind === "replace") engine.deleteSubscription(step.id, now, OTHER_EVENT);
           if (step.kind === "delete") continue;
           const old = step.kind === "update" ? current.get(step.id) : undefined;
           const id = old?.id ?? crypto.randomUUID();
           const needs = approved?.specs.get(step.spec);
           if (needs) stand.push({ name: standingName(id), needs });
           const createdAt = old?.createdAt ?? now;
-          const stopped = engine.putSubscription(
+          const open = engine.putSubscription(
             id,
             caller.memberId,
             step.spec,
@@ -816,13 +819,13 @@ function run(
             createdAt,
             requestOf(step.spec),
           );
-          edited.push({ id, stopped });
+          edited.push([id, open]);
         }
         if (approved) {
           approved.use(now);
           standsFor(storage.sql, approved.id, stand);
         }
-        for (const { id, stopped } of edited) engine.startAgain(graph, id, stopped, now, isOnline);
+        for (const [id, open] of edited) engine.carryOver(graph, id, open, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),
@@ -857,8 +860,8 @@ function run(
           standsFor(storage.sql, approved.id, [{ name: standingName(id), needs }]);
         }
         const createdAt = old?.createdAt ?? now;
-        const stopped = engine.putSubscription(id, caller.memberId, spec, now, createdAt, approved?.id);
-        engine.startAgain(graph, id, stopped, now, isOnline);
+        const open = engine.putSubscription(id, caller.memberId, spec, now, createdAt, approved?.id);
+        engine.carryOver(graph, id, open, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),

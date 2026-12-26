@@ -26,6 +26,7 @@ import {
   isSubject,
   runsOnMachine,
   NOT_APPROVED,
+  OTHER_EVENT,
   standingName,
   writesCheck,
   type EventEngine,
@@ -314,11 +315,11 @@ export function landEvents(
     if (own?.id !== old?.id || own?.version !== old?.version) continue;
     if (own && !old!.ended && pressedEnd(sql, own)) continue;
     if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
-    if (own && own.id !== id) engine.deleteSubscription(own.id, now);
+    if (own && own.id !== id) engine.deleteSubscription(own.id, now, OTHER_EVENT);
     const createdAt = own?.id === id ? own.createdAt : now;
-    const stopped = engine.putSubscription(id, owner, spec, now, createdAt, request);
+    const open = engine.putSubscription(id, owner, spec, now, createdAt, request);
     standsAlso(sql, request, { name: standingName(id), needs });
-    engine.startAgain(graph, id, stopped, now, isOnline);
+    engine.carryOver(graph, id, open, now, isOnline);
     stored += 1;
   }
   return stored;

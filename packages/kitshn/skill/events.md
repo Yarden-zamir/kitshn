@@ -83,6 +83,8 @@ A build of a commit takes no `retry` and no `onLost`. The other policies are for
 
 **While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. The card of the app and the card of the machine say how many wait. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A build of a commit ends as failed, or [goes to GitHub Actions](events.md#when-no-machine-can).
 
+**An edit or a deploy loses no event that waits.** It runs with the new settings if they still take it. A run that goes on finishes with its old code after a deploy, and after an edit of `timeout`, `retry` or `notify`. Any other edit ends it, and the Events section says so. A [build](events.md#the-check-on-the-commit) then starts again.
+
 With `concurrency: queue` and a `key`, kitshn looks past at most 100 waiting runs whose key is busy. Behind more of them, a run with a free key waits until some have finished.
 
 ## Build a commit
@@ -152,7 +154,7 @@ Each run shows on GitHub as one check of the commit, `kitshn / build` for a subs
 - **The log:** the check holds the last part of it. Its link opens the whole log on your map, for whoever may see it.
 - **Notes on lines of the diff:** print them as in GitHub Actions, at most 50: `echo "::error file=src/a.ts,line=3::no such name"`. `warning` and `notice` work too.
 - **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. That is a new run with a check and a log of its own, and every machine gets its chance again. For `concurrency` it is the newest run, so `cancel-previous` stops the run that goes on. `debounce` and `throttle` do not count for it.
-- **After you edit the build,** each open run starts again with the new settings, in the same check. If the build does not take that commit any more, the check ends with that reason. If you change only the time limit or `notify`, or deploy new code of the function, a run goes on and keeps the limit and the code that it started with.
+- **After you edit the build,** each open run starts again with the new settings, in the same check. If the build does not take that commit any more, the check ends with that reason. If you change only the time limit or `notify`, or deploy new code of the function, a run goes on and keeps the limit and the code that it started with. A build that changes its own settings starts again at most three times.
 - **Everybody who sees the commit reads the check.** Keys show as `[secret]`, paths start at the checkout, and your home folder is `~`. Whatever else the command prints near its end is public in a public repo.
 - The check needs **Checks (write)** of the GitHub App. If you subscribe yourself and not through a deploy of the repo, it also needs `control` on the card. Without them the run goes on, and nothing shows on the commit.
 

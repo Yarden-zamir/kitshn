@@ -548,6 +548,8 @@ export function linkSocketPath(
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => Promise<void>> {
   const { identity, data, log } = options;
+  // First of all, because timers and callbacks of the parts below read it while the start still goes on.
+  const stopping = new AbortController();
   // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") chmodSync(data, 0o700);
@@ -1144,7 +1146,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
-  const stopping = new AbortController();
   const checkout = checkouts({ data, runner, log, stopping: stopping.signal });
   const functions = { runtime: resolveRecipeRuntime, zone: () => machine.get().zone };
   const deliveries = new DeliveryWorker({

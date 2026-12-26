@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fail } from "../cli-error.ts";
 import { repoSlug, type Inputs } from "../index.ts";
@@ -253,8 +253,30 @@ export function repoOf(
   return owner && name && path.length >= 2 ? { owner, name } : null;
 }
 
+/**
+ * Whether git can find a repo from `dir`: `GIT_DIR` names one, or a `.git` is in the folder or above it. That is a folder,
+ * or a file in a linked worktree. A start of git costs far more than this look.
+ */
+export function insideGit(dir: string): boolean {
+  if (process.env["GIT_DIR"] !== undefined) return true;
+  let folder: string;
+  try {
+    // Git looks from where the folder really is.
+    folder = realpathSync(dir);
+  } catch {
+    return false;
+  }
+  for (;;) {
+    if (existsSync(join(folder, ".git"))) return true;
+    const parent = dirname(folder);
+    if (parent === folder) return false;
+    folder = parent;
+  }
+}
+
 /** Path of `dir` inside its git worktree (with no leading/trailing slash), or `""` at repo root or outside git. */
 function repoPrefix(dir: string): string {
+  if (!insideGit(dir)) return "";
   try {
     return execFileSync("git", ["rev-parse", "--show-prefix"], {
       cwd: dir,

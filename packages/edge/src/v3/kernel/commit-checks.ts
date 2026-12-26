@@ -5,7 +5,7 @@
 // one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
-import { APPROVALS_ENDED, EDITED, NOT_TAKEN, STARTS_AGAIN, SUBSCRIPTION_GONE } from "./pubsub.ts";
+import { APPROVALS_ENDED, EDITED, EDIT_ENDS, SUBSCRIPTION_GONE } from "./pubsub.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
 /** The run of a workflow in place of a machine. */
@@ -35,6 +35,12 @@ interface Kept {
   readonly silent?: true;
   /** The earlier run whose check this one goes on with, after an edit of the build. GitHub knows the check by that id. */
   readonly check?: string;
+  /** An edit started it again. */
+  readonly edited?: true;
+  /** How often an edit started it again after a run of it had started. */
+  readonly edits?: number;
+  /** How many of `rounds` were before the last edit. */
+  readonly before?: number;
   /** The id of the check on GitHub. */
   readonly id?: number;
   /** A call went out, and its answer did not come yet. */
@@ -46,6 +52,8 @@ interface Kept {
   /** The workflows of the earlier rounds, which got no machine of GitHub, each with the attempt of the run that it was. */
   readonly rounds?: readonly { readonly attempt: number; readonly url?: string }[];
 }
+/** Which round it is in, since the last edit. */
+const roundOf = ({ rounds = [], before = 0 }: Kept) => rounds.length - before + 1;
 type Row = { run: string; record: string; due: number | null };
 type Delivery = {
   state: string;
@@ -105,27 +113,41 @@ export function oweCheck(
 }
 
 /**
- * Runs in the transaction that starts a build again after an edit: `to` goes on with the check of `from`. The record of
- * `from` stays, because its workflow can still need a stop. It tells GitHub nothing more.
+ * Runs in the transaction that starts a build again after an edit stopped its run: `to` goes on with the check of `from`.
+ * The record of `from` stays, because its workflow can still need a stop. It tells GitHub nothing more.
  */
 export function takeCheck(sql: SqlStorage, exec: Exec, from: string, to: string) {
   const [old, fresh] = [from, to].map((run) => {
     const row = rowOf(sql, run);
     return row === null ? null : (JSON.parse(row.record) as Kept);
   });
+  if (!old || !fresh) return;
+  const keep = (run: string, kept: Kept) =>
+    exec("UPDATE commit_checks SET record = ? WHERE run = ?", JSON.stringify(kept), run);
+  const next: Kept = { ...fresh, edited: true, edits: (old.edits ?? 0) + 1 };
   // A check that this run may not write, or one of another name, ends with the old run.
-  if (!old || !fresh || old.silent || fresh.silent || old.name !== fresh.name) return;
+  if (old.silent || fresh.silent || old.name !== fresh.name) return keep(to, next);
   const { id, sent, said, check = from, ...rest } = old;
   const told = {
     ...(id !== undefined && { id }),
     ...(sent && { sent }),
     ...(said !== undefined && { said }),
   };
-  const keep = (run: string, kept: Kept) =>
-    exec("UPDATE commit_checks SET record = ? WHERE run = ?", JSON.stringify(kept), run);
-  keep(to, { ...fresh, ...told, check });
+  keep(to, { ...next, ...told, check });
   keep(from, { ...rest, silent: true });
 }
+export const editsOf = (sql: SqlStorage, run: string): number => {
+  const row = rowOf(sql, run);
+  return row === null ? 0 : ((JSON.parse(row.record) as Kept).edits ?? 0);
+};
+/** Runs in the transaction that moves a build that waits to new settings. Its rounds start anew. */
+export const oweEdit = (exec: Exec, run: string, now: number) =>
+  exec(
+    `UPDATE commit_checks SET due = ?, record = json_set(record, '$.edited', json('true'),
+       '$.before', COALESCE(json_array_length(record, '$.rounds'), 0)) WHERE run = ?`,
+    now,
+    run,
+  );
 
 /** Runs in the transaction that gives the delivery to GitHub Actions. */
 export function oweWorkflow(exec: Exec, run: string, event: EventEnvelope, file: string, now: number) {
@@ -282,13 +304,13 @@ function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
 }
 
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
-function wordsOf(delivery: Delivery | null, { workflow, check, rounds = [] }: Kept): Words {
+function wordsOf(delivery: Delivery | null, kept: Kept): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
+  const { workflow, edited } = kept;
   const { state, target, attempt } = delivery;
   const attempts = JSON.parse(delivery.attempts) as Tried[];
-  const round = rounds.length + 1;
+  const round = roundOf(kept);
   const which = round > 1 ? ` (${round} of ${ROUNDS})` : "";
-  const edited = check !== undefined;
   const before =
     round > 1
       ? "GitHub had no machine free, so kitshn tries again."
@@ -304,13 +326,13 @@ function wordsOf(delivery: Delivery | null, { workflow, check, rounds = [] }: Ke
     case "pending":
       return onGitHub
         ? goesOn(`GitHub Actions takes over${which}`, nobody)
-        : attempt === 0
-          ? edited
-            ? goesOn(`${EDITED}, so it starts again`, "It waits for a machine.")
-            : waits("Waits for a machine")
-          : round > 1 && attempt === delivery.attempt_base
-            ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
-            : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
+        : edited && round === 1 && attempt === delivery.attempt_base
+          ? goesOn(`${EDITED}, so it starts again`, "It waits for a machine.")
+          : attempt === 0
+            ? waits("Waits for a machine")
+            : round > 1 && attempt === delivery.attempt_base
+              ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
+              : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
     case "leased":
       if (onGitHub)
         return goesOn(
@@ -342,7 +364,7 @@ function wordsOf(delivery: Delivery | null, { workflow, check, rounds = [] }: Ke
           "cancelled",
           EDITED,
           // Any other reason can name a machine or a Member.
-          [STARTS_AGAIN, NOT_TAKEN].includes(delivery.error)
+          EDIT_ENDS.includes(delivery.error)
             ? delivery.error
             : "It did not start again. Whoever controls the app on kitshn reads the reason there.",
         );
@@ -541,7 +563,7 @@ class Turn {
         if (!refuses(error)) throw error;
         // Somebody merged it, for example. In the first round it is as wrong as any other start.
         if (
-          this.kept.rounds !== undefined &&
+          roundOf(this.kept) > 1 &&
           error instanceof GitHubError &&
           /no ref found/i.test(error.said ?? "")
         ) {
@@ -559,7 +581,17 @@ class Turn {
         this.#note({ conclusion: "unnamed" });
         return this.#ended();
       }
-      this.#note({ id: started.id, url: started.url });
+      // An edit can take the check over during the call (`takeCheck`), and somebody still has to stop this workflow.
+      this.write(
+        `UPDATE commit_checks SET record = json_set(record, '$.workflow.id', json(?), '$.workflow.url', ?)
+         WHERE run = ? AND json_type(record, '$.workflow') = 'object' AND json_type(record, '$.workflow.id') IS NULL`,
+        JSON.stringify(started.id),
+        started.url,
+        this.run,
+      );
+      const row = rowOf(this.ports.sql, this.run);
+      if (row === null) throw new Overtaken();
+      this.kept = JSON.parse(row.record) as Kept;
       return FIRST_WAIT_MS;
     }
     const state = await this.#read(workflow.id);
@@ -589,7 +621,7 @@ class Turn {
 
   #ended(): null {
     const workflow = this.kept.workflow!;
-    const round = (this.kept.rounds?.length ?? 0) + 1;
+    const round = roundOf(this.kept);
     const nowhere = workflow.conclusion === "no-machine";
     // It changes the record together with the run, so another turn tells GitHub.
     if (nowhere && round < ROUNDS && this.ports.deliveries.nextRound(this.run)) throw new Overtaken();

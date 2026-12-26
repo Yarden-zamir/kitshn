@@ -137,7 +137,7 @@ const withWorld = <R>(body: (world: World) => R) =>
           handler: { kind: "command", run: "notify" },
           ...spec,
         };
-        engine.putSubscription(
+        const open = engine.putSubscription(
           id,
           owner,
           Object.fromEntries(
@@ -146,6 +146,7 @@ const withWorld = <R>(body: (world: World) => R) =>
           NOW,
           NOW,
         );
+        engine.carryOver(loadGraph(sql), id, open, NOW, isOnline);
         return id;
       },
       publish(event, now = NOW) {
@@ -979,11 +980,11 @@ describe("the review fixes of the engine", () => {
       expect(world.row(id)["state"]).toBe("pending");
     }));
 
-  it("fences waiting work when runOn changes, before the next alarm", () =>
+  it("gives waiting work to the machine that an edit names, also when another one had it", () =>
     withWorld((world) => {
       world.subscribe({ runOn: ["mac", "pi"] }, "s");
-      world.publish({ id: "a" });
-      world.publish({ id: "b" });
+      world.publish({ id: "a" }, NOW - 2);
+      world.publish({ id: "b" }, NOW - 1);
       claim(world, MAC);
       claim(world, MAC);
       world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
@@ -992,8 +993,8 @@ describe("the review fixes of the engine", () => {
         ["pending", MAC],
       ]);
       world.subscribe({ runOn: "pi" }, "s");
-      expect(world.rows().map((row) => row["state"])).toEqual(["canceled", "canceled"]);
-      expect(claim(world, PI, NOW + LEASE_MS + 1)).toBeNull();
+      expect(claim(world, MAC, NOW + LEASE_MS + 1)).toBeNull();
+      expect(claim(world, PI, NOW + LEASE_MS + 1)?.row).toMatchObject({ event_id: "a", attempt: 2 });
     }));
 
   it("gives a delivery whose lease ran out under retry-elsewhere to another machine first", () =>
@@ -1770,7 +1771,7 @@ describe("a command as a Job", () => {
       expect(world.engine.replay(run.row.id, NOW + LEASE_MS)).toBe(true);
       // A revoked right and an edit stop a run the same way.
       const second = claim(world, MAC, NOW + LEASE_MS)!;
-      world.subscribe({}, "s1");
+      world.subscribe({ handler: { kind: "command", run: "other" } }, "s1");
       expect(world.engine.nextDue(NOW + LEASE_MS)).toBe(second.leaseUntil);
       world.publish({}, NOW + LEASE_MS);
       const third = claim(world, MAC, NOW + LEASE_MS)!;
@@ -2264,18 +2265,139 @@ describe("a command as a Job", () => {
     }));
 });
 
-it("ends the runs of an edited subscription that builds no commit, and says why", () =>
-  withWorld((world) => {
-    const id = world.subscribe({});
-    world.publish({});
-    world.publish({});
+describe("an edit of a subscription that builds no commit", () => {
+  const fn = (revision: string) => ({ kind: "recipe", repo: "app", export: "sweep", revision });
+  const [A, B] = ["a", "b"].map((each) => fn(each.repeat(40)));
+  const OTHER = { handler: { kind: "command", run: "other" } };
+  const beat = (world: World, lease: NonNullable<ReturnType<typeof claim>>, checkpoint?: unknown) =>
+    world.engine.heartbeat(
+      loadGraph(world.sql),
+      MAC,
+      { ...leaseOf(lease), ...(checkpoint ? { checkpoint } : {}) },
+      NOW,
+    );
+  /** One run goes on, and one waits. */
+  const open = (world: World, spec: Readonly<Record<string, unknown>> = {}) => {
+    const id = world.subscribe(spec);
+    world.publish({}, NOW - 2);
+    world.publish({}, NOW - 1);
     const lease = claim(world, MAC)!;
-    world.subscribe({ timeout: 60_000 }, id);
-    const ended = { state: "canceled", error: "The settings of this subscription changed." };
-    // One had started, and one waited.
-    expect(world.rows()).toEqual([expect.objectContaining(ended), expect.objectContaining(ended)]);
-    expect(world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(lease), NOW)).toBe("canceled");
-  }));
+    const waits = world.rows().find((row) => row.id !== lease.row.id)!.id;
+    return { lease, waits, edit: (more: object) => world.subscribe({ ...spec, ...more }, id) };
+  };
+
+  it("lets a run finish with the code and the limits that it started with, and what waits gets the new ones", () =>
+    withWorld((world) => {
+      const { lease, waits, edit } = open(world, { handler: A });
+      edit({ handler: B, timeout: 60_000 });
+      expect(beat(world, lease, { done: 3 })).toBe("ok");
+      expect(claim(world, MAC)).toMatchObject({ row: { id: waits, attempt: 1 }, target: { handler: B } });
+      // The next try runs the new code, which may not know what the old one kept.
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      expect(claim(world, MAC, NOW + 1000)).toMatchObject({
+        row: { id: lease.row.id, attempt: 2, checkpoint: null },
+        target: { handler: B },
+      });
+    }));
+
+  it("keeps the checkpoint when only a limit changed", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world, { handler: A });
+      expect(beat(world, lease, { done: 3 })).toBe("ok");
+      edit({ timeout: 60_000, retry: { maxAttempts: 9 }, notify: "never" });
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      claim(world, MAC);
+      expect(claim(world, MAC, NOW + 1000)?.row).toMatchObject({ attempt: 2, checkpoint: '{"done":3}' });
+    }));
+
+  it.each<[string, object]>([
+    ["another command", OTHER],
+    ["other keys", { secrets: ["vault"] }],
+    ["another kind of handler", { handler: A }],
+    ["another machine", { runOn: "pi" }],
+  ])("ends what runs and moves what waits: %s", (_what, more) =>
+    withWorld((world) => {
+      store.putCard(world.sql, fixture("vault", { roomId: "team" }));
+      const { lease, waits, edit } = open(world);
+      edit(more);
+      const error = "The settings of this subscription changed.";
+      expect(world.row(lease.row.id)).toMatchObject({ state: "canceled", error });
+      expect(beat(world, lease)).toBe("canceled");
+      expect(world.row(waits)).toMatchObject({ state: "pending", error: null, subscription_version: 2 });
+      const place = "runOn" in more ? PI : MAC;
+      if (place === PI) expect(claim(world, MAC)).toBeNull();
+      const next = claim(world, place)!;
+      expect(next.row.id).toBe(waits);
+      if ("handler" in more) expect(next.target).toMatchObject({ handler: more.handler });
+    }),
+  );
+
+  it("moves a run between a machine and kitshn itself", () =>
+    withWorld((world) => {
+      const { waits, edit } = open(world);
+      edit({ runOn: undefined, handler: { kind: "op", op: "card.get", input: { cardId: "app" } } });
+      expect(claim(world, MAC)).toBeNull();
+      expect(claim(world, PLACE_EDGE_ID as CardId)?.row).toMatchObject({ id: waits, target: "edge-op" });
+    }));
+
+  it("counts the tries on, also for a run between two of them", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world, { retry: { maxAttempts: 2 } });
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      edit(OTHER);
+      claim(world, MAC);
+      const second = claim(world, MAC, NOW + 1000)!;
+      expect(second.row).toMatchObject({ id: lease.row.id, attempt: 2 });
+      world.engine.complete(MAC, leaseOf(second), { _tag: "retry", delay: 1000 }, NOW + 1000);
+      expect(world.row(lease.row.id)["state"]).toBe("failed");
+    }));
+
+  it("ends what waits when the filter does not take it any more, and says so", () =>
+    withWorld((world) => {
+      const { waits, edit } = open(world);
+      edit({ where: { subject: "app", match: { state: "succeeded" } } });
+      expect(world.row(waits)).toMatchObject({
+        state: "canceled",
+        error: "The settings of this subscription changed, and it does not take this event any more.",
+      });
+      expect(claim(world, MAC)).toBeNull();
+    }));
+
+  it("asks for the rights of the new version, at the next heartbeat and at the claim", () =>
+    withWorld((world) => {
+      const { lease, waits, edit } = open(world);
+      edit({ timeout: 60_000 });
+      expect(beat(world, lease)).toBe("ok");
+      store.deleteWire(world.sql, "w-ana");
+      expect(beat(world, lease)).toBe("canceled");
+      expect(claim(world, MAC)).toBeNull();
+      expect(world.row(waits)["state"]).toBe("dead");
+    }));
+
+  it("ends all of it with the subscription", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world);
+      const id = edit({ timeout: 60_000 });
+      world.engine.deleteSubscription(id, NOW);
+      expect(world.rows().map(({ state }) => state)).toEqual(["canceled", "canceled"]);
+      expect(beat(world, lease)).toBe("canceled");
+    }));
+
+  it("counts what moved for the new concurrency", () =>
+    withWorld((world) => {
+      const id = world.subscribe({ concurrency: { mode: "queue" } });
+      for (const [at, state] of ["failed", "failed", "succeeded"].entries()) {
+        const data = { jobId: "j", kind: "deploy", state, exitCode: 1, placeId: MAC };
+        world.publish({ data: data as never }, NOW - 3 + at);
+      }
+      world.subscribe({ concurrency: { mode: "cancel-previous", key: "state" } }, id);
+      const states = () => world.rows().map(({ state }) => state);
+      // The older one of the two with the same key makes room.
+      expect(states()).toEqual(["canceled", "pending", "pending"]);
+      world.publish({});
+      expect(states()).toEqual(["canceled", "canceled", "pending", "pending"]);
+    }));
+});
 
 describe("a run that no machine takes", () => {
   const tagged = (id = "t-1", tag = "v1"): Partial<EventEnvelope> => ({
@@ -3012,12 +3134,13 @@ describe("subscription versions and executions", () => {
         state: "succeeded",
         subscriptionVersion: 1,
       });
-      expect(restart.claim(loadGraph(world.sql), MAC, NOW, world.isOnline)).toBeNull();
       world.publish({});
-      expect(claim(world, MAC)).toMatchObject({
-        target: { handler: { run: "two" } },
-        row: { subscription_version: 2 },
-      });
+      // The one that waited, and then the new one.
+      for (let each = 0; each < 2; each++)
+        expect(claim(world, MAC)).toMatchObject({
+          target: { handler: { run: "two" } },
+          row: { subscription_version: 2 },
+        });
       await call("subscriptions.replace", { ...scope, keep: [], expected: [{ id, version: 2 }], specs: [] });
       expect(world.engine.allSubscriptions()).toEqual([]);
       const listed = await call("deliveries.list", { subscriptionId: id });
