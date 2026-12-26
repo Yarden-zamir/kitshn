@@ -44,7 +44,7 @@ import {
 } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep, tradeOnce } from "./join.ts";
-import { gainersOf, joinRows, memberLines, withMembers } from "./member-page.ts";
+import { gainersOf, joinRows, memberLines, nameIn, withMembers } from "./member-page.ts";
 import { commit, pauseModeOf } from "./op.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
@@ -293,15 +293,17 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           const graph = loadGraph(sql);
           return inviteEffects(graph, memberId, input.name, deviceHome(graph, memberId, input), Date.now());
         },
-        headline:
-          ({ name, identityId, memberSetId }) =>
-          (names) =>
-            (identityId !== undefined
-              ? said`Pair ${name} as ${names.member(identityId)}`
+        headline({ name, identityId, memberSetId }) {
+          const graph = reviewGraph(loadGraph(sql));
+          const member = nameIn(graph, graph.members);
+          return (
+            identityId !== undefined
+              ? said`Pair ${name} as ${member(identityId)}`
               : memberSetId !== undefined
-                ? said`Pair ${name}, in ${names.member(memberSetId)}`
+                ? said`Pair ${name}, in ${member(memberSetId)}`
                 : said`Pair ${name}`
-            ).text,
+          ).text;
+        },
         joins(input, memberId) {
           const { identity, set } = deviceHome(loadGraph(sql), memberId, input);
           return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));

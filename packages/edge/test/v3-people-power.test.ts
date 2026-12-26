@@ -209,8 +209,8 @@ describe("more people than fit in the open", () => {
     group(f, "crew", "Crew", ...ids);
     f.changed();
     const { lines } = await page(f, "member.set", set("owners", "Owners", ["owner", ...ids]));
-    expect(lines).toContain("power: 12 get more by it. The details name each one.");
-    expect(lines).toContain("power: They can then do everything here.");
+    expect(lines).toContain("power: These 12 can then do everything here.");
+    expect(lines).toContain("power: The details name each one.");
     for (const id of ids) expect(lines).toContain(`detail: Joins: "Person ${id}" (${id}@example.com)`);
     const crew = await page(f, "member.set", set("owners", "Owners", ["owner", "crew"]));
     expect(crew.lines).toContain("power: In Crew now are 12 people. The details name each one.");

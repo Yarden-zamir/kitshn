@@ -337,7 +337,7 @@ function isUnclear(graph: Graph, id: string, name: string): boolean {
  * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. A
  * name that is not clear alone has the address of a person with it, or how a new one signs in, or an ID.
  */
-const nameIn =
+export const nameIn =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
     const member = members.get(id as MemberId);
@@ -458,13 +458,21 @@ export function joinRows(
   const power = can.length > 0 || acts !== undefined;
   // One person has a name in each line, and the address in the first one.
   const says = (text: Said, at: number) =>
-    line.power(said`${single ? (at === 0 && !acts?.login ? full : name)(one!) : oneOf("They")} ${text}`.text);
+    line.power(
+      said`${single ? (at === 0 && !acts?.login ? full : name)(one!) : oneOf(`These ${who.length}`)} ${text}`
+        .text,
+    );
   return [
     ...(acts?.login === undefined
       ? []
       : [line.power(said`Whoever signs in as ${acts.login} then acts as ${as!}${acts.instead}.`.text)]),
-    ...(power && !single ? [line.power(allOf(who, full, oneOf(`${who.length} get more by it`)))] : []),
     ...can.map(says),
+    // One line for each of them, or the details name them.
+    ...(!power || single
+      ? []
+      : who.length > NAMED
+        ? [line.power("The details name each one.")]
+        : who.map((id) => line.power(full(id).text))),
     ...(power ? insideOf(plan, who) : []),
     ...(power ? more() : []),
     // The lines above say the rest.
@@ -561,6 +569,24 @@ export function memberReview(sql: SqlStorage, graph: Graph, input: MemberChange,
   };
 }
 
+/** The Access token that the call gives to a login, or null when it is the one from before. */
+function newToken(sql: SqlStorage, input: MemberChange): string | null {
+  if (!("kind" in input) || input.kind !== "leaf" || input.serviceTokenId === undefined) return null;
+  const stored = input.memberId === null ? null : store.getMember(sql, input.memberId);
+  return stored !== null && serviceTokenIdOf(stored.body) === input.serviceTokenId
+    ? null
+    : input.serviceTokenId;
+}
+function leafHeadline(sql: SqlStorage, plan: Plan, input: Extract<MemberChange, { kind: "leaf" }>): string {
+  const id = plan.changed;
+  const who = nameIn(plan.graph, plan.before)(id);
+  if (plan.joins !== null) return said`Change the sign-in of ${who}`.text;
+  const token = newToken(sql, input) !== null;
+  if (plan.before.get(id)?.name === input.name)
+    return (token ? said`Change the Access token of ${who}` : said`Save ${who} as it is`).text;
+  return said`Rename ${who} to ${input.name}${token ? said`, with another Access token` : said``}`.text;
+}
+
 /** The title of the request: all that the caller chose. */
 export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChange): string {
   const plan = planOf(sql, graph, input);
@@ -573,12 +599,8 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
     return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name}${who}`.text;
   }
   if (plan.full !== null) return said`Make ${name(plan.full)} a full Member`.text;
-  if (input.kind === "leaf")
-    return (
-      plan.joins
-        ? said`Change the sign-in of ${name(input.memberId)}`
-        : said`Rename ${name(input.memberId)} to ${input.name}`
-    ).text;
+  if (input.kind === "leaf") return leafHeadline(sql, plan, input);
+
   const what = name(input.memberId);
   if (plan.joins && plan.leaves.length > 0) return said`Change who is in ${what}`.text;
   if (plan.joins) return said`Add ${list(plan.joins.who)} to ${what}`.text;
@@ -630,16 +652,14 @@ export function memberLines(
     const brought = () => (plan.joins?.acts?.login === undefined ? broughtLines(sql, plan, who, caller) : []);
     lines.push(...joinRows(plan, plan.joins, caller, sees, now, brought));
   }
-  if ("kind" in input && input.kind === "leaf" && input.serviceTokenId !== undefined) {
-    const stored = input.memberId === null ? null : store.getMember(sql, input.memberId);
-    if ((stored === null ? null : serviceTokenIdOf(stored.body)) !== input.serviceTokenId)
-      lines.push(
-        line.power(
-          said`Whoever holds the Access token ${input.serviceTokenId} then opens what ${name(input.memberId ?? NEW)} opens.`
-            .text,
-        ),
-      );
-  }
+  const token = newToken(sql, input);
+  if (token !== null)
+    lines.push(
+      line.power(
+        said`Whoever holds the Access token ${token} then opens what ${name(plan.changed)} opens.`.text,
+      ),
+    );
+
   lines.push(...apartLines(plan, sees, now));
   if (plan.full !== null)
     lines.unshift(
