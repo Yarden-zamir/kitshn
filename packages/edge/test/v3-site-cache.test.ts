@@ -533,7 +533,11 @@ it("opens a private Site without visitor data to a passkey share, after one pass
     302,
     `/cdn-cgi/access/logout?returnTo=${returnTo}`,
   ]);
-  expect((await request("/_kitshn/logout?next=//evil.com", visit)).status).toBe(400);
+  for (const bad of ["https://evil.com/a", "//evil.com", "/\\evil.com"])
+    expect(at(await request(`/_kitshn/logout?next=${encodeURIComponent(bad)}`, visit)), bad).toEqual([
+      400,
+      null,
+    ]);
 
   // A public Site without a feature has none of these addresses.
   await change((sql) => share(sql));
@@ -778,12 +782,13 @@ it("gives a person a page and a program the short text, with the same status", a
     expect(plain.headers.get("content-type") ?? "").not.toContain("html");
     return [page.status, page.headers.get("x-kitshn-page"), await page.text()] as const;
   };
-  await change((sql) => {
-    sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id);
-    sql.exec("UPDATE wires SET level='control' WHERE id='partner'");
-  });
+  // Only who may publish there reads how: not a visitor, and not a person who may only look.
+  await change((sql) => sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id));
+  for (const who of [{}, headers])
+    expect(await both("/", who)).toEqual([404, "empty", expect.not.stringContaining("kitshn publish")]);
+  await change((sql) => sql.exec("UPDATE wires SET level='control' WHERE id='partner'"));
   expect(await both("/")).toEqual([404, "empty", expect.not.stringContaining("kitshn publish")]);
-  expect(await both("/", headers)).toEqual([404, "empty", expect.stringContaining(hostname)]);
+  expect(await both("/", headers)).toEqual([404, "empty", expect.stringContaining("kitshn publish")]);
 
   await change((sql) => sql.exec("DELETE FROM wires WHERE id IN ('everyone','partner')"));
   const [status, kind, html] = await both("/a?b=1", headers);

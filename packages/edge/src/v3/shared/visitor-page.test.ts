@@ -26,7 +26,7 @@ describe("an answer that opens nothing", () => {
       vary: "Accept",
     });
     expect(page.headers.has("content-length")).toBe(false);
-    expect(await page.text()).toContain("This does not work now");
+    expect(await page.text()).toContain("Not available right now");
     expect(await open("text/html", "HEAD").text()).toBe("");
   });
 
