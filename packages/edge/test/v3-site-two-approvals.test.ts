@@ -2421,7 +2421,9 @@ describe("a Compose app under a share that needs two approvals", () => {
           const asked = await start();
           expect(asked).toMatchObject(asks);
           const text = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
-          expect(text).not.toContain("far");
+          // One person can give this one, but not with this request.
+          expect(text).toContain('Not part of this: \\"far\\"');
+          expect(text.split("far")).toHaveLength(2);
           expect(text).not.toContain("vault");
           await both(f, asked.askId);
           await lands(f, (await start()).data);
@@ -15099,7 +15101,9 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     const at = String(stored(f).hooks.contact.since);
     // bot takes it on approvals once, and the same config again asks for no hook.
     const next = await passed(f, () => set(f));
-    expect(stored(f).hooks.contact).toEqual({ ...contact, grantedBy: "bot", approval: next });
+    const since = expect.any(Number);
+    expect(stored(f).hooks.contact).toEqual({ ...contact, grantedBy: "bot", approval: next, since });
+    expect(stored(f).hooks.contact.since).toBeGreaterThanOrEqual(Number(at));
     const same = await set(f);
     expect(await page(f, same.askId)).toContain("Changes nothing");
     await end(f, next, "hook:contact");
