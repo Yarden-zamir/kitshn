@@ -1,0 +1,305 @@
+// Adding, changing and removing people, groups and devices with approvals.
+import { describe, expect } from "vitest";
+import { addMemberEdge, getMember, putMember, putRoom } from "../src/v3/db/store.ts";
+import { type Fixture, TWO, approval, asks, both, scenario } from "./two-approvals.ts";
+
+/** Everybody has a name that is not their ID, because a name that a reader may not see shows as its ID. */
+const person = (f: Fixture, id: string, name: string) =>
+  putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: { name } });
+const people = (f: Fixture) => {
+  for (const [id, name] of [
+    ["family", "Family"],
+    ["owners", "Owners"],
+    ["judges", "Judges"],
+  ] as const)
+    putMember(f.sql, { kind: "set", id, body: { name } } as never);
+  putMember(f.sql, { kind: "identity", id: "robin", body: { name: "Robin" } } as never);
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "sam",
+    verifier: "person",
+    externalId: "sam@example.com",
+    body: { name: "Sam" },
+  });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "rob-web",
+    verifier: "person",
+    externalId: "robin@example.com",
+    body: { name: "Robin on the web" },
+  });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "tablet",
+    verifier: "token",
+    externalId: "tablet.access",
+    body: { name: "Tablet" },
+  });
+  person(f, "ada", "Ada");
+  person(f, "ann-one", "Ann");
+  person(f, "ann-two", "Ann");
+  addMemberEdge(f.sql, "family", "ada");
+  addMemberEdge(f.sql, "robin", "rob-web");
+  putRoom(f.sql, { id: "yard", name: "Yard", parentRoomId: null });
+  f.grant("garden", "family");
+  f.grant("yard", "family", { level: "view" });
+  f.grant("kitshn", "owners");
+  f.grant("yard", "robin");
+  f.grant("yard", "sam", { id: "sams", asks: "judges" });
+  f.grant("kitshn", "jo");
+  f.shareAll([{ id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO }]);
+  f.changed();
+};
+const page = async (f: Fixture, op: string, input: object) => {
+  const asked = await f.op("bot", op, input);
+  expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+  const { decision } = (await f.view("jo", asked.askId!))!;
+  return [decision!.headline, ...decision!.lines.map(({ kind, text }) => `${kind}: ${text}`)];
+};
+const set = (more: object) => ({ kind: "set", memberId: null, name: "Crew", memberIds: [], ...more });
+const leaf = (more: object) => ({
+  kind: "leaf",
+  memberId: null,
+  name: "Kim",
+  verifier: "person",
+  externalId: "kim2@example.com",
+  ...more,
+});
+const CASES: Record<string, readonly [string, object]> = {
+  "a new person": ["member.set", leaf({})],
+  "joins a group": ["member.set", set({ memberId: "family", name: "Family", memberIds: ["ada", "sam"] })],
+  "joins the approvers": ["member.set", set({ memberId: "judges", name: "Judges", memberIds: ["sam"] })],
+  "joins the owners": ["member.set", set({ memberId: "owners", name: "Owners", memberIds: ["sam"] })],
+  "a new group": ["member.set", set({ memberIds: ["sam", "ada"] })],
+  "a login for an account": [
+    "member.set",
+    { kind: "identity", memberId: "robin", name: "Robin", leafIds: ["rob-web", "tablet"] },
+  ],
+  "another address": ["member.set", leaf({ memberId: "sam", name: "Sam", externalId: "new@example.com" })],
+  "a new name": ["member.set", leaf({ memberId: "sam", name: "Samuel", externalId: "sam@example.com" })],
+  "a group in a group": ["member.set", set({ memberId: "owners", name: "Owners", memberIds: ["family"] })],
+  "leaves a group": ["member.set", set({ memberId: "family", name: "Family", memberIds: [] })],
+  "two of one name": ["member.set", set({ memberIds: ["ann-one", "ann-two"] })],
+  "delete a person": ["member.delete", { memberId: "sam" }],
+  "delete a group": ["member.delete", { memberId: "family" }],
+};
+describe("pages", () => {
+  const EXPECTED: Record<string, readonly string[]> = {
+    "a new person": ["Add Kim", "change: Signs in as kim2@example.com", "change: Kim gets nothing yet."],
+    "joins a group": ["Add Sam to Family", "change: Sam gets: Garden (control), Yard (view)"],
+    "joins the approvers": ["Add Sam to Judges", "power: Sam can then approve requests for: Yard"],
+    "joins the owners": ["Add Sam to Owners", "power: Sam can then do everything here."],
+    "a group in a group": ["Add Family to Owners", "power: Family can then do everything here."],
+    "a new group": ["Create the group Crew with Sam, Ada", "change: Sam, Ada get nothing yet."],
+    "a login for an account": [
+      "Add Tablet to Robin",
+      "power: Tablet then acts as Robin, also to approve.",
+      "change: Tablet gets: Yard (control)",
+    ],
+    "another address": [
+      "Change the sign-in of Sam",
+      "power: Whoever signs in as new@example.com then acts as Sam, also to approve.",
+      "change: Sam gets: Yard (control, with approvals)",
+    ],
+    "a new name": ["Rename Sam to Samuel"],
+    "leaves a group": ["Take Ada out of Family", "change: Ada loses: Garden (control), Yard (view)"],
+    "delete a person": ["Delete Sam", "change: Sam loses: Yard (control, with approvals)"],
+    "delete a group": ["Delete Family", "change: Ada loses: Garden (control), Yard (view)"],
+    "two of one name": [
+      "Create the group Crew with Ann (ann-one), Ann (ann-two)",
+      "change: Ann (ann-one), Ann (ann-two) get nothing yet.",
+    ],
+  };
+  for (const [what, [op, input]] of Object.entries(CASES))
+    scenario(what, async (f) => {
+      people(f);
+      expect(await page(f, op, input)).toEqual(EXPECTED[what]);
+    });
+});
+
+/** Asks as bot, and gets the approvals of the owner and jo. */
+const done = async (f: Fixture, op: string, input: object) => {
+  const send = () => f.op("bot", op, input);
+  const { askId } = await send();
+  await both(f, askId);
+  const answer = await send();
+  expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+  return answer.data as Record<string, string>;
+};
+const answer = (f: Fixture, who: string, askId: string | undefined) =>
+  f.op(who, "ask.answer", { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" });
+
+describe("who counts as an approver", () => {
+  for (const one of [true, false])
+    scenario(
+      `somebody new does not count for a request from before, ${one ? "one approver" : "several"}`,
+      async (f) => {
+        people(f);
+        addMemberEdge(f.sql, "judges", "jo");
+        f.grant("garden", "sam");
+        const asksJudges = { id: "bots", targetId: "garden", who: "bot" };
+        f.shareAll([
+          {
+            id: "share",
+            targetKind: "room",
+            targetId: "kitshn",
+            who: "bot",
+            ops: ["member.*"],
+            requirements: TWO,
+          },
+          ...(one ? [] : [{ ...asksJudges, requirements: [approval("judges"), approval("owner")] }]),
+        ]);
+        if (one) f.grant("garden", "bot", { id: "bots", asks: "judges" });
+        f.changed();
+        const rename = (name: string) => f.op("bot", "room.rename", { roomId: "garden", name });
+        const before = await rename("Orchard");
+        expect(before.askId, JSON.stringify(before)).toBeDefined();
+        await done(f, "member.set", set({ memberId: "judges", name: "Judges", memberIds: ["jo", "sam"] }));
+        const says = (askId: string | undefined) => (one ? answer(f, "sam", askId) : f.approve("sam", askId));
+        const early = await Promise.resolve(says(before.askId)).then(
+          (given) => given ?? { ok: true },
+          (error: Error) => ({ ok: false, error }),
+        );
+        expect((early as { ok?: boolean }).ok ?? false, JSON.stringify(early)).toBe(false);
+        // For a request from now on, sam counts.
+        const after = await rename("Meadow");
+        expect(after.askId).not.toBe(before.askId);
+        const late = await says(after.askId);
+        expect(JSON.stringify(late ?? null)).not.toContain('"ok":false');
+      },
+    );
+  scenario("a login never approves what the one who brought it asks", async (f) => {
+    people(f);
+    const { memberId } = await done(f, "member.set", leaf({}));
+    expect(getMember(f.sql, memberId!)!.body).toMatchObject({ broughtBy: "bot" });
+    // An owner who needs nobody vouches for it.
+    expect(await f.op("owner", "member.set", leaf({ memberId }))).toMatchObject({ ok: true });
+    expect(getMember(f.sql, memberId!)!.body).not.toHaveProperty("broughtBy");
+  });
+  scenario("a login that joins an account does not approve for whoever added it", async (f) => {
+    people(f);
+    await done(f, ...CASES["a login for an account"]!);
+    expect(getMember(f.sql, "tablet")!.body).toMatchObject({ broughtBy: "bot" });
+  });
+  for (const one of [true, false])
+    scenario(`nobody approves what gives them more, ${one ? "one approver" : "several"}`, async (f) => {
+      people(f);
+      // sam may change Members, and no more.
+      f.grant("kitshn", "sam", { ops: ["member.*"] });
+      if (one) {
+        f.unshare();
+        f.grant("kitshn", "bot", { asks: "sam" });
+      } else
+        f.shareAll([
+          {
+            id: "share",
+            targetKind: "room",
+            targetId: "kitshn",
+            who: "bot",
+            requirements: [approval("sam"), approval("owner")],
+          },
+        ]);
+      f.changed();
+      const gives = await f.op("bot", ...CASES["joins the owners"]!);
+      expect(gives.askId).toBeUndefined();
+      expect(gives.error?.message).toContain("would get more by it themselves");
+      // Something else that sam gets nothing from.
+      expect(await f.op("bot", ...CASES["a new person"]!)).toMatchObject(asks);
+    });
+});
+
+describe("the invite code of a device", () => {
+  const INVITE = { name: "Pixel", memberSetId: "family" };
+  type Kind = "one approver" | "several" | "nobody";
+  const setUp = (f: Fixture, kind: Kind) => {
+    people(f);
+    f.sites.cloudflare = (async (method: string) =>
+      method === "GET" ? [] : { id: "cf", client_id: "pixel.access", client_secret: "SECRET" }) as never;
+    if (kind !== "several") f.unshare();
+    give(f, kind);
+    f.changed();
+  };
+  const give = (f: Fixture, kind: Kind) =>
+    kind === "several"
+      ? void f.shareAll([
+          { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+        ])
+      : f.grant("kitshn", "bot", { id: "bots", ...(kind === "nobody" ? {} : { asks: "jo" }) });
+  const take = (f: Fixture, kind: Kind) => {
+    if (kind === "several") f.unshare();
+    else f.sql.exec("DELETE FROM wires WHERE id='bots'").toArray();
+  };
+  const invite = (f: Fixture) => f.op("bot", "device.invite", INVITE);
+  /** Pairs a device with the code, as the app does. */
+  const pair = async (f: Fixture, code: string) => {
+    const site = f.site() as unknown as {
+      deviceApp(): boolean;
+      publicJoin(request: Request): Promise<Response>;
+    };
+    site.deviceApp = () => true;
+    const body = JSON.stringify({ code, device: "Pixel 9" });
+    const response = await site.publicJoin(
+      new Request("https://home.example.com/join/device", { method: "POST", body }),
+    );
+    return { status: response.status, body: await response.json<Record<string, string>>() };
+  };
+  const code = async (f: Fixture, kind: Kind) => {
+    const site = f.site() as unknown as { deviceApp(): boolean };
+    site.deviceApp = () => true;
+    const asked = await invite(f);
+    if (kind === "nobody") return { askId: undefined, code: asked.data.code as string };
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    if (kind === "several") await both(f, asked.askId);
+    else expect(await answer(f, "jo", asked.askId)).toMatchObject({ ok: true });
+    const got = await invite(f);
+    expect(got, JSON.stringify(got)).toMatchObject({ ok: true });
+    return { askId: asked.askId, code: got.data.code as string };
+  };
+  const EVENTS: Record<string, (f: Fixture, kind: Kind, askId: string | undefined) => unknown> = {
+    nothing: () => undefined,
+    "a Pause": async (f) => {
+      await f.op("owner", "pause.set", { paused: true });
+      await f.op("owner", "pause.set", { paused: false });
+    },
+    "the share goes and comes back": (f, kind) => {
+      take(f, kind);
+      f.changed();
+      give(f, kind);
+    },
+    "the share goes": take,
+    "taken back": (f, _kind, askId) => askId && f.op("bot", "ask.cancel", { askId }),
+    "Sign out everywhere": (f) => f.post("owner", "/api/sessions/sign-out-all", "{}"),
+  };
+  /** Whoever needs nobody has a code that waits through a Pause, and rests on their own share. */
+  const OWN = ["nothing", "a Pause", "the share goes and comes back", "taken back"];
+  for (const kind of ["one approver", "several", "nobody"] as const)
+    for (const [why, event] of Object.entries(EVENTS))
+      scenario(`${kind}: ${why}`, async (f) => {
+        setUp(f, kind);
+        const made = await code(f, kind);
+        await event(f, kind, made.askId);
+        f.changed();
+        const works = kind === "nobody" ? OWN.includes(why) : why === "nothing";
+        const { status, body } = await pair(f, made.code);
+        expect(status === 200, JSON.stringify(body)).toBe(works);
+        if (!works) return expect([404, 410]).toContain(status);
+        const row = getMember(f.sql, body["memberId"]!)!.body;
+        expect("broughtBy" in (row as object)).toBe(kind !== "nobody");
+        expect((await pair(f, made.code)).status).toBe(404);
+        if (made.askId)
+          expect(JSON.stringify((await f.op("bot", "ask.read", { askId: made.askId })).data)).toMatch(
+            /used it/,
+          );
+      });
+  scenario("the page says what the device can do, and who gets the code", async (f) => {
+    setUp(f, "several");
+    const as = await page(f, "device.invite", { name: "Pixel", identityId: "robin" });
+    expect(as).toEqual([
+      "Pair Pixel as Robin",
+      "power: Pixel then acts as Robin, also to approve.",
+      "change: Pixel gets: Yard (control)",
+      "change: bot gets the link and can use it instead. It works once, for 15 minutes.",
+      "change: Its login lasts one year, and what it may do changes with the group or the account.",
+    ]);
+  });
+});

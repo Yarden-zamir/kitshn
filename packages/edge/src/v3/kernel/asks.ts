@@ -283,6 +283,8 @@ const AskSpec = Schema.Struct({
   jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
+  /** Who could approve it when somebody asked, by their logins. Whoever becomes an approver later does not count. */
+  counts: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Who gets more by it, so they do not approve it (`memberGains`). */
   gains: Schema.optionalKey(Schema.Array(Schema.String)),
   /** A computer used the join code that this approval gave. */
@@ -747,6 +749,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             caller: ask.caller as MemberId,
             passkey: spec.callerPasskey ?? false,
             approverId: ask.approver as MemberId,
+            counts: spec.counts as readonly MemberId[] | undefined,
             gains: spec.gains as readonly MemberId[] | undefined,
             requirements: spec.requirements,
             requestedWire: requestedGrant(spec),
@@ -1071,6 +1074,7 @@ export const leafCanAnswer = (
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
       gains: spec.gains as readonly MemberId[] | undefined,
       requestedWire: requestedGrant(spec),
     },
@@ -1099,6 +1103,7 @@ export function approvalProblem(
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
       gains: spec.gains as readonly MemberId[] | undefined,
       requirements: [...spec.requirements, ...added],
     },

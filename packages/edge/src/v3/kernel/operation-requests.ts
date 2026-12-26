@@ -24,6 +24,7 @@ import {
   type RequestView,
   type Refusal,
   type Target,
+  type AskLine,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -320,6 +321,9 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** What the page says about a call of its own kind, and whom it names (`callOp`). Only after somebody can be asked. */
+  readonly oneTimeReview?: (() => readonly AskLine[]) | undefined;
+  readonly joins?: (() => readonly MemberId[]) | undefined;
   /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
@@ -455,7 +459,8 @@ export function gateSeveral(
     ...call,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
-    lines: [...(call.lines ?? []), ...recipeLine(op, asks)],
+    lines: [...(call.lines ?? []), ...(call.oneTimeReview?.() ?? []), ...recipeLine(op, asks)],
+    ...(call.joins ? { subjects: call.joins() } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };

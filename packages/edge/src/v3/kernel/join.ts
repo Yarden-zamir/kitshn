@@ -41,7 +41,7 @@ import { isGone } from "./ask-state.ts";
 import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
-import { named, places } from "./member-page.ts";
+import { type Sees, named, places } from "./member-page.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
@@ -743,6 +743,7 @@ export function joinLines(
   caller: MemberId,
   { roomId, placeId, cutOff = false }: OpInput<"machine.join">,
   names: Pick<AskNames, "member" | "card" | "room">,
+  sees: Sees,
   now: number,
 ): readonly AskLine[] {
   const asker = graph.members.get(caller);
@@ -759,10 +760,16 @@ export function joinLines(
     said`The code goes to ${names.member(caller)}${what}. It lets one computer in, within an hour.`.text,
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
-  const who = named(commanders(graph, target, now), names.member, ["person", "people"]);
+  const who = named(
+    commanders(graph, target, now),
+    names.member,
+    ["person", "people"],
+    // An unseen Member has its ID for a name.
+    (id) => names.member(id).text !== id,
+  );
   const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
   if (placeId === undefined) {
-    const reaches = places(graph, machineWires(graph, now), names);
+    const reaches = places(graph, machineWires(graph, now), sees);
     return [
       code,
       ...commands,

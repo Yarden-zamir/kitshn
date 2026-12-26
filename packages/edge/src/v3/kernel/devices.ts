@@ -17,7 +17,6 @@ import {
   type AskLine,
   type CapabilityKey,
   type CardId,
-  type RoomId,
   type ChangeId,
   childrenOf,
   type Graph,
@@ -27,7 +26,6 @@ import {
   type SetMember,
   machinePlace,
   lost,
-  decides,
   leftOut,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -205,19 +203,16 @@ function inviteEffects(
   now: number,
 ): readonly AskLine[] {
   const plan = withDevice(graph, name, home);
-  const names = {
-    member: (id: string) => said`${nameOf(plan.graph, id)}`,
-    card: (id: string) => said`${cardTitle(plan.graph.cards.get(id as CardId)!)}`,
-    room: (id: string) => said`${plan.graph.rooms.get(id as RoomId)!.name}`,
-  };
+  /** Whoever approves an invite controls all of kitshn. */
+  const sees = () => true;
   const acts = home.identity === null ? {} : { acts: { as: home.identity.id, login: "" } };
   return [
-    ...joinRows(plan, { who: [NEW_DEVICE], ...acts }, said`${name}`, names, now),
-    line.decides(
-      said`${names.member(inviter)} gets the link and can use it instead. It works once, for 15 minutes.`
+    ...joinRows(plan, { who: [NEW_DEVICE], ...acts }, said`${name}`, sees, now),
+    line.change(
+      said`${nameOf(plan.graph, inviter)} gets the link and can use it instead. It works once, for 15 minutes.`
         .text,
     ),
-    line.decides("Its login lasts one year, and what it may do changes with the group or the account."),
+    line.change("Its login lasts one year, and what it may do changes with the group or the account."),
   ];
 }
 
@@ -299,7 +294,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           return [identity, set].flatMap((home) => (home === null ? [] : [home.id]));
         },
         shows: {
-          name: decides("Device"),
+          name: leftOut("The title names the device."),
           memberSetId: leftOut("A line of its own says what the device joins."),
           identityId: leftOut("A line of its own says who the device counts as."),
         },

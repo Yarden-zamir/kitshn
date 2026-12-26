@@ -1614,9 +1614,10 @@ async function run(
     ? () => pageFiles(pageDraft.files)
     : call.op === "machine.join"
       ? // Its title says the inputs.
-        (names) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, now)
+        (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
       : call.op === "member.set" || call.op === "member.delete"
-        ? (names) => memberLines(sql, graph, call.input, names, now)
+        ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
+          () => []
         : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
@@ -2462,8 +2463,6 @@ export function gate(
           {
             ...call,
             personPasskey: false,
-            lines: [...(call.lines ?? []), ...(call.oneTimeReview?.() ?? [])],
-            ...(call.joins ? { subjects: call.joins() } : {}),
             gaining: gains,
           },
           rule,
@@ -3697,8 +3696,10 @@ export function describeAsk(
   };
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
-    // The lines of its page come from `memberLines`. This says which shares it gives.
-    (member && { lines: [], gained: member.gained }) ??
+    (member && {
+      lines: memberLines(sql, graph, ask.memberChange!, allSee(graph, readers, now), now),
+      gained: member.gained,
+    }) ??
     (approver === null && isDeploy(op)
       ? { lines: [], gained: [] }
       : proposedEffects(
@@ -3829,8 +3830,11 @@ export function createAsk(
       needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
     })),
   };
+  const logins = leavesOf(graph, approver);
   const spec: AskSpec = {
     ...base,
+    // A sign-in of anybody has no such list.
+    ...(logins.has(EVERYONE_MEMBER_ID) ? {} : { counts: [...logins] }),
     ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
       ? { answerable: true }
       : {}),
@@ -4274,6 +4278,7 @@ export const approverStillMay = (
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
       gains: spec.gains as readonly MemberId[] | undefined,
       requirements: spec.answer!.requirements ?? spec.requirements,
     },
@@ -4446,6 +4451,7 @@ export function reusable(
           caller: ask.caller as MemberId,
           passkey: spec.callerPasskey ?? false,
           approverId: ask.approver as MemberId,
+          counts: spec.counts as readonly MemberId[] | undefined,
           gains: spec.gains as readonly MemberId[] | undefined,
           requirements: answer.requirements,
           requestedWire: requestedGrant(spec),
@@ -4796,6 +4802,7 @@ async function answer(
           caller: askCaller,
           passkey: spec.callerPasskey ?? false,
           approverId,
+          counts: spec.counts as readonly MemberId[] | undefined,
           gains: spec.gains as readonly MemberId[] | undefined,
           requirements: allRequirements,
           requestedWire: requestedGrant(spec),
@@ -4951,6 +4958,7 @@ async function answer(
                   caller: askCaller,
                   passkey: spec.callerPasskey ?? false,
                   approverId,
+                  counts: spec.counts as readonly MemberId[] | undefined,
                   gains: spec.gains as readonly MemberId[] | undefined,
                   requirements: allRequirements,
                 },

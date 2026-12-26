@@ -11,6 +11,7 @@ import {
   getWire,
   isRestrictedVerifier,
   leavesOf,
+  principalOf,
   roomTarget,
   targetKey,
   type CardId,
@@ -255,6 +256,8 @@ export interface AnswerRequest {
     readonly requirements: readonly Requirement[];
     /** Who gets more by it. */
     readonly gains?: readonly MemberId[] | undefined;
+    /** The approvers when somebody asked. Whoever became one since does not count. Missing: in an older request. */
+    readonly counts?: readonly MemberId[] | undefined;
   };
   /** The Wire that a timed or permanent approval creates; null for a one-shot approval. */
   readonly grant: GrantShape | null;
@@ -270,8 +273,15 @@ export const mayApprove = (
   approver: MemberId,
   ask: AnswerRequest["ask"],
   now: number,
-): boolean =>
-  isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now), ask.gains);
+): boolean => {
+  const principal = (id: MemberId) => (graph.members.has(id) ? principalOf(graph, id).id : null);
+  // Another login of the same person counts as that person.
+  const then = ask.counts?.some((id) => principal(id) === principal(approver)) ?? true;
+  return (
+    then &&
+    isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now), ask.gains)
+  );
+};
 
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that

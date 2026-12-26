@@ -3,23 +3,26 @@
 import {
   KITSHN_ROOM_ID,
   atLeast,
+  cardTarget,
+  roomTarget,
   childrenOf,
   isActive,
   line,
   said,
   type AskLine,
-  type AskNames,
   type Graph,
   type Member,
   type MemberId,
   type OpInput,
+  type CardId,
   type RoomId,
   type Said,
+  type Target,
   type Wire,
 } from "@kitshn/core";
 import { automaticMemberships } from "../db/schema.ts";
 import { approvalsOf } from "./asks.ts";
-import { reviewGraph } from "./graph.ts";
+import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 
 type Members = ReadonlyMap<MemberId, Member>;
 export type MemberChange = OpInput<"member.set"> | OpInput<"member.delete">;
@@ -28,17 +31,18 @@ const NEW = "(new)" as MemberId;
 const SHOWN = 4;
 
 /**
- * Some names, and how many more there are. What somebody who reads this may not see only counts: its name is its ID.
- * `after` says more about one that shows.
+ * Some names, and how many more there are. What not everybody who reads this may see only counts (`shows`). `after` says
+ * more about one that shows.
  */
 export function named(
   ids: Iterable<string>,
   name: (id: string) => Said,
   [one, many]: readonly [string, string],
+  shows: (id: string) => boolean = () => true,
   after: (id: string) => Said = () => said``,
 ): Said | null {
   const all = [...new Set(ids)];
-  const known = all.filter((id) => name(id).text !== id);
+  const known = all.filter(shows);
   const shown = known.slice(0, SHOWN).map((id) => said`${name(id)}${after(id)}`);
   const more = all.length - shown.length;
   if (more === 0) return shown.length === 0 ? null : said`${shown}`;
@@ -55,21 +59,27 @@ export function strongest(wires: Iterable<Wire>): ReadonlyMap<string, Wire> {
   }
   return best;
 }
-type Names = Pick<AskNames, "member" | "card" | "room">;
-const placeOf = (graph: Graph, names: Pick<Names, "card" | "room">) => (id: string) =>
-  graph.rooms.has(id as RoomId) ? names.room(id) : names.card(id);
+export type Sees = (target: Target) => boolean;
+const targetOf = (graph: Graph, id: string): Target =>
+  graph.rooms.has(id as RoomId) ? roomTarget(id as RoomId) : cardTarget(id as CardId);
+const placeName = (graph: Graph) => (id: string) => {
+  const card = graph.cards.get(id as CardId);
+  return said`${card ? cardTitle(card) : (graph.rooms.get(id as RoomId)?.name ?? id)}`;
+};
 /** `Garden (control), Shop (view, in part) and 2 more` */
-export const places = (
-  graph: Graph,
-  wires: Iterable<Wire>,
-  names: Pick<Names, "card" | "room">,
-): Said | null => {
+export const places = (graph: Graph, wires: Iterable<Wire>, sees: Sees): Said | null => {
   const best = strongest(wires);
-  return named(best.keys(), placeOf(graph, names), ["place", "places"], (id) => {
-    const wire = best.get(id)!;
-    const asks = approvalsOf(graph, wire).length > 0 ? said`, with approvals` : said``;
-    return said` (${wire.level}${wire.ops === null ? said`` : said`, in part`}${asks})`;
-  });
+  return named(
+    best.keys(),
+    placeName(graph),
+    ["place", "places"],
+    (id) => sees(targetOf(graph, id)),
+    (id) => {
+      const wire = best.get(id)!;
+      const asks = approvalsOf(graph, wire).length > 0 ? said`, with approvals` : said``;
+      return said` (${wire.level}${wire.ops === null ? said`` : said`, in part`}${asks})`;
+    },
+  );
 };
 
 /** This Member and every group or account that it is in, also through another group. */
@@ -224,14 +234,17 @@ export function gainersOf(
   });
 }
 
-/** Names that tell two people of one name apart. The address of a login shows to nobody here. */
+/**
+ * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. Two of
+ * one name show their ID too.
+ */
 const nameIn =
-  (members: Members, names: Pick<Names, "member">) =>
+  (graph: Graph, members: Members) =>
   (id: string): Said => {
-    const member = members.get(id as MemberId);
-    const name = id === NEW || !names.member ? said`${member?.name ?? id}` : names.member(id);
-    const twice = [...members.values()].filter((each) => each.name === member?.name).length > 1;
-    return twice && id !== NEW && name.text !== id ? said`${name} (${id.slice(-4)})` : name;
+    if (!graph.members.has(id as MemberId)) return said`${members.get(id as MemberId)?.name ?? ""}`;
+    const name = nameOf(graph, id);
+    const twice = [...graph.members.keys()].some((each) => each !== id && nameOf(graph, each) === name);
+    return twice ? said`${name} (${id})` : said`${name}`;
   };
 
 /** The rows of somebody who joins: the ones that always show first, then what they get. */
@@ -239,7 +252,7 @@ export function joinRows(
   plan: Pick<Plan, "graph" | "before" | "after">,
   joins: Move,
   who: Said,
-  names: Names,
+  sees: Sees,
   now: number,
 ): readonly AskLine[] {
   const all = joins.acts?.login ? true : false;
@@ -247,11 +260,16 @@ export function joinRows(
   const wires = [...new Set(news.flatMap((each) => each.wires))];
   const duties = [...new Set(news.flatMap((each) => each.duties))];
   const whole = wires.filter(controlsAll);
-  const gets = places(plan.graph, wires, names);
+  const gets = places(
+    plan.graph,
+    wires.filter((wire) => !controlsAll(wire)),
+    sees,
+  );
   const waits = named(
     duties.map(({ targetId }) => targetId),
-    placeOf(plan.graph, names),
+    placeName(plan.graph),
     ["place", "places"],
+    (id) => sees(targetOf(plan.graph, id)),
   );
   return [
     ...(whole.length === 0
@@ -268,43 +286,54 @@ export function joinRows(
       : [
           line.power(
             (joins.acts.login === ""
-              ? said`${who} then acts as ${nameIn(plan.after, names)(joins.acts.as)}, also to approve.`
-              : said`Whoever signs in as ${joins.acts.login} then acts as ${nameIn(plan.after, names)(joins.acts.as)}, also to approve.`
+              ? said`${who} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve.`
+              : said`Whoever signs in as ${joins.acts.login} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}, also to approve.`
             ).text,
           ),
         ]),
     ...(waits === null ? [] : [line.power(said`${who} can then approve requests for: ${waits}`.text)]),
-    line.decides(gets === null ? said`${who} gets nothing new.`.text : said`${who} gets: ${gets}`.text),
+    // The lines above say the rest.
+    ...(gets !== null
+      ? [line.change(said`${who} ${joins.who.length === 1 ? "gets" : "get"}: ${gets}`.text)]
+      : whole.length > 0 || waits !== null || joins.acts !== undefined
+        ? []
+        : [line.change(said`${who} ${joins.who.length === 1 ? "gets" : "get"} nothing yet.`.text)]),
   ];
 }
 
 /** The title of the request: all that the caller chose. */
-export const memberHeadline =
-  (sql: SqlStorage, graph: Graph, input: MemberChange) =>
-  (names: AskNames): string => {
-    const plan = planOf(sql, graph, input);
-    const name = nameIn(plan.before, names);
-    const list = (ids: readonly MemberId[]) => named(ids, name, ["person", "people"]) ?? said`nobody`;
-    if (!("kind" in input)) return said`Delete ${name(input.memberId)}`.text;
-    if (input.memberId === null) {
-      if (input.kind === "leaf") return said`Add ${input.name}`.text;
-      const who = plan.joins === null ? said`` : said` with ${list(plan.joins.who)}`;
-      return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name}${who}`.text;
-    }
-    if (plan.full !== null) return said`Make ${name(plan.full)} a full Member`.text;
-    if (input.kind === "leaf")
-      return (
-        plan.joins
-          ? said`Change the sign-in of ${name(input.memberId)}`
-          : said`Rename ${name(input.memberId)} to ${input.name}`
-      ).text;
-    const what = name(input.memberId);
-    if (plan.joins && plan.leaves.length > 0) return said`Change who is in ${what}`.text;
-    if (plan.joins) return said`Add ${list(plan.joins.who)} to ${what}`.text;
-    if (plan.leaves.length > 0) return said`Take ${list(plan.leaves)} out of ${what}`.text;
-    return said`Rename ${what} to ${input.name}`.text;
-  };
+export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChange): string {
+  const plan = planOf(sql, graph, input);
+  const name = nameIn(plan.graph, plan.before);
+  const list = (ids: readonly MemberId[]) => named(ids, name, ["person", "people"]) ?? said`nobody`;
+  if (!("kind" in input)) return said`Delete ${name(input.memberId)}`.text;
+  if (input.memberId === null) {
+    if (input.kind === "leaf") return said`Add ${input.name}`.text;
+    const who = plan.joins === null ? said`` : said` with ${list(plan.joins.who)}`;
+    return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name}${who}`.text;
+  }
+  if (plan.full !== null) return said`Make ${name(plan.full)} a full Member`.text;
+  if (input.kind === "leaf")
+    return (
+      plan.joins
+        ? said`Change the sign-in of ${name(input.memberId)}`
+        : said`Rename ${name(input.memberId)} to ${input.name}`
+    ).text;
+  const what = name(input.memberId);
+  if (plan.joins && plan.leaves.length > 0) return said`Change who is in ${what}`.text;
+  if (plan.joins) return said`Add ${list(plan.joins.who)} to ${what}`.text;
+  if (plan.leaves.length > 0) return said`Take ${list(plan.leaves)} out of ${what}`.text;
+  // The same group again is no change, and the call then only says so.
+  return plan.before.get(input.memberId)?.name === input.name
+    ? said`Save ${what} as it is`.text
+    : said`Rename ${what} to ${input.name}`.text;
+}
 
+const losesText = (who: Said, people: number, gone: Said | null) =>
+  (gone === null
+    ? said`${who} ${people === 1 ? "loses" : "lose"} nothing.`
+    : said`${who} ${people === 1 ? "loses" : "lose"}: ${gone}`
+  ).text;
 const count = (sql: SqlStorage, query: string, ...values: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...values).one().n;
 const many = (n: number, one: string, more = one + "s") => said`${n} ${n === 1 ? one : more}`;
@@ -313,18 +342,18 @@ export function memberLines(
   sql: SqlStorage,
   graph: Graph,
   input: MemberChange,
-  names: AskNames,
+  sees: Sees,
   now: number,
 ): readonly AskLine[] {
   const plan = planOf(sql, graph, input);
-  const name = nameIn(plan.after, names);
-  const old = nameIn(plan.before, names);
+  const name = nameIn(plan.graph, plan.after);
+  const old = nameIn(plan.graph, plan.before);
   const lines: AskLine[] = [];
   if (plan.joins !== null) {
     const { who } = plan.joins;
-    lines.push(...joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, names, now));
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
-      lines.push(line.decides(said`Signs in as ${input.externalId}`.text));
+      lines.push(line.change(said`Signs in as ${input.externalId}`.text));
+    lines.push(...joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, sees, now));
   }
   if (plan.full !== null)
     lines.unshift(
@@ -336,7 +365,7 @@ export function memberLines(
   if ("kind" in input && input.memberId !== null) {
     const was = plan.before.get(input.memberId);
     if (was && was.name !== input.name && (plan.joins || plan.leaves.length > 0))
-      lines.push(line.decides(said`New name: ${input.name}`.text));
+      lines.push(line.change(said`New name: ${input.name}`.text));
   }
   if (plan.deletes === null) {
     if (plan.leaves.length > 0) {
@@ -344,19 +373,17 @@ export function memberLines(
         const has = holdersOf(plan.after, id);
         return wiresOf(plan.graph, holdersOf(plan.before, id), now).filter((wire) => !has.has(wire.who));
       });
-      const gone = places(plan.graph, new Set(lose), names);
+      const gone = places(plan.graph, new Set(lose), sees);
       const who = named(plan.leaves, old, ["person", "people"])!;
-      lines.push(
-        line.decides(gone === null ? said`${who} loses nothing.`.text : said`${who} loses: ${gone}`.text),
-      );
+      lines.push(line.change(losesText(who, plan.leaves.length, gone)));
     }
     return lines;
   }
   const id = plan.deletes;
   const member = plan.before.get(id);
-  const gone = places(plan.graph, wiresOf(plan.graph, holdersOf(plan.before, id), now), names);
+  const gone = places(plan.graph, wiresOf(plan.graph, holdersOf(plan.before, id), now), sees);
   const inside = member ? childrenOf(member) : [];
-  const who = member?.kind === "set" ? (named(inside, old, ["person", "people"]) ?? said`Nobody`) : old(id);
+  const who = (member?.kind === "set" ? named(inside, old, ["person", "people"]) : null) ?? old(id);
   const events = count(
     sql,
     "SELECT count(*) AS n FROM event_subscriptions WHERE owner=? AND retired_at IS NULL",
@@ -371,14 +398,18 @@ export function memberLines(
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
   return [
-    line.decides(gone === null ? said`${who} loses nothing.`.text : said`${who} loses: ${gone}`.text),
-    ...(events > 0 ? [line.decides(said`What they set up stops: ${many(events, "event")}`.text)] : []),
+    line.change(
+      member?.kind === "set" && inside.length === 0
+        ? said`Nobody is in it. Its shares end: ${gone ?? said`none`}`.text
+        : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
+    ),
+    ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
     ...(others.length > 0
-      ? [line.decides(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
+      ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
       : []),
     ...(member?.kind === "identity"
       ? [
-          line.decides(
+          line.change(
             said`Go on as Members of their own: ${named(inside, old, ["login", "logins"]) ?? said`nobody`}`
               .text,
           ),

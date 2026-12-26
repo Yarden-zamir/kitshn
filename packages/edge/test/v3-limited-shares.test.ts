@@ -195,6 +195,8 @@ const PLUGIN_ASKS = [
   "plugins.list",
   "identity.status",
   "place.update",
+  "device.invite",
+  "device.revoke",
   "exec.run",
   "exec.forward",
   ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
