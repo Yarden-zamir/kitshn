@@ -1171,13 +1171,19 @@ const tool = (command: string, args: readonly string[], missing: string) =>
     ),
   );
 
-/** Waits for a child process and answers its exit code; a missing program fails with `missing`. */
+/**
+ * Waits for a child process and answers its exit code, or 128 and the number of the signal that ended it; a missing
+ * program fails with `missing`.
+ */
 export function exitOf(child: ChildProcess, missing: string): Promise<number> {
   return new Promise((done, reject) => {
     child.on("error", (error: NodeJS.ErrnoException) =>
       reject(new CliError(error.code === "ENOENT" ? missing : errorText(error))),
     );
-    child.on("close", (code, signal) => done(code ?? exitCodeOf({ code: null, signal })));
+    // Node names a signal with its `SIG`, and a Job without.
+    child.on("close", (code, signal) =>
+      done(exitCodeOf({ code, signal: signal?.replace(/^SIG/, "") ?? null })),
+    );
   });
 }
 
