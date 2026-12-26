@@ -1513,9 +1513,20 @@ describe("a Compose app under a share that needs two approvals", () => {
             wake("f" + i, A, { handler: { kind: "command", run: `echo ${i} ` + "x".repeat(4000) } }),
           );
           const { data } = await deployed(f, big);
+          // The request has all the commands, so reading it again for each of them takes longer than all the rest.
+          let whole = 0;
+          const real = JSON.parse;
+          const parse = vi.spyOn(JSON, "parse");
+          parse.mockImplementation((text, ...rest) => {
+            if (text?.length > 400_000) whole += 1;
+            parse.mockClear();
+            return real(text, ...rest);
+          });
           await lands(f, data);
           expect(await all(f)).toHaveLength(100);
           expect(await compares(f, big)).toMatchObject({ ok: true, data: { changed: 0 } });
+          parse.mockRestore();
+          expect(whole).toBeLessThan(100);
         });
         for (const [what, change] of Object.entries({
           "the share of the caller goes": (f: Fixture) => f.unshare(),
