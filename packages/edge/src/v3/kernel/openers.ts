@@ -3,26 +3,40 @@ import type { CardId } from "@kitshn/core";
 import { cardTitle, loadGraph } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
 import { deletePluginKv, putPluginKv } from "../db/store.ts";
-import type { Caller } from "./op.ts";
+import { type Caller, OpFailure } from "./op.ts";
 
 export interface Opener {
   readonly login?: string;
   /** The digest of the Access assertion of the call. A client that sends no login has it too. */
   readonly signIn?: string;
 }
-export const openerOf = ({ login, signIn }: Pick<Caller, "login" | "signIn">): Opener => ({
-  ...(login === undefined ? {} : { login: login.login }),
-  ...(signIn === undefined ? {} : { signIn }),
-});
-
-/** The logins that somebody signs out, with their sign-ins at Cloudflare. */
-export interface SignedOut {
-  readonly logins: readonly string[];
-  readonly signIns: readonly string[];
+/** For everything that opens something. It refuses a caller of whom nobody could say later that it was theirs. */
+export function openerOf({ login, signIn, unnamed }: Pick<Caller, "login" | "signIn" | "unnamed">): Opener {
+  if (unnamed !== undefined) throw new OpFailure("refused", unnamed);
+  return {
+    ...(login === undefined ? {} : { login: login.login }),
+    ...(signIn === undefined ? {} : { signIn }),
+  };
 }
-/** A login counts for itself, because another one on the same sign-in can go on. */
-export const opened = ({ login, signIn }: Opener, { logins, signIns }: SignedOut): boolean =>
-  login === undefined ? signIn !== undefined && signIns.includes(signIn) : logins.includes(login);
+
+/** The logins of one person that somebody signs out. */
+export interface SignedOut {
+  readonly member: string;
+  readonly logins: readonly string[];
+  /** The sign-ins at Cloudflare of the logins of this person that go on. */
+  readonly stays: readonly string[];
+}
+/**
+ * Whether it ends with these logins. What names no login ends too, unless it belongs to a sign-in that goes on: its
+ * own sign-in can have run out since, and then nobody can say whose it was.
+ */
+export const opened = (
+  { login, signIn }: Opener,
+  caller: string,
+  { member, logins, stays }: SignedOut,
+): boolean =>
+  caller === member &&
+  (login === undefined ? signIn === undefined || !stays.includes(signIn) : logins.includes(login));
 
 /** What is open outside of kitshn. Every other thing is a Session or an hour on approvals. */
 export type Outside =
@@ -32,7 +46,7 @@ export type Outside =
   | { readonly share: CardId }
   /** The live logs of a Worker, which come straight from Cloudflare. */
   | { readonly tail: { readonly script: string; readonly id: string } };
-type Entry = Outside & Opener & { readonly until: number };
+type Entry = Outside & Opener & { readonly caller: string; readonly until: number };
 
 /** A share has no end of its own. */
 export const NO_END = Number.MAX_SAFE_INTEGER;
@@ -49,27 +63,36 @@ const entries = (sql: SqlStorage) =>
     .map(({ key, blob }) => ({ key, ...(JSON.parse(new TextDecoder().decode(blob)) as Entry) }));
 
 /** Remembers it until its time. A call that names nobody, such as one of a machine, has no login that can end. */
-export function noteOutside(sql: SqlStorage, by: Opener, what: Outside, until: number, now: number): void {
+export function noteOutside(
+  sql: SqlStorage,
+  by: Pick<Caller, "memberId" | "login" | "signIn" | "unnamed">,
+  what: Outside,
+  until: number,
+  now: number,
+): void {
+  const opener = openerOf(by);
   for (const old of entries(sql)) if (old.until <= now) deletePluginKv(sql, OUTSIDE, old.key);
-  const key = keyOf(what);
+  const key = keyOf(by.memberId, what);
   // Whoever opens it again has it from now on.
   deletePluginKv(sql, OUTSIDE, key);
-  if (by.login === undefined && by.signIn === undefined) return;
-  const entry: Entry = { ...what, ...by, until };
+  if (opener.login === undefined && opener.signIn === undefined) return;
+  const entry: Entry = { ...what, ...opener, caller: by.memberId, until };
   const { buffer } = new TextEncoder().encode(JSON.stringify(entry));
   putPluginKv(sql, OUTSIDE, key, buffer);
 }
-const keyOf = (what: Outside) =>
+/** Two people behind one address have a door each. */
+const keyOf = (caller: string, what: Outside) =>
   "door" in what
-    ? JSON.stringify(what.door)
+    ? "door:" + JSON.stringify([caller, what.door.cardId, what.door.ip])
     : "share" in what
       ? "share:" + what.share
       : "tail:" + what.tail.id;
 /** Somebody stopped it. */
-export const forgetOutside = (sql: SqlStorage, what: Outside) => deletePluginKv(sql, OUTSIDE, keyOf(what));
+export const forgetShare = (sql: SqlStorage, share: CardId) =>
+  deletePluginKv(sql, OUTSIDE, keyOf("", { share }));
 /** What they still have open there. */
 export const outsideOf = (sql: SqlStorage, who: SignedOut, now: number) =>
-  entries(sql).filter((each) => each.until > now && opened(each, who));
+  entries(sql).filter((each) => each.until > now && opened(each, each.caller, who));
 /** A port that stays open. `until: null`: until somebody stops it. */
 type OpenPort = { readonly name: string; readonly card: string } & (
   { readonly ip: string; readonly until: number } | { readonly until: null }

@@ -86,7 +86,7 @@ async function fixture(state: DurableObjectState) {
           name: "Test",
           ended: true,
           here: false,
-          ends: { logins: [], signIns: [] },
+          ends: { member: "a", logins: [], stays: [] },
           before: null,
           undo: null,
           others: 0,

@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The containment and proxy checks of the Health view, the issues that card managers report, and ignoring by kind,
-// against the demo map: attic runs a 4.6 daemon with no OS user check beside an account manager, studio an old one.
+// against the demo map: attic runs a 4.6 daemon with no OS user check beside an external plugin, studio an old one.
 import {
   BUILT_IN_ISSUE_KINDS,
   EVERYONE_MEMBER_ID,
@@ -99,8 +99,7 @@ describe("issue kinds", () => {
         "pause_active",
         "mixed_host_loopback",
         "machine_unguarded",
-        "accounts.logged_out",
-        "accounts.expiring",
+        "model-sync.no_space",
         "camera.storage_low",
       ]),
     );
@@ -126,7 +125,7 @@ describe("containment checks", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
     const mixed = issues.find((issue) => issue.id === "mixed_host_loopback:attic");
     expect(mixed).toMatchObject({ kind: "mixed_host_loopback", when: "later" });
-    expect(mixed?.text).toContain("Agent accounts");
+    expect(mixed?.text).toContain("Model sync");
     // The stronger issue replaces the plain unchecked mesh on the same machine.
     expect(kinds(issues, "attic")).not.toContain("server_mesh_unchecked");
   });
@@ -274,18 +273,16 @@ describe("proxy checks", () => {
 });
 
 describe("reported card issues", () => {
-  it("names the slot and card of an account issue, with Sign in as the fix", () => {
-    const issues = healthIssues(input({ cardIssues: demoCardIssues(NOW) }));
-    const out = issues.find((issue) => issue.kind === "accounts.logged_out");
-    expect(out).toMatchObject({
-      name: "Agent accounts",
-      text: "ChatGPT Pro is signed out, so what uses it fails.",
-      when: "later",
-      fix: { kind: "sign-in", cardId: "agent-accounts", slotId: "codex" },
-    });
-    expect(issues.find((issue) => issue.kind === "accounts.expiring")?.text).toBe(
-      "Claude Max signs out in 5 days.",
+  it("says a plugin kind in its own words when the plugin sent no text", () => {
+    const found = healthIssues(input({ cardIssues: demoCardIssues(NOW) })).find(
+      (issue) => issue.kind === "model-sync.no_space",
     );
+    expect(found).toMatchObject({
+      name: "Model sync",
+      text: "No space.",
+      when: "later",
+      fix: { kind: "card", cardId: "model-sync" },
+    });
   });
 
   it("shows a plugin kind on its card with the reported detail as text", () => {
@@ -300,7 +297,7 @@ describe("reported card issues", () => {
     const issues = healthIssues(
       input({
         cardIssues: {
-          "gone-card": [{ kind: "accounts.logged_out", severity: "warning", since: NOW }],
+          "gone-card": [{ kind: "camera.storage_low", severity: "warning", since: NOW }],
           riffle: [{ kind: "Bad Kind!", severity: "critical", since: NOW }],
         },
       }),
@@ -318,11 +315,9 @@ describe("ignoring", () => {
     expect(kinds(everywhere.ignored)).toEqual(["machine_unguarded"]);
     expect(everywhere.visible.length + everywhere.ignored.length).toBe(issues.length);
 
-    const onCard = splitIssues(issues, { "accounts.logged_out@agent-accounts": "forever" }, NOW);
-    expect(onCard.ignored.map((issue) => issue.id)).toEqual([
-      "card-issue:agent-accounts:accounts.logged_out:codex",
-    ]);
-    expect(kinds(onCard.visible)).toContain("accounts.expiring");
+    const onCard = splitIssues(issues, { "model-sync.no_space@model-sync": "forever" }, NOW);
+    expect(onCard.ignored.map((issue) => issue.id)).toEqual(["card-issue:model-sync:model-sync.no_space:"]);
+    expect(kinds(onCard.visible)).toContain("camera.storage_low");
   });
 
   it("shows an issue again once a snooze ends", () => {
@@ -336,15 +331,15 @@ describe("ignoring", () => {
       mutes: {
         ask: "forever",
         machine_unguarded: "forever",
-        "accounts.stale@agent-accounts": NOW + 5,
+        "camera.storage_low@trek-site": NOW + 5,
         job: NOW - 5,
       },
     });
     expect(activeRules(mutes, NOW)).toEqual([
       {
-        key: "accounts.stale@agent-accounts",
-        kind: "accounts.stale",
-        cardId: "agent-accounts",
+        key: "camera.storage_low@trek-site",
+        kind: "camera.storage_low",
+        cardId: "trek-site",
         until: NOW + 5,
       },
       { key: "machine_unguarded", kind: "machine_unguarded", cardId: null, until: "forever" },
@@ -364,7 +359,7 @@ describe("ignoring", () => {
       mutes: {
         ask: "forever",
         machine_unguarded: "forever",
-        "accounts.stale@agent-accounts": NOW + 5_000,
+        "camera.storage_low@trek-site": NOW + 5_000,
       },
     });
     expect(decoded).toEqual({ events: [], mutes: { ask: "forever" } });

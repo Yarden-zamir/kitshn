@@ -66,7 +66,7 @@ interface Kept {
 export class LocalEvents {
   readonly #source: string;
   /** The types that some subscription takes, from the `events` message of this connection; null while offline. */
-  #subscribed: ReadonlySet<EventType> | null = null;
+  #subscribed: ReadonlySet<string> | null = null;
   #kept: Kept[] = [];
   #syncing: Promise<void> | null = null;
   #again = false;
@@ -100,7 +100,7 @@ export class LocalEvents {
   }
 
   /** The `events` message of this connection: report the outbox, then publish what is kept. */
-  online(subscribed: readonly EventType[]) {
+  online(subscribed: readonly string[]) {
     this.#subscribed = new Set(subscribed);
     this.#sync();
   }

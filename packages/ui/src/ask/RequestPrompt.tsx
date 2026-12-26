@@ -201,8 +201,9 @@ function Disown({
       <p>
         {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
         {
-          " This also closes what it has open, such as a terminal. A terminal or command that it joined stops too, also one of yours."
+          " This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login. A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request that this login sent. A command that runs by itself goes on."
         }
+        {running && " You can stop this one in the Jobs of its card."}
         {ports.map(({ name, card, ip, until }) => (
           <span key={card + ip}>
             {" "}
@@ -220,7 +221,6 @@ function Disown({
         ))}
         {sites && " If it signed in to a Site, it stays signed in there."}
         {ahead && " It does not take back what the request did."}
-        {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">

@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { openerOf } from "./openers.ts";
+import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
@@ -59,6 +61,7 @@ import {
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
+  goneWireProblem,
   signedInGrantProblem,
   signedInWireProblem,
   isSelfReportedSet,
@@ -264,6 +267,8 @@ import {
   restoreConflict,
   touchedLater,
   undoProblem,
+  undoesNothing,
+  UNDOES_NOTHING,
   undoMoves,
 } from "./changes.ts";
 import {
@@ -420,6 +425,8 @@ export interface Caller {
   readonly login?: import("../requests/authority.ts").StartedBy;
   /** The digest of the Access assertion of a person, also when the client named no login. */
   readonly signIn?: string;
+  /** Why this call opens nothing that goes on after it: nobody could close it with its login (`openerOf`). */
+  readonly unnamed?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -1180,6 +1187,8 @@ async function dispatch(
       caller = { ...caller, ask: { ...caller.ask, continuation } };
       rawInput = input;
     }
+    // Before anybody is asked. `openerOf` refuses the same at the moment that something opens.
+    if (lastsAnHour(name) || plugins.registry.ops.get(name)?.op.opens) openerOf(caller);
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
     if (isEventOp(name)) return await runEventOp(storage, caller, name, rawInput, now, plugins);
@@ -1263,6 +1272,8 @@ async function run(
       return storage.transactionSync(() => endLook(storage.sql, caller.memberId, call.input, now));
   }
   // Before the gate, so no one is asked to approve an op that can only fail.
+  const gone = call.op === "wire.set" || call.op === "wire.share" ? goneWireProblem(call.input.ops) : null;
+  if (gone !== null) throw invalid(gone);
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
@@ -2698,6 +2709,7 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
   ...(caller.login === undefined ? {} : { login: caller.login }),
   ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
+  ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
@@ -5172,6 +5184,7 @@ function undo(
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
+  if (undoesNothing(sql, change.patch)) throw new OpFailure("invalid", UNDOES_NOTHING);
   const problem = undoProblem(sql, change.patch, rulesFor);
   if (problem !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
   for (const entry of change.patch)

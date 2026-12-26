@@ -7,6 +7,13 @@ export const LOGIN_NAME = {
   run: ["ALTER TABLE auth_sessions ADD COLUMN name TEXT NOT NULL DEFAULT 'Unknown device'"],
 } as const;
 
+/** Each call of a person that names no login looks for the one on its sign-in. */
+export const LOGIN_DIGEST = {
+  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_sessions'
+    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='auth_sessions_digest')`,
+  run: ["CREATE INDEX auth_sessions_digest ON auth_sessions(digest)"],
+} as const;
+
 export const identitySchema = [
   `CREATE TABLE auth_sessions (
     id TEXT PRIMARY KEY, handle_hash TEXT NOT NULL, digest TEXT NOT NULL,
@@ -35,4 +42,5 @@ export const identitySchema = [
     (table) => `CREATE INDEX ${table}_expiry ON ${table}(expires)`,
   ),
   ...LOGIN_NAME.run,
+  ...LOGIN_DIGEST.run,
 ] as const;

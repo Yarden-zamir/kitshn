@@ -1,4 +1,4 @@
-import { forgetOutside, NO_END, noteOutside, openerOf, type Opener } from "./openers.ts";
+import { forgetShare, NO_END, noteOutside, openerOf, type Opener } from "./openers.ts";
 import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
@@ -500,12 +500,12 @@ const stripAccepts = (plugins: readonly PluginReport[]) =>
   plugins.map(({ accepts: _accepts, ...plugin }) => plugin);
 
 const stripPluginExtras = (plugins: readonly PluginReport[]) =>
-  plugins.map(({ accepts: _accepts, issues: _issues, authOrigins: _origins, ...plugin }) => plugin);
+  plugins.map(({ accepts: _accepts, issues: _issues, ...plugin }) => plugin);
 
 /**
  * The plugins of a status as the socket attachment keeps them. Drop accepts are capped per plugin (protocol.ts), but
  * many external plugins — or non-Latin1 text, which V8 structured-clone stores at 2 bytes per UTF-16 code unit — can
- * still pass the 16 KiB limit; then accepts (and if still over, issue declarations and authOrigins) go, so the rest
+ * still pass the 16 KiB limit; then accepts (and if still over, issue declarations) go, so the rest
  * of the report still lands.
  */
 export function fitAttachment(plugins: readonly PluginReport[]): readonly PluginReport[] {
@@ -2914,15 +2914,8 @@ export class ConnectBridge {
               if (name === DOOR_OP && !plugin.external && isRecord(done) && isRecord(rawInput))
                 this.noteDoor(context.caller, cardId, String(rawInput["ip"]), done["seconds"]);
               if (name === LOCAL_PORT_OP && !plugin.external)
-                noteOutside(
-                  this.ctx.storage.sql,
-                  openerOf(context.caller),
-                  { share: cardId },
-                  NO_END,
-                  Date.now(),
-                );
-              if (name === "localhost.stop" && !plugin.external)
-                forgetOutside(this.ctx.storage.sql, { share: cardId });
+                noteOutside(this.ctx.storage.sql, context.caller, { share: cardId }, NO_END, Date.now());
+              if (name === "localhost.stop" && !plugin.external) forgetShare(this.ctx.storage.sql, cardId);
               const goesOn =
                 !plugin.external && ["service.stop", "service.remove"].includes(name)
                   ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
@@ -2934,6 +2927,7 @@ export class ConnectBridge {
             // A `session` op answers a Pass and is never sent: the daemon gets it in the spec of the redeem. It writes
             // a Job and a Pass, so it waits for Resume like any op that is no read. Each call sends its own key.
             ...sessionBase,
+            opens: true,
             unbound: ["key"],
             output: Schema.Unknown,
             run: async (context) => {
@@ -3317,13 +3311,7 @@ export class ConnectBridge {
   private noteDoor(caller: PluginCaller, cardId: CardId, ip: string, seconds: unknown) {
     const now = Date.now();
     if (typeof seconds === "number")
-      noteOutside(
-        this.ctx.storage.sql,
-        openerOf(caller),
-        { door: { cardId, ip } },
-        now + seconds * 1000,
-        now,
-      );
+      noteOutside(this.ctx.storage.sql, caller, { door: { cardId, ip } }, now + seconds * 1000, now);
   }
 
   /** Why nobody can open this local port on approvals. It asks nobody then. */

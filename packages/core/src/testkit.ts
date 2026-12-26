@@ -24,6 +24,7 @@ import {
   type WireId,
 } from "./model.ts";
 import type { CardCapabilities } from "./card.ts";
+import { signText, type MachinePrivateKey } from "./machine.ts";
 
 export const R = (id: string) => id as RoomId;
 export const C = (id: string) => id as CardId;
@@ -238,4 +239,11 @@ export function randomGraph(seed: number): GraphInput {
       }),
     );
   return { rooms, cards, members, wires };
+}
+
+/** An attestation for one audience, as a daemon from before #909 signs it. */
+export async function audienceToken(key: MachinePrivateKey, claim: object, now: number): Promise<string> {
+  const payload = JSON.stringify({ v: 1, aud: "accounts:c1", exp: now + 60_000, ...claim });
+  const body = Buffer.from(payload).toString("base64url");
+  return `${body}.${await signText(key, `kitshn-attest-v1\n${body}`)}`;
 }

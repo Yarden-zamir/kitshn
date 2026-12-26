@@ -2053,6 +2053,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       start: callOp({
+        opens: true,
         description:
           'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',
         input: StartInput,

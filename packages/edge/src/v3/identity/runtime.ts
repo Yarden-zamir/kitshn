@@ -180,10 +180,7 @@ export function runtimeRequests(
             id,
           )
           .toArray();
-        const who = {
-          logins: s.endsWith(by!.login),
-          signIns: s.signIns(by!.login).map((each) => each.digest),
-        };
+        const who = s.ending(by!.login, actor.member, s.starter(actor.id).login);
         const ports = openPorts(s.sql, outsideOf(s.sql, who, s.now()));
         sites ??= signsInToSites(s.sql, actor.member as MemberId, s.now());
         return { ...(ports.length > 0 ? { ports } : {}), ...(sites ? { sites } : {}) };

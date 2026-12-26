@@ -502,7 +502,7 @@ export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], out
 export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAccess {
   const list = JSON.stringify(who.logins);
   const requests = new Map<string, boolean>();
-  /** Whether one of them sent this request, or used its approvals. */
+  /** Whether one of them sent this request, or used its approvals. One that names no login can be theirs. */
   const theirs = (id: string) => {
     const known = requests.get(id);
     if (known !== undefined) return known;
@@ -511,16 +511,18 @@ export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAc
         .exec(
           `SELECT 1 FROM request_parents p LEFT JOIN request_operation_refs r ON r.parent=p.id
             WHERE p.id=? AND EXISTS(SELECT 1 FROM json_each(?)
-              WHERE value IN (json_extract(p.frozen,'$.startedBy.login'),json_extract(r.projection,'$.usedBy')))`,
+              WHERE value IN (json_extract(p.frozen,'$.startedBy.login'),json_extract(r.projection,'$.usedBy'))
+                OR json_type(p.frozen,'$.startedBy') IS NULL AND p.caller=?)`,
           id,
           list,
+          who.member,
         )
         .toArray().length > 0;
     requests.set(id, found);
     return found;
   };
-  const ends = (gate: Pick<SessionGate, keyof Opener | "request">) =>
-    opened(gate as Opener, who) || (gate.request !== undefined && theirs(gate.request));
+  const ends = (gate: Pick<SessionGate, keyof Opener | "caller" | "request">) =>
+    opened(gate as Opener, gate.caller, who) || (gate.request !== undefined && theirs(gate.request));
 
   const jobs = sql
     .exec<{ hash: string; job: string; used: string | null; context: string }>(

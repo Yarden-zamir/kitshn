@@ -717,7 +717,7 @@ it("says that a command that runs goes on, and where to stop it", () => {
   shownTo("runs");
   click("This wasn’t me");
   expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
-    "A command that runs goes on. You can stop it in the Jobs of its card.",
+    "A command that runs by itself goes on. You can stop this one in the Jobs of its card.",
   );
 });
 
@@ -736,7 +736,7 @@ it("names a port that stays open, before the person signs the login out", () => 
   );
   click("This wasn’t me");
   const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
-  expect(question).toContain("A terminal or command that it joined stops too, also one of yours.");
+  expect(question).toContain("A terminal that it joined closes too, also one of yours.");
   expect(question).toContain("Dev server stays open at its address until somebody stops it.");
   expect(question).toContain("If it signed in to a Site, it stays signed in there.");
   expect(screen.getByRole("link", { name: "Dev server" }).getAttribute("href")).toBe("/#card/dev");

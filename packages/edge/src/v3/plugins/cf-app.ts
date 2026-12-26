@@ -741,6 +741,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
        * when a script hits the limit on open tails.
        */
       logs_live: callOp({
+        opens: true,
         description: "Start a live Cloudflare tail of the script of an app card. Answers a wss URL to open.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),

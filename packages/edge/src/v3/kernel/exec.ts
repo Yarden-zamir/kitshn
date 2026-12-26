@@ -531,6 +531,7 @@ async function runOnce(
     name === "exec.ssh_key"
       ? await sshKeyPlan(sql, caller, rawInput, now, plugins)
       : planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
+  if (plan.session !== null) openerOf(caller);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([

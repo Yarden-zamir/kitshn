@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Refusal } from "@kitshn/core";
+import type { SignedOut } from "../kernel/openers.ts";
 import type { StartedBy } from "../requests/authority.ts";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { isTokenError } from "../access-token.ts";
@@ -312,18 +313,15 @@ export class Sessions {
    * on its sign-in. One whose sign-in ran out still counts, because it renews.
    */
   sender(member: string, handle: string | undefined, signIn: string): StartedBy | undefined {
-    const rows = this.sql
-      .exec<Login>(
-        `SELECT * FROM auth_sessions WHERE active=1 AND member=? AND ${handle === undefined ? "digest" : "handle_hash"}=?`,
-        member,
-        handle === undefined ? signIn : digest(handle),
-      )
-      .toArray()
-      .filter((row) => !this.signedOut(row.digest));
-    const [row] = rows;
-    return row && rows.length === 1
-      ? { login: row.handle_hash, name: row.name, since: row.issued }
-      : undefined;
+    const by = (column: "digest" | "handle_hash", value: string) =>
+      this.sql
+        .exec<Login>(`SELECT * FROM auth_sessions WHERE ${column}=? AND active=1`, value)
+        .toArray()
+        .filter((row) => row.member === member && !this.signedOut(row.digest));
+    const named = handle === undefined ? [] : by("handle_hash", digest(handle));
+    // A handle that kitshn does not know says nothing.
+    const [row, another] = named.length > 0 ? named : by("digest", signIn);
+    return row && !another ? { login: row.handle_hash, name: row.name, since: row.issued } : undefined;
   }
   /** Whether this person signed in with a client that has logins, also one that ended lately. */
   hasLogins(member: string): boolean {
@@ -365,6 +363,23 @@ export class Sessions {
       )
       .toArray();
     return [login, ...others.map((each) => each.login)];
+  }
+  /** What ends when somebody signs this login out. `own`: the login that says it, which ends only with a shared sign-in. */
+  ending(login: string, member: string, own: string): SignedOut {
+    const logins = this.endsWith(login).filter((each) => each !== own);
+    const over = new Set(this.signIns(login).map((each) => each.digest));
+    const others = this.sql
+      .exec<{ login: string }>(
+        "SELECT handle_hash AS login FROM auth_sessions WHERE member=? AND active=1 AND expires>?",
+        member,
+        this.now(),
+      )
+      .toArray()
+      .filter((each) => !logins.includes(each.login) && each.login !== login);
+    const stays = others
+      .flatMap((each) => this.signIns(each.login).map((row) => row.digest))
+      .filter((each) => !over.has(each));
+    return { member, logins, stays };
   }
   /**
    * Ends sign-ins, and keeps their Access assertions from starting a new login. `logins` never renew with another

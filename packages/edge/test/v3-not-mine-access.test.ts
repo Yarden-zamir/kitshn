@@ -64,7 +64,9 @@ async function device(f: Fixture) {
       "a browser with a passkey": (name: string, input: unknown) =>
         call("/op/passkey/" + name, input, browser, proof),
     },
-    passkey: (name: string, input: unknown) => call("/op/passkey/" + name, input, {}, proof),
+    again: () => call("/api/identity/capabilities", { version: 1 }),
+    disown: async (requestId: string) =>
+      (await call("/api/identity/disown", { requestId }, { "Kitshn-Login": handle! })).status,
   };
 }
 
@@ -286,8 +288,12 @@ describe("what a login that somebody signs out had open", () => {
       putCard(f.sql, card("game", { roomId: "shed", placeId: "box", capabilities: { workload } as never }));
       f.restart();
       const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
-      const opened = await f.own("kim", "ports.open_door", { cardId: "game", ip: "203.0.113.7" });
-      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      f.grant("shed", "jo");
+      // jo is at home with kim, behind the same address.
+      for (const who of ["kim", "jo"]) {
+        const opened = await f.own(who, "ports.open_door", { cardId: "game", ip: "203.0.113.7" });
+        expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      }
       elsewhere(f);
       const ports = (await f.view("kim", askId!))!.login!.ports!;
       expect(ports).toMatchObject([{ name: "game", card: "game", ip: "203.0.113.7" }]);
@@ -435,28 +441,107 @@ describe("a call that does not name its login as the Inbox does", () => {
       expect(f.requests()).toEqual(["cancelled"]);
     });
 
-  scenario("a passkey call has to name it, once the person has a login", async (f) => {
+  /** The passkey path, which has a sign-in of its own, without a cookie and without a handle. */
+  const passkey = async (f: Fixture, who: string, name: string, input: object, more = {}) => {
+    const jwt = await accessToken("step", { email: who + "@example.com" });
+    const headers = { "cf-access-jwt-assertion": jwt, ...more };
+    return (await f.post(who, "/op/passkey/" + name, JSON.stringify(input), headers)).json<Answer>();
+  };
+  const page = { origin, "sec-fetch-site": "same-origin" };
+
+  scenario("on the passkey path it opens something only as long as the person has no login", async (f) => {
     inShed(f);
-    const proof = await accessToken("step", { email: "kim@example.com" });
-    const plain = async (who = "kim", name = "exec.run", input: object = sh(f), jwt = proof) => {
-      const headers = { "cf-access-jwt-assertion": jwt };
-      return (await f.post(who, "/op/passkey/" + name, JSON.stringify(input), headers)).json<Answer>();
+    expect(await passkey(f, "kim", "exec.run", sh(f))).toMatchObject({ ok: true });
+    await device(f);
+    const before = f.sql.exec("SELECT id FROM jobs").toArray().length;
+    const opens: Record<string, object> = {
+      "exec.run": sh(f),
+      "exec.forward": { cardId: "box", port: 80, key: f.thumbprint },
+      "card.look": { cardId: "app", ops: ["jobs.list"] },
+      "deploy.start": { cardId: "app", key: f.thumbprint, hostnames: [], bundle: {} },
     };
-    // Without one it works as before.
-    expect(await plain()).toMatchObject({ ok: true });
-    const other = await device(f);
-    expect(await other.passkey("exec.run", sh(f))).toMatchObject({
-      status: 403,
-      error: {
-        code: "refused",
-        message: "This call names no login of kitshn. Update kitshn on this computer, then run kitshn login.",
-      },
+    for (const [name, input] of Object.entries(opens))
+      expect(await passkey(f, "kim", name, input), name).toMatchObject({
+        error: { code: "refused", message: expect.stringContaining("Update kitshn on this computer") },
+      });
+    expect(await passkey(f, "kim", "exec.run", sh(f), page)).toMatchObject({
+      error: { message: expect.stringContaining("Open the Inbox on the map, then try again.") },
     });
-    // Whoever owns kitshn can always stop it.
+    expect(f.sql.exec("SELECT id FROM jobs").toArray()).toHaveLength(before);
+    expect(f.requests()).toEqual([]);
+    // Everything else works: a change, a command without a client, and Pause.
+    vi.spyOn(ConnectBridge.prototype, "startJob").mockReturnValue(new Promise<never>(() => {}));
+    expect(await passkey(f, "kim", "room.rename", { roomId: "shed", name: "Hut" })).toMatchObject({
+      ok: true,
+    });
     await f.identity("owner", "inbox", {});
-    const owner = await accessToken("step", { email: "owner@example.com" });
-    expect(await plain("owner", "pause.set", { paused: true }, owner)).toMatchObject({ ok: true });
+    for (const paused of [true, false])
+      expect(await passkey(f, "owner", "pause.set", { paused })).toMatchObject({ ok: true });
   });
+
+  scenario("a phone without a login approves an ordinary request with a passkey", async (f) => {
+    f.unshare();
+    f.grant("garden", "bot", { asks: "owner" });
+    const { askId } = await f.op("bot", "room.rename", { roomId: "garden", name: "Orchard" });
+    // The owner has one on another device, such as their command line.
+    await f.identity("owner", "inbox", {});
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await passkey(f, "owner", "ask.answer", answer, page)).toMatchObject({ ok: true });
+  });
+
+  for (const how of ["before its login", "with an unknown cookie", "with two logins"] as const)
+    for (const over of [false, true])
+      scenario(`its terminal closes (${how}, its sign-in ran out: ${over})`, async (f) => {
+        inShed(f);
+        const issuedAt = Math.floor(Date.now() / 1000);
+        const token = await accessToken(
+          "admin",
+          { email: "kim@example.com" },
+          { issuedAt, expiresAt: issuedAt + 300 },
+        );
+        const call = async (path: string, body: unknown, more = {}) => {
+          const headers = { "cf-access-jwt-assertion": token, ...more };
+          return (await f.post("kim", path, JSON.stringify(body), headers)).json<
+            Answer & { handle: string }
+          >();
+        };
+        const signIn = async () => (await call("/api/identity/capabilities", { version: 1 })).handle;
+        let handle = how === "before its login" ? "" : await signIn();
+        if (how === "with two logins") await signIn();
+        const cookie = { ...page, cookie: `__Host-kitshn-login=${"x".repeat(43)}` };
+        const open = await call("/op/exec.run", sh(f), how === "with an unknown cookie" ? cookie : {});
+        expect(await f.opens(open.data)).toMatchObject({ ok: true });
+        f.report(open.data.jobId, { kind: "start" });
+        handle ||= await signIn();
+        const login = { "Kitshn-Login": handle, "Kitshn-Identity": "1" };
+        const { askId } = await call("/op/room.rename", { roomId: "garden", name: "Orchard" }, login);
+        elsewhere(f);
+        if (over) f.advance(6 * 60_000);
+        // One of the person's own that names no login, on a sign-in that goes on.
+        await f.identity("kim", "inbox", {});
+        await disown(f, askId);
+        expect(closes(f)).toEqual([open.data.jobId]);
+      });
+
+  scenario(
+    "a terminal of the person's own that names no login stays while its sign-in goes on",
+    async (f) => {
+      inShed(f);
+      const other = await device(f);
+      const { askId } = await other.own("room.rename", { roomId: "garden", name: "Orchard" });
+      f.advance(2000);
+      const mine = await device(f);
+      // A second login on the same sign-in, so the call does not say which one it is.
+      await mine.again();
+      const open = await mine.ways["no login"]("exec.run", sh(f));
+      expect(await f.opens(open.data)).toMatchObject({ ok: true });
+      f.report(open.data.jobId, { kind: "start" });
+      const bot = await (f.grant("shed", "bot"), f.op("bot", "exec.run", sh(f)));
+      expect(await f.opens(bot.data)).toMatchObject({ ok: true });
+      expect(await mine.disown(askId!)).toBe(200);
+      expect(closes(f)).toEqual([]);
+    },
+  );
 });
 
 describe("a Pass that its machine redeems while somebody signs the login out", () => {

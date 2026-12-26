@@ -2072,6 +2072,7 @@ export function releasePlugin(
         },
       }),
       bundle: callOp({
+        opens: true,
         description: "Open a direct Session to stage the approved Site on its machine.",
         ...gate,
         input: Schema.Struct({ ...ref, key: Schema.String, manifest: Manifest }),
