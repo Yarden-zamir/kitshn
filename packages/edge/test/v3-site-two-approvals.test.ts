@@ -15354,6 +15354,21 @@ describe("what the buttons of a Site keep to", () => {
       const answer = await press(f, "owner", {}, "restart");
       expect(answer.message).not.toMatch(/does not work any more|reaches only the card/);
     });
+  scenario("the page names the keys that the Action of a button reads", async (f) => {
+    await ready(f);
+    for (const key of ["B_KEY", "A_KEY"])
+      await f.op("owner", "values.set", { cardId: "app", key, value: `v-${key}`, preview: false });
+    const lines = async () => page(f, (await set(f, { ops: { restart: act } })).askId);
+    const all = "The Action restart gets every key of app, also a new one, with what it holds then. Now: ";
+    expect(await lines()).not.toContain(all);
+    actions(f, { secrets: ["app"] });
+    const text = await lines();
+    expect(text).toContain(`${all}A_KEY, B_KEY`);
+    expect(text).not.toContain("v-A_KEY");
+    const http = { run: undefined, kind: "http", method: "POST", url: "https://x.example.org/" };
+    actions(f, { ...http, body: "{secret:A_KEY}" });
+    expect(await lines()).toContain("The Action restart sends the keys A_KEY, with what they hold then.");
+  });
   scenario("keys that an Action gets later end the button, or it goes on", async (f) => {
     await ready(f);
     await passed(f, () => set(f));

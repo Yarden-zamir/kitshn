@@ -23,7 +23,8 @@ import { concurrencyOf, oneChance } from "@kitshn/core/subscription-rules";
 import { coversNothing } from "./command-page.ts";
 import { DEFAULT_MAX_ATTEMPTS, eventNeeds, keyNeeds, machinesOf, runNeed } from "./pubsub.ts";
 import type { Page } from "./service-page.ts";
-import { eachEnds, RUNS_STAY, storeDiffers } from "./standing-page.ts";
+import { storeDiffers } from "./action-needs.ts";
+import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>

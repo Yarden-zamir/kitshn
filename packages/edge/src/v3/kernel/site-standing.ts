@@ -33,7 +33,7 @@ import {
   type SecretRef,
 } from "@kitshn/core/active-site";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { actionRunNeeds } from "./action-needs.ts";
+import { actionRunNeeds, keysDiffer } from "./action-needs.ts";
 import type { Holds } from "./passes.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
 
@@ -90,12 +90,14 @@ function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement
   // Keys that the call itself names come on top.
   if (allowInputKeys.includes("secrets") || Object.hasOwn(fixedInput, "secrets")) return null;
   const card = graph.cards.get(cardId as CardId);
-  // `actionsOf` of exec.ts would close a circle of imports.
+  const action = name && actionOn(card, name);
+  if (!card || !action || action.secrets?.some((id) => id !== cardId)) return null;
+  return actionRunNeeds(graph, card, name, action);
+}
+// `actionsOf` of exec.ts would close a circle of imports.
+function actionOn(card: Card | undefined, name: string): RecipeAction | undefined {
   const all = ((card && capabilityConfig(card, "actions")) ?? {}) as Readonly<Record<string, RecipeAction>>;
-  if (card === undefined || name === undefined || !Object.hasOwn(all, name)) return null;
-  const { secrets = [] } = all[name]!;
-  if (secrets.some((id) => id !== cardId)) return null;
-  return actionRunNeeds(graph, card, name, all[name]!);
+  return Object.hasOwn(all, name) ? all[name] : undefined;
 }
 const cronsOf = (active: ActiveConfig, hook: string) =>
   Object.values(active.crons ?? {}).filter((cron) => cron.hook === hook);
@@ -321,12 +323,15 @@ function webhookLines(
   ];
 }
 function buttonLines(
+  sql: SqlStorage,
+  graph: Graph,
   { name, config }: SiteEntry & { readonly config: OpButtonConfig },
   names: AskNames,
 ): AskLine[] {
   const { op, cardId, level = "use" } = config;
   const card = names.card(cardId);
   const action = actionIn(config);
+  const runs = action && actionOn(graph.cards.get(cardId as CardId), action);
   const does = action
     ? said`run the Action ${action} of ${card}`.text
     : `${wantWords(op, { kind: "card" })} ${card.text}`;
@@ -336,15 +341,18 @@ function buttonLines(
     ...(action
       ? [
           line.differs(
-            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again. If it gets other keys, the button stops.`
+            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again. If that change gives it other keys, the button stops.`
               .text,
           ),
+          ...(runs ? keysDiffer(sql, runs, names, said`The Action ${action}`.text) : []),
         ]
       : []),
   ];
 }
 /** What the page says before anything else: where data goes, and who can start it. */
 export function entryLines(
+  sql: SqlStorage,
+  graph: Graph,
   card: Card,
   active: ActiveConfig,
   resting: readonly SiteEntry[],
@@ -355,7 +363,7 @@ export function entryLines(
     entry.kind === "hook"
       ? hookLines(entry as SiteEntry & { config: HookConfig }, active, card.id, names)
       : entry.kind === "button"
-        ? buttonLines(entry as SiteEntry & { config: OpButtonConfig }, names)
+        ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
         : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
   );
   const presses = resting.filter(({ kind }) => kind === "button").length;

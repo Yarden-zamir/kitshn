@@ -449,7 +449,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
               fields: [],
               restartsRun: true,
               inputs: (names, titled) => [
-                ...entryLines(card, next, entries, nameOf(graph, memberId), names),
+                ...entryLines(config.sql, graph, card, next, entries, nameOf(graph, memberId), names),
                 ...lines(names, titled)
                   // On approvals it works although whoever set it up may not do it.
                   .filter(

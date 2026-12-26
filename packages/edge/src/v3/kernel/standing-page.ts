@@ -3,7 +3,6 @@
 import {
   addressText,
   hiddenText,
-  keyRefsOf,
   line,
   said,
   spanText,
@@ -13,7 +12,7 @@ import {
   type CardId,
 } from "@kitshn/core";
 import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { valueKeys } from "../db/store.ts";
+import { keysDiffer } from "./action-needs.ts";
 import { coversNothing } from "./command-page.ts";
 import { removes } from "../plugins/action-shows.ts";
 import type { Inputs } from "./ask-names.ts";
@@ -24,30 +23,12 @@ import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
-/** What a store gives at each run, whatever it holds by then. */
-export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, gets = "It gets"): AskLine {
-  const held = [...valueKeys(sql, id)].sort();
-  const seen = held.every((key) => names.held(id, key, "app") !== undefined);
-  const now =
-    held.length === 0 ? said`none` : seen ? said`${held}` : said`${held.length} that not everybody here sees`;
-  return line.differs(
-    `${gets} every key of ${names.card(id).text}, also a new one, with what it holds then. Now: ${now.text}`,
-  );
-}
-
 /** What nobody can know when they approve: the lines of the box "Each run can differ". */
 function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNames): AskLine[] {
-  const { kind, service, secrets = [], headers = {}, body = "", trigger } = action;
-  const keys = [...new Set([...Object.values(headers), body].flatMap((text) => keyRefsOf(text)))];
+  const { kind, service, trigger } = action;
   return [
     ...(kind === "http"
-      ? keys.length === 0
-        ? []
-        : [
-            line.differs(
-              said`It sends the keys ${keys.map(({ key }) => key)}, with what they hold then.`.text,
-            ),
-          ]
+      ? []
       : [
           line.differs(
             service === undefined
@@ -55,7 +36,7 @@ function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNa
               : "It runs the programs of the version that the app has at that moment.",
           ),
         ]),
-    ...secrets.map((id) => storeDiffers(sql, id, names)),
+    ...keysDiffer(sql, action, names),
     ...(trigger === "webhook"
       ? [
           line.differs(
