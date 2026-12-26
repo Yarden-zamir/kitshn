@@ -12,7 +12,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { formatChangeText } from "../rooms/EntityText.tsx";
-import { askHref, changeDiff, fieldChanges, dayLabel, duration, groupByDay } from "./history.ts";
+import { askHref, changeDiff, fieldChanges, dayLabel, duration, groupByDay, requestHref } from "./history.ts";
 
 const NOW = new Date(2026, 11, 6, 0, 30).getTime();
 const graph = buildGraph(demoGraph(NOW));
@@ -217,8 +217,8 @@ describe("CHANGE_WORDS", () => {
       "login.sign_out": "login.sign_out",
       "login.sign_out_all": "login.sign_out_all",
       "login.untrust_device": "login.untrust_device",
-      "request.disown": "request.disown",
-      "request.cancel": "request.cancel sam card:minecraft",
+      "request.disown": "request.disown 3f2c",
+      "request.cancel": "request.cancel sam card:minecraft 3f2c",
       "ask.answer": "ask.answer a1 1h",
       "ask.revoke": "ask.revoke a1",
       "change.undo": "change.undo 4",
@@ -239,5 +239,9 @@ describe("askHref", () => {
   it("keeps ?demo=1 on the approval link, so the demo never calls the Worker", () => {
     expect(askHref("ask 1", "?demo=1")).toBe("/ask/ask%201?demo=1");
     expect(askHref("ask-1", "")).toBe("/ask/ask-1");
+    const several = { askId: "ask-1", several: true } as const;
+    expect(requestHref(several, "")).toBe("/ask/ask-1?request=1");
+    expect(requestHref(several, "?demo=1")).toBe("/ask/ask-1?demo=1&request=1");
+    expect(requestHref({ askId: "ask-1" }, "")).toBe("/ask/ask-1");
   });
 });

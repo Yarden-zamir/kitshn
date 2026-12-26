@@ -67,6 +67,38 @@ export function trackSql(sql: SqlStorage) {
   };
 }
 
+/**
+ * For one look at many things in a row, with no await and no write in it: the same question to SQLite is asked once. A
+ * statement that is no question throws.
+ */
+export function onceSql(sql: SqlStorage): SqlStorage {
+  const known = new Map<string, readonly Record<string, SqlStorageValue>[]>();
+  const once = new Proxy(sql, {
+    get(target, key) {
+      if (key !== "exec") return Reflect.get(target, key, target);
+      return (statement: string, ...args: SqlStorageValue[]) => {
+        if (!/^\s*(SELECT|WITH)\b/i.test(statement)) throw new Error("A look writes nothing");
+        const question = JSON.stringify([statement, args]);
+        let rows = known.get(question);
+        if (!rows) known.set(question, (rows = target.exec(statement, ...args).toArray()));
+        const answer = rows.map((row) => ({ ...row }));
+        return {
+          toArray: () => answer,
+          one: () => {
+            if (answer.length !== 1) throw new Error(`Expected one row, got ${answer.length}`);
+            return answer[0];
+          },
+          [Symbol.iterator]: () => answer[Symbol.iterator](),
+          rowsRead: 0,
+          rowsWritten: 0,
+        };
+      };
+    },
+  });
+  sources.set(once, storageKey(sql));
+  return once;
+}
+
 type Operation =
   | "wake"
   | "graph.load"

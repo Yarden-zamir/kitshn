@@ -31,6 +31,13 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly paths: readonly string[];
     /** The login of the person who started it, kept apart from the attempt to verify. */
     readonly startedBy?: StartedBy;
+    /**
+     * Who had the Member of the caller then (`Sessions.holder`). An older request has none, and so has one of a token or
+     * a repository.
+     */
+    readonly holder?: string;
+    /** Whom History lists it for (`history-index.ts`). A request of an older kitshn has none. */
+    readonly audience?: string;
     /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
     readonly completion: "retry" | "job" | "client" | "oauth";
@@ -86,6 +93,10 @@ export interface RequestAuthority {
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */
   asked(review: Review, actor: Actor): boolean;
   visible(review: Review, actor: Actor): boolean;
+  /** Who has the Member of the caller now, for a person. */
+  holder?(caller: string): string | null;
+  /** Everybody for whom `visible` can be true: who asks, and the Members that decide, such as a group. */
+  readers?(review: Review): readonly string[];
   /** Independent immediate-run, self, restricted caller and denial rules. */
   eligible(review: Review, row: Row, actor: Actor, action: RequestAction): boolean;
   /** Invalidate all challenges and action-bound proofs for this attempt. */

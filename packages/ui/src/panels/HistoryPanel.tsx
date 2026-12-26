@@ -17,9 +17,10 @@ import {
   type HistoryAskItem,
   type HistoryItem,
   type HistoryQuery,
+  type HistoryResponse,
   type HistoryStatus,
 } from "@kitshn/core/history";
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { roomPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -44,10 +45,12 @@ import { cardFace, memberName, placeLabel } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, jobMachine, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
+import { RequestText } from "../ask/RequestText.tsx";
 import {
   JOB_VERB,
   ago,
-  askHref,
+  requestHref,
+  requestNotes,
   duration,
   fullTime,
   groupByDay,
@@ -358,7 +361,8 @@ export function HistoryPanel(props: HistoryPanelProps) {
       ? roomPath(graph.rooms, scopeRoom)
       : (filter.cardId ?? filter.roomId ?? "All");
   const categories = HISTORY_CATEGORIES.filter((category) => category !== "map" || includeChanges);
-  const counts = page?.counts ?? { running: 0, failed: 0 };
+  const counts: NonNullable<HistoryResponse["counts"]> = page?.counts ?? { running: 0, failed: 0 };
+  const running = counts.running + (counts.moreRunning ? "+" : "");
 
   const detailFor = (item: HistoryItem) => (
     <HistoryDetail
@@ -491,7 +495,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
             >
               {CATEGORY_LABEL[category]}
               {category === "failures" && counts.failed > 0 && (
-                <span className="history-badge">{counts.failed}</span>
+                <span className="history-badge">{counts.failed + (counts.moreFailed ? "+" : "")}</span>
               )}
             </Button>
           ))}
@@ -506,10 +510,8 @@ export function HistoryPanel(props: HistoryPanelProps) {
               { value: "all", label: "All" },
               {
                 value: "running",
-                label: (
-                  <>Running{counts.running > 0 && <span className="history-badge">{counts.running}</span>}</>
-                ),
-                ariaLabel: counts.running > 0 ? `Running, ${counts.running}` : "Running",
+                label: <>Running{counts.running > 0 && <span className="history-badge">{running}</span>}</>,
+                ariaLabel: counts.running > 0 ? `Running, ${running}` : "Running",
               },
               { value: "failed", label: "Failed" },
               ...(includeChanges ? [{ value: "undoable" as const, label: "Undoable" }] : []),
@@ -711,10 +713,19 @@ function HistoryRow(props: HistoryRowProps) {
             <span className={cx("history-snippet mono clip", failed && "err")}>{item.job.summary}</span>
           )}
           {item.kind === "ask" && item.intent !== null && (
-            <span className="history-snippet clip">“{item.intent}”</span>
+            <span className="history-snippet clip">
+              “<RequestText value={item.intent} />”
+            </span>
           )}
           <span className="history-meta">
             <span className="history-actor">{memberName(graph, item.actorId, item.actorName)}</span>
+            {item.kind === "ask" &&
+              requestNotes(item).map((note) => (
+                <Fragment key={note}>
+                  <span aria-hidden="true">·</span>
+                  <span>{note}</span>
+                </Fragment>
+              ))}
             {machine !== null && machine !== item.cardId && (
               <>
                 <span aria-hidden="true">·</span>
@@ -772,7 +783,7 @@ function QuickAction({ item, label, graph, viewer, now, gateOptions, onToggle }:
     ) : null;
   if (item.kind === "ask")
     return item.state === "pending" && item.readable ? (
-      <a className="btn sm" href={askHref(item.askId)} target="_blank" rel="noreferrer">
+      <a className="btn sm" href={requestHref(item)} target="_blank" rel="noreferrer">
         Review ↗
       </a>
     ) : null;

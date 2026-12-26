@@ -42,7 +42,7 @@ import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history } from "./history.ts";
+import { changeDetail, history, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
@@ -68,6 +68,8 @@ export interface ParityContext {
   readonly machineStatus: (placeId: CardId) => MachineStatus;
   /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
   readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+  /** The requests of several people, as their pages show them to this viewer (`HistoryContext.requests`). */
+  readonly requests?: () => HistoryContext["requests"];
 }
 
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
@@ -119,6 +121,7 @@ export async function parityRoute(request: Request, path: string, context: Parit
   if (path === "/api/history" && method === "GET")
     return history(request, {
       ...context,
+      requests: context.requests?.() ?? null,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
       reader: jobReader(context.graph, context.viewer, context.now),
     });

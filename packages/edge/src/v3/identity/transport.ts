@@ -4,6 +4,7 @@ import { leafIdOf } from "../db/store.ts";
 import { memberGeneration, trustSettings } from "../db/identity-store.ts";
 import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
+import type { MemberId } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
@@ -55,6 +56,11 @@ export interface RequestTransport {
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   list(actor: Session, opened?: string): readonly RequestView[];
+  /**
+   * What the page of each request shows this Member, for many requests at once. null: they may not open it. It writes
+   * nothing. `session`: the login that reads, when it is known.
+   */
+  shown?(member: MemberId, session: string | null): ((id: string) => RequestView | null) | null;
   /** Whether this person may open the page of this request now. */
   opens?(actor: Session, id: string): boolean;
   actions(actor: Session): RequestActions;

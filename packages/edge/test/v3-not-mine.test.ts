@@ -43,7 +43,8 @@ describe("a request that ended, under the name of a person who did not send it",
         expect(await who.inbox(askId)).toMatchObject([{ state, disowned: true }]);
       expect(await sam.inbox(askId)).toMatchObject([{ login: { ended: true } }]);
       expect(f.room()).toBe(room);
-      const entries = () => f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray();
+      const entries = () =>
+        f.sql.exec("SELECT id FROM changes WHERE summary LIKE 'request.disown %'").toArray();
       expect(entries()).toHaveLength(1);
       expect(await disown(sam, askId)).toEqual([
         200,

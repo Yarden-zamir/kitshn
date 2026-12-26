@@ -393,7 +393,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "request.disown":
       return [CHANGE_WORDS[op]!];
     case "request.cancel":
-      if (parts.length === 3) {
+      // Its ID comes last, for History.
+      if (parts.length === 3 || parts.length === 4) {
         const [kind, id = ""] = parts[2]!.split(/:(.*)/s);
         return [
           `${CHANGE_WORDS[op]} of `,

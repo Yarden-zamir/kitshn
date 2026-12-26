@@ -64,6 +64,18 @@ export function hasLoginCookie(h: Headers) {
 /** The login that a request names, whoever sends it: a browser in its cookie, any other client in a header. */
 export const namedLogin = (h: Headers) =>
   h.get("Kitshn-Login") ?? loginCookies(h)[0]?.slice(cookie.length + 1);
+/** The login that a read of the map comes from, only to say which requests came from another one. It grants nothing. */
+export function readingSession(request: Request, s: Sessions, member: string): string | null {
+  const handle = namedLogin(request.headers);
+  if (!handle) return null;
+  try {
+    const session = byHandle(s, handle);
+    return session.member === member ? session.id : null;
+  } catch (error) {
+    if (error instanceof Refused) return null;
+    throw error;
+  }
+}
 function credentials(request: Request, s: Sessions) {
   const h = request.headers;
   const origin = h.get("origin");
@@ -431,7 +443,7 @@ export async function identityHttp(
           addChange(s.sql, {
             at: s.now(),
             member: actor.member as MemberId,
-            summary: "request.disown",
+            summary: "request.disown " + id,
             patch: encodePatch([]),
             undoes: null,
             undoBlocked:

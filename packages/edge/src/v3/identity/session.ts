@@ -148,6 +148,20 @@ export class Sessions {
       ),
     };
   }
+  /**
+   * Who has this Member now. It changes when somebody else gets it, also with the same ID and address, and stays when the
+   * person signs in again. null: nobody signs in as it.
+   */
+  holder(member: string): string | null {
+    const [row] = this.sql
+      .exec<{ email: string }>(
+        "SELECT external_id AS email FROM members WHERE id=? AND verifier='person'",
+        member,
+      )
+      .toArray();
+    const person = row && this.auth.person(row.email, this.now());
+    return person?.member === member ? digest(person.generation).slice(0, 16) : null;
+  }
   /** Resolve enrollment eligibility for a different person without authenticating as them. */
   keyAuthority(member: string): string | null {
     const row = this.sql

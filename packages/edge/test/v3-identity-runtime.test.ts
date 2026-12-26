@@ -1502,7 +1502,11 @@ describe("a request of several people that somebody takes back", () => {
     expect(f.room()).toBe("Garden");
     const [entry, ...rest] = f.sql.exec("SELECT * FROM changes WHERE summary LIKE 'request.%'").toArray();
     expect(rest).toEqual([]);
-    expect(entry).toMatchObject({ member: "sam", summary: "request.cancel sam room:garden", patch: "[]" });
+    expect(entry).toMatchObject({
+      member: "sam",
+      summary: "request.cancel sam room:garden " + askId,
+      patch: "[]",
+    });
   });
 
   scenario("takes an answer that comes at the same time no more", async (f) => {
@@ -1538,7 +1542,7 @@ describe("a request of several people that somebody takes back", () => {
     expect((await f.admin.inbox(askId))[0]?.takenBackBy).toBe("owner");
     expect(f.sql.exec("SELECT member, summary FROM changes ORDER BY id DESC LIMIT 1").one()).toEqual({
       member: "owner",
-      summary: "request.cancel sam room:garden",
+      summary: "request.cancel sam room:garden " + askId,
     });
   });
 
@@ -1607,7 +1611,7 @@ for (const requirements of [[approval], [approval, verification]])
       expect((await thief.post("inbox")).status).toBe(403);
       expect((await thief.post("capabilities", { version: 1 }, {}, false)).status).toBe(403);
       const change = sql.exec("SELECT member,summary FROM changes ORDER BY id DESC LIMIT 1").one();
-      expect(change).toEqual({ member: "sam", summary: "request.disown" });
+      expect(change).toEqual({ member: "sam", summary: "request.disown " + askId });
     },
   );
 
@@ -1657,7 +1661,7 @@ describe("a request stays closed, whatever changed around it", () => {
         // A second press finds nothing to do, and adds nothing to History.
         const again = "Chrome on a Mac was signed out already.";
         expect(await disown(sam, askId)).toEqual([200, { message: again }]);
-        const entries = f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray();
+        const entries = f.sql.exec("SELECT id FROM changes WHERE summary LIKE 'request.disown %'").toArray();
         expect(entries).toHaveLength(1);
         expect((await other.post("inbox")).status).toBe(403);
         expect(await f.admin.inbox()).toEqual([]);
@@ -1872,7 +1876,9 @@ describe('who "This wasn\'t me" signs out', () => {
     ]);
     expect([one[0], two[0]]).toEqual([200, 200]);
     expect([f.room(), await over(other)]).toEqual(["Garden", true]);
-    expect(f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray()).toHaveLength(1);
+    expect(f.sql.exec("SELECT id FROM changes WHERE summary LIKE 'request.disown %'").toArray()).toHaveLength(
+      1,
+    );
   });
 });
 
@@ -1890,7 +1896,7 @@ scenario("a request of a login that ended still closes, and nothing else ends", 
   // One entry for each closed request, and it names no device: every owner reads it.
   const [entry, ...rest] = sql.exec("SELECT * FROM changes WHERE summary LIKE 'request.disown%'").toArray();
   expect(rest).toEqual([]);
-  expect(entry).toMatchObject({ member: "sam", summary: "request.disown" });
+  expect(entry).toMatchObject({ member: "sam", summary: "request.disown " + askId });
   expect(JSON.stringify(entry)).not.toContain("Chrome");
 });
 

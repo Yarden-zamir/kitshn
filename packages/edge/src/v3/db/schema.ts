@@ -35,8 +35,10 @@ import {
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
+  REQUEST_STANDING,
 } from "./identity-migration.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
+import { REQUEST_HISTORY_ADDITION, REQUEST_HISTORY_REPAIR } from "./request-schema.ts";
 import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 
@@ -804,6 +806,8 @@ function checkIdentitySchema(sql: SqlStorage) {
       "extended_wire_cleanup",
       "extended_approver_cleanup",
       "graph_trust",
+      "request_history_close",
+      "request_history_delete",
     ])
       // Drain the cursor before workerd commits its transaction.
       sql.exec("EXPLAIN DROP TRIGGER " + trigger).toArray();
@@ -1094,6 +1098,9 @@ export const ADDITIONS: readonly Addition[] = [
       BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
   ),
   LOGIN_NAME,
+  REQUEST_HISTORY_ADDITION,
+  REQUEST_HISTORY_REPAIR,
+  REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
     when: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'",
@@ -1137,7 +1144,6 @@ export function migrateV3(
   if (row && String(from) !== row.value) throw new Error("Malformed schema version");
   const active =
     from === IDENTITY_SCHEMA_VERSION && (requested === undefined || requested === "activate-identity");
-  if (active) checkIdentitySchema(sql);
   const target = requested === "activate-identity" ? V3_SCHEMA_VERSION : (requested ?? V3_SCHEMA_VERSION);
   if (!Number.isInteger(from) || from < 0 || (!active && from > V3_SCHEMA_VERSION))
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
@@ -1162,6 +1168,7 @@ export function migrateV3(
       )
       .toArray();
     if (stamp?.value === ADDITIONS_STAMP) {
+      if (active) checkIdentitySchema(sql);
       wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
       return from;
     }
@@ -1191,6 +1198,8 @@ export function migrateV3(
         installed = V3_BASE_SCHEMA_VERSION;
       for (const addition of ADDITIONS) add(sql, addition);
       sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS_STAMP);
+      // Only now, because an addition can bring what the check looks for. If it fails, nothing of this update stays.
+      if (active) checkIdentitySchema(sql);
     }
     if (!active && requested === "activate-identity") {
       for (const statement of identityMigration) sql.exec(statement);

@@ -31,8 +31,15 @@ import {
   type OperationRequest,
   type DeployRequests,
 } from "./operation-requests.ts";
-import { hasLoginCookie, identityHttp, operationSession, namedLogin } from "../identity/http.ts";
+import {
+  hasLoginCookie,
+  identityHttp,
+  namedLogin,
+  operationSession,
+  readingSession,
+} from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
+import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
 import {
@@ -911,20 +918,58 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
+  /**
+   * For what History reads of the requests of several people. null: combined approvals are off, or there are none. It
+   * comes before the map is read, because it can wait for the login settings.
+   */
+  private async requestPages() {
+    const combined = this.combined("any");
+    if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_parents LIMIT 1").toArray().length)
+      return null;
+    await inTime(combined.runtime.requests?.prepare?.());
+    return combined.runtime;
+  }
   /** The requests that changed since the open windows heard of it, whoever changed them. */
   private readonly changedRequests = new Set<string>();
   /**
    * After a call: tells the open windows of the people of each request that changed. A read must never tell them, because
    * each window reads again when it hears of a change. `members`: something else changed for these people too.
    */
-  private tellInboxes(runtime: ReturnType<typeof transport>, members: readonly string[] = []): void {
+  private tellWindows(runtime: ReturnType<typeof transport>, members: readonly string[] = []): void {
     const requests = [...this.changedRequests];
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
+    this.tellHistory(runtime, requests);
   }
   private announceRequests(runtime: ReturnType<typeof transport>): void {
-    this.tellInboxes(runtime);
+    this.tellWindows(runtime);
     this.pushLater("identity request", () => this.pushRequests(runtime));
+  }
+  /**
+   * An open History reads again after a request of several people changed. Only the tabs of those who may open its page
+   * hear of it, so nobody notices a request that is hidden from them. The event names no request.
+   */
+  private tellHistory(runtime: ReturnType<typeof transport>, changed: readonly string[]): void {
+    if (changed.length === 0) return;
+    const { sql } = this.ctx.storage;
+    try {
+      const tabs = this.ctx.getWebSockets(TAB_TAG);
+      const members = new Set(
+        tabs.flatMap((socket) => this.ctx.getTags(socket).filter((tag) => tag !== TAB_TAG)),
+      ) as Set<MemberId>;
+      const graph = members.size === 0 ? null : loadGraph(sql);
+      const to = [...members].filter((member) => {
+        const audiences = graph === null ? [] : audiencesFor(sql, graph, member);
+        const mine = changed.filter((id) => isFor(sql, id, audiences));
+        const page = mine.length === 0 ? null : (runtime.requests?.shown?.(member, null) ?? null);
+        return page !== null && mine.some((id) => page(id) !== null);
+      });
+      if (to.length > 0) this.broadcast([{ event: { type: "requests.changed" }, to }]);
+    } catch (failure) {
+      if (dailyLimit(failure)) throw failure;
+      // History shows it at its next read.
+      console.error("v3 open tabs not told of a request", failure);
+    }
   }
   /** Cloudflare sends the live logs of a Worker itself, so it has to stop them. */
   private endTails({ outside }: EndedAccess): void {
@@ -5677,7 +5722,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         if (changed) {
           const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
-          this.tellInboxes(runtime, member === null ? [] : [member]);
+          this.tellWindows(runtime, member === null ? [] : [member]);
           this.pushLater("identity request", () => this.pushRequests(runtime));
         }
         // Also after a stop in the middle: the alarm knows a restart that this object did not get to.
@@ -6005,6 +6050,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (parentId !== undefined && !uuid(parentId)))
     )
       return error(403, "refused", "Unsupported automated request.");
+    const pages =
+      path === "/api/history" && request.method === "GET" && !forwardedCaller.preview
+        ? await this.requestPages()
+        : null;
     const graph =
       automated || machineEvent
         ? unattendedGraph(sql)
@@ -6395,6 +6444,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+        requests: () =>
+          pages?.requests?.shown?.(memberId, readingSession(request, pages.sessions, memberId)) ?? null,
       });
     return error(404, "not-found", "No such kernel route.");
   }
@@ -7803,7 +7854,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             await identity.requests?.prepare?.();
             identity.requests?.sweep();
           }
-          this.tellInboxes(identity);
+          this.tellWindows(identity);
           const storage = this.ctx.storage;
           const resume = "identity:resume-maintenance";
           const maintenance = await storage.get(resume);
