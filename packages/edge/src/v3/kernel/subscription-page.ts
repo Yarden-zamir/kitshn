@@ -7,6 +7,7 @@ import {
   namesCommit,
   namesItem,
   namesUpload,
+  resolveRunOnRef,
   said,
   spanText,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -149,9 +150,17 @@ function limitsOf(spec: SubscriptionSpec) {
   ];
 }
 
-/** Whether it names a group or a label, which another machine can join. */
-const namesGroup = (graph: Graph, { runOn }: SubscriptionSpec) =>
-  runOn !== undefined && (typeof runOn !== "string" || graph.members.get(runOn as MemberId)?.kind === "set");
+/** Whether it names more than one machine: a group or a label, which another machine can join, or several entries. */
+function namesGroup(graph: Graph, { runOn = [] }: SubscriptionSpec): boolean {
+  const refs = typeof runOn === "string" ? [runOn] : "allOf" in runOn ? runOn.allOf : runOn;
+  return (
+    refs.length > 1 ||
+    refs.some((ref) => {
+      const named = resolveRunOnRef(graph, ref);
+      return "member" in named && graph.members.get(named.member)?.kind === "set";
+    })
+  );
+}
 const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
