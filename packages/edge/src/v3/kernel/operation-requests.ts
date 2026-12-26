@@ -851,7 +851,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       addChange(sql, {
         at: now,
         member: memberId,
-        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)}`,
+        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)} ${id}`,
         patch: encodePatch([]),
         undoes: null,
         undoBlocked: "The request is closed. Send it again instead.",

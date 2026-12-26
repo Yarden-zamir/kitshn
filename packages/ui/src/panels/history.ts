@@ -14,7 +14,13 @@ import {
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
+import {
+  categoriesOf,
+  matchesWords,
+  type ChangeDetail,
+  type HistoryAskItem,
+  type HistoryItem,
+} from "@kitshn/core/history";
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { formatChangeText } from "../rooms/EntityText.tsx";
@@ -39,6 +45,17 @@ export function askHref(
   const demo = new URLSearchParams(search).get("demo") === "1";
   return `/ask/${encodeURIComponent(askId)}${demo ? "?demo=1" : ""}`;
 }
+/** The page of a request in History. Several people decide on a page of their own. */
+export function requestHref({ askId, several }: Pick<HistoryAskItem, "askId" | "several">, search?: string) {
+  const page = askHref(askId, search);
+  return several ? page + (page.includes("?") ? "&" : "?") + "request=1" : page;
+}
+/** What a row says of a request beyond its state: where it came from, and why it ended. */
+export const requestNotes = ({ from, takenBackBy, disowned }: HistoryAskItem): readonly string[] => [
+  ...(from === undefined ? [] : [`from ${from}`]),
+  ...(takenBackBy === undefined ? [] : [`taken back by ${takenBackBy}`]),
+  ...(disowned ? ["not sent by them"] : []),
+];
 
 export interface DayGroup {
   readonly label: string;
@@ -102,6 +119,7 @@ export function statusTag(item: HistoryItem): { readonly text: string; readonly 
       return item.undoes !== null ? { text: "UNDO", tone: "violet" } : null;
     case "ask":
       if (item.canceled) return { text: "CANCELED", tone: "stone" };
+      if (item.changed) return { text: "CHANGED", tone: "warning" };
       return {
         text: item.state.toUpperCase(),
         tone: ({ pending: "warning", approved: "green", denied: "coral", expired: "warning" } as const)[
@@ -164,7 +182,7 @@ export function searchText(item: HistoryItem, graph: Graph): string {
       ? `${item.summary} ${formatChangeText(item.summary, graph)} ${item.linkedAsk?.text ?? ""}`
       : item.kind === "job"
         ? `${item.job.kind} ${item.job.state} ${item.job.summary ?? ""}`
-        : `${item.op} ${item.text} ${item.intent ?? ""} ${item.state}`;
+        : `${item.op} ${item.text} ${item.intent ?? ""} ${item.changed ? "changed" : item.state}`;
   return `${own} ${memberName(graph, item.actorId, item.actorName)} ${item.actorName} ${card ? cardFace(card).title : ""} ${room?.name ?? ""}`.toLowerCase();
 }
 

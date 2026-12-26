@@ -4,6 +4,7 @@ import "../src/v3/identity/browser-ceremony.ts";
 import { Refused } from "../src/v3/identity/session.ts";
 import { type PushTarget } from "../src/v3/kernel/push.ts";
 import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
@@ -182,7 +183,16 @@ export async function fixture(state: DurableObjectState) {
       socket.accept();
       return socket;
     }
-    return { post, op, inbox, action, legacy, state, listen };
+    /** `GET /api/history`, as the map reads it. */
+    const historyText = async (query = "") => {
+      const { cookie } = headers;
+      const request = new Request(origin + "/api/history" + query, {
+        headers: { "cf-access-jwt-assertion": token, ...(cookie ? { cookie } : {}) },
+      });
+      return (await worker.fetch(request, bindings)).text();
+    };
+    const history = async (query?: string) => JSON.parse(await historyText(query)) as HistoryResponse;
+    return { post, op, inbox, action, legacy, state, listen, history, historyText };
   }
   const admin = await login("owner");
   const snapshot = async () =>

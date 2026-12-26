@@ -19,6 +19,8 @@ export type LiveEvent =
   | { readonly type: "recipe.changed" }
   /** Another release of the Worker runs, so the tab compares its UI with `/ui.json` (`tellTabs`). */
   | { readonly type: "release.changed" }
+  /** A request of several people that this viewer may open is new or changed. It does not say which one. */
+  | { readonly type: "requests.changed" }
   | { readonly type: "ask.created"; readonly askId: AskId }
   | { readonly type: "ask.used"; readonly askId: AskId }
   | { readonly type: "ask.answered"; readonly askId: AskId; readonly state: "approved" | "denied" }

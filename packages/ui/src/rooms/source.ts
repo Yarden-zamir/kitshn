@@ -116,6 +116,7 @@ export type LiveEvent =
   | { readonly type: "graph.changed"; readonly changeId: string | null }
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "recipe.changed" }
+  | { readonly type: "requests.changed" }
   | { readonly type: "ask.created"; readonly askId: string }
   | { readonly type: "ask.used"; readonly askId: string }
   | { readonly type: "ask.answered"; readonly askId: string; readonly state: "approved" | "denied" }
@@ -207,6 +208,7 @@ const EVENT_TYPES = [
   "graph.changed",
   "layout.changed",
   "recipe.changed",
+  "requests.changed",
   "ask.created",
   "ask.used",
   "ask.answered",
