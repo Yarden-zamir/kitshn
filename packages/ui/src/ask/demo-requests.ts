@@ -145,8 +145,108 @@ const ran = (now: number): RequestView => ({
   ],
 });
 
+const BACKUP = `#!/usr/bin/env -S bash -euo pipefail
+# Copies the photos to the second disk and checks the copy.
+from=/srv/photos
+to="/mnt/backup/$1"
+
+if ! mountpoint -q /mnt/backup; then
+  echo "The second disk is not there." >&2
+  exit 1
+fi
+
+mkdir -p "$to"
+rsync --archive --delete --exclude=.cache/ "$from/" "$to/"
+
+# Each file has to be the same on both sides.
+cd "$from"
+find . -type f -not -path './.cache/*' -print0 |
+  sort -z |
+  xargs -0 sha256sum > /tmp/photos.sha256
+cd "$to"
+sha256sum --check --quiet /tmp/photos.sha256
+rm /tmp/photos.sha256
+
+# Copies that are older than eight weeks go.
+find /mnt/backup -mindepth 1 -maxdepth 1 -type d -mtime +56 -print0 |
+  while IFS= read -r -d '' old; do
+    echo "Removing $old"
+    rm -rf -- "$old"
+  done
+
+df -h /mnt/backup
+`;
+/** Not in the list: a whole script for a machine, `/ask/request-script?demo=1&request=1` and `request-script-long`. */
+const script = (
+  now: number,
+  id: string,
+  text: string,
+  name: string,
+  words: readonly string[],
+): RequestView => {
+  const program = text.startsWith("#!/usr/bin/env -S")
+    ? ["/usr/bin/env", "-S bash -euo pipefail"]
+    : ["/usr/bin/env", "python3"];
+  return {
+    id,
+    installation: "home",
+    caller: "dana@example.com",
+    originDevice: null,
+    op: "exec.run",
+    target: "studio",
+    names: { caller: "Dana", target: "Studio" },
+    text: "run a script on studio",
+    effects: [],
+    command: {
+      argv: [...program, text, ...words],
+      script: { at: program.length, name },
+      facts: [
+        { label: "Machine", value: "Studio" },
+        { label: "As the user", value: "dana" },
+        { label: "Folder", value: "the home folder" },
+        { label: "What it runs", value: "this script, and the programs in it as they are at that moment" },
+        { label: "Input", value: "none" },
+      ],
+      variables: [],
+      input: "none",
+    },
+    decision: {
+      headline: null,
+      lines: [],
+      undo: { lost: "Undo cannot take back what a command did." },
+      access: "none",
+    },
+    expiresAt: now + 25 * MINUTE,
+    state: "pending",
+    rows: [
+      {
+        id: "you",
+        kind: "approval",
+        label: "An owner of Studio",
+        answered: false,
+        validUntil: null,
+        actions: ["approve", "deny"],
+        nonce: "demo",
+      },
+    ],
+  };
+};
+const COUNT = `#!/usr/bin/env python3
+import os
+print(len(os.listdir("/srv/photos")), "photos")
+`;
+
 export function demoRequests(): RequestSource {
-  let requests = [...seeded(Date.now()), answered(Date.now()), ran(Date.now())];
+  const now = Date.now();
+  let requests = [
+    ...seeded(now),
+    answered(now),
+    ran(now),
+    ...[
+      script(now, "request-script", COUNT, "count.py", []),
+      script(now, "request-script-long", BACKUP, "backup.sh", ["2026-12-26"]),
+    ].filter(({ id }) => location.pathname.endsWith(`/${id}`)),
+  ];
   const answer = async (response: RequestResponse) => {
     requests = requests.map((request) =>
       request.id === response.requestId

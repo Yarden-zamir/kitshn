@@ -4,6 +4,8 @@ import {
   DATA_WORDS,
   lastsAnHour,
   lookMs,
+  programName,
+  scriptLines,
   wantWords,
   wentAhead,
   type RequestAction,
@@ -135,7 +137,7 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
 
 /** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
 function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
-  const { argv, http, facts } = props.command;
+  const { argv, script, http, facts } = props.command;
   const on = <RequestText value={props.on} />;
   const action = http && facts.find(({ label }) => label === "Action")?.value;
   // A name takes the lines that it needs. Only a command is cut.
@@ -145,6 +147,16 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
         Run <bdi>{visibleText(action)}</bdi> for {on}
       </>
     );
+  if (script) {
+    const lines = scriptLines(argv[script.at] ?? "").length;
+    const [program = "", ...rest] = argv.slice(0, script.at);
+    return (
+      <>
+        Run a script of {lines} {lines === 1 ? "line" : "lines"} with{" "}
+        <bdi>{visibleText(programName([program, ...rest]))}</bdi> on {on}
+      </>
+    );
+  }
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>

@@ -5,15 +5,16 @@
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
-import { NO_ASK_HEADER, isRecord } from "@kitshn/core/client";
+import { NO_ASK_HEADER, isRecord, visibleText } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
 import type { CliIo, Credentials, Fetch, OpAnswer, OpClient } from "kitshn/v3";
 import { attestOf, type AttestSource } from "kitshn/attest-source";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
 import { processInput, stdinIsFile } from "kitshn/process-io";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { connect } from "node:net";
+import { dirname } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
@@ -365,10 +366,23 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
             `cards    ${daemon.grantsCount}`,
             ...(daemon.mesh === undefined ? [] : [`mesh     ${meshLine(daemon.mesh)}`]),
             ...statusContainmentLines(daemon),
+            ...(daemon.otherKitshn ? [otherKitshnLine(daemon.otherKitshn)] : []),
           ]),
     ].join("\n"),
   );
   return daemon === null ? 1 : 0;
+}
+
+/** `status` of a machine where a terminal starts another `kitshn` than the one of the daemon, such as an old copy. */
+export function otherKitshnLine(path: string, uid = process.getuid?.()): string {
+  let remove = `rm ${shellLine([path])}`;
+  try {
+    if (realpathSync(path).includes("/node_modules/")) remove = "npm uninstall -g kitshn";
+    else if (statSync(dirname(path)).uid !== uid) remove = `sudo ${remove}`;
+  } catch {
+    // It went meanwhile.
+  }
+  return `terminal ${visibleText(path)} is another kitshn, and your terminal finds it first. To use this one: ${remove}`;
 }
 
 /** The `mesh` line of `status`. */

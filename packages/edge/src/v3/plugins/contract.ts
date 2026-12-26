@@ -51,6 +51,13 @@ export class PluginError extends Error {
   }
 }
 
+/** The machine may have done it already, so nothing sends the call again by itself (`OpError.unconfirmed`). */
+export class UnconfirmedCall extends PluginError {
+  constructor(message: string) {
+    super("internal", message);
+  }
+}
+
 // ── Identity verifier ─────────────────────────────────────────────────────
 
 /** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */

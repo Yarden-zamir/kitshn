@@ -66,6 +66,8 @@ export const DecisionSchema = Schema.Struct({
 
 export const CommandShown = Schema.Struct({
   argv: Schema.Array(Schema.String),
+  /** The word `at` of `argv` is a whole script, which the machine starts as a file of this name. */
+  script: Schema.optionalKey(Schema.Struct({ at: Schema.Int, name: Schema.String })),
   /** kitshn itself makes this HTTP call: `argv` is its method and address. */
   http: Schema.optionalKey(Schema.Literal(true)),
   /** It is a query on the data of an app: `argv` is its text, and `facts` are the values that go into it. */

@@ -14,6 +14,29 @@ kitshn jobs stop box job-123
 
 `kitshn jobs <card>` names the machine of each run, if you may see that machine.
 
+### Run a whole script
+
+```sh
+kitshn run box --script deploy.sh -- staging
+make-script | kitshn run box --script -
+```
+
+The script goes to a Linux or macOS machine as it is, so you quote nothing. Its first line decides the program, as when you start the file yourself, for example `#!/usr/bin/env python3`. Without such a line, `sh` runs it. The program takes one argument there, as on Linux. For more, write `#!/usr/bin/env -S python3 -u`: macOS takes them by hand also without `-S`, and kitshn does not. Words after `--` are its arguments.
+
+- **Approval.** The request shows the whole script, and the approval counts for exactly this one.
+- **Input.** The script can read stdin, as a command can. With `--script -` it gets none, because stdin is the script.
+- **What stays.** The script is a file that only the user of the daemon can read, and it goes when the program ends. The list of processes shows its name and its arguments, and never what is in it. The request keeps the script, as it keeps a command.
+- **Limits.** 64 KB of text and 2,000 lines. Copy a larger one with `kitshn cp` first. It does not go with `--sync` or `--sh`.
+
+### What a command finds
+
+On Linux and macOS a command, an Action on the machine itself, a service and an event find the programs of your login shell. Its folders come after those of the system, so a program that the system has too stays the one of the system, such as the old `bash` of macOS. `kitshn` is always the program of the daemon.
+
+- **You installed something.** A command finds its folder after `kitshn service restart` on the machine, or at once with the full path of the program. Without that, kitshn asks your shell again once a day. A running service gets it at its next start.
+- **A folder is missing.** Only you and root may be able to write to it. kitshn leaves out a folder that others can write to.
+- **Slow shell files.** After 10 seconds kitshn stops and keeps the last folders. Leave out slow parts while `KITSHN_READS_PATH` is set, for example `[ -n "$KITSHN_READS_PATH" ] || start-slow-things`.
+- **Another `kitshn` in your terminal.** `kitshn status` names an old copy that your terminal finds first, and how to remove it.
+
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds, and the machine stops the command then. It does the same when the Session gets lost. The message names the Job, so you can see how it ended. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
 `run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away, and goes on where it stopped. Without `--follow`, a machine that does not answer for 30 seconds ends the command with an error, and you can run it again. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.

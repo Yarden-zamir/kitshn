@@ -299,6 +299,27 @@ it("shows each hidden character in a row of a command, so a folder cannot look l
   expect(rows).toEqual(["\u2068Folder\u2069 · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
 });
 
+it("shows a script as its file has it, and apart from it how it starts", () => {
+  const show = (text: string, more: readonly string[] = []) => {
+    const argv = ["/usr/bin/env", "python3", text, ...more];
+    const command = {
+      argv,
+      script: { at: 2, name: "a.py" },
+      facts: [],
+      variables: [],
+      input: "none",
+    } as const;
+    return commandMusts(command, "Kim")
+      .filter(({ lines }) => lines.length > 0)
+      .map(({ title, lines, mono }) => [title, ...lines, mono]);
+  };
+  expect(show('#!/usr/bin/env python3\nprint("a\u200b")\n', ["a b"])).toEqual([
+    ["The script, 2 lines", '#!/usr/bin/env python3↵\nprint("a\\u200b")', true],
+    ["How the script starts", '/usr/bin/env python3 a.py "a b"', true],
+  ]);
+  expect(show("exit")[0]).toEqual(["The script", "exit", true]);
+});
+
 it("shows a query alone, with its line breaks and every character that hides", () => {
   const facts = [{ label: "Value name, a text", value: "Pear" }];
   const argv = ["SELECT 1\nWHERE 'a' = \"b\u200b\" -- Approve once"];

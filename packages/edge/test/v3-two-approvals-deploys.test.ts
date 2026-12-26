@@ -437,7 +437,8 @@ byRun("the last of two approvals starts the workflow run again, and that attempt
 byRun("the run starts at once, without an alarm", async (f) => {
   const { askId } = await f.run("1");
   await both(f, askId);
-  await expect.poll(() => f.github.started).toEqual(["1"]);
+  await f.done();
+  expect(f.github.started).toEqual(["1"]);
 });
 
 byRun("a run that still goes on starts again as soon as it ended", async (f) => {
@@ -983,7 +984,7 @@ describe("a Compose app under a share that needs two approvals", () => {
       expect(await f.opens(data)).toMatchObject({ ok: true });
       f.report(data.jobId, { kind: "start" });
       f.report(data.jobId, live);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await f.done();
     };
     const send = (f: Fixture, actions: object, digest = "a") => f.deployApp(digest, {}, { actions });
     const deployed = async (f: Fixture, actions: object, digest?: string) => {
@@ -1556,7 +1557,7 @@ describe("a Compose app under a share that needs two approvals", () => {
             await change(f);
             f.changed();
             f.report(data.jobId, live);
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await f.done();
             const rows = f.events().allSubscriptions();
             const { approvalStands } = await import("../src/v3/kernel/standing.ts");
             const stands = rows.map((sub) => approvalStands(f.sql, sub.request, "event:" + sub.id));
@@ -1595,7 +1596,7 @@ describe("a Compose app under a share that needs two approvals", () => {
           f.restart();
           f.changed();
           f.report(data.jobId, live);
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await f.done();
           expect(await seen(f)).toEqual({ welcome: ["a", request, null] });
         });
         scenario("of two deploys only the newer one lands", async (f) => {
@@ -1604,7 +1605,7 @@ describe("a Compose app under a share that needs two approvals", () => {
           const second = await deployed(f, [fn("welcome", B)], {}, "b");
           await lands(f, second.data);
           f.report(first.data.jobId, live);
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await f.done();
           expect(await seen(f)).toEqual({ welcome: ["b", second.request, null] });
         });
         scenario("a function that moves, and another recipe with the same name", async (f) => {
@@ -1893,7 +1894,7 @@ describe("a Compose app under a share that needs two approvals", () => {
                 expect(await f.opens(done.data)).toMatchObject({ ok: true });
                 f.report(done.data.jobId, { kind: "start" });
                 f.report(done.data.jobId, way === "compose" ? live : { kind: "exit", code: 0, signal: null });
-                await new Promise((resolve) => setTimeout(resolve, 20));
+                await f.done();
               }
               log.push("stands " + stored());
               const expected = f
@@ -2067,9 +2068,7 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(await f.opens(data)).toMatchObject({ ok: true });
     f.report(data.jobId, { kind: "start" });
     f.report(data.jobId, live);
-    await vi.waitUntil(
-      () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='deploy-says'").toArray().length > 0,
-    );
+    await f.done();
 
     const page = async (who: string) => {
       const { askId } = await f.deployApp("a", {}, { hostAccess: ["docker-socket"] });
@@ -2405,7 +2404,8 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
     if (who.endsWith("off")) expect(combined).toBe(false);
     if (mode === "started") {
       // Nobody waits for a detached command, so the last approval starts it.
-      await expect.poll(starts).toBe(1);
+      await f.done();
+      expect(starts()).toBe(1);
       expect((await call()).askId).not.toBe(asked.askId);
       expect(starts()).toBe(1);
       return;
@@ -2448,7 +2448,8 @@ scenario("a detached command starts by itself once, and checks everything again"
     nextAction: { kind: "wait", onApproval: "startJob" },
   });
   await f.approve("owner", first.askId);
-  await expect.poll(started).toBe(1);
+  await f.done();
+  expect(started()).toBe(1);
   expect(await read()).toMatchObject({ state: "approved", nextAction: { kind: "followJob", cardId: "box" } });
 
   // kitshn keeps no value of a variable, so the caller sends this one again.
@@ -2467,14 +2468,18 @@ scenario("a detached command starts by itself once, and checks everything again"
   f.sites.offline = true;
   await both(f, waits);
   await both(f, late);
-  await expect
-    .poll(() => f.view("owner", waits))
-    .toMatchObject({ state: "ready", ran: "starts", why: expect.stringMatching("offline") });
+  await f.done();
+  expect(await f.view("owner", waits)).toMatchObject({
+    state: "ready",
+    ran: "starts",
+    why: expect.stringMatching("offline"),
+  });
   expect(started()).toBe(2);
   f.sites.offline = false;
   f.advance(60_000);
   await f.settle();
-  await expect.poll(started).toBe(4);
+  await f.done();
+  expect(started()).toBe(4);
   // Nothing is due any more.
   f.advance(HOUR / 4);
   await f.settle();
@@ -2509,7 +2514,8 @@ for (const [kind, caller] of Object.entries(CALLERS))
     }
     expect(asked).toMatchObject({ ok: false, startsItself: true });
     await both(f, asked.askId);
-    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    await f.done();
+    expect(sent.mock.calls.length).toBe(1);
     expect(f.requests()).toEqual(["consumed"]);
     expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: caller.who }]);
   });
@@ -2544,7 +2550,8 @@ describe("a detached command that waits for its machine", () => {
     f.sites.offline = true;
     await both(f, askId);
     const page = () => f.view("owner", askId!);
-    await expect.poll(page).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    await f.done();
+    expect(await page()).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
     /** The machine is back, and kitshn tries again. */
     const back = async (after = 60_000) => {
       f.sites.offline = false;
@@ -2559,7 +2566,8 @@ describe("a detached command that waits for its machine", () => {
     scenario(`starts on exactly the approvals of its request: ${who}`, async (f) => {
       const { page, back, open, started } = await waiting(f, who);
       await back();
-      await expect.poll(started).toBe(1);
+      await f.done();
+      expect(started()).toBe(1);
       expect(await page()).toMatchObject({ state: "consumed", ran: "runs" });
       expect([f.requests(), open()]).toEqual([["consumed"], 0]);
       expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
@@ -2574,7 +2582,8 @@ describe("a detached command that waits for its machine", () => {
     f.cameOnline("box");
     f.cameOnline("box");
     await alarm;
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
     f.advance(5 * 60_000);
     await f.settle();
     expect([started(), open()]).toEqual([1, 0]);
@@ -2599,7 +2608,8 @@ describe("a detached command that waits for its machine", () => {
       return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     });
     await back();
-    await expect.poll(() => started() > 0 || !f.requests().includes(null)).toBe(true);
+    await f.done();
+    expect(started() > 0 || !f.requests().includes(null)).toBe(true);
     f.cameOnline("box");
     f.advance(1000);
     await f.settle();
@@ -2645,7 +2655,8 @@ describe("a detached command that waits for its machine", () => {
       return orig.call(this);
     });
     await back(HOUR - 1000);
-    await expect.poll(() => check.mock.calls.length).toBeGreaterThan(0);
+    await f.done();
+    expect(check.mock.calls.length).toBeGreaterThan(0);
     await back(60000);
     expect(started()).toBe(0);
   });
@@ -2657,7 +2668,8 @@ describe("a detached command that waits for its machine", () => {
     const retries = Promise.all([call(), call()]);
     f.cameOnline("box");
     await retries;
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
     f.advance(60_000);
     await f.settle();
     expect(started()).toBe(1);
@@ -2668,7 +2680,8 @@ describe("a detached command that waits for its machine", () => {
     const { askId, started, back, page } = await waiting(f, "bot");
     vi.mocked(ConnectBridge.prototype.startJob).mockRejectedValue(new UnconfirmedJobRequest("lost reply"));
     await back();
-    await expect.poll(page).toMatchObject({ ran: "unsure" });
+    await f.done();
+    expect(await page()).toMatchObject({ ran: "unsure" });
     f.restart();
     await back(10 * 60_000);
     expect(started()).toBe(1);
@@ -2736,7 +2749,8 @@ describe("a detached command that waits for its machine", () => {
     expect(asked).toMatchObject({ startsItself: true });
     await both(f, asked.askId);
     await f.settle();
-    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    await f.done();
+    expect(sent.mock.calls.length).toBe(1);
     expect(f.requests()).toEqual(["consumed"]);
   });
 
@@ -2759,7 +2773,8 @@ describe("a detached command that waits for its machine", () => {
     const { started } = await waiting(f);
     f.sites.offline = false;
     f.cameOnline("box");
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
   });
 
   const ends: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
@@ -2839,7 +2854,8 @@ describe("a detached command that waits for its machine", () => {
     expect(started()).toBe(0);
     f.pause(false);
     await back(HOUR / 4);
-    await expect.poll(started).toBe(1);
+    await f.done();
+    expect(started()).toBe(1);
   });
   scenario("tries for an hour, also when nobody looked in the meantime", async (f) => {
     const { askId, back, started } = await waiting(f, "bot");
@@ -4240,4 +4256,75 @@ describe("the recipe of a deploy that people approved", () => {
       expect((await save(f, "1")).error).toBeUndefined();
       expect(stored(f)).toBe(true);
     });
+});
+
+describe("the preview of a pull request, whose app asks one person", () => {
+  /** Each push is a run of its own. */
+  const push = (oidcRunId: string) => ({
+    ...REPO,
+    preview: true,
+    oidcPr: 12,
+    oidcHeadRef: "fix/cart",
+    oidcRunId,
+    oidcRunAttempt: "1",
+    oidcEvent: "pull_request",
+    oidcRef: "refs/pull/12/merge",
+  });
+  const hostname = "pr-12.example.com";
+  const NOBODY = "Nobody approved this run for the preview";
+  /** The preview of this app that the owner approved for run 1. */
+  const approved = async (f: Fixture, cardId: string) => {
+    f.unshare();
+    f.grant("garden", "shop", { asks: "owner" });
+    f.shareWith("shop", { targetId: "zone-example_com" });
+    f.changed();
+    const ensure = () => f.as(push("1"), "deploy.preview_ensure", { cardId, pr: 12, hostname });
+    const { askId } = await ensure();
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await ensure()).toMatchObject({ ok: true });
+  };
+
+  scenario("a Compose app starts on its machine in that run only", async (f) => {
+    machineOf(f);
+    const workload = { driver: "compose", hostnames: ["shop.example.com"], status: "online" };
+    putCard(f.sql, card("shopapp", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    await approved(f, "shopapp");
+    const start = (run: string) =>
+      f.as(push(run), "deploy.start", {
+        cardId: "shopapp-pr-12",
+        key: f.thumbprint,
+        hostnames: [hostname],
+        bundle: {
+          file: "compose.yaml",
+          port: null,
+          environment: "pr-12",
+          recipeKey: "app",
+          dump: null,
+          files: { count: 1, digest: "a".repeat(64) },
+          envNames: [],
+        },
+      });
+    expect((await start("2")).error?.message).toContain(NOBODY);
+    const { data } = await start("1");
+    f.changed();
+    expect(await f.opens(data)).toMatchObject({ ok: true, job: { spec: { cardId: "shopapp-pr-12" } } });
+  });
+
+  scenario(
+    "a Worker uploads its files in that run only, and goes when the pull request closes",
+    async (f) => {
+      await approved(f, "api");
+      const plan = { ...(await f.workerPlan(FILES)), cardId: "api-pr-12", hostnames: [hostname] };
+      const send = (run: string) => f.as(push(run), "cf-app.deploy", plan);
+      expect((await send("2")).error?.message).toContain(NOBODY);
+      expect(await send("1")).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+      const closed = { ...push("3"), oidcPr: null, oidcRef: "refs/heads/main" };
+      expect(await f.as(closed, "cf-app.teardown", { cardId: "api-pr-12" })).toMatchObject({ ok: true });
+      expect(await f.as(closed, "deploy.preview_remove", { cardId: "api", pr: 12 })).toMatchObject({
+        ok: true,
+        data: { removed: true },
+      });
+    },
+  );
 });
