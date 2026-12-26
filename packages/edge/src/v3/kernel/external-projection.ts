@@ -6,6 +6,7 @@ import {
   LEASE_MS,
   normalizeWireRequirements,
   type CardId,
+  type Graph,
   type MemberId,
   type Requirement,
 } from "@kitshn/core/client";
@@ -44,6 +45,18 @@ export function projectIdentity(
         return { ...scope, asks: null, needsPasskey: false };
       }),
   });
+  // Passkeys count as given, for `pushGraph` only. Each Wire keeps `needsPasskey`, so only people receive it.
+  let verified: Graph | undefined;
+  const passkeysGiven = () =>
+    (verified ??= buildGraph({
+      ...input,
+      wires: input.wires.flatMap((wire) => {
+        const rows = normalizeWireRequirements(wire);
+        if (rows.some((row) => row.kind !== "verification")) return [];
+        const { requirements: _, ...scope } = wire;
+        return [{ ...scope, asks: null, needsPasskey: rows.length > 0 }];
+      }),
+    }));
   const facts = buildGraph({ ...input, wires: [] });
   const policy = buildWirePolicy(input, { defaultAgeMs: trust.defaultAgeMs, methods: () => [] });
   return {
@@ -58,6 +71,7 @@ export function projectIdentity(
         trust.defaultAgeMs,
       ).access(id, now, "off"),
     facts,
+    passkeysGiven,
     compileOffline: <T>(compile: (index: typeof offline) => T) => compile(offline),
     permits(caller: MemberId, requirements: readonly Requirement[], now: number) {
       if (facts.members.get(caller)?.kind !== "leaf") return false;

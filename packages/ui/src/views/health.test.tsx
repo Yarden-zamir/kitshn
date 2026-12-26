@@ -121,6 +121,31 @@ describe("what counts as Fix now", () => {
     expect(at([])).toEqual([]);
   });
 
+  it("names the Access application that has the address, and never a way that opens it in between", () => {
+    const says = (effect: "down" | "exposed", alone = true, cardId: string | null = "docs") => {
+      const guard = { name: "Old portal", address: "docs.example.com", alone };
+      const row = problem({ kind: "access_app", effect, holder: null, guard, cardId, retryAt: null });
+      const [found] = only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics([row]) })));
+      expect(found).toMatchObject({ when: "now", fix: { kind: cardId === null ? "settings" : "card" } });
+      return found!.text;
+    };
+    const closed =
+      "The Access application “Old portal” guards docs.example.com, so kitshn does not open that address. kitshn did not make that one and never changes it. ";
+    expect(says("down")).toBe(
+      `${closed}Give the card another address. Or first remove the address from what serves it now. Then remove that application. kitshn makes its own guard within an hour.`,
+    );
+    expect(says("down", false)).toContain("Then take the address out of that application.");
+    // The sessions of the machines have no other address.
+    expect(says("down", true, null)).toBe(
+      `${closed}First remove the address from what serves it now. Then remove that application. kitshn makes its own guard within an hour.`,
+    );
+    // kitshn serves the address already, so the card leaves it first.
+    expect(says("exposed")).toBe(
+      "The Access application “Old portal” decides who gets in at docs.example.com, not the map. kitshn did not make that one and never changes it. Give the card another address. To use this one again, remove that application after that, and then give it back to the card.",
+    );
+    expect(says("exposed", true, null)).not.toContain("another address");
+  });
+
   it("names each app that is not on the new computer of its machine, and the button that brings it back", () => {
     const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
     const placements = {

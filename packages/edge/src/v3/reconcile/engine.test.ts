@@ -162,6 +162,128 @@ describe("reconcile", () => {
     expect(failed.routesSettled(["other.example.com", "site.example.com"])).toBe(false);
   });
 
+  describe("an address that another Access application guards", () => {
+    const KEY = "site:site.example.com";
+    const theirs = { id: "theirs", aud: "aud-theirs", name: "Old portal", domain: "site.example.com" };
+    const row = (store: MemoryStore) => store.get("access_app", KEY)!;
+    const error = (store: MemoryStore) => JSON.parse(row(store).error ?? "null") as Record<string, unknown>;
+
+    it("stays closed, blocks no other one, and leaves that application alone", async () => {
+      const { store, cf, run } = setup();
+      cf.accessApps = [theirs];
+      const blocked = await run();
+      expect(cf.take()).toEqual(["put access_policy", "put access_app", "put tunnel_ingress"]);
+      expect(row(store).applied).toBeNull();
+      expect(error(store)).toMatchObject({
+        message: 'The Access application "Old portal" guards site.example.com, and kitshn did not make it.',
+        effect: "down",
+        guard: { name: "Old portal", address: "site.example.com", alone: true },
+      });
+      expect(blocked).toMatchObject({ settled: false, unguarded: [KEY], nextRetryAt: T0 + HOUR });
+      expect(blocked.routesSettled(["other.example.com"])).toBe(true);
+      expect(blocked.routesSettled(["other.example.com", "site.example.com"])).toBe(false);
+      // The same while it waits for the next try.
+      const waits = await run(undefined, undefined, T0 + HOUR / 2);
+      expect(cf.take()).toEqual([]);
+      expect(waits.routesSettled(["other.example.com"])).toBe(true);
+      expect(waits.unguarded).toEqual([KEY]);
+      // The application goes, and the next try finishes.
+      cf.accessApps = [];
+      const done = await run(undefined, undefined, T0 + HOUR);
+      expect(cf.take()).toEqual(["put access_app", "put tunnel_ingress", "put dns"]);
+      expect(done).toMatchObject({ settled: true, unguarded: [] });
+    });
+
+    it("gets its guard, its route and its record in this order, once that application is gone", async () => {
+      const { cf, run } = setup();
+      const edge = [exposure({ kind: "r2" })];
+      cf.accessApps = [theirs];
+      await run(undefined, edge);
+      cf.take();
+      cf.accessApps = [];
+      expect((await run(undefined, edge, T0 + HOUR)).settled).toBe(true);
+      expect(cf.take()).toEqual(["put access_app", "put worker_route", "put dns"]);
+    });
+
+    it("never takes over that application, whatever its name is by then", async () => {
+      const { store, cf, run } = setup();
+      cf.accessApps = [theirs];
+      await run();
+      cf.accessApps = [{ ...theirs, name: "kitshn site.example.com" }];
+      cf.take();
+      const next = await run(undefined, undefined, T0 + HOUR);
+      expect(cf.take()).toEqual(["put access_app"]);
+      expect(row(store).applied).toBeNull();
+      expect(error(store)["guard"]).toBeUndefined();
+      expect(next.routesSettled(["other.example.com"])).toBe(true);
+    });
+
+    it.each([
+      ["another domain", { self_hosted_domains: ["site.example.com", "wiki.example.com"] }],
+      ["a destination", { destinations: [{ type: "public", uri: "wiki.example.com" }] }],
+      ["all Workers", { destinations: [{ type: "all_workers" }] }],
+    ])("says that the application also guards %s", async (_, more) => {
+      const { store, cf, run } = setup();
+      cf.accessApps = [{ ...theirs, ...more } as never];
+      await run();
+      expect(error(store)["guard"]).toMatchObject({ name: "Old portal", alone: false });
+    });
+
+    it.each([0, 1])("names the application that has session host %i", async (at) => {
+      const { store, cf } = setup();
+      const hosts = ["kitshn-s-mac.example.com", "kitshn-s-pi.example.com"];
+      cf.accessApps = [{ ...theirs, domain: hosts[at]! }];
+      const sessions = { hostnames: hosts, people: ["alice@example.com"], tokenIds: [] };
+      const exposures = hosts.map((host) => exposure(undefined, host));
+      const { objects } = plan(world([]), exposures, T0, "off", { sessions });
+      const result = await reconcile({ desired: objects, store, client: cf, now: T0 });
+      const { guard } = JSON.parse(store.get("access_app", ":sessions")!.error!) as { guard: unknown };
+      expect(guard).toEqual({ name: "Old portal", address: hosts[at], alone: true });
+      expect(result.unguarded).toEqual([":sessions"]);
+    });
+
+    it("says that the page is open when its own application went and another one has the address", async () => {
+      const { store, cf, run } = setup();
+      const edge = [exposure({ kind: "r2" })];
+      await run(undefined, edge);
+      cf.accessApps = [theirs];
+      cf.fail((call) => call.op === "put" && call.kind === "access_app" && call.id !== null, 404);
+      const shorter = world([wire("a", { room: "work" }, "alice", { endsAt: T0 + HOUR })]);
+      const result = await run(shorter, edge);
+      expect(error(store)).toMatchObject({ effect: "exposed", guard: { name: "Old portal" } });
+      expect(result.routesSettled(["other.example.com"])).toBe(false);
+    });
+
+    it("forgets a lost answer once somebody else has the address", async () => {
+      const { cf, run } = setup();
+      cf.fail((call) => call.op === "put" && call.kind === "access_app", 0);
+      const lost = await run();
+      cf.heal();
+      cf.accessApps = [theirs];
+      const blocked = await run(undefined, undefined, lost.nextRetryAt!);
+      expect(blocked.routesSettled(["other.example.com"])).toBe(true);
+    });
+
+    it("keeps what takes access away shared", async () => {
+      const { store, cf, run } = setup();
+      const other = { ...tunnel(false), cardId: "app" as CardId, hostname: "app.example.com" };
+      const both = world([wire("a", { room: "work" }, "alice"), wire("b", { room: "work" }, "bob")], {
+        cards: [{ id: "app", capabilities: {} }],
+      });
+      await run(both, [other]);
+      cf.accessApps = [theirs];
+      cf.fail((call) => call.op === "revoke", 503);
+      // Bob loses the other card, and his session there does not end.
+      const alice = world([wire("a", { room: "work" }, "alice")], {
+        cards: [{ id: "app", capabilities: {} }],
+      });
+      const result = await run(alice, [other, tunnel(false)], T0 + 1);
+      expect(applied(store, "access_app", "app:app.example.com")?.revoke).toBe(true);
+      expect(result.routesSettled(["third.example.com"])).toBe(false);
+      expect(result.unguarded).toBeNull();
+    });
+  });
+
   it("records a transient failure with a backoff, waits for it, and succeeds on retry", async () => {
     const { store, cf, run } = setup();
     cf.fail((call) => call.op === "put" && call.kind === "access_app", 503);
