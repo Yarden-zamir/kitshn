@@ -91,6 +91,7 @@ export interface SubscriptionShape {
   readonly offline?: boolean;
   readonly secrets?: true | readonly unknown[];
   readonly files?: readonly string[];
+  readonly prerelease?: boolean;
   readonly timeout?: unknown;
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
@@ -173,7 +174,16 @@ export const concurrencyOf = ({
   concurrency ?? (files === undefined ? undefined : { mode: "cancel-previous", key: "tag" });
 
 /** The fields that only a handler on a machine takes. */
-const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout", "files"] as const;
+const MACHINE_ONLY = [
+  "runOn",
+  "onLost",
+  "catchUp",
+  "offline",
+  "secrets",
+  "timeout",
+  "files",
+  "prerelease",
+] as const;
 
 /** Whether a pattern of `files` stays in the checkout: relative, with `/` between its folders and no `..`. */
 const staysInside = (pattern: string) =>
@@ -248,6 +258,11 @@ export function subscriptionShapeProblems(
           message: `${pattern} leaves the checkout. Name files in it, with / between the folders.`,
         });
   }
+  if (spec.prerelease !== undefined && spec.files === undefined && handler.kind !== "op")
+    problems.push({
+      path: "prerelease",
+      message: "prerelease says how kitshn makes the release for files, so it needs files.",
+    });
   if (spec.fallback !== undefined && !oneChance(spec))
     problems.push({
       path: "fallback",

@@ -208,11 +208,16 @@ export interface Entry {
   } | null;
 }
 
+/** What `prerelease` of a build says to a person. */
+export const RELEASE_SAYS = {
+  pre: said`If the tag has no release yet, kitshn makes a pre-release.`,
+  normal: said`If the tag has no release yet, kitshn makes a normal one once all files are there. Installers then get it as the latest.`,
+};
 const PARTS: Readonly<Record<string, readonly (keyof SubscriptionSpec)[]>> = {
   "when it starts": ["on", "where"],
   "its machines": ["runOn"],
   "its keys": ["secrets"],
-  "its files": ["files"],
+  "its files": ["files", "prerelease"],
   "its workflow at GitHub": ["fallback"],
 };
 /** What the recipe changes, besides the commit of a function, and whether the entry reaches more than people approved. */
@@ -296,7 +301,7 @@ function entryLines(
   names: AskNames,
 ): AskLine[] {
   const { spec, places, tells } = entry;
-  const { handler, on, where, fallback, files, secrets = [], recipe } = spec;
+  const { handler, on, where, fallback, files, prerelease, secrets = [], recipe } = spec;
   const as = said`${who}`.text;
   const [title, kind] =
     handler.kind === "recipe" ? (["Function", "function"] as const) : (["Command", "command"] as const);
@@ -352,6 +357,7 @@ function entryLines(
       ...(files
         ? [line.decides(`Puts these files into the release of the tag: ${said`${files}`.text}`)]
         : []),
+      ...(prerelease === undefined ? [] : [line.decides(RELEASE_SAYS[prerelease ? "pre" : "normal"].text)]),
       ...factsOf(spec).map(({ label, value }) => line.detail(`${label}: ${value}`)),
     ]),
     ...(commit

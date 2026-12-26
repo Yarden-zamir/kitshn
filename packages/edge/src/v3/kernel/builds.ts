@@ -37,6 +37,7 @@ import {
   type Subscription,
 } from "./pubsub.ts";
 import { holdsNeed } from "./standing.ts";
+import { RELEASE_SAYS } from "./subscription-page.ts";
 
 const OP = "subscriptions.replace";
 
@@ -176,6 +177,9 @@ export async function askForBuilds(
         files === undefined
           ? []
           : [said`Puts these files into the GitHub release of the tag: ${files.join(", ")}`],
+      ),
+      ...[...new Set(builds.flatMap(({ prerelease }) => prerelease ?? []))].map(
+        (pre) => RELEASE_SAYS[pre ? "pre" : "normal"],
       ),
       ...workflows.map((file) => said`GitHub runs the workflow ${file} when no machine can.`),
     ].map(({ text }) => line.decides(text));
