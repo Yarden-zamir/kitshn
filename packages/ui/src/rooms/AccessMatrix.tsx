@@ -42,7 +42,15 @@ import { resultNotice } from "../lib/plugin-op.ts";
 import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
-import { diffNarrows, diffWidens, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
+import {
+  gateOptionsOf,
+  diffNarrows,
+  diffWidens,
+  kernelGate,
+  worstGate,
+  type Gate,
+  type TierDiff,
+} from "./impact.ts";
 import {
   cardHoist,
   cardRoom,
@@ -81,6 +89,7 @@ import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
+import { OpenLooks } from "./LookInside.tsx";
 import { plural } from "../lib/format.ts";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
@@ -447,7 +456,7 @@ function MatrixBody({
     setSelected(null);
   };
 
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
   const gateOf = (call: Call): Gate => kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts);
   const draggedWire = wireDrag?.moved ? direct.find((wire) => wire.id === wireDrag.wireId) : undefined;
   /** What a drop of the dragged Wire on its hovered tier does: the K-105 refusal, or the gate of the one rule. */
@@ -930,13 +939,11 @@ function MatrixBody({
           zone. Hostnames that a card holds already stay with it.
         </p>
       )}
-      {inside && (
+      {inside && inside.wires > 0 && (
         <p className="matrix-rollup" data-testid="rollup">
-          {inside.wires === 0
-            ? "No direct Wires on cards or Folders inside."
-            : `+${inside.wires} direct ${inside.wires === 1 ? "Wire" : "Wires"} on ${inside.targets} ${
-                inside.targets === 1 ? "card or Folder" : "cards and Folders"
-              } inside`}
+          {inside.targets === 1
+            ? "1 thing inside has shares of its own."
+            : `${inside.targets} things inside have shares of their own.`}
         </p>
       )}
       {room && editable && hoists.length > 0 && (
@@ -1066,10 +1073,13 @@ function MatrixBody({
                           <Icon name={memberIcon(getMember(graph, wire.who))} />
                         )}
                         <span className="clip">{memberName(wire.who)}</span>
-                        <WireTags graph={graph} wire={wire} via={null} now={now} />
-                        {identity?.wires.get(wire.id)?.requirements?.length ? (
-                          <span className="chip-tag">Requires checks</span>
-                        ) : null}
+                        <WireTags
+                          graph={graph}
+                          wire={wire}
+                          via={null}
+                          now={now}
+                          requirements={identity?.wires.get(wire.id)?.requirements}
+                        />
                       </button>
                       {up && (
                         <Tooltip
@@ -1093,10 +1103,13 @@ function MatrixBody({
                     <>
                       {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
                       <span className="clip">{memberName(wire.who)}</span>
-                      <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
-                      {identity?.wires.get(wire.id)?.requirements?.length ? (
-                        <span className="chip-tag">Requires checks</span>
-                      ) : null}
+                      <WireTags
+                        graph={graph}
+                        wire={wire}
+                        via={targetName(graph, wire)}
+                        now={now}
+                        requirements={identity?.wires.get(wire.id)?.requirements}
+                      />
                     </>
                   );
                   const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");
@@ -1164,6 +1177,13 @@ function MatrixBody({
         })
       )}
 
+      {!shown && card && (
+        <OpenLooks
+          looks={(snapshot.looks ?? []).filter(({ cardId, until }) => cardId === card.id && until > now)}
+          nameOf={memberName}
+          onEnd={(request) => void send({ name: "card.look_end", input: { cardId: card.id, request } })}
+        />
+      )}
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
           identity={identity}
@@ -1220,10 +1240,7 @@ function MatrixBody({
         {shown ? (
           <span className="tag accent">{shown.tag}</span>
         ) : store?.access ? (
-          <span className="matrix-count">
-            {everyoneSees && "Public · "}
-            {direct.length} direct
-          </span>
+          <span className="matrix-count">{everyoneSees && "Public"}</span>
         ) : (
           <span className="matrix-count">
             {everyoneSees && "Public · "}

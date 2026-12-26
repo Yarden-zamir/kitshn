@@ -2,8 +2,49 @@ import type { RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, waitingChanges } from "./waiting.ts";
 
-type Pending = { op: string; retry: () => Promise<PluginOpResult> };
-type Watch = (id: string, operation: Pending) => void;
+/** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
+type Pending = {
+  op?: string;
+  retry: (() => Promise<PluginOpResult>) | null;
+  /** A read shows its answer in one place, so it hears there how the request goes. */
+  reader?: Reader;
+  /** The dialog that sent the change. */
+  dialog?: AskingDialog | undefined;
+};
+export interface Reader {
+  /** Who approved and who still has to. */
+  readonly waits: (text: string) => void;
+  readonly ready: () => void;
+  readonly closed: () => void;
+  /** This page does not hear about the request any more. */
+  readonly lost: () => void;
+}
+/** What a dialog shows in place of its form while its change waits. */
+export interface Wait {
+  readonly id: string;
+  readonly text: string;
+  /** Nothing goes out from this page any more, also after the approvals. null: nothing waits to go out. */
+  readonly stop: (() => void) | null;
+}
+export interface AskingDialog {
+  /** null: the form is back, because the person has to send it again. */
+  readonly show: (wait: Wait | null) => void;
+  readonly close: () => void;
+}
+/** The open dialogs, the topmost last. */
+const dialogs: AskingDialog[] = [];
+export function dialogOpens(dialog: AskingDialog): () => void {
+  dialogs.push(dialog);
+  return () => void dialogs.splice(dialogs.indexOf(dialog), 1);
+}
+const LOST =
+  "This page does not hear about the request any more. Once everybody approved, do the same again: nobody is asked twice.";
+
+/** Whose changes still waited as the page stopped following their requests. */
+let lostOf: string | undefined;
+
+/** Follows a request until somebody answers it. The function that it gives back ends that. */
+type Watch = (id: string, operation: Pending) => () => void;
 let watch: Watch | undefined;
 /** The operations of the current login that wait for an answer. */
 let waiting = waitingChanges<Pending>();
@@ -13,15 +54,70 @@ export const mapRequestsWait = () => waiting.entries().length > 0;
 
 // Capture before sending. A response that arrives after a login switch must
 // never register work under the new account.
-export const mapRequestWatcher = () => watch;
+export const mapRequestWatcher = (): Watch | undefined => {
+  const [to, dialog] = [watch, dialogs.at(-1)];
+  return to && ((id, operation) => to(id, { dialog, ...operation }));
+};
+
+const list = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+function readerText({ rows }: RequestView) {
+  const names = (answered: boolean) =>
+    rows.flatMap((row) => (row.kind === "approval" && row.answered === answered ? [row.label] : []));
+  const [gave, open] = [names(true), names(false)];
+  if (open.length === 0) return "Verify this request in your Inbox.";
+  return gave.length > 0
+    ? `${list(gave)} approved. Still waiting for ${list(open)}.`
+    : `Waiting for ${list(open)} to approve.`;
+}
+
+const THEN = "It happens by itself after that, while this tab stays open.";
+const thenOf = ({ retry }: Pending) => (retry ? THEN : "After that, send it again here.");
+
+/** Whom a change waits for, and what happens then. */
+function waitingText({ rows }: RequestView, operation: Pending) {
+  const open = rows.filter((row) => !row.answered);
+  const names = open.flatMap((row) => (row.kind === "approval" ? [row.label] : []));
+  const who = list(names);
+  return names.length === 0
+    ? `Verify this change in your Inbox. ${thenOf(operation)}`
+    : `Waiting for ${who} to approve. ${thenOf(operation)}`;
+}
 
 export function watchMapRequests(member: string, refresh: () => void, finish: (message: string) => void) {
+  // Only the same person hears that their change does not go out any more.
+  if (lostOf === member) finish(LOST);
+  lostOf = undefined;
   const mine: typeof waiting = waitingChanges();
+  const told = new Set<string>();
   waiting = mine;
+  const waitsFor = (id: string) => mine.entries().find(([each]) => each === id)?.[1];
+  /** What the dialog of a change does now. false: it is not open any more. */
+  const inDialog = ({ dialog, reader }: Pending, act: (dialog: AskingDialog) => void) => {
+    if (!dialog || reader || !dialogs.includes(dialog)) return false;
+    act(dialog);
+    return true;
+  };
+  const show = (id: string, operation: Pending, text: string) =>
+    inDialog(operation, (dialog) =>
+      dialog.show({
+        id,
+        text,
+        stop: () => {
+          if (waitsFor(id) === operation) mine.end(id);
+        },
+      }),
+    );
   const register: Watch = (id, operation) => {
-    if (watch !== register || mine.has(id)) return;
+    const before = waitsFor(id);
+    // A place on the page that shows the answer itself takes over from the general notice.
+    if (watch !== register || (before && !operation.reader)) return () => {};
+    if (before) inDialog(before, (dialog) => dialog.show(null));
     mine.add(id, operation);
+    show(id, operation, `Waiting for approval. ${thenOf(operation)}`);
     refresh();
+    return () => {
+      if (waitsFor(id) === operation) mine.end(id);
+    };
   };
   watch = register;
   return {
@@ -30,21 +126,53 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
       for (const [id, operation] of mine.entries()) {
         const view = requests.find((r) => r.id === id);
         const exact =
-          view && view.op === operation.op && view.caller === member && view.expiresAt > Date.now();
-        if (exact && view.state === "pending") continue;
+          view &&
+          (operation.op ?? view.op) === view.op &&
+          view.caller === member &&
+          view.expiresAt > Date.now();
+        const { reader } = operation;
+        if (reader && exact && view.state === "pending") {
+          reader.waits(readerText(view));
+          continue;
+        }
+        if (reader) {
+          mine.end(id);
+          if (exact && view.state === "ready") reader.ready();
+          else reader.closed();
+          continue;
+        }
+        if (exact && view.state === "pending") {
+          const text = waitingText(view, operation);
+          // Once in one place: a notice would stay after Stop waiting.
+          if (show(id, operation, text)) continue;
+          if (!told.has(id)) finish(text);
+          told.add(id);
+          continue;
+        }
         if (!exact || view.state !== "ready") {
           mine.end(id);
+          inDialog(operation, (dialog) => dialog.close());
           finish(REQUEST_CLOSED);
           continue;
         }
-        mine.end(id, ({ retry }) =>
+        const { retry } = operation;
+        if (!retry) {
+          mine.end(id);
+          inDialog(operation, (dialog) => dialog.show(null));
+          finish("Everybody approved. Send it again now: the answer shows only once.");
+          continue;
+        }
+        inDialog(operation, (dialog) => dialog.close());
+        mine.end(id, () =>
           retry().then(
             (result) => {
               if (watch === register)
                 finish(
                   result.ok
                     ? "Change applied."
-                    : "The change wasn’t confirmed. Check the map before trying again.",
+                    : "error" in result && result.error.code === "approval"
+                      ? result.error.message
+                      : "The change wasn’t confirmed. Check the map before trying again.",
                 );
             },
             () => {
@@ -55,8 +183,14 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
       }
     },
     close() {
+      const left = mine.entries();
       mine.clear();
       if (watch === register) watch = undefined;
+      for (const [id, operation] of left) {
+        operation.reader?.lost();
+        inDialog(operation, (dialog) => dialog.show({ id, text: LOST, stop: null }));
+      }
+      if (left.some(([, { reader }]) => !reader)) lostOf = member;
     },
   };
 }

@@ -5,7 +5,10 @@
 // lan place, `everyone` means everyone who reaches the LAN.
 import { type Server, type Socket, connect, createServer } from "node:net";
 import type { CardId } from "@kitshn/core/client";
+import { cut, onceOver } from "../ends.ts";
+import { goes, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket } from "./apphost.ts";
+import type { Until } from "./opening.ts";
 import type { Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -24,6 +27,14 @@ export interface LanDoorOptions {
   /** The address that a door binds; every address of the machine by default. */
   readonly host?: string;
   readonly allows?: (cardId: CardId, port: number) => boolean;
+  /** Lets a stream of the version before wait for its card after a start (opening.ts). */
+  readonly until?: Until;
+}
+
+/** What the next version needs to know of a stream (kept.ts). */
+interface DoorStream {
+  readonly cardId: CardId;
+  readonly service: Service;
 }
 
 interface Open {
@@ -36,7 +47,7 @@ interface Open {
 
 /** Closes the listener and every connection of a door, and resolves once the port is free. */
 function closeDoor(door: Open): Promise<void> {
-  for (const client of door.clients) client.destroy();
+  for (const client of door.clients) if (!goes(client)) cut(client);
   // The callback also comes for a server that never listened (its bind failed), with an error that changes nothing.
   return new Promise((resolve) => door.server.close(() => resolve()));
 }
@@ -100,26 +111,33 @@ export class LanDoors {
         return;
       }
       clients.add(client);
-      client.on("close", () => clients.delete(client));
-      this.#pipe(cardId, client);
+      onceOver(client, () => clients.delete(client));
+      this.#pipe(cardId, client, server);
     });
+    const resume = async (info: DoorStream, client: Socket, upstream: Socket) => {
+      clients.add(client);
+      onceOver(client, () => clients.delete(client));
+      const same = () =>
+        info.cardId === cardId &&
+        this.#options.allows?.(cardId, port) !== false &&
+        JSON.stringify(this.#options.localService(cardId)) === JSON.stringify(info.service);
+      await this.#options.until?.(() => client.destroyed || same());
+      if (same()) stream(server, info, client, upstream);
+      else client.destroy();
+    };
     const door: Open = { port, server, clients, problem: null };
     this.#open.set(cardId, door);
-    return new Promise((resolve) => {
-      server.once("error", (error: NodeJS.ErrnoException) => {
+    return listen(server, { port, host: this.#options.host ?? "0.0.0.0" }, { resume }).then(
+      () => this.#options.log(`the LAN door of ${cardId} listens on port ${port}`),
+      (error: NodeJS.ErrnoException) => {
         door.problem =
           error.code === "EADDRINUSE" ? `the port ${port} is in use on this machine` : errorText(error);
         this.#options.log(`the LAN door of ${cardId} is closed: ${door.problem}`);
-        resolve();
-      });
-      server.listen(port, this.#options.host ?? "0.0.0.0", () => {
-        this.#options.log(`the LAN door of ${cardId} listens on port ${port}`);
-        resolve();
-      });
-    });
+      },
+    );
   }
 
-  #pipe(cardId: CardId, client: Socket): void {
+  #pipe(cardId: CardId, client: Socket, server: Server): void {
     const service = this.#options.localService(cardId);
     if (service === null) {
       client.end();
@@ -130,16 +148,7 @@ export class LanDoors {
         upstream.destroy();
         return;
       }
-      const close = () => {
-        upstream.destroy();
-        client.destroy();
-      };
-      upstream.on("error", close);
-      client.on("error", close);
-      upstream.on("close", () => client.destroy());
-      client.on("close", () => upstream.destroy());
-      client.pipe(upstream);
-      upstream.pipe(client);
+      stream(server, { cardId, service } satisfies DoorStream, client, upstream);
       client.resume();
     };
     if (service.kind === "unix") {

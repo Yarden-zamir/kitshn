@@ -11,7 +11,7 @@ import {
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
-import { gateOf, type Gate, type GateOptions } from "./impact.ts";
+import { gateOptionsOf, gateOf, type Gate, type GateOptions } from "./impact.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { FlightSlot, RoomsStore } from "./store.ts";
 
@@ -23,7 +23,7 @@ export function organizeGate(
   snapshot: RoomsSnapshot,
   input: Organization,
   now: number,
-  options: GateOptions = { complete: snapshot.admin, pauseMode: snapshot.pauseMode },
+  options: GateOptions = gateOptionsOf(snapshot),
 ): Gate {
   if ((options.pauseMode ?? snapshot.pauseMode) !== "off")
     return { kind: "deny", label: "Paused", reason: "kitshn is paused." };

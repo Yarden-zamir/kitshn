@@ -60,7 +60,7 @@ export interface StoreKey {
   readonly previewOverride: boolean;
 }
 
-/** The keys of a card. `values` and `previewValues` hold the plain values only; a secret is never listed. */
+/** The keys of a card. `values` and `previewValues` hold the plain values that the viewer may read, and no secret. */
 export interface StoreList {
   readonly kind: typeof SECRET_STORE | typeof VALUE_STORE;
   readonly keys: readonly StoreKey[];
@@ -161,7 +161,8 @@ export function decodeStoreList(value: unknown): StoreList {
   const previewValues: Record<string, string> = {};
   for (const each of value.keys) {
     if (each.secret) continue;
-    values[each.key] = each.value ?? "";
+    // Whoever learned only the names gets no plain value either.
+    if (each.value !== undefined) values[each.key] = each.value;
     if (each.previewValue !== undefined) previewValues[each.key] = each.previewValue;
   }
   const kind = value.keys.length === 0 || value.keys.some((each) => each.secret) ? SECRET_STORE : VALUE_STORE;

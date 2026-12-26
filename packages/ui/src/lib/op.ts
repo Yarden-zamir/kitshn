@@ -4,10 +4,11 @@ import { mapRequestWatcher } from "./map-requests.ts";
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
 import { identityEnabled } from "./identity-enabled.ts";
 import {
-  identityMapOperations,
-  mapOperations,
   INTENT_HEADER,
+  NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
+  answersOnce,
   hasCommandReceipt,
   isRecord,
   requestIdOf,
@@ -23,6 +24,10 @@ export interface CallOpOptions {
   readonly passkey?: boolean;
   /** A user action may open Access directly. Background reads leave this off. */
   readonly interactive?: boolean;
+  /** The page itself reads: where that needs an approval, kitshn asks nobody and uses up none (`approval`). */
+  readonly noAsk?: boolean;
+  /** The page sends a call again after its approvals: use them, and ask nobody anew. */
+  readonly repeats?: boolean;
   /** Passive refresh of a previously unlocked view. Never prompt when proof has expired. */
   readonly silent?: boolean;
   /** Verify a plain login before interrupting a log reader on an opaque redirect. */
@@ -464,13 +469,21 @@ export type PluginOpResult =
 export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
-/** Whether kitshn takes this change only with the verified login of the page. */
-const isVerified = (name: string) => identityMapOperations.some((op) => op === name);
+/** The small changes that verify in place, as a request in the Inbox. Any other opens the passkey page at the click. */
+const isVerified = (name: string) =>
+  ["room.rename", "card.set_tags", "card.set_data", "card.stage_icon"].includes(name);
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(name: string, init: RequestInit, intent: string | undefined, requestId: string): Headers {
+function headersOf(
+  name: string,
+  init: RequestInit,
+  { intent, noAsk, repeats }: CallOpOptions,
+  requestId: string,
+): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
+  if (noAsk) headers.set(NO_ASK_HEADER, "1");
+  if (repeats) headers.set(REPEAT_HEADER, "1");
   if (
     (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
     identityEnabled()
@@ -486,7 +499,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opPath(name, opts.passkey),
     {
       ...init,
-      headers: headersOf(name, init, opts.intent, opts.requestId ?? crypto.randomUUID()),
+      headers: headersOf(name, init, opts, opts.requestId ?? crypto.randomUUID()),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,
@@ -502,8 +515,8 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
   const requestId = opts.requestId ?? crypto.randomUUID();
   const release = holdPage();
   try {
-    const watch =
-      mapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
+    // A read shows its answer where somebody asked for it, so they send it again themselves.
+    const watch = hasCommandReceipt(name) && identityEnabled() ? mapRequestWatcher() : undefined;
     const result = await resultOf(name, await send(name, init, { ...opts, requestId }));
     if (
       watch &&
@@ -519,11 +532,19 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
       const original = { ...init, headers };
       watch(result.askId, {
         op: name,
-        retry: async () =>
-          resultOf(
-            name,
-            await send(name, original, { ...opts, requestId, interactive: false, silent: true }),
-          ),
+        retry: answersOnce(name)
+          ? null
+          : async () =>
+              resultOf(
+                name,
+                await send(name, original, {
+                  ...opts,
+                  requestId,
+                  interactive: false,
+                  silent: true,
+                  repeats: true,
+                }),
+              ),
       });
     }
     return result;

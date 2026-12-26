@@ -180,8 +180,8 @@ it("requires a fresh approval gesture after Access proof and never retries a los
   });
   render(<MobileInbox opened="one" />);
   await press("Approve once");
-  fireEvent.click(await screen.findByText(/Cloudflare · valid/));
-  await screen.findByText(/Verification recorded/);
+  await screen.findByText(/^Verified/);
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
   const sent = (path: string) =>
     calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
@@ -216,14 +216,45 @@ it("drops a disconnected session and never replays a delayed answer after closin
   expect(calls.mock.calls.some(([path]) => path.endsWith("respond"))).toBe(false);
 });
 
-it("closes a verification dialog on remote resolution before requesting proof", async () => {
+const verifying = {
+  ...request,
+  names: { caller: "The Builder", target: "Our blog" },
+  rows: [{ ...request.rows[0], kind: "verification", actions: ["verify"] }],
+};
+it("opens the passkey login with the press on Verify, and closes it once the request ended", async () => {
+  let window: AbortSignal | undefined;
+  vi.mocked(op.identityLogin).mockImplementation(
+    (_, signal) =>
+      new Promise((_, reject) => {
+        window = signal;
+        signal?.addEventListener("abort", () => reject(new Error("closed")));
+      }),
+  );
+  let resolved = false;
+  const calls = routes({
+    "/api/identity/inbox": () => ({ ...inbox, requests: resolved ? [] : [verifying] }),
+  });
+  render(<MobileInbox opened="one" />);
+  await screen.findByText("The Builder");
+  expect(screen.getAllByText("Our blog").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Blog")).toBeNull();
+  await press("Verify");
+  await waitFor(() => expect(window?.aborted).toBe(false));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  resolved = true;
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
+  await screen.findByText(/This request is over/);
+  expect(window?.aborted).toBe(true);
+  expect(calls.mock.calls.some(([path]) => path.endsWith("respond"))).toBe(false);
+});
+
+it("asks for another press when the browser blocks the passkey window, and stops asking once the request ended", async () => {
+  vi.mocked(op.identityLogin).mockRejectedValue(new op.OpTransportError(401, "blocked", true));
   let resolved = false;
   const calls = routes({
     "/api/identity/inbox": () => ({
       ...inbox,
-      requests: resolved
-        ? []
-        : [{ ...request, rows: [{ ...request.rows[0], kind: "verification", actions: ["verify"] }] }],
+      requests: resolved ? [] : [verifying],
     }),
   });
   render(<MobileInbox opened="one" />);
@@ -231,7 +262,7 @@ it("closes a verification dialog on remote resolution before requesting proof", 
   await screen.findByRole("dialog");
   resolved = true;
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: '{"type":"changed"}' })));
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(calls.mock.calls.some(([path]) => path.endsWith("challenge") || path.endsWith("respond"))).toBe(
     false,
@@ -281,7 +312,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   });
   render(<MobileInbox opened="one" />);
   fireEvent.click(await screen.findByText("Deny"));
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   const replies = calls.mock.calls.filter(([path]) => path.endsWith("/respond"));
   expect(replies).toHaveLength(1);
   expect(jsonBody(replies[0]?.[1].body)).toEqual({
@@ -313,7 +344,7 @@ it("holds the page while the passkey sheet is open, for a proof and for an enrol
   let purpose = "key:device-1";
   render(<MobileInbox opened="one" />);
   await press("Verify");
-  fireEvent.click(await screen.findByText(/Use browser passkey/));
+  fireEvent.click(await screen.findByText(/^Browser passkey/));
   await waitFor(() => expect(credentials.get).toHaveBeenCalledOnce());
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(reloadView().held).toBe(true);

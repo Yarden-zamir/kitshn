@@ -115,6 +115,16 @@ const scan = (index: VariantIndex, mask: string, text: string, final: boolean) =
   return { out: out + text.slice(literalFrom, stop), rest: text.slice(stop) };
 };
 
+/** Whether one of these texts, such as an argument of a command, holds a secret of `values` in any of its forms. */
+export const holdsSecret = (
+  texts: readonly (string | null | undefined)[],
+  values: Readonly<Record<string, string>>,
+  secretKeys: Iterable<string>,
+): boolean => {
+  const secrets = expandSecretVariants(secretValuesOf(values, secretKeys));
+  return texts.some((text) => text && secrets.some((secret) => text.includes(secret)));
+};
+
 /** Replaces every variant (see `expandSecretVariants`) in `text` with `[secret]`, overlapping matches as one. */
 export const scrubSecrets = (text: string, variants: readonly string[]): string =>
   variants.length === 0 ? text : scan(indexVariants(variants), SECRET_MASK, text, true).out;
@@ -124,11 +134,13 @@ export interface Scrubber<T> {
   readonly push: (chunk: T) => T;
   /** Scrubs and returns the held tail at the end of the stream. */
   readonly flush: () => T;
+  /** The held tail as it is, for another scrubber that goes on with the stream. It can be the start of a secret. */
+  readonly held: () => T;
 }
 export type SecretScrubber = Scrubber<string>;
 
 const textScrubber = (variants: readonly string[], mask: string): Scrubber<string> => {
-  if (variants.length === 0) return { push: (chunk) => chunk, flush: () => "" };
+  if (variants.length === 0) return { push: (chunk) => chunk, flush: () => "", held: () => "" };
   const index = indexVariants(variants);
   let tail = "";
   return {
@@ -142,6 +154,7 @@ const textScrubber = (variants: readonly string[], mask: string): Scrubber<strin
       tail = "";
       return out;
     },
+    held: () => tail,
   };
 };
 
@@ -171,7 +184,8 @@ const bytesOf = (binary: string) => {
  */
 export const createSecretByteScrubber = (secrets: readonly string[]): Scrubber<Uint8Array> => {
   const variants = expandSecretVariants(secrets);
-  if (variants.length === 0) return { push: (chunk) => chunk, flush: () => new Uint8Array(0) };
+  const none = () => new Uint8Array(0);
+  if (variants.length === 0) return { push: (chunk) => chunk, flush: none, held: none };
   const encoder = new TextEncoder();
   const text = textScrubber(
     variants.map((variant) => binaryOf(encoder.encode(variant))),
@@ -180,6 +194,7 @@ export const createSecretByteScrubber = (secrets: readonly string[]): Scrubber<U
   return {
     push: (chunk) => bytesOf(text.push(binaryOf(chunk))),
     flush: () => bytesOf(text.flush()),
+    held: () => bytesOf(text.held()),
   };
 };
 

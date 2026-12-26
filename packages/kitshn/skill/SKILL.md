@@ -22,7 +22,7 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 
 ## Run on a machine
 
-For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout closes only the Session, so check the Job before retrying. On Linux or macOS, use `kitshn run box --sh 'id -un; pwd'` to check the account and working directory.
+For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout also stops the command. Check the Job in the message before retrying. On Linux or macOS, use `kitshn run box --sh 'id -un; pwd'` to check the account and working directory.
 
 - For long work use `kitshn run box --detach -- make build`, then `kitshn jobs logs box <job> --follow`. It waits while the machine is away and exits with the code of the command. After 255, check `kitshn jobs box <job>` before you start another. Add `--notify` only if the person asked to be told.
 - For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link.
@@ -35,11 +35,11 @@ Run `kitshn publish <path> --json` for a file or a folder and give the person th
 
 - **Request (exit 3).** Give the person `askUrl`. Run the same command again after the approval, or add `--wait-for-approval 300`. Changed files need a new request.
 - **Lost reply.** Run the same command again. It continues with the same page.
-- **Existing page.** The same path updates its page. For a page from another path or machine add `--to <address>`.
-- **Audience.** Whoever can open the Room can open the page: choose it with `--room Family`. `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access.
+- **Existing page.** The same path updates its page. From elsewhere add `--to <address>`. `kitshn address <page> <hostname>` replaces its address: the old one stops at once.
+- **Audience.** Whoever can open the Room can open the page: `--room Family`. `--public` only chooses a Room already open to everyone. If none exists, tell the person and grant no access.
 - **Left out.** Name the files in `leftOut` that the person may expect.
 
-For the options use `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
+Options: `kitshn skill show remote`. For a Site from a repository, with headers, visitor data or more than 500 files, follow `kitshn skill show deploy-app`. For a choice between edge and machine use `kitshn skill show places`.
 
 ## Deploy an app
 
@@ -59,7 +59,8 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 - Take the level and the end from the request. If it names no end, ask, or choose a short one and say so. Use `--permanent` only when the person asked for access with no end.
 - Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval <seconds>` the same command finishes by itself.
 - When the reply is lost, repeat the command with the `--until <time>` that it printed. The same share again changes nothing and gives the same invitation. A guest approves no request of others, so never name one as `--approver`.
-- Nobody gets a message from kitshn. Hand `people[].invitation` and `until` to the person who asked you, so that they can send it.
+- A machine goes by `machine:<name>` instead.
+- kitshn sends no message. Hand `people[].invitation` and `until` to the person who asked you.
 
 ## Use a secret
 

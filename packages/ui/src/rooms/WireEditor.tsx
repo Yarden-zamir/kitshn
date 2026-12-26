@@ -41,6 +41,7 @@ import {
 } from "./identity-sharing.ts";
 import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
+import { MenuPopover } from "../primitives/Menu.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -198,7 +199,6 @@ const PAGE = 6;
 function MemberChoices({
   members,
   selected,
-  compact,
   choose,
   label,
   graph,
@@ -207,7 +207,6 @@ function MemberChoices({
 }: {
   members: readonly Member[];
   selected: MemberId | null;
-  compact?: boolean;
   choose: (id: MemberId) => void;
   label: string;
   graph?: Graph;
@@ -271,30 +270,12 @@ function MemberChoices({
       )}
     </Button>
   );
-  if (compact && current && collapsed)
-    return (
-      <button
-        type="button"
-        className="approver-choice"
-        autoFocus={collapsed === "picked"}
-        onClick={() => setCollapsed(false)}
-      >
-        <Portrait id={current.id} kind={icon?.(current.id)} />
-        <span>
-          <small>Approval from</small>
-          <strong>
-            {current.name} <Icon name="down" />
-          </strong>
-          {duplicates.has(current.name.trim().toLowerCase()) && <small>{current.id}</small>}
-        </span>
-      </button>
-    );
   if (crowded && current && collapsed)
     return (
       <>
         {choice(current)}
         <Button size="sm" autoFocus={collapsed === "picked"} onClick={() => setCollapsed(false)}>
-          Change {graph ? "recipient" : "approver"}
+          Change recipient
         </Button>
       </>
     );
@@ -353,6 +334,59 @@ function MemberChoices({
   );
 }
 
+/** A machine or a token has no eyes to read a request, so only people and their groups are offered. */
+const hasPerson = (graph: Graph, id: MemberId) =>
+  [...leavesOf(graph, id)].some((leaf) => {
+    const member = graph.members.get(leaf);
+    return member?.kind === "leaf" && member.verifier === "person";
+  });
+
+/** People first, then groups. Whoever is picked stays in sight. */
+function ApproverChips({
+  members,
+  picked,
+  toggle,
+  icon,
+}: {
+  readonly members: readonly Member[];
+  readonly picked: readonly MemberId[];
+  readonly toggle: (id: MemberId) => void;
+  readonly icon: (id: MemberId) => IconName;
+}) {
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  const duplicates = duplicateNames(members);
+  const group = (m: Member) => (m.kind === "set" ? 1 : 0);
+  const sorted = [...members].sort((a, b) => group(a) - group(b) || a.name.localeCompare(b.name));
+  const needle = query.trim().toLowerCase();
+  const found = sorted.filter((m) => [m.name, m.id].some((text) => text.toLowerCase().includes(needle)));
+  const shown = all || needle ? found : found.filter((m, i) => i < PAGE || picked.includes(m.id));
+  return (
+    <>
+      {(all || members.length > 3 * PAGE) && (
+        <Field
+          type="search"
+          label="Find somebody who approves"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
+      {shown.map((m) => (
+        <Button key={m.id} size="sm" pressed={picked.includes(m.id)} onClick={() => toggle(m.id)}>
+          <Portrait id={m.id} kind={icon(m.id)} size={22} />
+          <span>{m.name}</span>
+          {duplicates.has(m.name.trim().toLowerCase()) && <small className="mono">{m.id}</small>}
+        </Button>
+      ))}
+      {shown.length < found.length && (
+        <Button size="sm" onClick={() => setAll(true)}>
+          Show more ({found.length - shown.length})
+        </Button>
+      )}
+    </>
+  );
+}
+
 /** Who approves each call of a Wire: nobody (it runs at once) or one Member. */
 export function AsksPicker({
   members,
@@ -378,7 +412,8 @@ export function AsksPicker({
 
 export interface WireEditorProps {
   readonly identity?: IdentitySharing | undefined;
-  readonly onReviewIdentity?: (edit: IdentityEdit) => void;
+  /** `atOnce`: without the review in between. */
+  readonly onReviewIdentity?: (edit: IdentityEdit, atOnce?: boolean) => void;
   readonly stale?: boolean;
   /** The change was sent and is kept, so this draft holds nothing any more. */
   readonly sent?: boolean;
@@ -412,13 +447,7 @@ export function WireEditor(props: WireEditorProps) {
   const who = byId && personId.trim() ? (personId.trim() as MemberId) : selected;
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(
-    wire
-      ? props.review && wire.endsAt !== null && wire.endsAt <= now
-        ? "custom"
-        : "keep"
-      : props.invite
-        ? "24h"
-        : "permanent",
+    wire ? (props.review && wire.endsAt !== null && wire.endsAt <= now ? "custom" : "keep") : "permanent",
   );
   const [deadline, setDeadline] = useState("");
   const custom = expiry === "custom";
@@ -462,9 +491,7 @@ export function WireEditor(props: WireEditorProps) {
   const members = [...graph.members.values()]
     .filter(
       (member) =>
-        canAssignMember(member) &&
-        (member.id !== KERNEL_SETS.signedIn.id || takesSignedIn(graph, target)) &&
-        (!props.invite || (member.kind === "leaf" && member.verifier === "person")),
+        canAssignMember(member) && (member.id !== KERNEL_SETS.signedIn.id || takesSignedIn(graph, target)),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => nameOf(graph, id);
@@ -487,7 +514,7 @@ export function WireEditor(props: WireEditorProps) {
           needsPasskey: extended ? rows.length > 0 : needsPasskey && passkeyOk,
           asks: extended ? null : asks,
         });
-  const save = () => {
+  const save = (atOnce = false) => {
     if (
       signedInError !== null ||
       (who === null && guest === null) ||
@@ -520,19 +547,22 @@ export function WireEditor(props: WireEditorProps) {
     }
     if (who === null) return;
     if (extended) {
-      props.onReviewIdentity?.({
-        wires: [
-          {
-            ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
-            id: wire?.id ?? (crypto.randomUUID() as WireId),
-            who,
-            level,
-            ops: ops.length ? ops : null,
-            endsAt,
-            requirements: parseWireRequirements(rows),
-          },
-        ],
-      });
+      props.onReviewIdentity?.(
+        {
+          wires: [
+            {
+              ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
+              id: wire?.id ?? (crypto.randomUUID() as WireId),
+              who,
+              level,
+              ops: ops.length ? ops : null,
+              endsAt,
+              requirements: parseWireRequirements(rows),
+            },
+          ],
+        },
+        atOnce,
+      );
       return;
     }
     props.onSend({
@@ -548,6 +578,15 @@ export function WireEditor(props: WireEditorProps) {
     });
     if (!props.review) props.onClose();
   };
+  const blocked =
+    (who === null && guest === null) ||
+    !!guestError ||
+    signedInError !== null ||
+    invalidEnd ||
+    !!error ||
+    props.canEdit === false ||
+    (who !== null && !members.some((m) => m.id === who) && !(byId && !graph.members.has(who)));
+  const [more, setMore] = useState<{ x: number; y: number } | null>(null);
   /** A quick change of the end time of the existing Wire, sent at once. */
   const setEnd = (endsAt: number | null) => {
     if (!wire) return;
@@ -647,7 +686,7 @@ export function WireEditor(props: WireEditorProps) {
       )}
       {wire === null ? (
         <>
-          <span className="label">{props.invite ? "Invite someone" : "Who"}</span>
+          <span className="label">Who</span>
           <div className="pick" role="group" aria-label="Who">
             <MemberChoices
               graph={graph}
@@ -670,7 +709,7 @@ export function WireEditor(props: WireEditorProps) {
                 setGuest(null);
                 setWho(id);
               }}
-              label={props.invite ? "Name or email address" : "Find a Member"}
+              label={props.invite && props.onShare ? "Name or email address" : "Find a Member"}
               icon={props.memberIcon}
             />
             {byId && guest === null && (
@@ -683,7 +722,7 @@ export function WireEditor(props: WireEditorProps) {
                 }}
               />
             )}
-            {!props.invite && props.onNewMember && (
+            {props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
                 + Someone new…
               </Button>
@@ -814,24 +853,22 @@ export function WireEditor(props: WireEditorProps) {
 
         {extended && identity ? (
           <>
-            {!props.invite && (
-              <details className="wire-option" open={!!wire?.ops}>
-                <summary>
-                  <Icon name="stack" /> Operations{" "}
-                  <span>
-                    {ops.length
-                      ? ops.length + " selected"
-                      : limit
-                        ? "Limited by requirements"
-                        : "All " + level + " operations"}{" "}
-                    <Icon name="down" />
-                  </span>
-                </summary>
-                <div className="wire-options">
-                  <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-                </div>
-              </details>
-            )}
+            <details className="wire-option" open={!!wire?.ops}>
+              <summary>
+                <Icon name="stack" /> Operations{" "}
+                <span>
+                  {ops.length
+                    ? ops.length + " selected"
+                    : limit
+                      ? "Limited by requirements"
+                      : "All " + level + " operations"}{" "}
+                  <Icon name="down" />
+                </span>
+              </summary>
+              <div className="wire-options">
+                <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
+              </div>
+            </details>
             <Requirements
               identity={identity}
               rows={rows}
@@ -844,63 +881,84 @@ export function WireEditor(props: WireEditorProps) {
                 graph.members.has(approver) &&
                 mayAskThemselves(graph, who, approver)
               }
-              approvers={(selected, choose) => (
-                <MemberChoices
-                  members={[...graph.members.values()]
-                    .filter(canJoin)
-                    .sort((a, b) => a.name.localeCompare(b.name))}
-                  compact
+              nameOf={memberName}
+              approvers={(picked, toggle) => (
+                <ApproverChips
+                  members={[...graph.members.values()].filter(
+                    (m) => canJoin(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
+                  )}
+                  picked={picked}
+                  toggle={toggle}
                   icon={props.memberIcon}
-                  selected={selected}
-                  choose={choose}
-                  label="Find an approver"
                 />
               )}
             />
           </>
         ) : (
-          !props.invite && (
-            <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
-              <summary>Operations, approval and passkey</summary>
-              <div className="wire-options">
-                <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-                <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
+          <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
+            <summary>Operations, approval and passkey</summary>
+            <div className="wire-options">
+              <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
+              <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
 
-                <Checkbox
-                  label="Needs a passkey"
-                  checked={needsPasskey && passkeyOk}
-                  disabled={!passkeyOk}
-                  onChange={(event) => setNeedsPasskey(event.target.checked)}
-                />
-                {who !== null && !passkeyOk && (
-                  <p className="matrix-note">Only a person can prove a passkey.</p>
-                )}
-              </div>
-            </details>
-          )
+              <Checkbox
+                label="Needs a passkey"
+                checked={needsPasskey && passkeyOk}
+                disabled={!passkeyOk}
+                onChange={(event) => setNeedsPasskey(event.target.checked)}
+              />
+              {who !== null && !passkeyOk && (
+                <p className="matrix-note">Only a person can prove a passkey.</p>
+              )}
+            </div>
+          </details>
         )}
       </>
 
       {guestError && <p role="alert">{guestError}</p>}
       {signedInError && <p role="alert">{signedInError}</p>}
       <div className="matrix-actions">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={
-            (who === null && guest === null) ||
-            !!guestError ||
-            signedInError !== null ||
-            invalidEnd ||
-            !!error ||
-            props.canEdit === false ||
-            (who !== null && !members.some((m) => m.id === who) && !(byId && !graph.members.has(who)))
-          }
-          onClick={save}
-        >
-          {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
-          {extended && <span aria-hidden="true"> →</span>}
-        </Button>
+        <span className="split">
+          <Button size="sm" variant="primary" disabled={blocked} onClick={() => save()}>
+            {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
+            {extended && <span aria-hidden="true"> →</span>}
+          </Button>
+          {extended && who !== null && (
+            <Button
+              size="sm"
+              variant="primary"
+              className="split-more"
+              aria-label="More ways to save"
+              aria-haspopup="menu"
+              disabled={blocked}
+              onClick={(event) => {
+                const { right, bottom } = event.currentTarget.getBoundingClientRect();
+                setMore({ x: right, y: bottom + 4 });
+              }}
+            >
+              ▾
+            </Button>
+          )}
+        </span>
+        {more && (
+          <MenuPopover
+            label="More ways to save"
+            anchor={more}
+            align="end"
+            onClose={() => setMore(null)}
+            items={[
+              {
+                id: "now",
+                label: wire ? "Save without review" : "Share without review",
+                disabled: opensToAnyone(graph, who!, level, target),
+                hint: opensToAnyone(graph, who!, level, target)
+                  ? "This opens it to anyone on the internet, so look at it once."
+                  : "",
+                onSelect: () => save(true),
+              },
+            ]}
+          />
+        )}
         {dismiss}
       </div>
     </div>

@@ -22,6 +22,7 @@ import {
   isPlaceCard,
   issueMuteKey,
   linksOf,
+  largeText,
   openText,
   PROXY_CALL_OP,
   opPatternCovers,
@@ -65,7 +66,8 @@ import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { canUpdate, RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
+import { missedFilesText } from "@kitshn/core/client";
+import { canUpdate, RESTART_TUNNEL, clock, runsFor, runsText } from "../rooms/waits.ts";
 
 /** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
 export interface Takeover {
@@ -94,6 +96,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_session: "Machine Session problem",
   machine_ssh: "Machine SSH not ready",
   machine_unguarded: "Unguarded Compose machine",
+  machine_disk: "Disk of a machine nearly full",
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
   app_missing: "App not on its new computer",
@@ -118,11 +121,13 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
   github_webhook: "GitHub tells kitshn too little",
+  files_missed: "New files start nothing",
   copies_failing: "No working copy of kitshn",
   copies_machine: "Copies on a machine out of date",
   return_left: "Left to do after a return",
   update_waits: "Update of a machine waits",
   tunnel_single: "Tunnel with one connection",
+  tunnel_large: "Tunnel loses large answers",
   site_closed: "App closed while it goes back in time",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
@@ -358,6 +363,25 @@ function waitIssues(input: HealthInput): Issue[] {
               text: "Its tunnel has 1 connection instead of 4. If that one breaks, its public pages close.",
               since: tunnel!.singleSince!,
               detail: `Run ${RESTART_TUNNEL} on it.`,
+              fix: { kind: "card", cardId: card.id },
+            }),
+          ]
+        : []),
+      ...(tunnel?.large !== undefined
+        ? [
+            issue({
+              ...base,
+              id: `large:${card.id}`,
+              kind: "tunnel_large",
+              // While it lasts, the pages of the machine stay empty.
+              when: tunnel.large.lostSince === undefined ? "later" : "now",
+              // Two lines on a phone. The whole sentence is in the detail.
+              text:
+                tunnel.large.changedAt === undefined || tunnel.large.lostSince !== undefined
+                  ? "Large answers get lost in its tunnel."
+                  : `Its tunnel has another protocol since ${clock(tunnel.large.changedAt, now)}.`,
+              since: tunnel.large.lostSince ?? tunnel.large.changedAt ?? null,
+              detail: `${largeText(tunnel.large, (at) => clock(at, now))} The usual protocol comes back when the machine starts again or changes its network.`,
               fix: { kind: "card", cardId: card.id },
             }),
           ]
@@ -908,7 +932,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           id: `card-issue:${card.id}:${each.kind}:${slotId ?? ""}`,
           kind: each.kind,
           when: each.severity === "critical" ? "now" : "later",
-          icon: account ? "person" : "plug",
+          icon: account ? "person" : each.kind === "machine_disk" ? "machine" : "plug",
           name: cardFace(card).title,
           text: reportedText(card, each, input.now),
           // An account that signs out later did nothing yet.
@@ -1115,6 +1139,22 @@ const gitHubIssues = ({ github }: HealthInput): Issue[] =>
     }),
   );
 
+/** An upload to such a Site starts nothing, although a handler of its Room waits for one. */
+const missedFiles = ({ graph, waits }: HealthInput): Issue[] =>
+  (waits?.files ?? []).map((cardId) =>
+    issue({
+      id: `files:${cardId}`,
+      kind: "files_missed",
+      when: "later",
+      icon: "bolt",
+      name: title(graph, cardId),
+      text: "New files start nothing, because their handler is for the whole Room.",
+      detail: missedFilesText([title(graph, cardId)]),
+      cardId,
+      fix: { kind: "card", cardId },
+    }),
+  );
+
 /** One entry for the whole list, until nothing is left on it. */
 function returnIssues({ returned }: HealthInput): Issue[] {
   const left = returned ? leftToDo(returned) : 0;
@@ -1156,6 +1196,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...proxyIssues(input),
     ...integrationIssues(input),
     ...gitHubIssues(input),
+    ...missedFiles(input),
     ...copyIssues(input),
     ...containmentIssues(input),
   ];

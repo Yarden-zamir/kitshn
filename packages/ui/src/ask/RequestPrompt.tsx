@@ -1,12 +1,24 @@
-import { wantWords, type RequestAction, type RequestResponse, type RequestView } from "@kitshn/core/client";
+import {
+  commandLines,
+  visibleText,
+  DATA_WORDS,
+  lastsAnHour,
+  lookMs,
+  wantWords,
+  type RequestAction,
+  type RequestResponse,
+  type RequestView,
+} from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
   accessText,
   capital,
+  commandMusts,
   changesOf,
   decisionOf,
+  differsOf,
   exactly,
   inputsOf,
   undoable,
@@ -23,11 +35,15 @@ export interface RequestPromptProps {
   readonly onClose: () => void;
   /** The person did not start it: close it and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
+  /** Whether the map, with its Jobs, is at the address of this page. */
+  readonly onMap?: boolean;
   /** It follows another screen: its buttons rest first. */
   readonly arriving?: boolean;
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
   readonly onLookAgain?: (() => void) | undefined;
   readonly next?: { readonly count: number; readonly go: () => void } | null;
+  /** What the person just did. It leads the sentence that says what happens now. */
+  readonly notice?: string;
 }
 
 const labels: Record<RequestAction, string> = {
@@ -37,12 +53,24 @@ const labels: Record<RequestAction, string> = {
   attest: "Sign check",
 };
 const outcomes = {
-  ready: "Requirements met. Waiting for the caller.",
-  consumed: "Request used. Check the result on the original device.",
-  expired: "Request expired.",
-  stale: "The request changed. Start a new request.",
-  cancelled: "Request cancelled.",
-  denied: "Request denied.",
+  ready: "Everybody approved. It goes ahead as soon as the one who asked sends it again.",
+  consumed: "Everybody approved, and it went ahead.",
+  expired: "Nobody answered in time, so nothing happened.",
+  stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
+  cancelled: "It was taken back, so nothing happened.",
+  denied: "Somebody denied it, so nothing happened.",
+};
+const ends: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. It waits for the one who asked to start it.",
+  starts: "Everybody approved. kitshn starts it now.",
+  runs: "Everybody approved. It runs now.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error.",
+  stopped: "It ran until somebody stopped it.",
+  unused: "Everybody approved, but the one who asked never started it.",
+  refused: "Everybody approved, but it could not start.",
+  lost: "It started, but kitshn lost track of it. It is not known how it ended.",
+  unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
@@ -75,15 +103,46 @@ export function useRequestClock() {
 }
 
 /** What the request does, before its target, which the caller can name. Details show the operation itself. */
-export const requestWords = ({ op, target }: Pick<RequestView, "op" | "target">) =>
-  capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "target" | "text">) =>
+  op === "card.look" && text?.startsWith(DATA_WORDS)
+    ? capital(DATA_WORDS)
+    : op === "service.publish"
+      ? "Start a new version of"
+      : op === "service.apply"
+        ? "Start"
+        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+
+/** Its caller and target as people know them. An older installation sends only the ids. */
+export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
+  names ?? { caller, target };
 
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
-      {requestWords(request)} <RequestText value={request.target} />
+      {requestWords(request)} <RequestText value={namesOf(request).target} />
+      {request.op === "service.apply" && " with this command"}
     </>
+  );
+}
+
+/** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
+function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
+  const { argv, http, facts } = props.command;
+  const on = <RequestText value={props.on} />;
+  const action = http && facts.find(({ label }) => label === "Action")?.value;
+  // A name takes the lines that it needs. Only a command is cut.
+  if (action)
+    return (
+      <>
+        Run <bdi>{visibleText(action)}</bdi> for {on}
+      </>
+    );
+  return (
+    <span className="command-title">
+      Run <span className="mono">{commandLines(argv)[0]}</span>
+      <span> on {on}</span>
+    </span>
   );
 }
 
@@ -165,7 +224,14 @@ function Review(props: RequestPromptProps) {
     request.state !== "pending"
       ? request.run
         ? runText(request.run)
-        : outcomes[request.state]
+        : request.ran
+          ? [
+              request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
+              request.why ?? (request.ran === "refused" ? "The next call asks again." : undefined),
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))
@@ -196,6 +262,10 @@ function Review(props: RequestPromptProps) {
         ? actions[row.kind].filter((action) => row.actions.includes(action))
         : [],
   }));
+  const minutes = lastsAnHour(request.op) ? lookMs(request.op) / 60_000 : null;
+  /** It runs by itself from now on, so one approval is for all of its runs. */
+  const stands = differsOf(decision).lines.length > 0;
+  const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
   // An open request that another login of this person started, whoever has to answer it.
@@ -204,7 +274,21 @@ function Review(props: RequestPromptProps) {
     now < request.expiresAt &&
     onDisown !== undefined &&
     request.login?.current === false;
-  const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
+  /** Nothing is left for this person, and others still have to answer. */
+  const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
+  const waits =
+    !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
+      ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
+      : null;
+  const outcome = ended ?? waits;
+  const text =
+    outcome !== null
+      ? props.notice === "You denied it." && request.state === "denied"
+        ? "You denied it, so nothing happened."
+        : [waits !== null && props.notice, outcome].filter(Boolean).join(" ")
+      : submission === "sent"
+        ? (props.notice ?? "Checking what happens now…")
+        : null;
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
@@ -217,7 +301,7 @@ function Review(props: RequestPromptProps) {
       arriving={arriving === true}
       who={{
         id: request.caller,
-        name: <RequestText value={request.caller} />,
+        name: <RequestText value={namesOf(request).caller} />,
         ...(request.originDevice && {
           from: (
             <>
@@ -229,12 +313,19 @@ function Review(props: RequestPromptProps) {
       }}
       onClose={text ? undefined : onClose}
       title={
-        sent.headline === null ? <RequestTitle request={request} /> : <RequestText value={sent.headline} />
+        request.command && !request.command.query && !request.command.service ? (
+          <CommandTitle command={request.command} on={namesOf(request).target} />
+        ) : sent.headline === null ? (
+          <RequestTitle request={request} />
+        ) : (
+          <RequestText value={sent.headline} />
+        )
       }
+      why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
           <Pill icon="card">
-            <RequestText value={request.target} />
+            <RequestText value={namesOf(request).target} />
           </Pill>
           {access && (
             <Pill icon="clock" tone="info">
@@ -255,12 +346,34 @@ function Review(props: RequestPromptProps) {
         </>
       }
       musts={[
+        // What a service can reach decides more than its command. What runs comes before how its runs can differ.
+        ...(request.command?.service || stands ? [inputsOf(decision)] : []),
+        differsOf(decision),
         ...warningsOf(decision),
-        ...(sent.headline === null ? [exactly(request.op, plain(request.text), decision)] : []),
-        inputsOf(decision),
+        ...(request.command
+          ? commandMusts(request.command, plain(namesOf(request).caller))
+          : sent.headline === null
+            ? [exactly(request.op, plain(request.text), decision)]
+            : []),
+        // The command above says these already.
+        ...(request.command || stands ? [] : [inputsOf(decision)]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
-      counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
+      counts={
+        approvals.some((row) => row.choices.length > 0) ? (
+          <Tag>
+            {stands
+              ? /^(deploy|service)\./.test(request.op)
+                ? "for this deploy and what runs by itself"
+                : "until it ends"
+              : minutes === null
+                ? "once"
+                : minutes === 60
+                  ? "1 hour"
+                  : `${minutes} min`}
+          </Tag>
+        ) : null
+      }
       progress={{
         done: approvals.filter((row) => row.answered && !row.expired).length,
         total: approvals.length,
@@ -282,6 +395,19 @@ function Review(props: RequestPromptProps) {
                       Open the run
                     </a>
                   )}
+                  {props.onMap &&
+                    request.ran &&
+                    request.ran !== "starts" &&
+                    request.ran !== "waits" &&
+                    !request.why &&
+                    !request.target.startsWith("room:") && (
+                      <a
+                        className="btn"
+                        href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
+                      >
+                        Open Jobs
+                      </a>
+                    )}
                   {leave}
                 </>
               ),
@@ -302,7 +428,12 @@ function Review(props: RequestPromptProps) {
       }
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
-          label: labels[action],
+          label:
+            action === "approve" && stands
+              ? "Approve"
+              : action === "approve" && minutes !== null
+                ? `Approve for ${time}`
+                : labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
           disabled: disowning,
@@ -311,6 +442,15 @@ function Review(props: RequestPromptProps) {
       )}
       details={
         <>
+          {/* The page cuts a long one. */}
+          {request.intent && (
+            <section className="ask-part" aria-label="Reason">
+              <span className="label">Reason</span>
+              <p className="request-reason">
+                <RequestText value={request.intent} />
+              </p>
+            </section>
+          )}
           <section className="ask-part" aria-label="Requirements">
             <div className="request-line">
               <span className="label">Requirements</span>
@@ -358,9 +498,20 @@ function Review(props: RequestPromptProps) {
     >
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
-          {verifies
-            ? "Only verify a request that you started."
-            : "Another login of yours started this request."}
+          {!verifies ? (
+            "Another login of yours started this request."
+          ) : request.login?.minutes ? (
+            <span>
+              For {request.login.minutes} minutes after this,{" "}
+              <strong>
+                <RequestText value={request.originDevice ?? "that login"} />
+              </strong>
+              , signed in {since(request.login.since)}, needs no other verification. Only verify a request
+              that you started.
+            </span>
+          ) : (
+            "Only verify a request that you started."
+          )}
           {foreign && (
             <Button size="sm" onClick={() => disown(true)}>
               This wasn’t me

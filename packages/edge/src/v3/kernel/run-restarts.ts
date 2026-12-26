@@ -4,6 +4,7 @@
 // only while kitshn has something left to do.
 import * as store from "../db/store.ts";
 import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
+import type { Identity } from "../requests/planning.ts";
 import type { AskSpec } from "./asks.ts";
 
 /** How long kitshn goes on after the approval. */
@@ -15,6 +16,24 @@ const LONGEST_WAIT_MS = 5 * 60_000;
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 
 export type Run = NonNullable<AskSpec["repoRun"]>;
+/** A command that nobody waits for: the last approval sends it again, as its caller. */
+export interface CommandCall {
+  readonly op: string;
+  readonly input: unknown;
+  /** As the request knows them, such as the workflow run of a repository. */
+  readonly caller: Identity;
+  /** What proved the caller when they asked (`provenBy`). */
+  readonly provenBy: string;
+}
+/** kitshn sent the call, and it did not run. `final`: another try could not start it either. */
+export class NotStarted extends Error {
+  constructor(
+    message: string,
+    readonly final = false,
+  ) {
+    super(message);
+  }
+}
 export interface Restart {
   /** When kitshn gives up. */
   readonly until: number;
@@ -32,11 +51,14 @@ export interface Restart {
 }
 
 /** Runs in the transaction of the approval, so no approval commits without its restart. */
-export function oweRestart(sql: SqlStorage, request: string, run: Run, now: number): void {
+export function oweRestart(sql: SqlStorage, request: string, run: Run | CommandCall, now: number): void {
   const restart: Restart = { until: now + RESTART_FOR_MS, due: now };
   sql.exec("DELETE FROM run_restarts WHERE json_extract(restart,'$.until')<?", now - KEEP_MS);
   sql.exec(
-    "INSERT OR IGNORE INTO run_restarts(request,run,restart) VALUES(?,?,?)",
+    // A command can get ready twice: a verification ran out while its machine was offline, and somebody verified again.
+    `INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?) ON CONFLICT DO ${
+      "op" in run ? "UPDATE SET restart=excluded.restart" : "NOTHING"
+    }`,
     request,
     JSON.stringify(run),
     JSON.stringify(restart),
@@ -62,6 +84,16 @@ export const restartOf = (sql: SqlStorage, request: string): Restart | undefined
 
 export const nextRestart = (sql: SqlStorage): number | null => next(sql)?.due ?? null;
 
+/** A machine is back, so commands that wait for one start now. false: none waits. */
+export const hastenCommands = (sql: SqlStorage, now: number): boolean =>
+  sql.exec(
+    `UPDATE run_restarts SET restart=json_set(restart,'$.due',?)
+      WHERE due>? AND json_extract(run,'$.op') IS NOT NULL AND json_extract(restart,'$.until')>?`,
+    now,
+    now,
+    now,
+  ).rowsWritten > 0;
+
 /** The call may still come: nobody used, replaced or withdrew the approval. */
 export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
   ask.state === "approved" &&
@@ -74,7 +106,7 @@ export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
 const isRefusal = (error: unknown) => error instanceof GitHubError && error.status < 500;
 
 function reasonOf(error: unknown): string {
-  if (error instanceof NotInstalled) return error.message;
+  if (error instanceof NotInstalled || error instanceof NotStarted) return error.message;
   if (!(error instanceof GitHubError)) return "GitHub did not answer.";
   const said = error.said?.trim().slice(0, 200);
   return `GitHub answered ${error.status}${said ? `: ${said}` : ""}`.replace(/\.?$/, ".");
@@ -106,7 +138,7 @@ export async function runRestarts(
     readonly paused: () => boolean;
     /** The approval that waits for its call, or null. `lasting`: it gave Wires, so no use of it ends the restart. */
     readonly waiting: (request: string) => { readonly lasting: boolean } | null;
-    readonly workflowRun: (run: Run) => WorkflowRun | null;
+    readonly workflowRun: (run: Run | CommandCall, request: string) => WorkflowRun | null;
     /** What the page of the request says is no longer the same. */
     readonly changed: (request: string) => void;
   },
@@ -132,14 +164,23 @@ export async function runRestarts(
     const now = clock();
     const approval = waiting(request);
     if (!approval) {
-      put(settled);
+      // The last reason of a command, such as an offline machine, is not why its request ended.
+      const { why: _why, ...rest } = settled;
+      put("op" in (JSON.parse(row.run) as object) ? rest : settled);
       continue;
     }
     const over = now >= current.until;
     const isPausedNow = paused();
-    const run = isPausedNow ? null : workflowRun(JSON.parse(row.run) as Run);
+    const call = JSON.parse(row.run) as Run | CommandCall;
+    const run = isPausedNow ? null : workflowRun(call, request);
     let after: Restart;
-    if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
+    // Nobody expects the command any more. Its approvals still hold for its caller.
+    if (over && "op" in call)
+      after = {
+        ...settled,
+        why: "kitshn tried for an hour. Send it again to start it.",
+      };
+    else if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };
     else {
       if (!put({ ...current, due: now + waitAfter(current, now) })) continue;
@@ -182,6 +223,7 @@ async function tryRestart(
     return { ...withoutAttempt(current), runs: true };
   } catch (error) {
     console.error("v3 workflow run not started again", reasonOf(error));
+    if (error instanceof NotStarted && error.final) return { ...withoutDue(current), why: error.message };
     // A refused read says nothing about an earlier start whose answer was lost.
     return { ...(starting && isRefusal(error) ? withoutAttempt(current) : current), why: reasonOf(error) };
   }

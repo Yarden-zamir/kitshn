@@ -256,7 +256,7 @@ A workflow of a trusted repo may bring builds with no share at all. `kitshn depl
 - The code of the repo runs on these machines as the user of kitshn. So new code or another command does not ask again.
 - A later deploy asks only for what is new: a card with keys, or a machine that joined `runOn` since. One more machine holds nothing back: the deploy is done, its changes are live, and it prints the link of the request. Until somebody says yes, no build runs on that machine.
 - One person must be able to say yes to everything. Else the deploy fails and names what does not fit.
-- A share that needs several approvals starts no build, because nobody waits there to approve. An owner can share the machine with the repo directly.
+- If the repo has a share that needs several approvals, those people approve the builds together, once: see [the functions and commands of a recipe](combined-approvals.md). One group must be able to give everything that is new in one deploy. If one build needs these people and another one needs one person, deploy them one after the other.
 - A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else.
 - A deploy that changes nothing asks only if a share is missing. If nobody gives it, the deploy says so and does not fail.
 - The repo needs no share for its own Check Runs, workflows, releases and read tokens.
@@ -282,13 +282,18 @@ kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","
 
 kitshn gives its GitHub App the address and the secret of the webhook itself: when you subscribe to a `github.*` event, and then once a day. This replaces the address and the secret that the App had before. Some things only a person can do on GitHub:
 
-- **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter.
+- **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter. Save it.
 - **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Contents (write) for `files`. Checks (write) for the check of each commit and for `github.set_check_run`. Actions (write) for a `fallback` and for `github.dispatch`.
 - **A new permission:** each account that installed the App has to accept it once.
 
 If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.
 
-Health also says when kitshn has no GitHub App at all, and when everything looks right and still nothing came from GitHub a day after the setup. Then look at **Advanced → Recent Deliveries** of the App.
+kitshn also asks GitHub what it sent, and says in the same places:
+
+- **"GitHub's last message failed with 401"** or got no answer: send it again under **Advanced → Recent Deliveries** of the App. GitHub keeps it for three days and never sends it again by itself.
+- **"GitHub has not sent anything since kitshn set up the webhook on …":** if there were pushes since then, tick **Active** under Webhook and save. GitHub takes the address also when the webhook is off, so kitshn cannot see that.
+
+Health also says when kitshn has no GitHub App at all.
 
 ## Kernel events
 
@@ -322,7 +327,11 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
 - If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
-- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it. A command for a whole Room gets no files of such a page.
+- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it.
+- **A command for a whole Room gets no files of a page on a machine,** wherever it runs. Make one handler for each such page: `where.subject` names the page, and `runOn` its machine. kitshn says so where it matters:
+  - It refuses a new or changed command for a Room in which no other page takes uploads. If other pages do, it makes the command and answers with a `warning`.
+  - It moves a page into such a Room, and the answer has a `warning`. The card of the page and Health say it too, as long as it is so.
+  - An upload to such a page gets a run that ends as `dead` with this reason.
 - The page must take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The download counts toward `timeout`.
 

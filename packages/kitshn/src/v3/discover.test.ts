@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PLACE_EDGE_ID } from "@kitshn/core";
+import { NOT_REGISTERED } from "@kitshn/core/discovery";
 import { discoverySupport, supportsPassive } from "./discover.ts";
 import { EXIT, runCli } from "./cli.ts";
-import { ask, fakeKitshn, run, type FakeKitshn } from "./testkit.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
 
 const params = {
   query: { type: "string", pattern: "^[a-z]+$", maxLength: 30 },
@@ -30,6 +31,8 @@ let allowed: boolean;
 let readiness: boolean;
 let decision: Record<string, unknown> | null;
 let sites: Record<string, unknown>[];
+/** What the plain read of a caller without a Member answers. null: kitshn knows the caller. */
+let stranger: Reply | null;
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "kitshn-discover-"));
@@ -38,7 +41,14 @@ beforeEach(async () => {
   readiness = false;
   decision = {};
   sites = [];
-  server = await fakeKitshn(({ path }) => {
+  stranger = null;
+  server = await fakeKitshn(({ path, input }) => {
+    if (stranger !== null && path.startsWith("/op/")) {
+      if (Object.hasOwn(input as object, "_passive")) return refuse(NOT_REGISTERED);
+      const read = stranger;
+      if (read.status === undefined) stranger = null;
+      return read;
+    }
     if (path === "/token") return { json: { value: "synthetic" } };
     if (path === "/deploy/version")
       return { json: "test", headers: advertised ? { "x-kitshn-passive-state": "1" } : {} };
@@ -115,6 +125,33 @@ const names = async (...words: string[]) => {
   const values = found.map((line) => line.split("\t")[0]!).filter((value) => !value.startsWith("--"));
   return { ...rest, out: [header, ...values] };
 };
+describe("the first command of a new agent", () => {
+  const reads = () => server.calls.filter(({ path }) => path === "/op/state.read").map(({ input }) => input);
+  it.each([["whoami"], ["ls"], ["show", "groceries"], ["ready", "exec.run", "box"], ["connection", "box"]])(
+    "%s makes its Member with one plain read and goes on",
+    async (...argv) => {
+      readiness = true;
+      stranger = run({});
+      const { err } = await cli(...argv);
+      expect(err.join("\n")).not.toContain("register");
+      expect(reads().filter((input) => !Object.hasOwn(input as object, "_passive"))).toEqual([{}]);
+    },
+  );
+  it("tries it once, and shows why kitshn makes no Member", async () => {
+    stranger = { ...refuse("kitshn is paused, so it makes no new attested Member."), status: 423 };
+    const { code, err } = await cli("whoami");
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("kitshn is paused");
+    expect(reads()).toEqual([{ _passive: true }, {}]);
+  });
+  it("shows no request for approval, even if the read makes one", async () => {
+    stranger = ask("never");
+    const { code, err } = await cli("whoami");
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain(NOT_REGISTERED);
+  });
+});
+
 describe("passive readiness", () => {
   it("lists generated checks without a configured server", async () => {
     const out: string[] = [];
@@ -270,6 +307,7 @@ describe("passive readiness", () => {
     for (const [word, who] of [
       ["private-member", "member-test"],
       ["repo:Acme/Shop", "repo:acme/shop"],
+      ["machine:kitchen", { machine: "box" }],
     ] as const) {
       await cli("ready", "wire.set", "menu", word, "--level", "use", "--permanent");
       expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { who } } });

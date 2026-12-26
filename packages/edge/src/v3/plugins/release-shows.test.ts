@@ -21,6 +21,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   caller: () => "alice",
   storedActions: (_cardId, actions) => actions,
   open: () => open,
+  uses: () => false,
   spends: () => false,
   onMachine: () => false,
   icon: () => null,
@@ -32,6 +33,12 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   previousRelease: () => null,
   starts: () => [],
   machine: () => null,
+  held: () => undefined,
+  versionAt: () => null,
+  branch: () => null,
+  backedUp: () => false,
+  hostnamesElsewhere: () => [],
+  setAt: () => null,
   backupTime: () => null,
 });
 /** The page of `manifest` on a machine, after `before` or as the first version. */
@@ -98,11 +105,19 @@ function sample(ast: SchemaAST.AST, path: string, turn: number, other: string, p
 
 /** What the page never says, and why. */
 const NEVER: Readonly<Record<string, readonly string[]>> = {
-  "kitshn writes who sends the release here, whatever the manifest says.": [
+  "kitshn writes who sends the release and who approved it here, whatever the manifest says.": [
+    ".active.hooks{}.approval",
+    ".active.hooks{}.approval?",
     ".active.hooks{}.grantedBy",
     ".active.hooks{}.grantedBy?",
+    ".active.hooks{}.since",
+    ".active.hooks{}.since?",
+    ".active.inbound{}.approval",
+    ".active.inbound{}.approval?",
     ".active.inbound{}.grantedBy",
     ".active.inbound{}.grantedBy?",
+    ".active.ops{}.approval",
+    ".active.ops{}.approval?",
     ".active.ops{}.grantedBy",
     ".active.ops{}.grantedBy?",
   ],
@@ -116,12 +131,7 @@ const NEVER: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 /** Hidden values. The page says that there is one, and that a later one is another. */
-const HIDDEN = [
-  ".active.crons{}.payload",
-  ".active.ops{}.fixedInput{}",
-  ".files[].contentType",
-  ".files[].sha256",
-];
+const HIDDEN = [".active.crons{}.payload", ".files[].contentType", ".files[].sha256"];
 /** Which fields say nothing in any turn. `after`: against the same release without that one difference. */
 function silent(after: boolean) {
   const spoken = new Set<string>();

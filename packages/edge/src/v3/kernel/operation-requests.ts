@@ -1,5 +1,9 @@
+import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
+  EACH_ASKS,
+  isTerminal,
+  lookMs,
   deployOperations,
   canonicalJson,
   cardTarget,
@@ -7,8 +11,11 @@ import {
   leavesOf,
   targetKey,
   type Requirement,
+  jobExecution,
+  isJsonObject,
   type AskId,
   type CardId,
+  type OpenLook,
   type Graph,
   type MemberId,
   type VerificationMethod,
@@ -17,7 +24,8 @@ import {
   type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import { identityEnabled } from "../db/store.ts";
+import { policyMap } from "../sharing/map.ts";
+import { getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -30,18 +38,26 @@ import {
   operationReference,
   type Described,
   isDeploy,
+  isMapOperation,
   projectIdentity,
   type Projection,
+  type RecipePart,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph, nameOf } from "./graph.ts";
-import { heardNow } from "./ask-names.ts";
-import { heardAs } from "./ask-state.ts";
+import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import type { Found } from "../plugins/contract.ts";
+import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
+import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
+import { lookOpens, openLooks } from "./looks.ts";
+import { standingRequests } from "./standing.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
+  GONE_MESSAGE,
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
@@ -50,6 +66,7 @@ import {
   type Describing,
   type Caller,
   type Gated,
+  PAUSED_ASK_MESSAGE,
   refused,
 } from "./op.ts";
 
@@ -58,6 +75,8 @@ export interface OperationHooks {
   enabled: Kernel["enabled"];
   stage: Kernel["stage"];
   browser?: Kernel["browser"];
+  /** For a call that runs and only takes access away: a Pause does not end its approvals. */
+  goesOnPaused?: boolean;
   /** Current Sessions authority digest, including the membership generation. Null disables device methods. */
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
@@ -110,10 +129,15 @@ interface Page {
   readonly kinds?: readonly string[] | undefined;
   readonly headline?: unknown;
   readonly access?: unknown;
+  readonly passing?: readonly string[] | undefined;
 }
 /** What a page says, whatever the order of its lines: a new share gets another id with each try, and stands elsewhere. */
-export const saysOnPage = ({ effects = [], kinds = [], headline, access }: Page) =>
-  canonicalJson([headline ?? null, access ?? null, effects.map((text, at) => `${kinds[at]} ${text}`).sort()]);
+export const saysOnPage = ({ effects = [], kinds = [], headline, access, passing = [] }: Page) =>
+  canonicalJson([
+    headline ?? null,
+    access ?? null,
+    effects.flatMap((text, at) => (passing.includes(text) ? [] : [`${kinds[at]} ${text}`])).sort(),
+  ]);
 /** The run gave another map than the one that people approved. */
 export class OtherMap extends Error {}
 type Start = {
@@ -187,8 +211,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
+    kept: () => standingRequests(s.sql),
     stage(change) {
-      const run = change.ready ? stored(change.requestId)?.run : undefined;
+      const saved = change.ready ? stored(change.requestId) : undefined;
+      const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
       return hooks.stage(change);
     },
@@ -198,7 +224,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         ? currentIdentity(s.sql, projection.identity)
         : null;
     },
-    operation({ id, op, origin, scope }) {
+    operation({ id, op, origin, scope, started, needs }) {
       const saved = stored(id);
       const projection = saved ?? start?.projection;
       if (
@@ -206,15 +232,17 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.review.op !== op ||
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
-        pauseModeOf(s.sql) !== "off"
+        !sameProof(loadGraph(s.sql), projection) ||
+        (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
-      if (!scope.checkK105(s.now()).ok || !spec.requirements.every((need) => exists(scope, need)))
+      if (!scope.checkK105(s.now()).ok || !(needs ?? spec.requirements).every((need) => exists(scope, need)))
         return null;
-      // A deploy that started goes on, whatever became of the app since.
+      // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
         app &&
+        !saved?.stands &&
         appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
         !(bindsOf(op).untilStart && hasStart(s.sql, id))
       )
@@ -222,22 +250,30 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const graph = loadGraph(s.sql);
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
-      if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // It deletes files, and another version is live now.
+      if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
       const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
-      if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
+      if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app ? { replaces: deployOperations } : {}),
+        ...(app
+          ? { replaces: deployOperations }
+          : SERVICE_STARTS.includes(op)
+            ? { replaces: SERVICE_STARTS }
+            : {}),
         completion: "retry",
         revision: "one-description",
         lent,
         readers,
+        // A deploy to an app that exists says only what else opens (`names`), but a page names everybody.
+        audience: isDeploy(op) && op !== MAKES_APP && !spec.publish ? false : undefined,
         spec,
       };
     },
     reserve({ id }) {
-      if (!start) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      if (!start) throw new OpFailure("approval", NO_ASK_MESSAGE);
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
@@ -247,8 +283,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     commit({ id, op }) {
       endRestart(s.sql, id);
-      // A deploy only starts here. It confirms once it is live.
-      return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
+      // Only a change of the map is done in this transaction. Anything else starts here.
+      return isMapOperation(op) || op === MAKES_APP ? "confirmed" : "committed";
     },
   };
   return kernel;
@@ -263,10 +299,26 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
+  readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
+  /** Only the person who calls is asked, to verify: `Projection.window`. */
+  readonly window?: true;
+  /**
+   * What the page says, for those who read it. It throws why the call cannot work. Only somebody who has to ask hears
+   * that: a call that runs on an ordinary share goes on as without combined approvals.
+   */
+  readonly finds?: ((readers: readonly MemberId[]) => Found) | undefined;
+  /** The command that starts by itself after the last approval. */
+  readonly run?: { readonly op: string; readonly input: unknown } | undefined;
+  /** The workflow run that asks starts again after the last approval, also where the call is no deploy (`deploys`). */
+  readonly restartsRun?: true;
+  /** `Projection.recipe` */
+  readonly recipe?: RecipePart | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
-type Asking = Asker & Partial<Pick<Caller, "ask">> & { noAsk?: boolean; oidcRunAttempt?: string | null };
+type Asking = Asker &
+  Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -301,17 +353,42 @@ export function gateSeveral(
     ? maintenance.readers(caller.memberId, call.requirements, s.now())
     : null;
   if (!readers) return null;
+  if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
-  const asks = app && repoRunOf(graph, caller);
-  if (asks && newerAsks(sql, app.cardId, asks))
+  const asks = app || call.restartsRun ? repoRunOf(graph, caller) : undefined;
+  const deployed = app?.cardId ?? (SERVICE_STARTS.includes(op) ? call.requirements[0]!.targetId : undefined);
+  if (asks && deployed && newerAsks(sql, deployed, asks))
     throw new OpFailure(
       "refused",
       "Refused: a newer run of this repository already asks to deploy this app.",
     );
+  if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
+    throw new OpFailure(
+      "refused",
+      "Refused: a newer run of this repository already asks about the same functions or commands.",
+    );
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
   // `before` compares the parts of the card, and only until the deploy starts.
-  const said = { ...call, oneUse: true, ...(app && bindsOf(op).untilStart ? { fields: [] } : {}) };
+  const reads = call.reads?.();
+  const values = reads && reads.revision + " " + reads.sources;
+  let cannot: unknown;
+  const found = () => {
+    try {
+      return call.finds?.(readers);
+    } catch (error) {
+      cannot = error;
+      return undefined;
+    }
+  };
+  const facts = found();
+  const said = {
+    ...call,
+    ...(facts ? { found: facts } : {}),
+    ...(reads ? { sources: reads.sources } : {}),
+    oneUse: true,
+    ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
+  };
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
     review: {
@@ -323,6 +400,14 @@ export function gateSeveral(
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(call.run
+      ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
+      : {}),
+    ...(call.window ? { window: call.window } : {}),
+    ...(call.recipe ? { recipe: call.recipe } : {}),
+    provenBy: provenBy(graph, caller.memberId),
+    // Only for a command: its page cannot say what it is for.
+    ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
@@ -332,6 +417,31 @@ export function gateSeveral(
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
+    const id = adapter.ran({ op, argsHash: call.hash });
+    const ran = id && operationReference(sql, id);
+    // They have these values already, so nobody learns more.
+    if (
+      ran &&
+      mayGoOn(s, id, hooks.login) &&
+      ran.values === values &&
+      canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
+    )
+      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+  }
+  if (isTerminal(op)) {
+    // The same terminal again within its hour.
+    const id = adapter.ran({ op, argsHash: call.hash });
+    const open = id && operationReference(sql, id);
+    if (
+      open &&
+      mayGoOn(s, id, hooks.login) &&
+      !open.ended &&
+      open.until !== undefined &&
+      open.until > s.now()
+    )
+      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+  }
   const outcome = explained(() =>
     s.store.transactionSync(() => {
       const started = adapter.start(
@@ -343,15 +453,45 @@ export function gateSeveral(
           ...(caller.ask?.continuation ? { continuation: caller.ask.continuation } : {}),
         },
         hooks.parentId,
+        caller.repeats || caller.ask?.repeats,
       );
+      if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
+      if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
-        throw new OpFailure("refused", NO_ASK_MESSAGE);
+        // Whoever only has to verify needs nobody else.
+        throw new OpFailure("approval", call.window ? NO_ASK_MESSAGE : EACH_ASKS);
       return started;
     }),
   );
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
-  if (outcome.state === "pending")
+  if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
+  const { id, state } = outcome;
+  const open = state === "ready" || state === "pending";
+  const again = () => {
+    if (open) s.store.transactionSync(() => maintenance.stale(id));
+    // Nobody but this visitor holds the continuation, and it names the request that ended.
+    if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+    command?.startAnew();
+    const { parentId: _ended, ...rest } = hooks;
+    return gateSeveral(rest, caller, call, command);
+  };
+  const others = call.recipe ? openOfRecipe(sql, caller.memberId, call.recipe, id) : [];
+  // Another deploy took the place of this one, or another version is live.
+  const anew = state === "stale" && !app && others.length === 0 ? again() : null;
+  if (anew) return anew;
+  if (!open) throw refused({ reason: "request-closed", state });
+  const { spec } = operationReference(sql, id)!.review;
+  const same =
+    canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
+    spec.sources === reads?.sources &&
+    // The run compares such a change of the map with what it really did.
+    canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
+  if (!same) return again();
+  // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
+  for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
+  if (state === "pending")
     return {
       kind: "ask",
       outcome: {
@@ -359,38 +499,33 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
-          askId: outcome.id as AskId,
+          ...(projection.start ? { startsItself: true as const } : {}),
+          askId: id as AskId,
           ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
         },
         events: [],
       },
     };
-  if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
-  const { id, state } = outcome;
-  const again = () => {
-    if (state === "ready") s.store.transactionSync(() => maintenance.stale(id));
-    // Nobody but this visitor holds the continuation, and it names the request that ended.
-    if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-    command?.startAnew();
-    const { parentId: _ended, ...rest } = hooks;
-    return gateSeveral(rest, caller, call, command);
-  };
-  // Another deploy took the place of this one, or another version is live.
-  const anew = state === "stale" && !app ? again() : null;
-  if (anew) return anew;
-  if (state !== "ready") throw refused({ reason: "request-closed", state });
-  const { spec } = operationReference(sql, id)!.review;
-  const same =
-    canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
-    // The run compares such a change of the map with what it really did.
-    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
-  if (!same) return again();
   return {
     kind: "run",
     id,
     approval: null,
     page: { spec, readers },
-    use: () => explained(() => adapter.take(id)),
+    use() {
+      explained(() => adapter.take(id));
+      if (hooks.login)
+        sql.exec(
+          "UPDATE request_operation_refs SET projection=json_set(projection,'$.usedBy',?) WHERE parent=?",
+          s.starter(hooks.login.sessionRef).login,
+          id,
+        );
+      if (values !== undefined)
+        sql.exec(
+          "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
+          values,
+          id,
+        );
+    },
     again,
   };
 }
@@ -406,16 +541,136 @@ function explained<T>(run: () => T): T {
   }
 }
 
-/** The approvals of several people, for a call without a login that could verify. */
-export function deployRequests(hooks: OperationHooks) {
+/** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
+const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
+  asked === undefined || asked === provenBy(graph, identity.memberId);
+
+/**
+ * Whether this login may go on with approvals that are used already. Where the caller had to verify, only the login
+ * that did: another one of the same person proved nothing, and asks anew.
+ */
+function mayGoOn(s: Sessions, id: string, login: OperationRequest["login"]) {
+  const verified = s.sql
+    .exec(
+      "SELECT 1 FROM request_rows WHERE parent=? AND json_extract(requirement,'$.kind')='verification'",
+      id,
+    )
+    .toArray().length;
+  return (
+    !verified ||
+    (login !== null && operationReference(s.sql, id)?.usedBy === s.starter(login.sessionRef).login)
+  );
+}
+
+/** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
+const COPY_READ_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Waits for the login settings from Cloudflare, but not for long. Without them `holds` says itself what it cannot know,
+ * and other work goes on.
+ */
+export async function inTime(prepared: Promise<unknown> | undefined): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, 5000)));
+  await Promise.race([prepared, late])
+    .catch((error: unknown) => console.error("v3 login settings not read", error))
+    .finally(() => clearTimeout(timer));
+}
+
+type Stands = NonNullable<Projection["stands"]>[number];
+/** The needs of each, as the request asked for them. What it did not ask for, whoever set it up holds alone. */
+const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
+  all.map((each) => {
+    const own = new Set(each.needs);
+    return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
+  });
+
+/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
+export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
+  /** Whether a used request still counts at this time. */
+  const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
+    const used = operationReference(sessions.sql, id);
+    if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    // Its Actions go on, whatever became of the service that they came with.
+    if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
+    const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
+    if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
+    return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
+  };
+  const looks = (
+    caller: Asking,
+    cardId: string,
+    covers: (look: OpenLook) => boolean = ({ terminal }) => terminal === undefined,
+  ) => {
+    const { sql } = sessions;
+    const identity = projectIdentity(caller);
+    if (!currentIdentity(sql, identity)) return [];
+    return openLooks(sql, sessions.now()).filter(
+      (look) =>
+        look.caller === caller.memberId &&
+        look.cardId === cardId &&
+        covers(look) &&
+        canonicalJson(operationReference(sql, look.id)!.identity) === canonicalJson(identity) &&
+        mayGoOn(sessions, look.id, login) &&
+        holds(allOf(look.id)),
+    );
+  };
   return {
+    /**
+     * Gives a look its hour, or less: it never lasts longer than a share that it rests on. Each of these ends by its
+     * time, so the first end at which the request no longer holds is the end of the look.
+     */
+    openLook(id: string, from?: string) {
+      const now = sessions.now();
+      // A terminal opens again on the same approvals. Its end stays.
+      const { until: had, review } = operationReference(sessions.sql, id)!;
+      if (had !== undefined) return had;
+      const ms = lookMs(review.op);
+      const ends = [...reviewGraph(loadGraph(sessions.sql)).wires.values()].flatMap(({ endsAt }) =>
+        endsAt !== null && endsAt > now && endsAt < now + ms ? [endsAt] : [],
+      );
+      const until =
+        [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(allOf(id), end)) ?? now + ms;
+      lookOpens(sessions.sql, id, until, from);
+      return until;
+    },
+    /** The looks of this caller into this Card that count now. */
+    looks,
+    /** The look that covers this read now, or null. */
+    look(caller: Asking, needs: readonly Requirement[]): string | null {
+      const [first] = needs;
+      if (!first) return null;
+      const covers = ({ cardId, ops, terminal }: OpenLook) =>
+        terminal === undefined &&
+        needs.every(
+          ({ targetKind, targetId, op }) =>
+            targetKind === "card" && targetId === cardId && op !== null && ops.includes(op),
+        );
+      return looks(caller, first.targetId, covers)[0]?.id ?? null;
+    },
     prepare: () => sessions.preparePlanning(),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
       gateSeveral({ ...hooks, login: null }, caller, call, command),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
+    /**
+     * A deploy of this recipe ran without asking anybody, so the open request of an older one is out of date. A run that
+     * is older than the one that asks ends nothing.
+     */
+    endRecipe(caller: Asking, recipe: RecipePart) {
+      const { sql, store } = sessions;
+      const run = repoRunOf(loadGraph(sql), caller);
+      if (run && newerAsks(sql, null, run, recipe)) return;
+      for (const id of openOfRecipe(sql, caller.memberId, recipe, ""))
+        store.transactionSync(() => requests().stale(id));
+    },
+    /** Whether this caller has the card on their map, also through a share with several approvals. */
+    sees: (caller: MemberId, cardId: string) =>
+      policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(
+        ({ id }) => id === cardId,
+      ),
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
@@ -430,27 +685,156 @@ export function deployRequests(hooks: OperationHooks) {
           caller,
         )
         .toArray()[0]?.place,
-    /** Whether a deploy that started on this request may still go live. */
-    holds: (id: string) => requests().holds(id),
+    /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
+    /** Whether this caller got the copy `id` of this Card through `op`, within a day, on approvals that still hold. */
+    copied: (caller: Asking, id: string, op: string, need: Requirement) => {
+      const { sql } = sessions;
+      const [row] = sql
+        .exec<{ closed: string | null; at: number | null }>(
+          "SELECT closed, closed_at AS at FROM request_parents WHERE id=?",
+          id,
+        )
+        .toArray();
+      const copy = row && operationReference(sql, id);
+      return (
+        !!copy &&
+        currentIdentity(sql, projectIdentity(caller)) !== null &&
+        row.closed === "consumed" &&
+        row.at! > sessions.now() - COPY_READ_MS &&
+        copy.review.op === op &&
+        copy.review.spec.requirements.some((each) => targetKey(each) === targetKey(need)) &&
+        canonicalJson(copy.identity) === canonicalJson(projectIdentity(caller)) &&
+        mayGoOn(sessions, id, login) &&
+        // The share that reached the copy must reach its files too.
+        requests().readers(caller.memberId, [need], sessions.now()) !== null &&
+        holds(allOf(id))
+      );
+    },
+    holds,
+    /** What runs on this request and did not end, each with what it rests on now. `part: null`: on nothing any more. */
+    parts(id: string, at: number) {
+      const used = operationReference(sessions.sql, id);
+      const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
+      // A stop before the service is live ends all that its deploy brings.
+      if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
+      return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
+    },
     confirm: (id: string) => requests().confirm(id),
+    end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
 }
 export type DeployRequests = ReturnType<typeof deployRequests>;
 
-/** Whether an open request for this Card comes from a later run of the same repository. */
-const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
+/** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */
+const sameNames = (part: string, { names }: RecipePart) =>
+  (JSON.parse(part) as RecipePart).names.some((name) => names.includes(name));
+/** The other open requests of this caller that change the same part of this recipe. */
+const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, except: string) =>
   sql
-    .exec<{ run: string }>(
-      `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
-        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? AND json_extract(projection,'$.review.app.cardId')=?`,
-      run.repoId,
-      cardId,
+    .exec<{ id: string; part: string }>(
+      `SELECT id, json_extract(projection,'$.recipe') AS part FROM request_parents JOIN request_operation_refs ON id=parent
+        WHERE closed IS NULL AND caller=? AND json_extract(projection,'$.recipe.key')=? AND id<>?`,
+      caller,
+      recipe.key,
+      except,
     )
     .toArray()
+    .filter(({ part }) => sameNames(part, recipe))
+    .map(({ id }) => id);
+
+/** Whether an open request for this Card, or for this part of a recipe, comes from a later run of the same repository. */
+const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: RecipePart | null = null) =>
+  sql
+    .exec<{ run: string; part: string | null }>(
+      `SELECT json_extract(projection,'$.run') AS run, json_extract(projection,'$.recipe') AS part FROM request_operation_refs JOIN request_parents ON id=parent
+        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? 
+          AND CASE WHEN ? IS NULL
+            THEN coalesce(json_extract(projection,'$.review.app.cardId'),json_extract(projection,'$.review.spec.requirements[0].targetId'))=?
+            ELSE json_extract(projection,'$.recipe.key')=? END`,
+      run.repoId,
+      recipe?.key ?? null,
+      cardId,
+      recipe?.key ?? null,
+    )
+    .toArray()
+    .filter(({ part }) => recipe === null || sameNames(part!, recipe))
     .some((row) => {
       const other = JSON.parse(row.run) as Run;
       return other.runId !== run.runId && newerRun(other, run);
     });
+
+/** How many minutes the verification of a request opens for the login that started it. */
+export const opensFor = (sql: SqlStorage, id: string) =>
+  operationReference(sql, id)?.window ? { minutes: ACCESS_WINDOW_MS / 60_000 } : {};
+
+/** What a request is about, in the names that this reader may see. An id stays where they may not. */
+export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
+  const graph = loadGraph(sql);
+  const names = askNames(sql, reviewGraph(graph), reader, now, reader);
+  return ({ caller, target }: Pick<RequestView, "caller" | "target">) => ({
+    caller: nameOf(graph, caller),
+    target: target
+      .split(", ")
+      .map((key) => targetText(names, key))
+      .join(", "),
+  });
+}
+
+/** Both ways, so the page finds the end of the Job, and the end finds the page. */
+export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
+  if (basis.kind !== "request") return;
+  const set = (table: string, column: string, path: string, value: string, id: string) =>
+    sql.exec(
+      `UPDATE ${table} SET ${column}=json_set(coalesce(${column},'{}'),?,?) WHERE ${table === "jobs" ? "id" : "parent"}=?`,
+      path,
+      value,
+      id,
+    );
+  set("request_operation_refs", "projection", "$.job", job, basis.id);
+  set("jobs", "progress", "$.request", basis.id, job);
+}
+
+function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
+  const job = getJob(sql, id);
+  if (!job) return null;
+  const { state } = jobExecution(job);
+  const progress: Readonly<Record<string, unknown>> = isJsonObject(job.progress) ? job.progress : {};
+  switch (state) {
+    case "succeeded":
+      return "well";
+    case "lost":
+      return progress["unconfirmed"] ? "unsure" : "lost";
+    case "unconfirmed":
+      return "unsure";
+    case "failed":
+      return job.exitCode === null && job.signal === null ? "refused" : "badly";
+    case "canceled":
+      return progress["stopped"] || progress["sessions"] ? "stopped" : "unused";
+    case "queued":
+      return sql.exec("SELECT 1 FROM passes WHERE job_id=? AND used_nonce IS NULL", id).toArray().length > 0
+        ? "waits"
+        : "starts";
+    default:
+      return "runs";
+  }
+}
+
+/** The command of a request as its page shows it, why the caller asks, and how it ended. */
+export function requestCommand(
+  sql: SqlStorage,
+  id: string,
+): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
+  const stored = operationReference(sql, id);
+  const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  const restart = stored?.start && !stored.job ? restartOf(sql, id) : undefined;
+  const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
+  return {
+    ...("argv" in command ? { command } : {}),
+    ...(stored?.intent ? { intent: stored.intent } : {}),
+    ...(ran ? { ran } : {}),
+    ...(restart?.why ? { why: restart.why } : {}),
+  };
+}
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */
 export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id" | "state">) {
@@ -473,7 +857,26 @@ export async function requestStatus(
   if (!view) return null;
   const { op, text, effects, expiresAt } = view;
   const graph = loadGraph(sessions.sql);
-  const [state, next, nextAction] = STATUS[view.state];
+  const { start, job } = operationReference(sessions.sql, id)!;
+  const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
+    // After its hour, only the caller can still start it.
+    start &&
+    (view.state === "pending" || (view.state === "ready" && restartOf(sessions.sql, id)?.due !== undefined))
+      ? [
+          STATUS[view.state][0],
+          (view.state === "ready"
+            ? "Everybody approved. kitshn starts it"
+            : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
+          { kind: "wait", onApproval: "startJob" },
+        ]
+      : ran?.cardId
+        ? [
+            "approved",
+            RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
+            { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
+          ]
+        : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -491,13 +894,25 @@ export async function requestStatus(
     effects,
     review: null,
     grants: null,
-    job: null,
+    job: job ?? null,
     used: view.state === "consumed",
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
   };
 }
 type Status = OpOutput<"ask.read">;
+const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. The one who asked has not started it yet.",
+  starts: "Everybody approved. kitshn starts it now.",
+  runs: "It runs. Its Job says how it goes.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error. Its Job says more.",
+  stopped: "It ran until somebody stopped it.",
+  unused: "The one who asked never started it. The next call asks again.",
+  refused: "It could not start. The next call asks again.",
+  lost: "It started, but kitshn lost track of it. Look at its Job before you send it again.",
+  unsure: "It is not known whether it started. Look at its Job before you send it again.",
+};
 const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
   refusalSentence({ reason: "request-closed", state });
 const STATUS: Record<

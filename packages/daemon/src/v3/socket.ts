@@ -21,7 +21,9 @@
 // - `card-issue` reports the active issues of a card of the plugin (`accounts.*` or `<plugin>.<kind>`).
 import {
   INTENT_HEADER,
+  LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   atLeast,
   externalCapability,
@@ -44,6 +46,7 @@ import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
+import { type Work, listen } from "../kept.ts";
 import {
   type Connection,
   type ExposureOutcomes,
@@ -97,6 +100,8 @@ const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,
+  REPEAT_HEADER,
+  LOCAL_ROUTE_HEADER,
 ]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
@@ -282,6 +287,8 @@ type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => voi
 class PluginSession {
   #name: string | null = null;
   #registering = false;
+  #heard = false;
+  #answering = 0;
   #states: Promise<void> = Promise.resolve();
   #declaredIssues: ReadonlySet<string> = new Set();
   #buffer = "";
@@ -317,6 +324,11 @@ class PluginSession {
     this.#send({ type: "reply", id, ...result });
   }
 
+  /** A question without its answer, or a connection that did not say yet what it wants. */
+  get working() {
+    return !this.#heard || this.#answering > 0;
+  }
+
   #data(chunk: string) {
     this.#buffer += chunk;
     let newline: number;
@@ -324,7 +336,10 @@ class PluginSession {
     while (!this.#registering && (newline = this.#buffer.indexOf("\n")) >= 0) {
       const line = this.#buffer.slice(0, newline);
       this.#buffer = this.#buffer.slice(newline + 1);
-      if (line.trim() !== "") void this.#line(line);
+      if (line.trim() === "") continue;
+      this.#heard = true;
+      this.#answering += 1;
+      void this.#line(line).finally(() => (this.#answering -= 1));
     }
     const lastLine = this.#buffer.slice(this.#buffer.lastIndexOf("\n") + 1);
     if (Buffer.byteLength(lastLine) > MAX_LINE_BYTES) this.#drop("sent a line longer than 1 MiB");
@@ -970,19 +985,21 @@ export function servePlugins(
   deps: SocketDeps,
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
-  const sockets = new Set<Socket>();
+  const sockets = new Map<Socket, PluginSession>();
   const server = createServer((socket) => {
-    sockets.add(socket);
+    sockets.set(socket, new PluginSession(socket, deps));
     socket.on("close", () => sockets.delete(socket));
-    new PluginSession(socket, deps);
   });
-  if (!isPipe(path)) rmSync(path, { force: true });
+  // An update lets the open questions end. They are short, so it does not wait for a better moment.
+  const work: Work = {
+    working: (ms = 0) => (ms > 0 ? 0 : [...sockets.values()].filter(({ working }) => working).length),
+    take: () => [],
+  };
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
     // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
     try {
-      server.listen(path, () => {
+      listen(server, { path }, { requests: work }).then(() => {
         if (!isPipe(path)) {
           try {
             // Lock to 0600 first, assign the group, then open to 0660 when requested.
@@ -998,11 +1015,11 @@ export function servePlugins(
         }
         resolve({
           stop: () => {
-            for (const socket of sockets) socket.destroy();
+            for (const socket of sockets.keys()) socket.destroy();
             server.close();
           },
         });
-      });
+      }, reject);
     } finally {
       if (prevUmask !== null) process.umask(prevUmask);
     }

@@ -24,7 +24,7 @@ import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
-import { Locked, useLoad } from "../panels/load.tsx";
+import { Blocked, useLoad } from "../panels/load.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import {
   DEFAULT_TOKEN_LIFETIME,
@@ -689,8 +689,8 @@ function ProxyTokens({
         <p className="muted">{gateSentence(listGate)} Only control on the card lists its tokens.</p>
       ) : list.state.status === "loading" ? (
         <p className="label">Loading tokens…</p>
-      ) : list.locked ? (
-        <Locked what="the tokens" onUnlock={list.unlock} why={list.why} />
+      ) : list.asks || list.locked ? (
+        <Blocked load={list} what="the tokens" who={listGate.approverName} />
       ) : list.state.status === "failed" ? (
         <p className="matrix-alert" role="alert">
           Could not list the tokens: {list.state.message}{" "}

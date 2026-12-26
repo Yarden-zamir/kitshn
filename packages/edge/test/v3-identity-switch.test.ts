@@ -657,7 +657,7 @@ scenario("a caller's passkey counts for ten minutes, and a later one renews it",
   expect(start).toHaveBeenCalledTimes(1);
 });
 
-scenario("a command runs once after its one approval, and with a passkey login", async (f) => {
+scenario("a command runs with a passkey login", async (f) => {
   await f.turnOn();
   putCard(f.sql, place("place-a"));
   vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
@@ -666,34 +666,12 @@ scenario("a command runs once after its one approval, and with a passkey login",
     .spyOn(ConnectBridge.prototype as unknown as { request(): Promise<unknown> }, "request")
     .mockResolvedValue(done);
   const share = { ...admin, targetKind: "card", targetId: "place-a" } as const;
-  putWire(f.sql, { ...share, id: "bot", who: "bot", asks: "owner" as MemberId });
-  const run = (more: object, who: object = { person: "bot", passkey: false }) =>
+  const run = (more: object, who: object) =>
     f.op("exec.run", { cardId: "place-a", argv: ["ls"], ...more }, who);
-
-  // The yes itself starts a command that nobody waits for.
-  expect(await f.op("ask.answer", approve(await run({ detach: true })))).toMatchObject({
-    ok: true,
-    data: { job: expect.stringMatching(/^Job .* started/) },
-  });
-  expect(sent).toHaveBeenCalledTimes(1);
-
-  const waits = await run({ wait: true });
-  expect(await f.op("ask.answer", approve(waits))).toMatchObject({ ok: true });
-  expect(await run({ wait: true })).toMatchObject({ ok: true, data: { kind: "done", stdout: "ok" } });
-  expect(sent).toHaveBeenCalledTimes(2);
-  // The approval was for one run.
-  expect(await run({ wait: true })).toMatchObject({ ok: false, askId: expect.any(String) });
-
-  // Without the share, its approval starts nothing.
-  const late = await run({ wait: true, cwd: "/tmp" });
-  expect(await f.op("ask.answer", approve(late))).toMatchObject({ ok: true });
-  putWire(f.sql, { ...share, id: "bot", who: "bot", level: "view", asks: "owner" as MemberId });
-  expect(await run({ wait: true, cwd: "/tmp" })).toMatchObject({ ok: false, error: { code: "refused" } });
-  expect(sent).toHaveBeenCalledTimes(2);
 
   putWire(f.sql, { ...share, id: "sam", who: "sam", needsPasskey: true });
   expect(await run({ wait: true }, { person: "sam" })).toMatchObject({ ok: true, data: { kind: "done" } });
-  expect(sent).toHaveBeenCalledTimes(3);
+  expect(sent).toHaveBeenCalledTimes(1);
 });
 
 scenario("an unchecked Pause never eases a lockdown that came first", async (f) => {

@@ -35,12 +35,13 @@ const CALLS: readonly Call[] = [
           "Action clear_cache runs in the service web, in its own folder. Whoever may use the app can start it. Command: bin/cache clear --all",
         ),
         line.decides(
-          'Action nightly_report runs in the service worker, in its own folder. Whoever controls the app can start it. It also starts on the schedule "0 3 * * *" (UTC). It gets every key of "Shop keys". Command: node report.js --mail team@example.com',
+          'Action nightly_report runs in the service worker, in its own folder. Whoever controls the app can start it. It also starts every day at 03:00 UTC. It gets every key of "Shop keys". Command: node report.js --mail team@example.com',
         ),
         line.decides(
           "Action reindex runs in the service web, in its own folder. Whoever may use the app can start it. It also starts when somebody calls its webhook with its token. Command: bin/reindex",
         ),
         line.detail('Action clear_cache · Title: "Clear the cache"'),
+        line.detail('Action nightly_report · Its schedule: "0 3 * * *" (UTC)'),
         line.detail('Action nightly_report · Title: "Nightly report"'),
         line.detail("Action nightly_report · Stops after: 10 minutes"),
         line.detail('Action reindex · Title: "Rebuild the search"'),
@@ -125,7 +126,11 @@ const CALLS: readonly Call[] = [
     "compose.remove control on card:old-forum",
     {
       headline: null,
-      lines: [line.decides("Deletes the volumes.")],
+      lines: [
+        line.decides("It stops answering at: forum.example.com"),
+        line.decides("Deletes the volumes."),
+        line.decides("kitshn keeps no backup of this app."),
+      ],
       undo: { lost: "The app and the data in its volumes go for good." },
       access: "none",
     },

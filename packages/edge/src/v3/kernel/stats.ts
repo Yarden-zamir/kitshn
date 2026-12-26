@@ -40,7 +40,15 @@ import { requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
 import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
-import { OpFailure, gate, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
+import {
+  OpFailure,
+  gate,
+  pauseModeOf,
+  severalOf,
+  type Caller,
+  type OpOutcome,
+  type PluginRun,
+} from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
 import { seesTarget } from "./state.ts";
 
@@ -121,7 +129,11 @@ export async function runStats(
   const sql = storage.sql;
   const requirements = [{ ...cardTarget(input.cardId), level: "view" as const, op: name }];
   const text = requirementsText(name, requirements);
-  const hash = await askBinding(plugins.askKey, text, input);
+  const [hash] = await Promise.all([
+    askBinding(plugins.askKey, text, input),
+    // A workflow run asks for this read by itself. Until this ran, a share that needs a verification counts as not there.
+    plugins.combined?.()?.prepare(),
+  ]);
   // No await from here to the rule: the rule and the card see one graph.
   const graph = loadGraph(sql);
   const card = statsCard(graph, input.cardId);
@@ -141,6 +153,8 @@ export async function runStats(
     },
     paused,
     now,
+    plugins.command,
+    severalOf(sql, name, graph, caller, plugins),
   );
   if (gated.kind === "ask") return gated.outcome;
   const placeId = statsPlace(name, card);
@@ -311,7 +325,8 @@ export const isTransientIssue = (issue: Pick<CardIssue, "kind" | "severity">): b
 
 /**
  * Why the card may not carry an issue of `kind`, or null: a standard `accounts.*` kind on a card with `accounts`,
- * or `<plugin>.<kind>` on a card with `external:<plugin>`. A built-in Health kind is the Worker's own, never a report.
+ * or `<plugin>.<kind>` on a card with `external:<plugin>`. A machine reports
+ * `machine_disk`. Every other built-in Health kind is the Worker's own, never a report.
  */
 export function issueKindProblem(card: Card, kind: string): string | null {
   if (!ISSUE_KIND_PATTERN.test(kind)) return `${kind} is no issue kind`;
@@ -319,6 +334,7 @@ export function issueKindProblem(card: Card, kind: string): string | null {
     if (!ACCOUNT_ISSUE_KINDS.has(kind)) return `${kind} is no accounts issue kind`;
     return hasCapability(card, "accounts") ? null : `card ${card.id} keeps no accounts`;
   }
+  if (kind === "machine_disk") return hasCapability(card, "place") ? null : `card ${card.id} is no machine`;
   const dot = kind.indexOf(".");
   if (dot < 0) return `${kind} is a Health kind of kitshn itself`;
   const plugin = kind.slice(0, dot);

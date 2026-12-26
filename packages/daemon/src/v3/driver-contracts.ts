@@ -12,11 +12,14 @@ import {
   type Aftermath,
   MASKS,
   PLUMBING,
+  REMOVES,
+  STOPS,
   TARGET,
   addressText,
   addresses,
   command,
   decides,
+  deciding,
   details,
   inside,
   keptAddresses,
@@ -27,6 +30,8 @@ import {
   sizeText,
   spanText,
   targetOf,
+  type CardAlone,
+  type Place,
   type Shows,
 } from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
@@ -111,6 +116,11 @@ export const SetInput = Schema.Struct({
 export const DOOR_SECONDS = 12 * 3600;
 export const DoorInput = Schema.Struct({ ip: Text });
 export const ShareInput = Schema.Struct({ hostname: Hostname, port: Port });
+/** What the machine gets. `approved`: the request that several people approved, and its end. No caller sends it. */
+export const MachineShareInput = Schema.Struct({
+  ...ShareInput.fields,
+  approved: Schema.optionalKey(Schema.Struct({ request: Text, until: Schema.Int })),
+});
 export const SiteRollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
 
 const status = Schema.Struct({
@@ -138,7 +148,7 @@ const call = <F extends Schema.Struct.Fields, O extends Schema.Top>(
   output: O,
   description: string,
   /** Where each input stands on the page of the request. A machine never sends it. */
-  shows: Shows<Schema.Struct<F>["Type"]>,
+  shows: Shows<Schema.Struct<F>["Type"]> & { readonly cardId?: Place<string, unknown> },
   /** What an approval of a call leaves behind, which the Worker shows. A machine never sends it. */
   after: After<Schema.Struct<F>["Type"]>,
   lowersAccess = false,
@@ -167,6 +177,11 @@ const stream = <F extends Schema.Struct.Fields>(
   after,
   lowersAccess: false,
 });
+
+/** These say that they need only their card (`CardAlone`). One with an address needs the domain too. */
+const ALONE: { readonly cardAlone: CardAlone } = { cardAlone: true };
+const callAlone: typeof call = (...given) => ({ ...call(...given), ...ALONE });
+const streamAlone: typeof stream = (...given) => ({ ...stream(...given), ...ALONE });
 
 const commandBefore = (label: string) =>
   decides(label, (argv: readonly string[] | null) => (argv === null ? null : command(argv)));
@@ -285,12 +300,24 @@ export const machineOps = {
     READS,
   ),
   "compose.logs_live": stream(empty, "Open a Session for live Compose logs.", {}, READS),
-  "compose.remove": call(
+  "compose.remove": callAlone(
     "control",
     RemoveInput,
     Schema.Null,
     "Remove a Compose app and optionally its volumes.",
-    { volumes: decides.when("Deletes the volumes.", "Keeps the volumes.") },
+    {
+      cardId: REMOVES,
+      volumes: parts((volumes: boolean | undefined, input: unknown, names) =>
+        volumes !== true
+          ? [deciding(said`Keeps the volumes.`)]
+          : [
+              deciding(said`Deletes the volumes.`),
+              ...(names.backedUp(targetOf(input))
+                ? []
+                : [deciding(said`kitshn keeps no backup of this app.`)]),
+            ],
+      ),
+    },
     ({ volumes }) =>
       lost(
         volumes === true
@@ -323,14 +350,22 @@ export const machineOps = {
     },
     BY_CALL,
   ),
-  "service.start": call("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
-  "service.stop": call("control", empty, serviceChange, "Stop a service.", {}, BY_CALL, true),
-  "service.remove": call(
+  "service.start": callAlone("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
+  "service.stop": callAlone(
+    "control",
+    empty,
+    serviceChange,
+    "Stop a service.",
+    { cardId: STOPS },
+    BY_CALL,
+    true,
+  ),
+  "service.remove": callAlone(
     "control",
     empty,
     empty,
     "Remove a service.",
-    {},
+    { cardId: REMOVES },
     lost("Undo in History does not bring the service back."),
     true,
   ),
@@ -350,7 +385,7 @@ export const machineOps = {
     { lines: details("Lines at most") },
     READS,
   ),
-  "site.rollback": call(
+  "site.rollback": callAlone(
     "control",
     SiteRollbackInput,
     Schema.Struct({
@@ -374,12 +409,12 @@ export const machineOps = {
     {},
     READS,
   ),
-  "site.remove": call(
+  "site.remove": callAlone(
     "control",
     empty,
     empty,
     "Remove a Site from a machine.",
-    {},
+    { cardId: REMOVES },
     lost("Undo in History does not bring the files of the Site back."),
     true,
   ),
@@ -391,7 +426,7 @@ export const machineOps = {
     { port: decides("Port of the machine"), hostname: addresses },
     { undo: "call", access: "forever" },
   ),
-  "localhost.stop": call("control", empty, Schema.Null, "Stop a local port share.", {}, BY_CALL),
+  "localhost.stop": callAlone("control", empty, Schema.Null, "Stop a local port share.", {}, BY_CALL),
   "ports.set": call(
     "control",
     SetInput,
@@ -400,7 +435,7 @@ export const machineOps = {
     portShows,
     { undo: "call", access: "forever" },
   ),
-  "ports.open_door": call(
+  "ports.open_door": callAlone(
     "use",
     DoorInput,
     Schema.Struct({
@@ -418,8 +453,8 @@ export const machineOps = {
     },
     { undo: "call", access: { ms: DOOR_SECONDS * 1000 } },
   ),
-  "ports.remove": call("control", empty, Schema.Null, "Remove a port and its doors.", {}, BY_CALL, true),
-  [BEAM_OP]: stream(
+  "ports.remove": callAlone("control", empty, Schema.Null, "Remove a port and its doors.", {}, BY_CALL, true),
+  [BEAM_OP]: streamAlone(
     BeamInput,
     "Send a file to the machine inbox over a Session.",
     {
@@ -441,7 +476,7 @@ export const machineOps = {
     {},
     READS,
   ),
-  [SSH_SIGN_OP]: call(
+  [SSH_SIGN_OP]: callAlone(
     "control",
     SignInput,
     Schema.Struct({ signature: Schema.String }),
@@ -463,6 +498,7 @@ export const RELEASE_CALLS: ReadonlySet<string> = new Set([
   "site.release_ready",
   "site.check_shapes",
   "site.data",
+  "site.take",
   "site.activate_release",
   "compose.release_identity",
   "compose.retire_release",

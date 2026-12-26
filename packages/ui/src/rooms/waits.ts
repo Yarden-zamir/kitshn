@@ -5,6 +5,8 @@ import {
   closable,
   closesText,
   isMachineCard,
+  largeText,
+  missedFilesText,
   openText,
   staysText,
   type Card,
@@ -25,7 +27,7 @@ export type WaitAction =
   | { readonly kind: "link"; readonly href: string };
 
 export interface Wait {
-  readonly id: "update" | "closed" | "address" | "tunnel" | `runs:${string}`;
+  readonly id: "update" | "closed" | "address" | "tunnel" | "large" | "files" | `runs:${string}`;
   readonly text: string;
   readonly action: WaitAction | null;
 }
@@ -127,6 +129,9 @@ export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number)
       text: `Its tunnel has 1 connection to Cloudflare instead of 4, since ${clock(single, now)}. If that one breaks, its public pages close. Run this on it. Its pages and open terminals are away for a moment:`,
       action: { kind: "copy", command: RESTART_TUNNEL },
     });
+  const large = connection?.agent === "connected" ? connection.tunnel?.large : undefined;
+  if (large !== undefined)
+    waits.push({ id: "large", text: largeText(large, (at) => clock(at, now)), action: null });
   const closed = facts.waits?.closed[card.id];
   if (closed !== undefined)
     waits.push({
@@ -141,6 +146,8 @@ export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number)
       text: address.text,
       action: address.link === undefined ? null : { kind: "link", href: address.link },
     });
+  if (facts.waits?.files?.includes(card.id))
+    waits.push({ id: "files", text: missedFilesText([cardFace(card).title]), action: null });
   return [...waits, ...runsWait(graph, facts, card, now)];
 }
 

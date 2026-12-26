@@ -4,10 +4,13 @@ import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { encodePatch, sharingPatch } from "../kernel/changes.ts";
-import { keepsRequest } from "../kernel/operation-references.ts";
+import { isSharing } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
+  opensFor,
+  requestCommand,
+  requestNames,
   requestRun,
   type OperationHooks,
   type OperationRequest,
@@ -127,9 +130,7 @@ export function runtimeRequests(
   // Both kernels read the same graph, pins and methods. Only their frozen references differ.
   // The response path never reserves or commits an originating operation.
   const owner = (op: string) => {
-    if (keepsRequest(op)) return local;
-    steady(op === "wire.set" || op === "wire.delete" || op === "identity.trust");
-    return edits;
+    return isSharing(op) ? edits : local;
   };
   const kernel: Kernel = {
     ...local,
@@ -166,6 +167,7 @@ export function runtimeRequests(
     },
     list(actor, opened) {
       const api = actions(actor);
+      const names = requestNames(s.sql, actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
@@ -177,7 +179,15 @@ export function runtimeRequests(
       return parents.flatMap(({ id }) => {
         const view = api.read(id);
         return view && (id === opened || view.state === "pending" || view.state === "ready")
-          ? [{ ...view, ...requestRun(s.sql, view) }]
+          ? [
+              {
+                ...view,
+                names: names(view),
+                ...requestRun(s.sql, view),
+                ...requestCommand(s.sql, id),
+                ...(view.login ? { login: { ...view.login, ...opensFor(s.sql, id) } } : {}),
+              },
+            ]
           : [];
       });
     },

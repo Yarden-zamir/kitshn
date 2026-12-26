@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
@@ -309,7 +309,11 @@ describe("Inbox", () => {
       />,
     );
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    expect(await screen.findByText("1 of 2")).toBeTruthy();
+    // Two wait, so a person picks one. The list never opens one of them by itself.
+    const picks = await screen.findAllByRole("button", { name: /asks$/ });
+    expect(picks).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(picks[0]!);
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
@@ -329,6 +333,7 @@ describe("Inbox", () => {
           nav={nav}
         />,
       );
+      await userEvent.click((await screen.findAllByRole("button", { name: /riffle.*asks$/ }))[0]!);
       await screen.findByText("1 of 2");
       const names = () =>
         [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
@@ -347,41 +352,31 @@ describe("Inbox", () => {
     expect(await links(EMPTY_INPUT)).toEqual([[], []]);
   });
 
-  it("keeps approvals and requests of the account apart, one decision screen at a time", async () => {
+  it("shows every request in one list, whichever way it is approved, and goes back to it", async () => {
     const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
     const source = { ...fakeSource(asks).source, requests: demoRequests() };
     const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
-    const { unmount } = render(<InboxPanel asks={asks} {...props} />);
-    const shown = () =>
-      [...document.querySelectorAll<HTMLElement>(".inbox-pane")].filter((pane) => !pane.hidden);
-    expect(await screen.findByRole("heading", { name: /riffle/ })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Account" }));
-    expect(shown()).toHaveLength(1);
+    render(<InboxPanel asks={asks} {...props} />);
+    await userEvent.click(await screen.findByRole("button", { name: /All requests/ }));
+    await screen.findByRole("button", { name: /riffle.*asks$/ });
     await userEvent.click(await screen.findByRole("button", { name: /^Change who can use Journal/ }));
-    expect(shown()[0]!.textContent).toContain("1 of 2 approved");
-    expect(shown()[0]!.textContent).not.toContain("riffle");
-    unmount();
-    // With no approval that waits, the account shows at once. An approval that arrives is a number, not a new screen.
-    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
-    expect(await screen.findByRole("button", { name: /^Change who can use Journal/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
-    rerender(<InboxPanel asks={asks} {...props} />);
-    expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-pressed")).toBe("true");
-    expect(shown()).toHaveLength(1);
-    expect(shown()[0]!.textContent).toContain("Change who can use Journal");
-    await userEvent.click(screen.getByRole("button", { name: "Approvals (1)" }));
-    expect(shown()[0]!.textContent).toContain("riffle");
+    expect(await screen.findByText(/1 of 2 approved/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /riffle.*asks$/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /All requests/ }));
+    expect(await screen.findByRole("button", { name: /riffle.*asks$/ })).toBeTruthy();
   });
 
-  it("rests the buttons of an approval that arrives while the empty Inbox is open", async () => {
+  it("opens the only request by itself, and never one that arrives later", async () => {
     const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
     const { source } = fakeSource(asks);
     const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
-    const { rerender } = render(<InboxPanel asks={[]} {...props} />);
+    const { rerender, unmount } = render(<InboxPanel asks={[]} {...props} />);
     rerender(<InboxPanel asks={asks} {...props} />);
-    const deny = await screen.findByRole("button", { name: "Deny" });
-    expect(deny).toHaveProperty("disabled", true);
-    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
+    expect(await screen.findByRole("button", { name: /riffle.*asks$/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    unmount();
+    render(<InboxPanel asks={asks} {...props} />);
+    expect(await screen.findByRole("button", { name: "Deny" })).toBeTruthy();
   });
 
   it("says when no Ask waits", () => {
@@ -395,7 +390,7 @@ describe("Inbox", () => {
         onClose={() => {}}
       />,
     );
-    expect(screen.getByText("No requests wait for you.")).toBeTruthy();
+    expect(screen.getByText("Nothing waits for you.")).toBeTruthy();
   });
 
   it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {

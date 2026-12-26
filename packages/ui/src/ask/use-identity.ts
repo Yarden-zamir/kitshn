@@ -1,3 +1,4 @@
+import type { RequestView } from "@kitshn/core/client";
 import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
@@ -17,6 +18,8 @@ async function dismissResolved(live: Set<string>) {
     if (id && !live.has(decodeURIComponent(id))) item.close();
   }
 }
+
+const NONE: RequestView[] = [];
 
 export function useIdentity(
   enabled: boolean,
@@ -56,8 +59,9 @@ export function useIdentity(
 
   const current =
     state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
-  const [badge, setBadge] = useState<{ client: Identity; ids: string[] } | null>(null);
-  const pending = badge?.client === current ? badge.ids : [];
+  const [badge, setBadge] = useState<{ client: Identity; live: RequestView[] } | null>(null);
+  const requests = badge?.client === current ? badge.live : NONE;
+  const pending = requests.map((item) => item.id);
   const [dismissed, dismiss] = useState<string[]>([]);
   useEffect(() => {
     if (!(current instanceof Identity) || !viewer) return;
@@ -82,7 +86,7 @@ export function useIdentity(
             item.rows.some((row) => row.actions.length && !row.answered),
         );
         const ids = live.map((item) => item.id);
-        setBadge({ client: current, ids });
+        setBadge({ client: current, live });
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
@@ -117,11 +121,13 @@ export function useIdentity(
     };
   }, [current, viewer]);
   useEffect(() => {
-    if (visible && badge) dismiss(badge.ids);
+    if (visible && badge) dismiss(badge.live.map((item) => item.id));
   }, [visible, badge]);
   if (!active) return null;
   return {
     state: current,
+    /** Those that this person can answer now. */
+    requests,
     pending,
     count: current instanceof Identity ? pending.length : 0,
     announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),

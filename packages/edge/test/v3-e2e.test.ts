@@ -709,9 +709,37 @@ describe("/connect", () => {
       ).toBeUndefined();
     });
 
-    // A card that no connected machine runs reads as an unknown op.
-    expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
+    // The machine does not offer it, or it is offline. Only who sees the card learns which one.
+    await runInDurableObject(object, (_, durable) =>
+      putCard(
+        durable.storage.sql,
+        storeCard("far-app", { placeId: "vps-2", capabilities: { workload: { driver: "compose" } } }),
+      ),
+    );
+    const error = async (who: Who, name: string, cardId: string) =>
+      ((await op(who, name, { cardId, tail: 10 })).body as { error?: unknown }).error;
+    expect(await error("owner", "compose.rollback", "groceries")).toEqual({
+      code: "not-found",
+      message: expect.stringMatching(/ is online, but it does not offer compose\.rollback\./),
+    });
+    expect(await error("owner", "compose.logs", "far-app")).toEqual({
+      code: "offline",
+      message: expect.stringMatching(/ is offline, so kitshn cannot read the logs of .+ now\.$/),
+    });
+    const unknown = { code: "not-found", message: "No op compose.logs." };
+    for (const [who, cardId] of [
+      ["partner", "far-app"],
+      // A Site has no such logs.
+      ["owner", "photos"],
+      ["owner", "no-such-card"],
+      ["owner", "vps-1"],
+    ] as const)
+      expect(await error(who, "compose.logs", cardId)).toEqual(unknown);
+    await runInDurableObject(object, (_, durable) => deleteCard(durable.storage.sql, "far-app"));
     daemon.socket.close();
+    await vi.waitFor(async () =>
+      expect(await error("partner", "compose.logs", "groceries")).toMatchObject({ code: "offline" }),
+    );
   });
 
   it("needs exec.run on the machine for service.apply, which runs a command of the caller's choice (A1)", async () => {
@@ -6281,7 +6309,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           begin: tried(() => beginStart(sql, { ...row, plan: "other" }, Date.now())),
           attempt: tried(() =>
             startHandle(sql, row, row.live, undefined).attempt(
-              { job: "j", live: null, actions: null },
+              { job: "j", live: null, actions: null, before: {}, ended: [] },
               Date.now(),
             ),
           ),
@@ -7313,7 +7341,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             "vps-2" as never,
             { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
             Date.now(),
-            { inject: async () => ({ values: {}, secretKeys: [] }), goesOn: async () => () => false },
+            {
+              inject: async () => ({ values: {}, secretKeys: [] }),
+              holds: async () => () => false,
+              goesOn: async () => () => false,
+            },
           ),
         ),
       ).toEqual({ ok: false, error: "No such Pass on this machine." });
@@ -8506,12 +8538,14 @@ it("ends direct Sessions at the transition to approval-only access and rechecks 
   const authority = testWire("authority", { card: "mac" }, "bob", { level: "control", endsAt: 90000 });
   const graph = testWorld([temporary, ask, authority]);
   const snapshot = (session: Parameters<typeof gatePasses>[1]) =>
-    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t));
+    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t, () => false));
   expect(snapshot(gate)).toMatchObject({ current: true, transitions: [{ at: 60000, value: false }] });
   const approval = { by: "bob", approver: "bob", passkey: false, pending: [requirement] };
   expect(snapshot({ ...gate, approval })).toMatchObject({
     current: true,
     transitions: [{ at: 90000, value: false }],
   });
-  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000)).toBe(false);
+  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000, () => false)).toBe(
+    false,
+  );
 });

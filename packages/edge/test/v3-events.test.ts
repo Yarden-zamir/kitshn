@@ -24,6 +24,7 @@ import { checkView } from "../src/v3/kernel/commit-checks.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
+  NOT_APPROVED,
   DELIVERIES_KEPT_MS,
   EVENT_ROWS_PER_DAY,
   EventEngine,
@@ -711,7 +712,7 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
       _tag: "term",
       reason: NEEDS_ASK,
     });
-    expect(opHandlerOutcome({ ok: false, error: { code: "refused", message: NO_ASK_MESSAGE } })).toEqual({
+    expect(opHandlerOutcome({ ok: false, error: { code: "approval", message: NO_ASK_MESSAGE } })).toEqual({
       _tag: "term",
       reason: NEEDS_ASK,
     });
@@ -783,7 +784,7 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
         world.sql,
         fixture("repo", { roomId: "team", capabilities: { repo: { repo: "acme/app", repoId: "1" } } }),
       );
-      expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW)).toBeNull();
+      expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW, NOT_APPROVED)).toBeNull();
       // view on the repo card shows it, but reads no code.
       const eve = member(world, "eve", { ops: ["event:job.ended", "events.run"] });
       store.putWire(world.sql, {
@@ -797,7 +798,9 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
         asks: null,
         endsAt: null,
       });
-      expect(subscriberProblem(loadGraph(world.sql), eve, recipe, NOW)).toContain("github.mint_token");
+      expect(subscriberProblem(loadGraph(world.sql), eve, recipe, NOW, NOT_APPROVED)).toContain(
+        "github.mint_token",
+      );
     }));
 
   it("notes the end of a delivery for a push as notify asks: failures by default, never none, always also success", () =>
@@ -898,6 +901,7 @@ describe("the review fixes of the engine", () => {
           handler: { kind: "command", run: "x" },
         },
         NOW,
+        NOT_APPROVED,
       );
       expect(problem).toContain("needs a passkey");
     }));
@@ -1402,6 +1406,7 @@ describe("a run about one item waits for its machine", () => {
                 now,
                 world.isOnline,
                 world.isOnline,
+                NOT_APPROVED,
               ),
             ]),
         );
@@ -1428,6 +1433,7 @@ describe("a run about one item waits for its machine", () => {
           NOW + 10_000,
           world.isOnline,
           world.isOnline,
+          NOT_APPROVED,
         );
       expect(reason()).toBeNull();
       world.online.delete(MAC);
@@ -1830,8 +1836,14 @@ describe("a command as a Job", () => {
       const [row] = world.engine.deliveries(["s1"], { limit: 1 });
       const sub = world.engine.subscription("s1")!;
       const waits = (updated: CardId[]) =>
-        waitsForMachine(loadGraph(world.sql), sub, row!, NOW, world.isOnline, (each) =>
-          updated.includes(each),
+        waitsForMachine(
+          loadGraph(world.sql),
+          sub,
+          row!,
+          NOW,
+          world.isOnline,
+          (each) => updated.includes(each),
+          NOT_APPROVED,
         );
       expect(waits([])).toContain("waits for an update");
       expect(waits([PI])).toBeNull();
@@ -1951,7 +1963,7 @@ describe("a command as a Job", () => {
       expect(runOnProblem(loadGraph(world.sql), spec)).toContain('No Member or machine is named "mac"');
       // All of them must hold it: without one, none does.
       const both = { ...spec, runOn: { allOf: ["mac", "pi"] } } as SubscriptionSpec;
-      expect(subscriberProblem(loadGraph(world.sql), ANA, both, NOW)).toContain("runOn");
+      expect(subscriberProblem(loadGraph(world.sql), ANA, both, NOW, NOT_APPROVED)).toContain("runOn");
     }));
 
   it("reads a long queue neither for a machine of lower priority nor for the runs without a machine", () =>
@@ -2236,7 +2248,8 @@ describe("a command as a Job", () => {
       expect(problem({ retry: { maxAttempts: 2 } })).toContain("takes no retry");
       expect(problem({ onLost: "fail" })).toContain("takes no onLost");
       expect(problem({ on: "job.ended", retry: { maxAttempts: 2 }, onLost: "fail" })).toBeNull();
-      const lacks = () => subscriberProblem(loadGraph(world.sql), ANA, spec as SubscriptionSpec, NOW);
+      const lacks = () =>
+        subscriberProblem(loadGraph(world.sql), ANA, spec as SubscriptionSpec, NOW, NOT_APPROVED);
       expect(lacks()).toBeNull();
       const wire = store.getWire(world.sql, "w-ana")!;
       store.putWire(world.sql, { ...wire, ops: ["event:github.tagged", "events.run"] });
@@ -2571,6 +2584,7 @@ describe("a run that no machine takes", () => {
           ANA,
           { ...spec, handler: { kind: "command", run: "make" }, ...more } as SubscriptionSpec,
           NOW,
+          NOT_APPROVED,
         );
       const wire = store.getWire(world.sql, "w-ana")!;
       const ops = ["event:github.tagged", "github.mint_token", "events.run"];

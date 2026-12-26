@@ -21,7 +21,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
-import { gateOf, kernelGate } from "./impact.ts";
+import { gateOptionsOf, gateOf, kernelGate } from "./impact.ts";
 import { titleOf } from "./sharing.ts";
 
 export type ShareInput = OpInput<"wire.share">;
@@ -108,7 +108,7 @@ export function useGuestShare(props: {
   /** What the rule says about `input`, and whether the passkey of the viewer helps with any of it. */
   const gateFor = (input: ShareInput) => {
     const call = kernelCall({ name: "wire.share", input });
-    const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+    const options = gateOptionsOf(snapshot);
     const { kind } = kernelGate(graph, snapshot.viewer, call, now, options);
     // Who may not create people still shares the target itself, which can need a passkey of its own.
     const own = kernelRequirements(graph, call).filter(

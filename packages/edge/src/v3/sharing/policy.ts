@@ -1,9 +1,12 @@
 import {
   ACCESS_WINDOW_MS,
+  ageLabel,
+  atLeast,
   asTarget,
   type Graph,
   buildWirePolicy,
   canonicalJson,
+  cardHostnames,
   checkK105,
   COMBINED_LIMIT,
   describeOperations,
@@ -15,6 +18,7 @@ import {
   isSelfReportedSet,
   newStarts,
   KERNEL_SETS,
+  LEVELS,
   SIGNED_IN_LINE,
   signedInWireProblem,
   distinctName,
@@ -30,10 +34,12 @@ import {
   type WireRequirement,
   line,
   type AskLine,
+  type AskNames,
+  utcTime,
 } from "@kitshn/core";
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
-import { askNames } from "../kernel/ask-names.ts";
+import { askNames, targetText } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
 import { answerable, type Approval } from "../kernel/changes.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
@@ -188,67 +194,126 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   }
   return leaves;
 }
-const list = (items: string[]) => items.sort().join(", ") || "none";
-function routes(p: PolicyMap["projection"], target: Target, now: number) {
+const list = (items: string[]) => items.sort().join(", ") || "nobody";
+const PUBLIC = "anyone on the internet";
+/** Who gets in by each way that checks a login outside the kernel. */
+function routes(
+  p: PolicyMap["projection"],
+  target: Target,
+  now: number,
+  name: (id: MemberId) => string,
+): Readonly<Record<string, string>> {
   if (target.targetKind !== "card") return {};
   const id = target.targetId,
     access = p.access(id, now, "off"),
     daemon = p.daemon(id, now, "off"),
     doors = p.doors(id, now, "off");
-  const allow = (entries: typeof access.allow) =>
-    list(entries.map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : "")));
+  const who = (e: { leafId: MemberId; needsPasskey?: boolean }) =>
+    name(e.leafId) + (e.needsPasskey ? " with a passkey" : "");
+  const allow = (entries: typeof access.allow) => list(entries.map(who));
   const site = daemon.activeSite ? p.siteLogins(id, now, "off") : null;
   return {
-    Access: access.bypass ? "public" : access.anyLogin ? "anyone who signs in" : allow(access.allow),
-    Machines: list([
-      ...(daemon.public ? ["public"] : []),
-      ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
+    "open its address": access.bypass
+      ? PUBLIC
+      : access.anyLogin
+        ? "anyone who signs in"
+        : allow(access.allow),
+    "reach it on its machine": list([
+      ...(daemon.public ? [PUBLIC] : []),
+      ...daemon.rows.map((r) => `${who(r)} (${r.level})`),
     ]),
-    Doors: doors.openToAll ? "public" : list(doors.people.map((e) => e.leafId)),
+    "open its port": doors.openToAll ? PUBLIC : list(doors.people.map((e) => name(e.leafId))),
     ...(site
       ? {
-          "Site login": site.plain?.anyLogin ? "anyone who signs in" : allow(site.plain?.allow ?? []),
-          "Site MFA": allow(site.passkey?.allow ?? []),
+          "sign in to its Site": site.plain?.anyLogin
+            ? "anyone who signs in"
+            : allow(site.plain?.allow ?? []),
+          "sign in to its Site with a passkey": list((site.passkey?.allow ?? []).map((e) => name(e.leafId))),
         }
       : {}),
   };
 }
+/** Why a share opens no website, port or Site: those check a login, and never a requirement like this. */
+const NO_ADDRESS = {
+  approval: "a website cannot wait for approvals",
+  "signed-check": "a website cannot read a signed check",
+  "access-excluded": "a website knows no other passkey than the one at Cloudflare",
+  freshness: "a website cannot ask for a passkey more than once a day",
+  "operation-scope": "it covers only some operations",
+} satisfies Record<ReturnType<PolicyMap["projection"]["omitted"]["get"]> & string, string>;
 type ReviewGraphs = Pick<PolicyMap, "display" | "projection">;
+/** What changes for each person, in words. `bound`: the exact shares behind it, which the words leave out. */
 function effects(
   before: ReviewGraphs,
   after: ReviewGraphs,
   targets: Target[],
   affected: Set<string>,
   now: number,
+  names: Pick<AskNames, "card" | "room" | "member">,
 ) {
-  const result: AskLine[] = [];
+  const lines: AskLine[] = [];
+  const bound: string[] = [];
+  const name = (id: MemberId) => names.member(id).text;
+  // One person gets the same on a Room and on all that is in it, so one line names them together.
+  const reach = new Map<string, { kind: "open" | "change"; places: string[] }>();
+  const ways: AskLine[] = [];
   for (const target of impactTargets(before.display, targets, null)) {
     const key = targetKey(target);
+    const place = targetText(names, key);
     const prior = effectiveAudience(before.display, target, now).grants;
     const next = effectiveAudience(after.display, target, now).grants;
     const people = new Set(
       [...prior, ...next].filter((g) => affected.has(g.source.wireId)).map((g) => g.leafId),
     );
     for (const id of people) {
-      const paths = (grants: typeof prior) =>
-        list(grants.filter((g) => g.leafId === id).map((g) => g.source.wireId + " (" + g.level + ")"));
-      const person = id === EVERYONE_MEMBER_ID ? "Public" : id;
-      const opens =
-        id === EVERYONE_MEMBER_ID && next.some((g) => g.leafId === id) && !prior.some((g) => g.leafId === id);
-      result.push(
-        line[opens ? "open" : "change"](`${key} · ${person} · access paths ${paths(prior)} → ${paths(next)}`),
-      );
+      const held = (grants: typeof prior) => grants.filter((g) => g.leafId === id);
+      const best = (grants: typeof prior) =>
+        LEVELS.findLast((level) => grants.some((g) => g.level === level)) ?? null;
+      const paths = (grants: typeof prior) => held(grants).map((g) => [g.source.wireId, g.level]);
+      bound.push(canonicalJson([key, id, paths(prior), paths(next)]));
+      const [was, is] = [best(held(prior)), best(held(next))];
+      const other = best(held(next).filter((g) => !affected.has(g.source.wireId)));
+      const what =
+        is === null
+          ? ` loses ${was} on `
+          : was === null
+            ? ` gains ${is} on `
+            : was !== is
+              ? ` goes from ${was} to ${is} on `
+              : other === is
+                ? ` ${held(prior).some((g) => affected.has(g.source.wireId)) ? "keeps" : "also has"} ${is} through another share on `
+                : ` keeps ${is}, under the conditions of this share, on `;
+      const everyone = id === EVERYONE_MEMBER_ID;
+      const text = (everyone ? "Anyone on the internet" : name(id)) + what;
+      const row = reach.get(text) ?? { kind: everyone && was === null ? "open" : "change", places: [] };
+      row.places.push(place);
+      reach.set(text, row);
     }
-    const a = routes(before.projection, target, now),
-      b = routes(after.projection, target, now);
-    for (const [name, value] of Object.entries(b))
-      if (a[name as keyof typeof a] !== value)
-        result.push(line.change(key + " · " + name + " · " + a[name as keyof typeof a] + " → " + value));
+    const a = routes(before.projection, target, now, name),
+      b = routes(after.projection, target, now, name);
+    for (const [way, value] of Object.entries(b))
+      if (a[way] !== value)
+        ways.push(line.change(`Who can ${way} · ${place} · ${a[way] ?? "nobody"} → ${value}`));
   }
+  for (const [text, { kind, places }] of reach) lines.push(line[kind](text + places.join(", ") + "."));
+  lines.push(...ways);
   for (const [id, reason] of after.projection.omitted)
-    if (affected.has(id))
-      result.push(line.change(id + " · external routes omit this grant (" + reason + ")"));
-  return result;
+    if (affected.has(id)) {
+      const wire = after.display.wires.get(id)!;
+      bound.push(id);
+      const sites = impactTargets(after.display, [asTarget(wire)], null).flatMap((target) => {
+        const card = target.targetKind === "card" ? after.display.cards.get(target.targetId) : undefined;
+        return card ? cardHostnames(card) : [];
+      });
+      // Without a website there is nothing that somebody would miss.
+      if (sites.length > 0)
+        lines.push(
+          line.change(
+            `${name(wire.who)} cannot open ${sites.join(", ")} with this share: ${NO_ADDRESS[reason]}. Everything in kitshn works.`,
+          ),
+        );
+    }
+  return { lines, bound };
 }
 
 export function prepare(
@@ -282,6 +347,9 @@ export function prepare(
   // A member that the viewer cannot see keeps its id.
   const seen = { members: new Map(map.visible.members.map((m) => [m.id, m])) };
   const name = (id: MemberId) => distinctName(seen, id);
+  const names = askNames(s.sql, map.display, p.viewer, now, p.viewer);
+  const on = (w: PolicyWire) => targetText(names, targetKey(w));
+  const share = (w: PolicyWire, place = "", end = true) => describe(w, place, end, trust.defaultAgeMs, name);
   if (p.trust) {
     allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
@@ -299,7 +367,7 @@ export function prepare(
       { reason: "nothing-changed" },
     );
     say(
-      "Verification default " + prior.defaultAgeMs + " → " + p.trust.defaultAgeMs + " ms",
+      `Verification default · ${ageLabel(prior.defaultAgeMs)} → ${ageLabel(p.trust.defaultAgeMs)}`,
       map.admin
         ? "Replace trust and invalidate evidence and outstanding reviews bound to the old trust version."
         : "Keep trusted providers unchanged. Invalidate evidence and outstanding reviews bound to the old trust version.",
@@ -307,7 +375,17 @@ export function prepare(
     for (const pin of [...prior.providers, ...providers]) {
       const was = prior.providers.includes(pin);
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
-        say([(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "));
+        say(
+          [
+            (was ? "Remove " : "Trust ") + pin.id,
+            pin.issuer,
+            pin.predicate,
+            pin.subject,
+            "at most " + ageLabel(pin.maxLifetimeMs) + " old",
+            pin.algorithm,
+            canonicalJson(pin.publicKey),
+          ].join(" · "),
+        );
     }
     // Only the rows that name no window follow the default, as a plain passkey share does.
     if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
@@ -337,7 +415,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      say("Remove " + describe(old, trust.defaultAgeMs, name));
+      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
@@ -372,7 +450,13 @@ export function prepare(
       // A share that the person cannot see stays unnamed.
       allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
       add(wire);
-      say("Grant " + describe(wire, trust.defaultAgeMs, name));
+      say(
+        old && old.who === wire.who && targetKey(old) === targetKey(wire)
+          ? `${name(wire.who)} on ${on(wire)} · ${share(old, "", old.endsAt !== wire.endsAt)} → ${share(wire, "", old.endsAt !== wire.endsAt)}`
+          : `${name(wire.who)} gets ${share(wire, " on " + on(wire))}`,
+      );
+      if (!old && wire.targetKind === "room")
+        say(`This also covers what somebody puts into ${on(wire)} later.`);
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }
@@ -391,7 +475,7 @@ export function prepare(
   allow(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok, { reason: "last-plain-owner" });
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
-  const impact = effects(map, proposed, [...targets.values()], affected, now);
+  const impact = effects(map, proposed, [...targets.values()], affected, now, names);
   if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
@@ -401,8 +485,14 @@ export function prepare(
     const { targetKind, targetId, level, who } = wire;
     lines.push(...newStarts({ grant: { targetKind, targetId, level, who: [who] } }, names));
   }
-  if (map.admin) lines.push(...impact, line.change("Viable owners · " + owners.owners.join(", ")));
-  else say("Some access paths and external routes are hidden. Other grants may still apply.");
+  const had = before.checkK105(now);
+  const same = had.ok && canonicalJson([...had.owners].sort()) === canonicalJson([...owners.owners].sort());
+  if (map.admin) {
+    lines.push(...impact.lines);
+    if (!same)
+      lines.push(line.change("Owners of this kitshn afterwards · " + owners.owners.map(name).join(", ")));
+  } else if (old && (!wire || (atLeast(old.level, wire.level) && old.level !== wire.level)))
+    say(`${name(old.who)} may still have more access in a way that you cannot see.`);
   const requirements = p.trust
     ? [{ ...onTopRoom(op), op: null }]
     : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
@@ -431,18 +521,26 @@ export function prepare(
       snapshot.trust.revision,
       s.auth.trustVersion(),
       lines.map((each) => each.text),
-      impact.map((each) => each.text),
+      impact.lines.map((each) => each.text),
+      impact.bound,
       owners.owners,
       leaves.map((id) => [id, after.source.settings.methods(id)]),
     ]),
   };
   return { operation, after };
 }
-function describe(w: PolicyWire, defaultAgeMs: number, name: (id: MemberId) => string) {
+/** What a share gives, without the limits that it does not have. `end`: also says when it ends, or that it never does. */
+function describe(
+  w: PolicyWire,
+  place: string,
+  end: boolean,
+  defaultAgeMs: number,
+  name: (id: MemberId) => string,
+) {
   return [
-    `${w.level} on ${targetKey(w)} for ${name(w.who)}`,
-    describeOperations(w, defaultAgeMs),
-    w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
-    describeRequirements(w, defaultAgeMs, name),
+    w.level + place,
+    ...(w.ops === null ? [] : [describeOperations(w, defaultAgeMs)]),
+    ...(end ? [w.endsAt === null ? "without an end" : "until " + utcTime(w.endsAt)] : []),
+    ...(normalizeWireRequirements(w).length === 0 ? [] : [describeRequirements(w, defaultAgeMs, name)]),
   ].join(" · ");
 }

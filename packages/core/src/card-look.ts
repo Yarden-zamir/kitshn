@@ -42,7 +42,7 @@ export function cardLook(card: HasCapabilities): CardLook {
   if (hasCapability(card, "place")) return "place";
   const driver = workloadDriver(card);
   if (driver === "site" && siteFile(card) !== null) return "file";
-  if (driver !== null) return driver;
+  if (driver !== null && driver !== "unknown") return driver;
   if (hasCapability(card, "proxy")) return "proxy";
   if (hasCapability(card, "repo")) return "repo";
   if (hasCapability(card, "zone")) return "zone";
@@ -87,6 +87,22 @@ export function configHostnames(body: unknown): string[] {
   const all = [body["hostname"], body["hostnames"], body["address"]].flatMap(texts);
   return [...new Set(all.flatMap((text) => hostOf(text) ?? []))];
 }
+
+/**
+ * What a new config of one capability changes about the addresses of its card. `elsewhere`: the ones that another
+ * capability of the card holds, so they stay. `first`: another one of them comes first now, or null.
+ */
+export function addressChange(before: unknown, after: unknown, elsewhere: readonly string[]) {
+  const [old, next] = [configHostnames(before), configHostnames(after)];
+  return {
+    added: next.filter((host) => !old.includes(host)),
+    gone: old.filter((host) => !next.includes(host) && !elsewhere.includes(host)),
+    first: next[0] !== undefined && old.includes(next[0]) && old[0] !== next[0] ? next[0] : null,
+  };
+}
+/** The addresses that a card holds outside of one capability, as an import from kitshn 2 does. */
+export const hostnamesElsewhere = (card: HasCapabilities, capability: string): string[] =>
+  addressCapabilities(card).flatMap(({ key, config }) => (key === capability ? [] : configHostnames(config)));
 
 /**
  * The config after a deploy that names the addresses of its card: it holds exactly `hostnames`, the first one as its

@@ -1,7 +1,7 @@
 import { identityClient } from "./identity.ts";
 import { opClient } from "./client.ts";
 import { readThrough, type VaultCache } from "./vault-cache.ts";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
 import { refusalSentence, refusalText, type Refusal, type RequestView } from "@kitshn/core/client";
@@ -135,7 +135,7 @@ it("negotiates HTTPS login without transferring a passkey and pins the verified 
     () => Response.json({ ok: true, data: { viewer: { memberId: person.member } } }),
   );
   f.save(null);
-  expect(await f.run(["login", "--passkey"])).toBe(0);
+  expect(await f.run(["login"])).toBe(0);
   expect(f.calls.map((c) => c.path)).toEqual(["/api/identity/capabilities", "/op/state.read"]);
   expect(f.calls[0]?.body).toEqual({ version: 1, device: expect.stringMatching(/^kitshn on ./) });
   expect(f.calls[0]?.headers.has("Kitshn-Login")).toBe(false);
@@ -159,6 +159,160 @@ it.each([401, 403, 404, 405, 503])("never downgrades a supported login on HTTP %
   expect(f.calls).toHaveLength(1);
   expect(f.saved()).toEqual(tokens);
   expect(f.err.join()).not.toContain("private");
+});
+it("signs in the ordinary way once kitshn says that combined approvals are off", async () => {
+  const off = () => new Response(null, { status: 404, headers: { "Kitshn-Identity": "off" } });
+  const f = fixture(off, off, () => Response.json({ ok: true, data: { viewer: { memberId: "member" } } }));
+  expect(await f.run(["requests"])).toBe(1);
+  expect(f.err.join()).toContain("Combined approvals are off on this kitshn. Run kitshn login once more.");
+  expect(f.saved()).toEqual(tokens);
+  expect(await f.run(["login"])).toBe(0);
+  expect(f.saved()?.identity).toBeUndefined();
+  expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
+});
+describe("a login from before combined approvals", () => {
+  const before = { ...tokens, identity: undefined } as unknown as LoginTokens;
+  const refusedAs = (headers: Record<string, string>) => () =>
+    Response.json({ ok: false, error: { code: "refused", message: "No." } }, { status: 403, headers });
+  const old = refusedAs({ "Kitshn-Identity": "on" });
+  const login = () => Response.json(identity);
+  const capabilities = "/api/identity/capabilities";
+  const path = "/op/room.rename";
+  const says = "kitshn renewed your login.";
+
+  it.each([
+    ["is refused", old],
+    ["asks for approvals", pending],
+  ])("gets a login of kitshn by itself when a call %s, and sends it once more", async (_, first) => {
+    const f = fixture(first, login, done);
+    f.save(before);
+    expect(await f.run(op)).toBe(0);
+    expect(f.calls.map((call) => call.path)).toEqual([path, capabilities, path]);
+    const [one, asked, two] = f.calls;
+    expect(asked!.headers.get("cf-access-token")).toBe(kitshn);
+    expect(two!.headers.get("Kitshn-Login")).toBe(identity.handle);
+    expect(two!.body).toEqual(one!.body);
+    expect(two!.headers.get("x-kitshn-request")).toBe(one!.headers.get("x-kitshn-request"));
+    expect(f.saved()).toEqual(tokens);
+    expect(f.err).toEqual([says]);
+    expect(f.out.join()).not.toContain(says);
+  });
+
+  it("says nothing with --json", async () => {
+    const f = fixture(login, inbox);
+    f.save(before);
+    expect(await f.run(["requests", "--json"])).toBe(0);
+    expect(f.err).toEqual([]);
+    expect(f.saved()).toEqual(tokens);
+  });
+
+  it("never sends a call a third time", async () => {
+    const f = fixture(old, login, old);
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls).toHaveLength(3);
+  });
+
+  it.each([
+    ["another refusal", refusedAs({})],
+    ["a refusal while they are off", refusedAs({ "Kitshn-Identity": "off" })],
+    [
+      "an error with an unknown end",
+      () => new Response("bad", { status: 502, headers: { "Kitshn-Identity": "on" } }),
+    ],
+  ])("stays as it is after %s", async (_, reply) => {
+    const f = fixture(reply, reply);
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls.map((call) => call.path)).not.toContain(capabilities);
+    expect(f.saved()).toEqual(before);
+  });
+
+  it("renews once for two calls at the same time, and both go on", async () => {
+    const calls: string[] = [];
+    let saved: LoginTokens = before;
+    let writes = 0;
+    const says: string[] = [];
+    const store = {
+      read: async () => saved,
+      write: async (_: string, next: LoginTokens) => ((saved = next), writes++, "memory"),
+    };
+    const reached = Promise.withResolvers<void>();
+    const fetcher = async (url: URL, init: RequestInit) => {
+      const handle = new Headers(init.headers).get("Kitshn-Login");
+      calls.push(url.pathname + (handle ? " again" : ""));
+      if (url.pathname === capabilities) return login();
+      if (handle) return done();
+      // Both meet the old login, and the second refusal comes when the new login is there already.
+      const first = calls.filter((path) => !path.endsWith("again") && path !== capabilities).length === 1;
+      if (!first) await reached.promise;
+      return old();
+    };
+    const io = { err: (text: string) => says.push(text) } as unknown as CliIo;
+    const client = identityClient(origin, store, fetcher, io);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const one = ops.call("room.rename", { name: "One" });
+    const two = ops.call("room.rename", { name: "Two" });
+    expect(await one).toMatchObject({ ok: true });
+    reached.resolve();
+    expect(await two).toMatchObject({ ok: true });
+    const three = [ops.call("room.rename", { name: "Three" }), ops.call("room.rename", { name: "Four" })];
+    for (const answer of await Promise.all(three)) expect(answer).toMatchObject({ ok: true });
+    expect(calls.filter((path) => path === capabilities)).toHaveLength(1);
+    expect(calls.filter((path) => path === "/op/room.rename")).toHaveLength(2);
+    expect([writes, says]).toEqual([1, ["kitshn renewed your login."]]);
+  });
+
+  it("both calls wait for a renewal that still runs", async () => {
+    let saved: LoginTokens = before;
+    const store = {
+      read: async () => saved,
+      write: async (_: string, next: LoginTokens) => ((saved = next), "m"),
+    };
+    const gate = Promise.withResolvers<void>();
+    let logins = 0;
+    const fetcher = async (url: URL, init: RequestInit) => {
+      if (url.pathname === capabilities) {
+        logins++;
+        await gate.promise;
+        return login();
+      }
+      return new Headers(init.headers).has("Kitshn-Login") ? done() : old();
+    };
+    const client = identityClient(origin, store, fetcher, { err: () => {} } as unknown as CliIo);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const both = [ops.call("room.rename", { name: "One" }), ops.call("room.rename", { name: "Two" })];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.resolve();
+    for (const answer of await Promise.all(both)) expect(answer).toMatchObject({ ok: true });
+    expect(logins).toBe(1);
+  });
+
+  it("asks for kitshn login where the old one no longer counts", async () => {
+    const f = fixture(old, refusedAs({}));
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.err.join()).toContain("Your login is from before combined approvals. Run kitshn login.");
+    expect(f.calls).toHaveLength(2);
+    expect(f.saved()).toEqual(before);
+  });
+
+  it("uses the login that another command saved first", async () => {
+    const other = { ...tokens, identity: { ...identity, handle: "c".repeat(43) } };
+    const f = fixture(old, () => (f.save(other), login()), done);
+    f.save(before);
+    expect(await f.run(op)).toBe(0);
+    expect(f.calls[2]!.headers.get("Kitshn-Login")).toBe(other.identity.handle);
+    expect(f.saved()).toEqual(other);
+  });
+
+  it("stops when somebody else signs in here meanwhile", async () => {
+    const f = fixture(old, () => (f.save({ ...tokens, kitshn: kitshn + "x" }), login()));
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls).toHaveLength(2);
+    expect(f.saved()?.kitshn).toBe(kitshn + "x");
+  });
 });
 it("retries only the ready parent with the identical command and login", async () => {
   const f = fixture(
@@ -193,6 +347,62 @@ it.each(["denied", "cancelled", "expired", "stale", "consumed"] as const)("stops
   const f = fixture(pending, () => inbox({ state }));
   expect(await f.run(op)).toBe(1);
   expect(f.calls).toHaveLength(2);
+});
+it("waits for the verification of an operation that is no change of the map", async () => {
+  const f = fixture(
+    pending,
+    () => inbox({ op: "jobs.list", rows: [verification] }),
+    () => inbox({ op: "jobs.list", state: "ready" }),
+    done,
+  );
+  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  expect(f.calls.map(({ path }) => path)).toEqual([
+    "/op/jobs.list",
+    "/api/identity/inbox",
+    "/api/identity/inbox",
+    "/op/jobs.list",
+  ]);
+  expect(f.calls[3]!.headers.get("x-kitshn-request-parent")).toBe("req");
+  expect(f.err.join("\n")).toContain("Verify this request on a device where you are signed in.");
+});
+it("says before the wait that a command gets no input", async () => {
+  const f = fixture(
+    () =>
+      Response.json({ ok: false, askId: "req", identityRequest: true, withoutInput: true }, { status: 202 }),
+    () => inbox({ op: "exec.run" }),
+    () => inbox({ op: "exec.run", state: "ready" }),
+    done,
+  );
+  expect(
+    await f.run(["op", "exec.run", '{"cardId":"app","argv":["tee"],"stdin":true,"stdinByDefault":"drop"}']),
+  ).toBe(0);
+  // Somebody can share more with its caller meanwhile, so the call itself says it now.
+  expect(f.calls.at(-1)!.body).toEqual({ cardId: "app", argv: ["tee"], stdin: false });
+  expect(f.err.join("\n")).toContain("This command gets no input. Stop here and add --stdin or --stdin-file");
+});
+it("does not wait for a call that its last approval starts", async () => {
+  const f = fixture(() =>
+    Response.json({ ok: false, askId: "req", identityRequest: true, startsItself: true }, { status: 202 }),
+  );
+  expect(await f.run(["op", "exec.run", '{"cardId":"app","argv":["ls"],"detach":true}'])).toBe(3);
+  expect(f.calls).toHaveLength(1);
+  expect(f.err.join("\n")).toContain("It starts by itself after the last approval. Do not send it again.");
+});
+it("waits for the hour that opens the logs, Jobs and status, and then reads", async () => {
+  const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  const other = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await other.run(["op", "room.rename", '{"roomId":"room","name":"x"}'])).not.toBe(0);
+});
+
+it("waits for an Action, whose request names the Action itself", async () => {
+  const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
+  expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);
+  expect(f.calls.map(({ path }) => path)).toEqual([
+    "/op/action.run",
+    "/api/identity/inbox",
+    "/op/action.run",
+  ]);
 });
 it.each(["token", "handle", "account", "installation", "caller", "operation"])(
   "stops before spending on a changed %s",
@@ -271,6 +481,23 @@ it("shows reviewed effects without disclosing nonces, extra fields or credential
   expect(f.out.join()).toContain("effect");
   expect(f.out.join()).not.toContain("private");
   expect(f.calls[1]?.body).toEqual({ opened: "req" });
+});
+it("lists every request, also one with parts that only a newer kitshn knows", async () => {
+  const newer = {
+    ...view,
+    id: "newer",
+    effects: ["Costs 3 credits"],
+    decision: {
+      headline: null,
+      lines: [{ text: "Costs 3 credits", kind: "costs" }],
+      undo: { within: 60 },
+      access: "sometimes",
+    },
+  };
+  const f = fixture(() => Response.json({ person, requests: [newer, view] }));
+  expect(await f.run(["requests"])).toBe(0);
+  expect(f.out.join("\n")).toContain("Costs 3 credits");
+  expect(f.out.filter((text) => text.includes("  pending  "))).toHaveLength(2);
 });
 it.each(["approve", "deny"])("submits only an eligible %s against the fresh nonce", async (action) => {
   const f = fixture(
@@ -631,4 +858,147 @@ it("resumes an already reserved sharing review after an unrelated revision chang
   expect(f.commits).toHaveLength(2);
   expect(f.commits[1]).toEqual(f.commits[0]);
   expect(f.paths).toContain("status");
+});
+
+for (const [name, args, data] of [
+  ["jobs.list", ["jobs", "app", "--json"], { jobs: [] }],
+  ["compose.logs", ["logs", "app", "--plugin", "compose"], { text: "line" }],
+  ["compose.stats", ["stats", "app", "--kind", "compose", "--json"], { cardId: "app" }],
+] as const) {
+  const answer = () => Response.json({ ok: true, data });
+  it("a login waits for a look inside, then goes on with " + name, async () => {
+    const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/api/identity/inbox", "/op/" + name]);
+    expect(f.calls.at(-1)!.headers.get("x-kitshn-request-parent")).toBe("req");
+  });
+  it("an agent waits for a look inside, then goes on with " + name, async () => {
+    const approved = () =>
+      Response.json({
+        ok: true,
+        data: {
+          askId: "req",
+          op: "card.look",
+          job: null,
+          used: false,
+          state: "approved",
+          answer: { duration: "once" },
+          expiresAt,
+          nextAction: { kind: "retryExact" },
+        },
+      });
+    const f = fixture(pending, approved, approved, answer);
+    const code = await runCli([...args], { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
+    expect(code, f.calls.map(({ path }) => path).join(" ")).toBe(0);
+  });
+  it("a login reads at once where nobody has to approve: " + name, async () => {
+    const f = fixture(answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name]);
+  });
+}
+
+const lookDenied = () =>
+  Response.json({
+    ok: true,
+    data: {
+      askId: "req",
+      op: "card.look",
+      job: null,
+      used: false,
+      state: "denied",
+      expiresAt,
+      answer: null,
+      nextAction: { kind: "stop" },
+    },
+  });
+const agent = { KITSHN_SERVER: origin, KITSHN_TOKEN: "service:secret" };
+const jobFinished = () => Response.json({ ok: true, data: { state: "succeeded", exitCode: 0 } });
+const jobPage = () =>
+  Response.json({ ok: true, data: { out: "line", err: "", next: { out: 4, err: 0 }, done: true } });
+const followArgs = ["jobs", "logs", "app", "j1", "--follow"];
+for (const args of [
+  ["jobs", "app", "--json"],
+  ["logs", "app", "--plugin", "compose"],
+  ["stats", "app", "--kind", "compose", "--json"],
+])
+  it("stops on a denied " + args[0], async () => {
+    const f = fixture(pending, lookDenied, lookDenied);
+    const code = await runCli(args, { ...f.io, env: agent });
+    expect(code).toBe(1);
+    expect(f.out).toEqual([]);
+    expect(f.calls).toHaveLength(3);
+    expect(f.err.join(" ")).toMatch(/denied/i);
+  });
+it("jobs logs --follow stops on a denial, even if the Job succeeded", async () => {
+  const f = fixture(pending, lookDenied, lookDenied, jobFinished, () =>
+    Response.json({ ok: false, error: { code: "refused", message: "Denied" } }, { status: 403 }),
+  );
+  const written: string[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    write: (bytes) => {
+      written.push(new TextDecoder().decode(bytes));
+    },
+  });
+  expect({ paths: f.calls.map((c) => c.path), written, code }).toEqual({
+    paths: ["/op/jobs.output", "/op/ask.read", "/op/ask.read"],
+    written: [],
+    code: 255,
+  });
+});
+it("jobs logs --follow limits its first read too, without an approval", async () => {
+  const f = fixture(jobPage, jobFinished);
+  const bounded: boolean[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    fetch: async (url, init) => {
+      bounded.push(!!init.signal);
+      return f.io.fetch!(url, init);
+    },
+  });
+  expect(code, f.err.join(" ")).toBe(0);
+  expect(bounded).toEqual([true, true]);
+});
+it("logs of a service that may not read the recipe go by the kind that its Card shows", async () => {
+  const refused = () =>
+    Response.json({ ok: false, error: { code: "not-found", message: "No stored recipe." } }, { status: 404 });
+  const app = { id: "app", name: "App", look: "service", roomId: "garden" };
+  const state = () => Response.json({ ok: true, data: { cards: [app], rooms: [], places: [] } });
+  const f = fixture(refused, state, state, () => Response.json({ ok: true, data: { lines: ["ready"] } }));
+  await runCli(["logs", "app"], { ...f.io, env: agent, cwd: "/no-recipe-here" });
+  expect(f.calls.map(({ path }) => path)).toEqual([
+    "/op/deploy.recipe_read",
+    "/op/state.read",
+    "/op/state.read",
+    "/op/service.logs",
+  ]);
+});
+it("an agent goes on with its approvals, and never asks everybody again by itself", async () => {
+  const approved = () =>
+    Response.json({
+      ok: true,
+      data: {
+        askId: "req",
+        op: "card.look",
+        job: null,
+        used: false,
+        state: "approved",
+        expiresAt,
+        answer: { duration: "once" },
+        nextAction: { kind: "retryExact" },
+      },
+    });
+  const gone = () =>
+    Response.json(
+      { ok: false, error: { code: "approval", message: "Another window used this." } },
+      { status: 403 },
+    );
+  const f = fixture(pending, approved, approved, gone);
+  expect(await runCli(["jobs", "app", "--json"], { ...f.io, env: agent })).not.toBe(0);
+  const sent = f.calls.filter(({ path }) => path === "/op/jobs.list");
+  expect(sent.map(({ headers }) => headers.get("x-kitshn-repeat"))).toEqual([null, "1"]);
+  expect(f.err.join(" ")).toContain("Another window used this.");
 });

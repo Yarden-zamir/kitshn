@@ -1,3 +1,4 @@
+import type { Needs, Part } from "./authority.ts";
 import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import type { Refusal } from "@kitshn/core";
 import { allow } from "../identity/session.ts";
@@ -57,6 +58,7 @@ function check(ok: boolean): asserts ok {
 }
 
 /** Everybody approved, and the call has not come yet. */
+
 export const awaitsRetry = (sql: SqlStorage, id: string, now: number) =>
   sql
     .exec(
@@ -114,6 +116,21 @@ export class Requests {
       return { id: row.id, origin: { ...origin, reference: found.review.origin.reference } };
     this.refresh(found);
     return null;
+  }
+
+  /** The request on which this caller made exactly this call, since `after`. */
+  ran(op: string, origin: Origin, after: number): string | null {
+    const [row] = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents WHERE closed='consumed' AND closed_at>? AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin.identity')=? ORDER BY closed_at DESC`,
+        after,
+        origin.caller,
+        op,
+        origin.identity,
+      )
+      .toArray();
+    return row?.id ?? null;
   }
 
   create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
@@ -183,7 +200,7 @@ export class Requests {
         ...(startedBy ? { startedBy } : {}),
         origin: exactOrigin(origin),
       };
-      const review: Review = { ...frozen, rows, attempt, now };
+      const review: Review = { ...frozen, rows, attempt, now, started: false };
       check(
         !rows.some(verifies) ||
           (attempt !== null && this.authority.session(review, attempt.sessionRef) === "live"),
@@ -251,6 +268,7 @@ export class Requests {
         rows,
         now,
         attempt: parent.attempt && JSON.parse(parent.attempt),
+        started: parent.closed === "consumed",
       },
       closed: parent.closed,
       closedAt: parent.closed_at,
@@ -261,9 +279,10 @@ export class Requests {
     const { id, now, attempt } = review;
     check(
       this.sql.exec(
-        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL WHERE id=? AND closed IS NULL",
+        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
         closed,
         now,
+        review.scopeDigest,
         id,
       ).rowsWritten > 0,
     );
@@ -492,10 +511,11 @@ export class Requests {
 
   private consume(review: Review) {
     check(review.rows.every(complete) && (!review.rows.some(verifies) || review.attempt !== null));
+    const scopeDigest = this.authority.digest({ ...review, started: true });
     const outcome = this.authority.commit(review);
     check(outcome === "confirmed" || outcome === "committed");
     this.sql.exec("INSERT INTO request_receipts(parent,outcome) VALUES(?,?)", review.id, outcome);
-    this.close(review, "consumed");
+    this.close({ ...review, scopeDigest }, "consumed");
   }
 
   private exact(id: string, origin: Origin, now: number) {
@@ -579,14 +599,37 @@ export class Requests {
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */
   holds(id: string, now: number) {
-    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return false;
+    const review = this.consumed(id, now);
+    return review !== null && this.whole(review);
+  }
+  private consumed(id: string, now: number): Review | null {
+    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
     const { review, closed } = this.load(id, now);
-    return (
-      closed === "consumed" &&
-      this.authority.origin(review) === true &&
-      this.authority.current(review) === true &&
-      this.authority.feasible(review) === true
-    );
+    return closed === "consumed" && this.authority.origin(review) === true ? review : null;
+  }
+  private whole = (review: Review) =>
+    this.authority.current(review) === true && this.authority.feasible(review) === true;
+
+  /**
+   * The same for each thing that runs on it, by its own needs: a share that only another one rests on ends that one.
+   * `part`: what it rested on when the request ran. The first look notes it, and only while all of the request holds.
+   */
+  parts<T extends { readonly needs: Needs; readonly part?: Part }>(
+    id: string,
+    all: readonly T[],
+    now: number,
+  ) {
+    const review = this.consumed(id, now);
+    let whole: boolean | undefined;
+    return all.map((each) => {
+      if (review === null) return { each, part: null };
+      if (each.part) {
+        const current = this.authority.part(review, each.needs, each.part);
+        return { each, part: current?.digest === each.part.digest ? each.part : null };
+      }
+      whole ??= this.whole(review);
+      return { each, part: whole ? this.authority.part(review, each.needs, undefined) : null };
+    });
   }
 
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */
@@ -599,11 +642,14 @@ export class Requests {
     );
   }
 
+  /** Requests that something still runs on. They outlive all others. */
+  private kept = () => JSON.stringify(this.authority.kept?.() ?? []);
   nextDue() {
     return this.sql
       .exec<{ at: number | null }>(
-        "SELECT min(at) AS at FROM (SELECT min(expires_at) AS at FROM request_parents WHERE closed IS NULL UNION ALL SELECT min(closed_at)+? AS at FROM request_parents WHERE closed_at IS NOT NULL)",
+        `SELECT min(at) AS at FROM (SELECT min(expires_at) AS at FROM request_parents WHERE closed IS NULL UNION ALL SELECT min(closed_at)+? AS at FROM request_parents WHERE closed_at IS NOT NULL AND id NOT IN (SELECT value FROM json_each(?)))`,
         RECEIPT_TTL,
+        this.kept(),
       )
       .one().at;
   }
@@ -619,8 +665,9 @@ export class Requests {
       for (const { id } of due) this.close(this.load(id, now).review, "expired");
       this.sql.exec(
         `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents
-        WHERE closed_at<=? ORDER BY closed_at LIMIT 32)`,
+        WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32)`,
         now - RECEIPT_TTL,
+        this.kept(),
       );
     });
   }

@@ -12,7 +12,7 @@ kitshn jobs attach box job-123
 kitshn jobs stop box job-123
 ```
 
-`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds, and the machine stops the command then. It does the same when the Session gets lost. The message names the Job, so you can see how it ended. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
 `run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.
 
@@ -29,6 +29,7 @@ A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
 | Publish a file or folder | `kitshn publish report.pdf` |
+| Give a page another address | `kitshn address report trip.example.com` |
 | Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
 | Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
@@ -84,6 +85,28 @@ The command prints the request link and exits 3. Run the same command again afte
 - **The page is gone.** Somebody deleted its Card after it was live, or you can no longer see it. Make another one with `--new`.
 - **A workflow run.** It remembers no page, so name one with `--to`.
 
+## Give a page another address: `kitshn address`
+
+```text
+$ kitshn address report trip.example.com
+https://trip.example.com
+The page "report" has a new address. https://report.example.com no longer answers.
+```
+
+Name the page by its Card ID, its address or its name. **The old address stops answering at once**, and nothing else about the page changes. Of several addresses, the command replaces the main one, which is the first, and keeps the others. `kitshn publish` keeps the new address from then on.
+
+It asks like `kitshn publish`: the request names the address that comes and the one that stops, the command exits 3, and the same command finishes after the approval. If somebody changes the page while the request waits, the request ends and the command sends a new one. With `--json`, `previous` holds the old address, and `state` is `starting` while kitshn still connects the new one.
+
+The command changes the page once, also after an approval for a longer time. If somebody gives the page another address in the meantime, it says so and leaves that one. If you name the page by an address that no page has any more, but a page already has the new one, the command changes nothing and names that page. With `--json`, `notFound` then holds the address that you gave.
+
+It refuses these before anybody is asked:
+
+- **An address that another Card has,** or one outside the domains of your kitshn.
+- **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
+- **A page whose last version still connects.** Try again in a minute. If it stays like this, look at Health on the map.
+- **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.
+- **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
+
 ## Run a build on another machine: `kitshn run --sync`
 
 ```sh
@@ -107,7 +130,7 @@ Omit the username. kitshn issues a short-lived certificate only for the daemon�
 SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you need `control` for `exec.ssh` on the machine card.
 
 1. Install the OpenSSH client (`ssh` and `ssh-keygen`) on your computer.
-2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port.
+2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port. kitshn signs in from the machine itself, so the server has to run on the machine, and not in a container behind a published port. One in a container answers `Permission denied (publickey)`.
 3. As the daemon user, run the setup command from the map or status output with administrator privileges. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
    - If a separate administrator performs setup, use a trusted kitshn binary and run `kitshn ssh install --data "<daemon-data-folder>"` with administrator privileges. Use the absolute path to the daemon user’s [data folder](machines.md#what-stays-on-the-machine) that contains `ssh-user-ca.pub`. On Linux, the default is `/home/<daemon-user>/.local/share/kitshn`.
 4. Run `kitshn ssh gpu-box -- whoami` from your computer. A matching certificate authority file alone cannot confirm that the server accepts a login.
@@ -123,11 +146,35 @@ An Action is a command that a recipe or `actions.configure` gave a card, such as
 
 ## Resume a regular file with `kitshn cp`
 
-Repeat the same command after an interruption, for example `kitshn cp archive.zip box:/srv/backups`. The destination is a folder. Use a current daemon on each machine. Each attempt checks access again.
+`kitshn cp archive.zip box:/srv/backups` copies one file into a folder. When the connection breaks, or the machine updates or restarts, the copy waits a moment and goes on by itself from the last verified byte. Each try checks access again, and never asks for a new approval. After six tries in a row that bring nothing new, about a minute, it stops and says why. Repeat the same command later to go on from there. Use a current daemon on each machine.
+
+A connection can also go silent without breaking. The copy notices that after 90 to 120 seconds.
+
+At the end you see the size, the time, the speed and the route:
+
+```text
+Copied archive.zip -> box:/srv/backups (1.2 GB in 98.4 s, 12.2 MB/s, through the tunnel)
+```
 
 The receiver keeps partial files in a private `.kitshn-cp-v1` folder beside the destination. The sender checks the partial file’s SHA-256 against the same bytes in the source. A matching prefix saves sending those bytes again. A changed file or damaged prefix starts a fresh copy. The receiver checks the full length and SHA-256 before replacing the destination atomically. If the final reply was lost, repeating the command verifies an already complete file.
 
+A new copy of the same file takes over the partial file of one that received nothing for 5 seconds, and ends that one. Two copies that both still move never share a file: each writes its own.
+
+To see where a slow copy waits, put `KITSHN_SESSION_DIAGNOSTICS=1` in front of the command. It prints one line of JSON for each Session on stderr. `creditWaitMs` is the time that this computer waited until the other side took more bytes. The line holds no names, paths or contents.
+
 Each new staged copy clears inactive partials older than 24 hours and keeps at most 15 previous partials. Folders and symbolic links still use tar and start over.
+
+## On the same network
+
+Copies, commands, terminals, `kitshn ssh` and deploys go straight to a machine on the same network. Nobody sets anything up. `kitshn cp` says at the end `directly on your local network`. When the direct route does not answer or breaks, the tunnel takes over. The rights are the same on both.
+
+- **Why does it use the tunnel?** `kitshn connection box` names a machine without its update, or one that is switched off. Else both must be in the same Wi-Fi or Ethernet. A VPN on one of them changes nothing about that, unless it closes the local network. The last line of `kitshn cp` says which way it really took.
+- **It never knocks on other networks:** kitshn dials a local address only if it lies in the network of your own Wi-Fi or Ethernet, never one behind a VPN.
+- **Questions of macOS:** the machine may ask once whether kitshn may take incoming connections. A tool that starts kitshn for you can be asked for the local network. Without an answer, the tunnel does the work.
+- **Who can reach it:** kitshn tells the local addresses only to a caller who gets a Pass for the machine at that moment. The machine opens a port only for that caller, and closes it once the caller is in.
+- **Switch it off:** open the machine on the map and set **Local network** to **Off**. On the machine itself, set `KITSHN_LOCAL_NETWORK=off` in the environment of the daemon, as for [the mesh](remote.md#reach-your-cards-from-local-tools-kitshn-mesh).
+
+The `kitshn` from npm uses the tunnel. Only the installed one can go straight to a machine.
 
 ## Send a file to a machine: `kitshn send`
 
@@ -201,11 +248,17 @@ kitshn ssh-agent list --target home                                # the keys th
 
 Each signature is the op `ssh-agent.sign` on the place card of `home`, at level `control` (so broad `use` Wires never gain SSH signing by surprise). For a VPS that should sign with approval and have no shell access, give it two narrow Wires to `home`: `view` with `ops: ["ssh-agent.identities"]` (silent key listing) and `control` with `ops: ["ssh-agent.sign"]` plus an approver (and optional passkey).
 
+If only several approvals together open the key, kitshn asks before it starts the command, and then signs for 15 minutes. See [combined approvals](combined-approvals.md).
+
 When a signature asks for approval, the agent prints the `/ask` link and a short `#digest` tag and waits (`--ask-timeout`, default 120 seconds); if the client disconnects or times out, the pending Ask is cancelled. The approver reads what the bytes sign—such as `SSH login as deploy on host SHA256:... (#a1b2c3d4)` or `SSHSIG git (#a1b2c3d4)`—and can match the `#digest` tag against the terminal. Approving **Once** binds that exact payload; timed approvals (`10m`, `forever`, etc.) grant `ssh-agent.sign` for any payload during that window. Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
 
 ## Reach your cards from local tools: `kitshn mesh`
 
-On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
+On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine and for a Site at Cloudflare, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
+
+A card is there only while the machine itself holds `view`, `use` or `control` on it. A Wire that gives single operations, or that asks for a passkey or an approval, opens no address. When the Wire ends, and during a Pause, the address closes at once and open connections end. A Site at Cloudflare appears a moment after its first deploy, once its address works. A Worker of your own (`cf-worker`) is not on the mesh.
+
+To read and write the data of a Site from a script, see [Call a Site from a script on a machine](site-examples.md#call-a-site-from-a-script-on-a-machine).
 
 Use `kitshn mesh --socket <path>` to select a daemon. The command reads its socket and rejects `--config`. The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
 

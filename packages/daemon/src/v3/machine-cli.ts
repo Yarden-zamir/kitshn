@@ -11,7 +11,7 @@ import type { CliIo, Credentials, Fetch, OpClient } from "kitshn/v3";
 import { attestOf, type AttestSource } from "kitshn/attest-source";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
-import { processInput } from "kitshn/process-io";
+import { processInput, stdinIsFile } from "kitshn/process-io";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { text } from "node:stream/consumers";
@@ -199,6 +199,7 @@ export const processIo = (version: string): MachineIo => ({
   color: wantsColor(process.stdout, process.env),
   stdoutTTY: process.stdout.isTTY === true,
   stdinTTY: process.stdin.isTTY === true,
+  stdinFile: stdinIsFile(),
   scope: "daemon",
   cwd: process.cwd(),
   out: (line) => console.log(line),
@@ -533,7 +534,7 @@ async function routeOf(
   const { daemonFetch } = await import("./daemon-fetch.ts");
   return {
     env: { ...io.env, KITSHN_SERVER: daemon.server },
-    fetch: daemonFetch(socket, daemon.server, attest),
+    fetch: daemonFetch(socket, daemon.server, attest, daemon.localRoute),
     credentials: async () => ({}),
     ...(daemon.linkSocket === undefined ? {} : { linkSocket: daemon.linkSocket }),
   };

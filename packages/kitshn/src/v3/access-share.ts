@@ -10,7 +10,7 @@ import {
   type OpOutput,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
-import { exact, type AccessCommand } from "./access.ts";
+import { exact, machineOf, type AccessCommand } from "./access.ts";
 import type { WaitForApproval } from "./access-cli.ts";
 import { askLink, UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
@@ -28,6 +28,8 @@ interface ShareFlags {
 
 /** An address that the caller can see goes by its Member, which needs no right to add people. */
 function recipientOf(state: State, who: string): Recipient {
+  const machine = machineOf(who);
+  if (machine !== null) return { machine: exact(state, "card", machine) as CardId };
   if (!who.includes("@")) return { memberId: exact(state, "member", who) as MemberId };
   const member = state.members.find((each) => each.address === who);
   return member ? { memberId: member.id as MemberId } : { create: { verifier: "person", externalId: who } };
@@ -93,15 +95,21 @@ export async function shareAccess(
   );
   const recipients = command.who.map((who, index) => {
     const recipient = input.who[index]!;
+    if ("machine" in recipient) {
+      const name = state.cards.find((card) => card.id === recipient.machine)?.title ?? null;
+      return { who, machine: recipient.machine, memberId: null, name };
+    }
     const member =
       "memberId" in recipient ? state.members.find((each) => each.id === recipient.memberId) : undefined;
     return { who, memberId: member?.id ?? null, name: member?.name ?? null };
   });
-  for (const { who, memberId, name } of recipients)
+  for (const { who, machine, memberId, name } of recipients)
     line(
-      memberId !== null
-        ? `  ${who} · ${name} (${memberId})`
-        : `  ${who} · ${who.includes("@") ? "you see no Member with this address. A new person becomes a guest." : UNSEEN_RECIPIENT}`,
+      machine !== undefined
+        ? `  ${who} · ${name} (${machine}). Whoever can run commands on it gets this access too.`
+        : memberId !== null
+          ? `  ${who} · ${name} (${memberId})`
+          : `  ${who} · ${who.includes("@") ? "you see no Member with this address. A new person becomes a guest." : UNSEEN_RECIPIENT}`,
     );
   if (command.preview) {
     line("Preview only. Nothing submitted.");
@@ -166,9 +174,12 @@ export async function shareAccess(
       ? `Shared ${end}. Undo takes back what this command shared (change ${shared.changeId}).`
       : `Nothing changed. This share is already there, ${end}.`,
   );
-  for (const { address, memberId, created, existing, invitation } of shared.wires) {
+  for (const [index, { address, memberId, created, existing, invitation }] of shared.wires.entries()) {
+    const machine = recipients[index]?.machine === undefined ? null : recipients[index].name;
     line("");
-    line(`${address ?? memberId}${created ? " is a new guest" : existing ? " already has this access" : ""}`);
+    line(
+      `${address ?? machine ?? memberId}${created ? " is a new guest" : existing ? " already has this access" : ""}`,
+    );
     if (invitation !== null) {
       line("Send them this invitation. kitshn sends no email.");
       for (const text of invitation.split("\n")) line(`  ${text}`);

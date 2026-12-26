@@ -63,8 +63,11 @@ details.request-account {
   flex-basis: 0;
   min-width: 0;
 }
-.request-inbox > .btn.request-pick {
+.btn.request-pick {
+  flex: none;
   justify-content: flex-start;
+  min-width: 0;
+  white-space: normal;
   gap: 10px;
   padding: 8px 11px;
   font-size: 0.95rem;
@@ -79,4 +82,10 @@ details.request-account {
   .request-actions .btn {
     padding-inline: 5px;
   }
+}
+
+.request-reason {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

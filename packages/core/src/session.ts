@@ -18,14 +18,22 @@ export const PASS_TTL_MS = 60_000;
  */
 export const INITIAL_CREDIT_BYTES = 64 * 1024;
 /**
- * The window that a CLI and a daemon of this version keep open per stream. 64 KiB over a tunnel with a 150 ms round
- * trip carries about 430 KiB/s; 1 MiB lets a copy run at the speed of the link.
+ * The window that a CLI and a daemon of this version open per stream. A stream carries at most one window for each round
+ * trip: 1 MiB over 300 ms gives about 3 MB/s. So a receiver widens it, up to `STREAM_WINDOW_MAX_BYTES`, while that makes
+ * the stream faster (`StreamWindows` of the CLI).
  */
 export const STREAM_WINDOW_BYTES = 1024 * 1024;
+export const STREAM_WINDOW_MAX_BYTES = 4 * STREAM_WINDOW_BYTES;
 /** The `credit` that a receiver grants at the start of a stream to widen it from `INITIAL_CREDIT_BYTES` to `STREAM_WINDOW_BYTES`. */
 export const STREAM_WINDOW_EXTRA = STREAM_WINDOW_BYTES - INITIAL_CREDIT_BYTES;
 /** Each side sends a `keepalive` frame this often, because Cloudflare drops a connection that is idle for 100 s. */
 export const KEEPALIVE_MS = 30_000;
+/**
+ * A client that hears nothing while it sends this many keepalives takes the connection as gone: after 90 to 120 s, no
+ * later than the policy of the machine runs out (`LEASE_MS`). It counts its own ticks and not the time. So a computer
+ * that slept wakes up with one tick more, and a line that takes a minute for one frame still counts as alive.
+ */
+export const SILENT_KEEPALIVES = 3;
 /** Maximum age of the policy that authorizes protected connections, including interactive Sessions. */
 export const LEASE_MS = 2 * 60_000;
 export const POLICY_REFRESH_MS = LEASE_MS / 2;
@@ -41,6 +49,26 @@ export const DEPLOY_SESSION_PATH = "/deploy/session";
 export const PASS_PARAM = "pass";
 /** K-637: the first label of every session host. Hostname checks reserve it, so no card can claim one. */
 export const SESSION_HOST_PREFIX = "kitshn-s-";
+
+/**
+ * Where one caller reaches a machine on the network that both share (#930): local IPv4 addresses, the port that the
+ * machine opens for this call, a server name that works once, and the certificate that its daemon made at its start.
+ * Local addresses are personal data. They go out only with a Pass, and no log, History, state or page holds them.
+ */
+export interface LocalRoute {
+  readonly addresses: readonly string[];
+  readonly port: number;
+  readonly name: string;
+  readonly certificate: string;
+}
+/** A caller that can use a `LocalRoute` says so. Nobody else gets an address, and the machine opens no port for them. */
+export const LOCAL_ROUTE_HEADER = "x-kitshn-local-route";
+/**
+ * Whether a caller gets a `LocalRoute`, or why not. `off`: the switch of the machine. `old`: its daemon is too old.
+ * `none`: it has no local address, or it turned the route off itself.
+ */
+export const LOCAL_ROUTE_STATES = ["ready", "off", "old", "none"] as const;
+export type LocalRouteState = (typeof LOCAL_ROUTE_STATES)[number];
 
 /** The longest DNS label. */
 const LABEL_MAX = 63;

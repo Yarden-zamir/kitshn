@@ -53,7 +53,7 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   }),
   place: rules({
     conflictsWith: ["workload", "zone", "placeId"],
-    ops: ["place.set_ingress", "place.set_mesh"],
+    ops: ["place.set_ingress", "place.set_mesh", "place.set_local_network"],
     externalSync: true,
   }),
   proxy: rules({
@@ -188,6 +188,8 @@ export interface Placement {
   readonly unconfirmed?: boolean;
   /** Another computer took over the machine, and this app is not on it yet. */
   readonly missing?: boolean;
+  /** It ran on another machine last, which this viewer does not see. */
+  readonly hidden?: boolean;
   readonly busy: boolean;
   readonly deployed: boolean;
 }

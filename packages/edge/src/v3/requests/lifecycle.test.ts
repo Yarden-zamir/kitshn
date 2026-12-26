@@ -85,7 +85,9 @@ function fixture() {
   } as unknown as Pick<DurableObjectStorage, "sql" | "transactionSync">;
   const revoked = new Set<string>();
   const authority: RequestAuthority = {
-    current: (r) => r.scopeDigest === "review",
+    current: (r) => r.scopeDigest === (r.started ? "started" : "review"),
+    digest: (r) => (r.started ? "started" : "review"),
+    part: () => null,
     origin: () => true,
     session: (_, ref) => (revoked.has(ref) ? "ended" : "live"),
     valid: (_, __, answer) => answer.evidenceRef === "proof-ref",

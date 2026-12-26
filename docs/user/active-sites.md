@@ -65,7 +65,7 @@ Kitshn checks existing rows before applying a shape. A large collection can requ
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so those delivery permissions must work without an Ask or passkey at configuration, activation and delivery. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so these permissions must work without an Ask or passkey each time. Under a share with several approvals, people [approve a hook or webhook once](combined-approvals.md) instead. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card. At each press, the Member who configured it must hold its op without an Ask or passkey. A delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
 
 To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Use one fixed 32-character lowercase hexadecimal table ID to put everyone on the Site at the same table, as the [lunch picker](https://kitshn.com/install/lunch.html) does. For separate tables, generate a random ID for each and share it in the link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
 
@@ -699,6 +699,36 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A row that a secret writes has no author (`createdBy: null`).
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
 - `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
+
+## Call a Site from a script on a machine
+
+A script on a joined machine reads and writes a Site through [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh). It holds no token. This works for a Site at Cloudflare and for a Site on another machine. It does not work for a private Site **on the same machine**: that request goes straight to the Site without a token, so the Site sees nobody.
+
+1. Give the machine a Wire on the Site: `view` to read, `use` to write. A Wire that needs a passkey or an approval opens nothing here.
+2. Run `kitshn mesh` on that machine for the address, such as `http://board.kitshn.localhost:4783`.
+3. Call the routes below `/_kitshn/`. Each write needs two headers: `X-Kitshn-Requested: 1`, and `Origin` with exactly the address that you call.
+
+```sh
+site=http://board.kitshn.localhost:4783
+write=(-H "Origin: $site" -H "X-Kitshn-Requested: 1")
+json=("${write[@]}" -H "Content-Type: application/json")
+
+curl -fsS "$site/_kitshn/me"                       # who the Site sees, and its level
+curl -fsS "$site/_kitshn/data/notes?limit=50"
+curl -fsS "${json[@]}" -d '{"title":"Backup done"}' "$site/_kitshn/data/notes"
+
+# Change a row only if nobody else did: 409 means that it changed since you read it.
+# <revision> is the "revision" of the row, such as r0123….
+curl -fsS "${json[@]}" -X PATCH -H 'If-Match: "<revision>"' -d '{"done":true}' "$site/_kitshn/data/notes/<id>"
+
+# An upload needs the current daemon on this machine. With an older one the Site answers 411.
+curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt "$site/_kitshn/uploads?filename=report.txt"
+```
+
+- **The Site sees the machine.** `/_kitshn/me` says `kind: "place"`, and rows of the script have the machine as `createdBy`. So `author` rules, `:me` and personal keys belong to the machine, not to you. If the machine is in the identity of a person, they are the ones of that person.
+- **Every program of that OS user can do the same.** Give the machine only the level that the script needs.
+- **A Site that everybody can open** without a login does not learn which machine calls. There a script can do only what everybody can. Use an [inbound webhook with a secret](#5-live-tracker-with-inbound-webhooks-crons-and-notifications), or take the public Wire away.
+- **A token Member** opens no page and no data of a Site at Cloudflare, only an inbound webhook with `auth: "wire"`.
 
 ## Breaking changes
 

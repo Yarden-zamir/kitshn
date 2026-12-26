@@ -1,4 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
+import { loadGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
@@ -8,9 +11,11 @@ import {
   callerLeaves,
   childrenOf,
   cardTarget,
+  evaluateRule,
   covers,
   effectiveAudience,
   fillKeyRefs,
+  HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
   isMachineCard,
@@ -23,6 +28,7 @@ import {
   type Card,
   type CardAlerts,
   type CardId,
+  type OpenLook,
   type Graph,
   type Member,
   type MemberId,
@@ -31,8 +37,10 @@ import {
   type Room,
   type Target,
   type Wire,
+  type WireRequirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./ask-state.ts";
@@ -45,6 +53,7 @@ import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { siteHeads } from "./release-store.ts";
+import { openLooks } from "./looks.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
@@ -72,6 +81,10 @@ export interface V3State {
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
   readonly pauseMode: PauseMode;
+  /** Who approves a Wire that needs several, as `Wire.asks` names only the first. */
+  readonly approvers?: Readonly<Record<string, readonly MemberId[]>>;
+  /** The open looks inside (`card.look`) of the viewer, and those into the cards that they control. */
+  readonly looks?: readonly OpenLook[];
   readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -121,6 +134,14 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
+/** Whom this Member sees on the map. */
+export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
+  new Set(
+    (store.identityEnabled(sql)
+      ? policyMap(identitySnapshot(sql), viewer, now).visible
+      : visibleGraph(loadGraph(sql), viewer, now)
+    ).members.map(({ id }) => id),
+  );
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;
@@ -256,7 +277,7 @@ export function shownCard(
     kind === "secret" ? runs(secretReadOp(key)) : runs(valueReadOp(key));
   const maskRefs = (text: string) =>
     fillKeyRefs(text, (ref) =>
-      canRead(ref.kind, ref.key) ? `{${ref.kind}:${ref.key}}` : `{${ref.kind}:[hidden]}`,
+      canRead(ref.kind, ref.key) ? `{${ref.kind}:${ref.key}}` : `{${ref.kind}:${HIDDEN_KEY}}`,
     );
   let nextCaps = card.capabilities;
   if (hasMetaKeys) {
@@ -323,13 +344,35 @@ export function visibleReleases(
   return Object.fromEntries(summaries);
 }
 
+const severalApprovers = (map: PolicyMap, wires: readonly Wire[]) =>
+  Object.fromEntries(
+    wires.flatMap(({ id }) => {
+      const { requirements = [] } = map.conditions(id) as { requirements?: readonly WireRequirement[] };
+      const all = requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
+      return all.length > 1 ? [[id, all] as const] : [];
+    }),
+  );
+
+/** The open looks of the viewer, and those into the cards that they control. Nothing where there are none. */
+function looksFor(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): Pick<V3State, "looks"> {
+  const ends = (cardId: CardId) => {
+    const requirements = [{ ...cardTarget(cardId), level: "control", op: "card.look_end" } as const];
+    return (
+      graph.cards.has(cardId) &&
+      evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run"
+    );
+  };
+  const looks = openLooks(sql, now).filter(({ caller, cardId }) => caller === viewer || ends(cardId));
+  return looks.length > 0 ? { looks } : {};
+}
+
 export function readState(
   sql: SqlStorage,
   graph: Graph,
   viewer: MemberId,
   now: number,
   liveOf?: (placeId: CardId) => PlaceLive | null,
-  map?: import("../sharing/map.ts").PolicyMap,
+  map?: PolicyMap,
 ): V3State {
   const grants = topRoomGrants(graph, viewer, READ_MAP, now);
   const admin = grants.length > 0;
@@ -400,6 +443,8 @@ export function readState(
         .map((memberId) => ({ setId: member.id, memberId })),
     ),
     wires,
+    ...(map ? { approvers: severalApprovers(map, wires) } : {}),
+    ...looksFor(sql, graph, viewer, now),
     uiLayout,
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.
@@ -416,7 +461,7 @@ export function readState(
         placement.lastDeploy &&
         placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
         !cards.some((card) => card.id === placement.lastDeploy)
-          ? { ...placement, lastDeploy: null }
+          ? { ...placement, lastDeploy: null, hidden: true }
           : placement,
       ]),
     ),

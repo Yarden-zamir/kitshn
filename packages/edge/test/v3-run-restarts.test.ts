@@ -86,6 +86,8 @@ describe("the run that waits for an approval", () => {
     const { object, page } = await approved((github) => github.running.add("1"));
     expect(await reruns(object)).toEqual([]);
     expect(await page()).toEqual({ state: "waits", why: null, url: URL_OF_RUN });
+    // kitshn plans it in the background, after it answered.
+    await expect.poll(() => alarmAt(object)).not.toBeNull();
     expect(await alarmAt(object)).toBeLessThanOrEqual(Date.now() + MINUTE);
     await later(object, MINUTE);
     expect(await reruns(object)).toEqual([]);
@@ -162,6 +164,7 @@ describe("the run that waits for an approval", () => {
     const { object, page } = await approved((github) => github.running.add("1"));
     await evictDurableObject(stub(object));
     expect(await page()).toMatchObject({ state: "waits" });
+    await expect.poll(() => alarmAt(object)).not.toBeNull();
     expect(await alarmAt(object)).toBeLessThanOrEqual(Date.now() + MINUTE);
     // The new object knows no running run.
     await later(object, MINUTE);

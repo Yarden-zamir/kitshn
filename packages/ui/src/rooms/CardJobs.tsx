@@ -8,7 +8,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -31,6 +31,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
+import { OutcomeNote, StandingRow, standingCall, type Outcome } from "./Standing.tsx";
 import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
@@ -46,25 +47,6 @@ import {
   type JobsSource,
 } from "./jobs.ts";
 
-/** What a run or a stop says to people, with the Ask link when it waits on one. */
-interface Outcome {
-  readonly text: string;
-  readonly askId: string | null;
-}
-
-function OutcomeNote({ outcome }: { readonly outcome: Outcome }) {
-  return (
-    <p className="panel-note" role="status">
-      <span>{outcome.text}</span>
-      {outcome.askId !== null && (
-        <a href={`/ask/${encodeURIComponent(outcome.askId)}`} target="_blank" rel="noreferrer">
-          Open the request ↗
-        </a>
-      )}
-    </p>
-  );
-}
-
 export interface CardActionsProps {
   readonly card: Card;
   readonly graph: Graph;
@@ -74,6 +56,8 @@ export interface CardActionsProps {
   readonly run: RunAction;
   /** `actions.schedules`, read only when an Action that the viewer sees has a schedule. */
   readonly schedules: ActionSchedulesSource;
+  /** The reads that wait for `LookInside`. */
+  readonly shut?: ReadonlySet<string>;
   /** Changes when a job of the card moves, so the schedules load again (a scheduled run moved them). */
   readonly refreshKey: string;
   /** A run started this Job: show its output. */
@@ -99,6 +83,7 @@ const hasDetails = (action: CardAction) =>
  */
 export function CardActions(props: CardActionsProps) {
   const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
+  const shut = props.shut?.has("actions.schedules") === true;
   const [open, setOpen] = useState<ActionSelection | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -110,8 +95,8 @@ export function CardActions(props: CardActionsProps) {
   );
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
-    async (call) => (scheduled ? schedules(card.id, call) : null),
-    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
+    async (call) => (scheduled && !shut ? schedules(card.id, call) : null),
+    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled} ${shut}`,
   );
   if (!busy && !outcome && shown.length === 0 && hiddenAuto.length === 0)
     return open && <UnavailableAction onClose={() => setOpen(null)} />;
@@ -153,6 +138,40 @@ export function CardActions(props: CardActionsProps) {
       </ActionGate>
     );
   };
+  /** Ends that an Action runs by itself, or asks for it again with the same definition. */
+  const standing: Standing = {
+    busy: busy !== null,
+    async end(action, request) {
+      setBusy(action.name);
+      setOutcome(
+        await standingCall(
+          "card.look_end",
+          { cardId: card.id, request, action: action.name },
+          {
+            done: `${action.title} does not run by itself any more. A run that goes on now ends by itself.`,
+            asked: "",
+          },
+        ),
+      );
+      setBusy(null);
+      rows.reload();
+    },
+    async again(action) {
+      setBusy(action.name);
+      setOutcome(
+        await standingCall(
+          "actions.configure",
+          { cardId: card.id, again: action.name },
+          {
+            done: `${action.title} runs by itself again.`,
+            asked: `${action.title} waits for approvals. After the last one, press Ask again once more, and it runs by itself.`,
+          },
+        ),
+      );
+      setBusy(null);
+      rows.reload();
+    },
+  };
   const plain = shown.filter(({ action }) => !hasDetails(action));
   const detailed = shown.filter(({ action }) => hasDetails(action));
   const views = rows.state.status === "ready" ? rows.state.data : null;
@@ -169,6 +188,7 @@ export function CardActions(props: CardActionsProps) {
                 action={each.action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === each.action.name) ?? null}
+                standing={standing}
               />
               {button(each)}
             </li>
@@ -179,13 +199,14 @@ export function CardActions(props: CardActionsProps) {
                 action={action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === action.name) ?? null}
+                standing={standing}
               />
             </li>
           ))}
         </ul>
       )}
-      {rows.locked && <Locked what="the next runs" onUnlock={rows.unlock} why={rows.why} />}
-      {scheduled && rows.state.status === "failed" && !rows.locked && (
+      <Blocked load={rows} what="the next runs" />
+      {scheduled && rows.state.status === "failed" && !rows.locked && !rows.asks && (
         <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
       )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}
@@ -209,6 +230,12 @@ export function CardActions(props: CardActionsProps) {
   );
 }
 
+interface Standing {
+  readonly busy: boolean;
+  readonly end: (action: CardAction, request: string) => Promise<void>;
+  readonly again: (action: CardAction) => Promise<void>;
+}
+
 /**
  * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its health when it fails,
  * its notify policy, the method and host of an `http` call, its folder, and the names of its stores (never their
@@ -218,9 +245,11 @@ function ActionDetails({
   action,
   graph,
   view,
+  standing,
 }: {
   readonly action: CardAction;
   readonly graph: Graph;
+  readonly standing: Standing;
   /** The schedule row of the Action; null before it loads, or for an Action with no schedule. */
   readonly view: ActionSchedule | null;
 }) {
@@ -239,13 +268,22 @@ function ActionDetails({
           {notify !== null && <Tag tone={action.notify === "on-fail" ? "warning" : "plain"}>{notify}</Tag>}
         </span>
       )}
-      {view !== null && view.nextRunAt !== null && (
+      {view !== null && view.nextRunAt !== null && !view.approval?.ended && (
         <span className="muted ops-meta">
           Next run {when(view.nextRunAt)}
           {view.lastOutcome !== null &&
             // A skipped tick keeps `lastRunAt` of the run before it, so only a run that happened shows its time.
             ` · last run ${ranAt === null ? "" : `${when(ranAt)} `}${outcomeText(view.lastOutcome)}`}
         </span>
+      )}
+      {view?.approval && (
+        <StandingRow
+          approval={view.approval}
+          graph={graph}
+          busy={standing.busy}
+          onEnd={() => void standing.end(action, view.approval!.request)}
+          onAgain={() => void standing.again(action)}
+        />
       )}
       {view !== null && view.lastStatus === "failing" && (
         <span className="card-panel-row">

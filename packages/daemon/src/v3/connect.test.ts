@@ -5,6 +5,7 @@ import {
   verifyText,
   type MachinePrivateKey,
 } from "@kitshn/core/machine";
+import { KEEPALIVE_MS, LEASE_MS, POLICY_REFRESH_MS } from "@kitshn/core/client";
 import type { ServerWebSocket } from "bun";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
   type MachineIdentity,
   DEAD_LINK,
   ExposureOutcomes,
+  ASK_BEFORE_MS,
   LinkClosedError,
   LinkHealth,
   PluginStates,
@@ -498,6 +500,24 @@ describe("/connect after accepted", () => {
     host.recheckExposures();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(sent("t3")).toBe(2);
+  });
+
+  it("reports an address again when its card comes to this machine, and only then", async () => {
+    const { worker } = await setup();
+    await handshake(worker);
+    const sent = () => worker.texts.filter(({ type }) => type === "exposures").length;
+    const applied = () => worker.texts.filter(({ type }) => type === "policy-applied").length;
+    worker.send(snapshot([]));
+    await until(() => applied() === 1);
+    // A Site that moves here serves before kitshn switches its place, so its first report comes too early.
+    const early = { cardId: "app", hostname: "app.example.com", reason: "app is not placed here" };
+    worker.send({ type: "exposure-result", plugin: "demo", accepted: [], dropped: [early] });
+    // A renewed lease changes no card.
+    worker.send(snapshot([], 2));
+    await until(() => applied() === 2);
+    expect(sent()).toBe(1);
+    worker.send(snapshot([{ cardId: "app", public: true, rows: [] }], 3));
+    await until(() => sent() === 2);
   });
 
   it("re-emits an external plugin's exposures if it disconnected while offline and reconnected after accepted", async () => {
@@ -1117,6 +1137,33 @@ it("reports application only once the whole lease lands, and ignores a stale one
     supportsLeaseExtend: true,
   });
 });
+
+it("asks for the next lease one keepalive and an answer before a short one ends", async () => {
+  // Any keepalive can come just too early, and the next one is 30 s later.
+  expect(ASK_BEFORE_MS).toBeGreaterThan(KEEPALIVE_MS + 10_000);
+  // A whole lease is still renewed after a minute.
+  expect(LEASE_MS - ASK_BEFORE_MS).toBeGreaterThan(POLICY_REFRESH_MS + 5000);
+  const targets = { grants: new GrantTable(), access: new AccessTable(), reach: new ReachTable(() => true) };
+  const policy = new MachinePolicy({ ...targets, close: () => {}, log: () => {}, sync: async () => {} });
+  onTestFinished(() => policy.clear());
+  const { worker } = await setup({ extra: { access: targets.access, policy, keepaliveMs: 20 } });
+  await handshake(worker);
+  const issuedAt = Date.now();
+  const lists = { cards: [], peers: [], transitions: [], revoked: [] };
+  const expiresAt = issuedAt + ASK_BEFORE_MS + 400;
+  worker.send({
+    type: "grants",
+    tables: [],
+    hash: "short",
+    places: [],
+    policy: { revision: 7, issuedAt, expiresAt, teamDomain: "team.example", ...lists },
+  });
+  await worker.next("policy-applied");
+  await Bun.sleep(100);
+  expect(worker.texts.filter(({ type }) => type === "policy-refresh")).toEqual([]);
+  expect(await worker.next("policy-refresh")).toEqual({ type: "policy-refresh", revision: 7 });
+});
+
 it("names the state folder of a card, and starts its revisions again for a join", async () => {
   const data = tempFolder();
   const identity = { server: "https://kit.example", machineId: "m1" };

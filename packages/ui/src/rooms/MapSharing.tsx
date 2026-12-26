@@ -146,8 +146,12 @@ export function useSharingSurface(read?: ReadAccess) {
 
 export function SharingReceipts() {
   const runtime = useContext(MapSharing);
-  if (!runtime?.client || !runtime.receipts.length) return null;
-  const { client, map, receipts } = runtime;
+  // The access list shows a change that was saved. Only one that still needs somebody belongs here.
+  const receipts = (runtime?.receipts ?? []).flatMap(({ state, ...rest }) =>
+    state === "committed" ? [] : [{ ...rest, state }],
+  );
+  if (!runtime?.client || !receipts.length) return null;
+  const { client, map } = runtime;
   return (
     <section className="identity-stack sharing-receipts" aria-label="Sharing changes">
       <h3>Sharing changes</h3>
@@ -166,7 +170,6 @@ export function SharingReceipts() {
                 waiting: "Waiting for the required responses. Review any requests below.",
                 resume: "Your login renewed. Resume to check the remaining requirements.",
                 ready: "Requirements met. Retry to apply the reviewed change.",
-                committed: "Change saved. The destination has not confirmed the change.",
                 stale: "This session cannot confirm the change. Check current access before starting again.",
               }[state]
             }
@@ -179,9 +182,7 @@ export function SharingReceipts() {
           {(state === "waiting" || state === "unknown" || state === "ready") && (
             <Button onClick={() => void client.status(id)}>Check result</Button>
           )}
-          {(state === "committed" || state === "stale") && (
-            <Button onClick={() => client.dismiss(id)}>Dismiss</Button>
-          )}
+          {state === "stale" && <Button onClick={() => client.dismiss(id)}>Dismiss</Button>}
         </div>
       ))}
     </section>

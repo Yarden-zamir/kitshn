@@ -6,6 +6,7 @@ import {
   DEPLOY_SET_ID,
   mapOperations,
   notAsked,
+  unseenApprover,
   KITSHN_ROOM_ID,
   type MemberId,
   type WireRequirement,
@@ -21,6 +22,11 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { policyAccess } from "../src/v3/kernel/introspect.ts";
+import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
 import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
 import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -57,9 +63,10 @@ const inputs: Record<string, object> = {
   "change.undo": { changeId: "1" },
   "room.create": { name: "Games", parentRoomId: "r1" },
   "wire.delete": { wireId: "admin" },
-  "exec.run": { cardId: "m1", argv: ["ls"] },
+  "exec.run": { cardId: "m1", argv: ["ls"], detach: true },
   "exec.ssh": { cardId: "m1", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
   "exec.forward": { cardId: "m1", port: 5432, key },
+  "exec.ssh_key": { cardId: "m1", purpose: "ssh-auth" },
   "action.run": { cardId: "c1", action: "restart" },
   "ports.connect": { cardId: "c1", key },
   "jobs.get": { cardId: "c1", jobId: "j1" },
@@ -74,6 +81,7 @@ const inputs: Record<string, object> = {
   "secrets.delete": { cardId: "c1", key: "TOKEN", preview: false },
   "values.set": { cardId: "c1", key: "PORT", value: "1", preview: false },
   "values.delete": { cardId: "c1", key: "PORT", preview: false },
+  "files.delete": { cardId: "c1", path: "a" },
   "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
   "site.configure": { cardId: "c1", active: {} },
   "site.upload_add": {
@@ -143,6 +151,7 @@ const WITHOUT_SHARE: Record<string, string> = {
   "subscriptions.list": UNSEEN,
   "subscriptions.update": UNSEEN,
   "subscriptions.delete": UNSEEN,
+  "subscriptions.end": UNSEEN,
   "subscriptions.create": UNATTENDED,
   "subscriptions.replace": UNATTENDED,
   "state.readiness": "reads what the caller may see",
@@ -155,9 +164,72 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.keep_on": IN_PERSON,
 };
 
+/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends them to two people, except the ones of GitHub. */
+const PLUGIN_ASKS = [
+  ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
+  "secrets.inject",
+  "secrets.list",
+  ...["login", "logout", "configure"].map((name) => "accounts." + name),
+  "stores.env",
+  "stores.set_bindings",
+  "actions.configure",
+  "files.delete",
+  "files.drop_offline",
+  ...["configure", "issue_token", "revoke_token"].map((name) => "proxy." + name),
+  "ports.set",
+  "ports.remove",
+  "backup.run",
+  "backup.restore",
+  ...["restart", "rollback", "remove"].map((name) => "compose." + name),
+  ...["start", "stop", "remove"].map((name) => "service." + name),
+  "site.rollback",
+  "site.remove",
+  "cf-app.teardown",
+  // It belongs to a deploy, and none started.
+  "cf-app.assets_upload",
+  "deploy.redeploy",
+  "exec.run",
+  "exec.forward",
+  ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
+    (name) => "github." + name,
+  ),
+  ...["configure", "import", "kv_set", "kv_patch", "kv_delete", "rows_mutate", "upload_add"].map(
+    (name) => "site." + name,
+  ),
+  "site.replay",
+  "site.approvals",
+  "site.block_visitor",
+  "site.unblock_visitor",
+  "site.sql",
+  "site.export",
+  "site.upload_read",
+  "proxy.list_tokens",
+  "backup.list",
+  "actions.schedules",
+  "actions.webhook_token",
+  "beam.send",
+  "localhost.stop",
+  "ports.open_door",
+  "localhost.share",
+  // The key asks, and a signature runs on its approvals.
+  "exec.ssh_key",
+  "ssh-agent.sign",
+  "service.publish",
+  "service.apply",
+  ...["write", "read", "clear"].map((name) => "clipboard." + name),
+];
+
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
 const ASK_OWNER = `${HOLDS}, but it cannot add a person to kitshn. Ask an owner to share this.`;
-const OWN_REASON: Record<string, string> = { "wire.share": ASK_OWNER };
+const OWN_REASON: Record<string, string> = {
+  "wire.share": ASK_OWNER,
+  // The card is on the map of the caller, who learns that it has no such Action.
+  "action.run": "has no Action restart",
+  "jobs.stop": "has no Job j1",
+  "jobs.attach": "has no Job j1",
+  "exec.ssh": "The SSH public key",
+  "ports.connect": "is no port workload",
+};
 
 function setup(storage: DurableObjectStorage, on = true) {
   const { sql } = storage;
@@ -226,15 +298,27 @@ function looseRegistry(storage: DurableObjectStorage): Registry {
 }
 
 const runtime = {
-  exec: { connected: () => true, osUser: () => "kitshn", sshCertificate: async () => "cert" },
+  exec: {
+    zone: "example.com",
+    host: "kit.example.com",
+    connected: () => true,
+    osUser: () => "kitshn",
+    sshCertificate: async () => "cert",
+  },
   stats: { connected: () => true, stats: async () => ({}) },
   events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
 } as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
 
-const call = (storage: DurableObjectStorage, name: string, input: unknown, who = "sam"): Promise<OpOutcome> =>
+const call = (
+  storage: DurableObjectStorage,
+  name: string,
+  input: unknown,
+  who = "sam",
+  ask = NO_ASK_HINT,
+): Promise<OpOutcome> =>
   runOp(
     storage,
-    { memberId: who as MemberId, plugin: null, preview: false, ask: NO_ASK_HINT, passkey: false },
+    { memberId: who as MemberId, plugin: null, preview: false, ask, passkey: false },
     name,
     input,
     now,
@@ -273,7 +357,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const { share } = setup(storage);
   share(TWO);
   const refusals = await everyRefusal(storage);
-  const asks = [...mapOperations, "wire.set", "wire.delete"];
+  const asks: readonly string[] = [...mapOperations, "wire.set", "wire.delete", ...PLUGIN_ASKS];
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
     if (Object.hasOwn(OWN_REASON, name)) return !message.includes(OWN_REASON[name]!);
@@ -286,6 +370,57 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+inside(
+  "tells a viewer of each approver, and of one whom they do not see only that there is one",
+  async (storage) => {
+    const { sql } = storage;
+    const { share, unshare } = setup(storage);
+    const sam = "sam" as MemberId;
+    const all = () => {
+      const map = policyMap(identitySnapshot(sql), sam, now);
+      const caller = { memberId: sam, preview: false, plugin: null, basis: OWN_SHARES };
+      return {
+        approvers: readState(sql, loadGraph(sql), sam, now, undefined, map).approvers,
+        sources: map.sources,
+        access: policyAccess(sql, caller, now, { _passive: true, roomId: "r1" }, map),
+      };
+    };
+    share(TWO, { targetId: "r1" });
+    const seen = all();
+    expect(seen.approvers).toEqual({ share: ["jo", unseenApprover(1)] });
+    // The page and the command line read each of these.
+    for (const [what, each] of Object.entries(seen)) {
+      expect(JSON.stringify(each), what).toContain(unseenApprover(1));
+      expect(JSON.stringify(each), what).not.toContain('"owner"');
+    }
+    unshare();
+    share([approval("owner"), verification(600_000, "access-passkey")], { targetId: "r1" });
+    expect(all().approvers).toEqual({});
+    unshare();
+    // Whoever reads the whole map after an approval may name everybody.
+    share(TWO);
+    expect(all().approvers).toEqual({ share: ["jo", "owner"] });
+  },
+);
+
+inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
+  const { share } = setup(storage);
+  share([approval("owner")]);
+  const asks = () => storage.sql.exec("SELECT id FROM asks").toArray().length;
+  const look = { ...NO_ASK_HINT, noAsk: true };
+  let needs = 0;
+  for (const name of Object.keys(contracts(storage).all)) {
+    const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
+    const { result } = await call(storage, name, input, "sam", look);
+    expect("askId" in result, name).toBe(false);
+    if (!result.ok && "error" in result && result.error.code === "approval") needs++;
+  }
+  expect(needs).toBeGreaterThan(20);
+  expect(asks()).toBe(0);
+  await call(storage, "backup.list", { cardId: "c1" });
+  expect(asks()).toBe(1);
 });
 
 inside("an ordinary share, no share and the share of somebody else never name the limit", async (storage) => {
@@ -308,7 +443,7 @@ inside("the limit follows the requirements and the level of the share", async (s
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "secrets.delete",
+    need = "site.go_back",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -323,7 +458,7 @@ inside("the limit follows the requirements and the level of the share", async (s
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
-      `Refused: needs control on card:c1. ${limitOf("secrets.delete")}`,
+      `Refused: needs control on card:c1. ${limitOf("site.go_back")}`,
     );
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));
@@ -386,3 +521,72 @@ inside("while combined approvals are off, a limited share says that it gives no 
       /You hold a share here, but it gives no access while combined approvals are off\.$/,
     );
 });
+
+inside(
+  "a visible machine under combined approvals can receive a share of a separately controlled card",
+  async (storage) => {
+    const { share } = setup(storage);
+    const { sql } = storage;
+    putMember(sql, {
+      id: "machine-leaf",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "m1",
+      body: { name: "Den" },
+    });
+    putWire(sql, {
+      id: "direct",
+      targetKind: "card",
+      targetId: "c1",
+      who: "sam",
+      level: "control",
+      endsAt: null,
+      asks: null,
+      needsPasskey: false,
+      ops: null,
+    });
+    share(TWO, { targetKind: "card", targetId: "m1", level: "view" });
+    const map = policyMap(identitySnapshot(sql), "sam" as MemberId, now);
+    expect(map.visible.cards.some((c) => c.id === "m1")).toBe(true);
+    const input = { ...samples["wire.share"], who: [{ machine: "m1" }], endsAt: null };
+    const checked = await call(storage, "wire.share", input);
+    const direct = await call(storage, "wire.share", { ...input, who: [{ memberId: "machine-leaf" }] });
+    expect(direct.result).toMatchObject({ ok: true });
+    expect(checked.result, reason(checked)).toMatchObject({
+      ok: true,
+      data: { wires: [{ memberId: "machine-leaf" }] },
+    });
+  },
+);
+
+inside(
+  "a visible machine recipient gives no way around two approvals on the share target",
+  async (storage) => {
+    const { share } = setup(storage);
+    const { sql } = storage;
+    putMember(sql, {
+      id: "machine-leaf",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "m1",
+      body: { name: "Den" },
+    });
+    putWire(sql, {
+      id: "direct",
+      targetKind: "card",
+      targetId: "m1",
+      who: "sam",
+      level: "view",
+      endsAt: null,
+      asks: null,
+      needsPasskey: false,
+      ops: null,
+    });
+    share(TWO, { targetKind: "card", targetId: "c1" });
+    const attempt = (who: object) =>
+      call(storage, "wire.share", { ...samples["wire.share"], who: [who], endsAt: null });
+    const result = await attempt({ machine: "m1" });
+    expect(reason(result)).toContain(HOLDS);
+    expect(reason(result)).toEqual(reason(await attempt({ memberId: "machine-leaf" })));
+  },
+);

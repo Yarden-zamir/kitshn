@@ -3,6 +3,7 @@
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
+  CommandShown,
   isInputLine,
   canonicalJson,
   line,
@@ -14,6 +15,7 @@ import {
   type AskLine,
   type Undo,
   kernelOps,
+  NamedShareSchema,
   receivesWire,
   type WireRequirement,
   getLeaf,
@@ -21,6 +23,7 @@ import {
   type OpInput,
   type Member,
   effectiveAudience,
+  wantWords,
   effectiveWires,
   isActive,
   isGuest,
@@ -99,7 +102,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
+import { machineLine, recipientViews, shareEffects, shareGrant, shareHolders, type Sees } from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -173,12 +176,26 @@ const AskSpec = Schema.Struct({
   ),
   /** `effects` hold what the call sends (`inputsOf`). Missing: a deploy or page, or a request from before that rule. */
   inputs: Schema.optionalKey(Schema.Literal(true)),
+  /** A command as its page shows it, and what the approval rests on besides (`ShownCommand`). */
+  command: Schema.optionalKey(
+    Schema.Struct({
+      ...CommandShown.fields,
+      covers: Schema.Struct({
+        stores: Schema.Array(Schema.String),
+        app: Schema.NullOr(Schema.String),
+        action: Schema.NullOr(Schema.String),
+        digest: Schema.String,
+      }),
+    }),
+  ),
   /** Every requirement of the call: the approver must hold all of them (no granting above one's own level). */
   requirements: Schema.Array(RequirementSchema),
   /** The requirements that only an `asks` Wire covers; an approval with a duration grants a Wire for each. */
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
+  /** The shares of the caller that a started deploy runs on (`bindStarted`). */
+  shares: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
   releaseRequest: Schema.optionalKey(Schema.String),
@@ -186,10 +203,14 @@ const AskSpec = Schema.Struct({
   newer: Schema.optionalKey(Schema.String),
   /** Tells the same call from another one where the binding of its approval holds more than the call. */
   sameCall: Schema.optionalKey(Schema.String),
+  /** A read of values: a digest of the cards that they came from when it asked. Other ones ask again. */
+  sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */
   changed: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
   answerable: Schema.optionalKey(Schema.Boolean),
+  /** Lines among `effects` that may be different when the call runs (`Ready.now`). */
+  passing: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The fields that the call changes, where the request depends on no other (`boundCard`). */
   fields: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the lines of the inputs read from the map, so that a reader learns when they would say something else. */
@@ -222,8 +243,8 @@ const AskSpec = Schema.Struct({
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
-  /** A `wire.share` as its caller sent it: whom to share with, and what each of them gets. */
-  share: Schema.optionalKey(kernelOps["wire.share"].input),
+  /** A `wire.share`: whom to share with, and what each of them gets. */
+  share: Schema.optionalKey(NamedShareSchema),
   /**
    * A page (page.ts): its publisher, its addresses and the logins that could open it. `cardId` is null until the page
    * exists. A day approval (`answer.until`) covers new versions while all of this still holds.
@@ -505,12 +526,40 @@ export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   endRestart(sql, id);
 }
 
-/** From the start of a deploy on, its record compares the settings of the card. The approval keeps the people and the rest. */
-export function bindPeople(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
+/** For each thing that a call needs, one share of the caller: one that allows it, else one that asks this approver. */
+function sharesOf(graph: Graph, ask: store.Ask, spec: AskSpec, now: number): string[] {
+  const leaves = callerLeaves(graph, ask.caller as MemberId);
+  const ids = spec.requirements.flatMap((need) => {
+    const [share] = effectiveAudience(graph, need, now)
+      .grants.filter(
+        (grant) =>
+          leaves.has(grant.leafId) &&
+          covers(grant, need, grant.asks !== null || spec.callerPasskey === true) &&
+          (grant.asks === null || grant.asks === ask.approver),
+      )
+      .sort(
+        (a, b) =>
+          Number(a.asks !== null) - Number(b.asks !== null) || (a.source.wireId < b.source.wireId ? -1 : 1),
+      );
+    return share ? [share.source.wireId] : [];
+  });
+  return [...new Set(ids)];
+}
+
+/**
+ * From the start of a deploy on, its record compares the settings of the card, and no share ends it but the ones that it
+ * runs on (`approval/bound-parts`). The approval keeps who asked and who approved, and the rest.
+ */
+export function bindStarted(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
   const ask = store.getAsk(sql, id)!;
-  const spec = decodeSpec(ask.spec);
-  const review = reviewKey(graph, ask, spec, now, spec.answer);
-  sql.exec("UPDATE asks SET spec=json_set(spec,'$.answer.review',?) WHERE id=?", review, id);
+  const old = decodeSpec(ask.spec);
+  const spec = { ...old, shares: sharesOf(graph, ask, old, now) };
+  sql.exec(
+    "UPDATE asks SET spec=json_set(spec,'$.shares',json(?),'$.answer.review',?) WHERE id=?",
+    JSON.stringify(spec.shares),
+    reviewKey(graph, ask, spec, now, spec.answer),
+    id,
+  );
 }
 
 /** Records who answered and with which window, in the same transaction as the answer. */
@@ -1057,6 +1106,10 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
+const needWords = (graph: Graph, need: Requirement) =>
+  need.op === null
+    ? `Needs ${need.level} on ${label(graph, need)}.`
+    : `Needs the right to ${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}.`;
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
@@ -1250,8 +1303,11 @@ export function reviewKey(
 ) {
   const graph = reviewGraph(ordinary);
   const binds = bindsOf(spec.op);
-  const audience = withAudience && binds.audience !== "none";
-  const fields = binds.untilStart && spec.usedAt !== null ? [] : spec.fields;
+  const started = spec.usedAt !== null;
+  const { shares } = spec;
+  const leaves = shares && callerLeaves(graph, ask.caller as MemberId);
+  const audience = withAudience && binds.audience !== "none" && !(started && binds.audience === "approver");
+  const fields = binds.untilStart && started ? [] : spec.fields;
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
@@ -1267,7 +1323,11 @@ export function reviewKey(
           if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
           return !answer?.grants?.some((g) => g.id === grant.source.wireId);
         })
-      : [];
+      : shares
+        ? effectiveAudience(graph, target, now).grants.filter(
+            (grant) => leaves!.has(grant.leafId) && shares.includes(grant.source.wireId),
+          )
+        : [];
     return { row, grants };
   });
   const subjects = [
@@ -1359,6 +1419,7 @@ export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "
 export function requestedWireEffects(
   graph: Graph,
   wire: OpInput<"wire.set">,
+  sees: Sees,
   /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
   requirements?: readonly WireRequirement[],
 ) {
@@ -1369,6 +1430,8 @@ export function requestedWireEffects(
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
+  const machine = machineLine(graph, grant.who, sees);
+  if (machine !== null) lines.push(machine);
   if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
   else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
@@ -1431,7 +1494,7 @@ const roomOf = (graph: Graph, on: Target) =>
     ? graph.rooms.get(on.targetId)?.parentRoomId
     : graph.cards.get(on.targetId)?.roomId) ?? null;
 /** Who may open and use what, before a change and after it. Only the finished map shows that for each kind of change. */
-function mapEffects(before: Graph, after: Graph, op: string, now: number) {
+function mapEffects(before: Graph, after: Graph, op: string, now: number, sees: Sees) {
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
   const gained: { readonly endsAt: number | null }[] = [];
@@ -1521,7 +1584,7 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number) {
     const was = before.wires.get(wire.id);
     if (was) add(previousWireEffect(before, was, "Replace"));
     const terms = { ...wire, wireId: null };
-    lines.push(...requestedWireEffects(after, terms, combinedRequirements(after, wire.id)).lines);
+    lines.push(...requestedWireEffects(after, terms, sees, combinedRequirements(after, wire.id)).lines);
     gained.push(wire);
   }
   const gone = [...before.wires.values()].filter(({ id }) => !after.wires.has(id));
@@ -1549,12 +1612,16 @@ export function proposedEffects(
   wireChange = spec.requestedWire,
   /** The map with the change in it, for one that `COMPARES_MAP` names. */
   finished?: Graph,
+  /** What everybody who reads the request sees. */
+  sees: Sees = () => false,
+  /** Several people read what it needs in words, under Details. */
+  inWords = false,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
-  if (spec.share) return shareEffects(graph, spec.share);
-  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now);
+  if (spec.share) return shareEffects(graph, spec.share, sees);
+  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
   const add = (...texts: string[]) => lines.push(...texts.map(line.change));
@@ -1563,10 +1630,10 @@ export function proposedEffects(
     lines.push(...moveLines(move, showValue(placeTitle(graph, move.toPlaceId))));
   } else if (spec.deploy) {
     add("Give the deployer permanent control of the new card.");
-  } else if (spec.run)
+  } else if (spec.run && !spec.command)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   if (wireChange) {
-    const wire = requestedWireEffects(graph, wireChange);
+    const wire = requestedWireEffects(graph, wireChange, sees);
     headline = wire.headline;
     lines.push(...wire.lines);
   }
@@ -1584,11 +1651,13 @@ export function proposedEffects(
   // A release says in words what it does with that access.
   if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
-      lines.push(
-        line[spec.op === "release.deploy" ? "detail" : "change"](
-          `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
-        ),
-      );
+      if (inWords) lines.push(line.detail(needWords(graph, need)));
+      else
+        lines.push(
+          line[spec.op === "release.deploy" || spec.op === "card.look" ? "detail" : "change"](
+            `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
+          ),
+        );
   return {
     ...(headline === undefined ? {} : { headline }),
     lines,

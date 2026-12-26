@@ -51,7 +51,7 @@ export const keysMatch = (name: RegExp, what: string) =>
       Object.keys(record).every((key) => name.test(key)) || `${what} names of the form ${name.source}`,
   );
 /** An environment variable name, as `secrets.inject` hands store keys to a process. */
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(32_768))).check(
   Schema.isMaxProperties(100),
   keysMatch(ENV_NAME, "variable"),
@@ -91,10 +91,24 @@ export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
  * `wait`: the Worker waits for the end and answers the output, with no Session (`timeoutMs`, `WAIT_OUTPUT_MAX_BYTES`).
  * `notify`: push the caller, or the person who joined the machine of an agent, when the Job ends. `key`: the thumbprint of the Session key; a Session needs it.
  */
+/** The most bytes of an input that the machine checks before the command starts: it keeps them in memory. */
+export const EXACT_INPUT_MAX_BYTES = 16 * 1024 * 1024;
+/** The whole input of a command, known before it starts. The machine starts nothing when other bytes arrive. */
+export const ExactInput = Schema.Struct({
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: EXACT_INPUT_MAX_BYTES })),
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+});
 const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
   secrets: defaultTo(ExecStores, []),
   stdin: defaultTo(Schema.Boolean, false),
+  /**
+   * The client sends `stdin` only because it always does. A call that has to wait for approvals then runs without it
+   * (`drop`), or is refused before anybody is asked, because the client knows that its input holds data (`refuse`).
+   */
+  stdinByDefault: Schema.optionalKey(Schema.Literals(["drop", "refuse"])),
+  /** With `stdin`: exactly these bytes. */
+  input: Schema.optionalKey(ExactInput),
   wait: Schema.optionalKey(Schema.Boolean),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: WAIT_MAX_TIMEOUT_MS })),
@@ -121,6 +135,16 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
+  /** When kitshn closes it, for one that several people approved for a time. */
+  endsAt: Schema.optionalKey(Time),
+  /** false: the command gets no input, also when the client offers some by default (`stdinByDefault`). */
+  stdin: Schema.optionalKey(Schema.Boolean),
+  /** The machine checks the bytes of `input` before it starts the command. */
+  checksInput: Schema.optionalKey(Schema.Boolean),
+  /** Only for a caller on the network of the machine (`LocalRoute`). */
+  local: Schema.optionalKey(
+    Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),
+  ),
 });
 /** `wait: true`: the end of the Job. `exitCode` is null when a signal ended it (`signal`). */
 const Done = Schema.Struct({
@@ -160,6 +184,13 @@ const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Offsets = Schema.Struct({ out: Offset, err: Offset });
 
 /**
+ * No call needs more than the level of the operation on the card that it names: no address, no key of a store and no
+ * other card. Only such an operation can be a button of a Site on the approvals of several people (`CARD_OPERATIONS`).
+ * So an operation says it itself, and one that does not say it is left out.
+ */
+export type CardAlone = true;
+
+/**
  * Who may call an op: `level` on a card of the `target` kind. `job-caller`: the caller of the Job may call it too,
  * with no Wire (`jobs.get`, `jobs.output`, `jobs.stop`), so the handler checks the caller itself.
  */
@@ -184,6 +215,7 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly read?: true;
   readonly lowersAccess?: true;
   readonly jobCaller?: true;
+  readonly cardAlone?: CardAlone;
 }
 
 const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef<I, O>) => def;
@@ -232,6 +264,10 @@ const runShows = {
     ids.length === 0 ? null : said`${ids.map((id) => names.card(id))}`,
   ),
   stdin: decides.when("The caller sends its input."),
+  stdinByDefault: PLUMBING,
+  input: decides("Input", (input: (typeof ExactInput)["Type"] | undefined, _call: unknown) =>
+    input === undefined ? null : said`${`${input.bytes} bytes, SHA-256 ${input.sha256}`}`,
+  ),
   wait: details.when("The caller waits for the end and gets the output."),
   timeoutMs: details(
     "Stops after",
@@ -307,6 +343,7 @@ export const execOps = {
     }),
     output: Schema.Struct({ ...SessionGrant.fields, cert: Text, user: PosixUser }),
     level: "control",
+    cardAlone: true,
     target: "place",
     description:
       "Open an SSH shell with a Session Pass and a short-lived certificate for sshPublicKey. Omit user to use the daemon’s OS account. An explicit user must match that account. Root is never allowed.",
@@ -323,11 +360,40 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, port: Port, key: KeyThumbprint }),
     output: SessionGrant,
     level: "control",
+    cardAlone: true,
     target: "place",
     description: "Forward a TCP port of a machine (on its loopback) through a Session. Needs no sshd.",
     ask: { text: "forward the port {port} of {card}" },
     shows: { cardId: TARGET, port: decides("Port"), key: PLUMBING },
     after: SESSION,
+  }),
+  /**
+   * Asks for one SSH key of a machine before SSH starts, because the other side waits only a moment. The share is the
+   * one of `ssh-agent.sign`. With several approvals, that operation then signs with this key, for this purpose.
+   */
+  "exec.ssh_key": defineExecOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      purpose: Schema.Literals(["ssh-auth", "sshsig"]),
+      fingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^SHA256:[A-Za-z0-9+/]{43}$/))),
+    }),
+    output: Schema.Struct({
+      keyBlob: Schema.String,
+      comment: Schema.String,
+      fingerprint: Schema.String,
+      endsAt: Schema.optionalKey(Time),
+    }),
+    level: "control",
+    target: "place",
+    description:
+      "Ask to use one SSH key of a machine, to log in elsewhere (ssh-auth) or to sign commits and files (sshsig). kitshn ssh-agent sends it. fingerprint: needed when the machine offers several keys.",
+    ask: { text: "use an SSH key of {card}" },
+    shows: {
+      cardId: TARGET,
+      purpose: leftOut("The page of its own says what the key is for."),
+      fingerprint: details("Key"),
+    },
+    after: lost("A signature cannot be taken back."),
   }),
   /** The static MCP form of `action.<name>`; the rule checks `action.<name>`, never `action.run`. */
   "action.run": defineExecOp({
@@ -345,6 +411,7 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, key: KeyThumbprint }),
     output: SessionGrant,
     level: "use",
+    cardAlone: true,
     target: "port",
     description:
       "Connect to a port card: a Pass for one Session whose TCP streams each start with a dial frame.",
@@ -405,6 +472,7 @@ export const execOps = {
     input: Schema.Struct({ cardId: CardId, jobId: JobId }),
     output: Schema.Struct({}),
     level: "control",
+    cardAlone: true,
     target: "any",
     description: "Stop a running Job and its process group. A deploy does not stop.",
     ask: { text: "stop the Job {jobId} on {card}" },

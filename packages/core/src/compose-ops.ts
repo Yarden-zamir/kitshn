@@ -2,6 +2,7 @@
 // `compose` plugin) and `deploy.redeploy` (a kernel op of the `deploy` plugin), with the release record that a deploy
 // Job keeps (`DeployMetaSchema`) and the state of an app card (`CardDeployStateSchema`, `CardConfigDriftSchema`). The MCP server lists
 // the machine ops as static tools; the CLI and the UI import the types through `@kitshn/core/client`.
+import type { CardAlone } from "./exec-ops.ts";
 import { Schema } from "effect";
 import {
   COMMIT_SHA,
@@ -28,6 +29,7 @@ import {
   type AskNames,
   type Said,
   type Shows,
+  targetOf,
 } from "./ask-inputs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
@@ -113,6 +115,7 @@ export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
   readonly level: Level;
+  readonly cardAlone?: CardAlone;
   readonly description: string;
   readonly ask: AskTemplate;
   /** Where each input stands on the page of the request. */
@@ -131,6 +134,7 @@ export const composeOps = {
       releaseTag: Schema.NullOr(ReleaseTagSchema),
     }),
     level: "control",
+    cardAlone: true,
     description:
       "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
     ask: COMPOSE_RESTART_ASK,
@@ -189,10 +193,13 @@ export const composeOps = {
     ask: DEPLOY_REDEPLOY_ASK,
     shows: {
       cardId: TARGET,
-      rebuild: decides.when(
-        "Builds it again from its source.",
-        "Starts the release that runs now again, with the values that its keys have now. When kitshn does not hold them all, its GitHub workflow builds it again.",
-      ),
+      rebuild: decides.line((rebuild: boolean | undefined, input: unknown, names) => {
+        const branch = names.branch(targetOf(input));
+        const from = branch === null ? said`the default branch` : said`the branch ${branch}`;
+        return rebuild === true
+          ? said`Builds it again from its source: its GitHub workflow runs on ${from}.`
+          : said`Starts the release that runs now again, with the values that its keys have now. When kitshn does not hold them all, its GitHub workflow builds it again from ${from}.`;
+      }),
     },
     after: BY_CALL,
   }),

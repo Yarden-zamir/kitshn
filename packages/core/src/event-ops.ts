@@ -179,9 +179,17 @@ export const SubscriptionSpecSchema = Schema.Struct({
   ),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
+/** The subscriptions of one app of a recipe, which its deploy brings along. */
+export const RecipeEventsSchema = Schema.Struct({
+  source: RecipeSource,
+  specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(100)),
+});
+export type RecipeEvents = typeof RecipeEventsSchema.Type;
 
 /** What a person still has to do on GitHub for the caller's own subscriptions, as whole sentences. Absent: nothing. */
 const GitHubGaps = { github: Schema.optionalKey(Schema.Array(Schema.String)) };
+/** What works only in part, and what to do. */
+export const Warned = { warning: Schema.optionalKey(Schema.String) };
 const Version = Schema.Int.check(Schema.isGreaterThan(0));
 const SubscriptionView = Schema.Struct({
   version: Version,
@@ -190,6 +198,24 @@ const SubscriptionView = Schema.Struct({
   spec: SubscriptionSpecSchema,
   createdAt: Time,
   updatedAt: Time,
+  /** Who approved that it runs by itself, as `actions.schedules` says it. None: it needs no approval. */
+  approval: Schema.optionalKey(
+    Schema.Struct({
+      request: Id,
+      at: Time,
+      by: Schema.Array(Schema.String),
+      people: Count,
+      ended: Schema.NullOr(
+        Schema.Struct({
+          at: Time,
+          why: Schema.Literals(["pause", "share", "end", "copy"]),
+          by: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** The events that waited when it ended. They never run. */
+      dropped: Schema.optionalKey(Count),
+    }),
+  ),
 });
 
 /** The same observation for a Job or one lease. No command, environment or process output. */
@@ -406,7 +432,7 @@ export const eventOps = {
   }),
   "subscriptions.create": defineEventOp({
     input: SubscriptionSpecSchema,
-    output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps }),
+    output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps, ...Warned }),
     description:
       "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs events.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
@@ -423,16 +449,19 @@ export const eventOps = {
     }),
     output: Schema.Struct({
       changed: Count,
+      /** The names of those that do not run, because their approvals ended. A deploy never starts one again. */
+      stopped: Schema.optionalKey(Schema.Array(Schema.String)),
       /** The change is live, and this request asks for one more machine of `runOn`. */
       askId: Schema.optionalKey(Id),
       ...GitHubGaps,
+      ...Warned,
     }),
     description:
       "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
   }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
-    output: Schema.Struct(GitHubGaps),
+    output: Schema.Struct({ ...GitHubGaps, ...Warned }),
     description: "Replace the spec of your own subscription, under the same checks as subscriptions.create.",
   }),
   "subscriptions.delete": defineEventOp({
@@ -440,6 +469,13 @@ export const eventOps = {
     output: Schema.Struct({}),
     description:
       "Retire a subscription and fence its open deliveries: your own, or one about a card or Room that you control.",
+    lowersAccess: true,
+  }),
+  "subscriptions.end": defineEventOp({
+    input: Schema.Struct({ subscriptionId: Id }),
+    output: Schema.Struct({}),
+    description:
+      "End that a subscription runs by itself on the approvals of several people. It stays, and subscriptions.update with the same spec asks again. Its subscriber may do it, whoever approved it, and whoever controls its card or Room.",
     lowersAccess: true,
   }),
   "subscriptions.list": defineEventOp({

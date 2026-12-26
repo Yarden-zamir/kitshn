@@ -9,6 +9,7 @@
 // Each sender keeps to the credit of the receiver (64 KiB per stream to start, which a `credit` frame widens to
 // `STREAM_WINDOW_BYTES`), and both sides send a keepalive every 30 s. The client never names an argv or a port: both
 // come from the spec that the Worker stored with the Pass.
+import { createHash } from "node:crypto";
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
   CHANNELS,
@@ -17,10 +18,10 @@ import {
   REPLY_HEADER,
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
+  SILENT_KEEPALIVES,
   PASS_PARAM,
   SESSION_CLOSE,
   SESSION_PATH,
-  STREAM_WINDOW_EXTRA,
   type SessionFrame,
   type SessionProof,
   decodeFrame,
@@ -30,7 +31,7 @@ import {
   sessionHostname,
 } from "@kitshn/core/client";
 import { secretValuesOf } from "@kitshn/core";
-import { SessionDiagnostics, StreamWaiters } from "../../../kitshn/src/v3/session.ts";
+import { SessionDiagnostics, StreamWaiters, StreamWindows } from "../../../kitshn/src/v3/session.ts";
 import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
@@ -52,8 +53,10 @@ import {
   type WaitResult,
   type WaitingUpdate,
   actionEnvProblem,
+  noSuchJob,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
+import { LARGE_BYTES } from "./session-health.ts";
 
 /** A client that sends no proof in this time gets closed. */
 const HANDSHAKE_MS = 10_000;
@@ -61,6 +64,9 @@ const HANDSHAKE_MS = 10_000;
 const CHUNK_BYTES = 64 * 1024;
 /** A Session opens at most this many TCP streams at once. */
 const MAX_STREAMS = 64;
+/** The ping after the last frame of a Session. */
+const LAST = "last";
+const LARGE = new Uint8Array(LARGE_BYTES);
 /** A Pass id: 32 random bytes in base64url (`newPassId`). */
 const PASS_ID = /^[A-Za-z0-9_-]{43}$/;
 
@@ -72,6 +78,8 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  /** The connection of a Session broke, instead of a close by either end. */
+  readonly broke?: () => void;
   readonly serviceContext?: (cardId: CardId) => { cwd: string; env: Record<string, string> } | null;
   readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
@@ -189,8 +197,13 @@ export class Session {
   /** Streams that ended: their output goes nowhere, and a write that waits for their credit ends. */
   readonly #dropped = new Set<number>();
   readonly #waiters = new StreamWaiters();
+  readonly #windows = new StreamWindows();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
+  /** The keepalives that went out since the client was last heard. */
+  #silent = 0;
+  /** The reason of a close that waits until the client has everything (`end`). */
+  #ending: string | null = null;
 
   constructor(
     private readonly ws: ServerWebSocket<SessionData>,
@@ -211,7 +224,25 @@ export class Session {
     return this.#phase === "closed";
   }
 
+  heard(pong?: string) {
+    this.#silent = 0;
+    if (this.#ending !== null && pong === LAST) this.close(SESSION_CLOSE.ended, this.#ending);
+  }
+
+  /**
+   * Ends the Session of a client that went silent. The ping goes with each keepalive, as a browser answers it even for a
+   * tab whose timers sleep, which sends no frame. The idle timer of Bun never ends one: each keepalive starts it again.
+   */
+  #keep() {
+    if (this.#silent === SILENT_KEEPALIVES) return this.close(SESSION_CLOSE.ended, "the client went silent");
+    this.#silent += 1;
+    this.ws.ping(this.#ending === null ? undefined : LAST);
+    this.send({ channel: "keepalive", stream: 0 });
+  }
+
   message(data: string | Uint8Array) {
+    const silent = this.#silent;
+    this.heard();
     if (this.deps.authorized?.(this.jobId) === false)
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
     if (this.#phase === "proof") {
@@ -232,7 +263,11 @@ export class Session {
       return this.close(SESSION_CLOSE.protocol, errorText(error));
     }
     this.diagnostics?.frame(frame, false);
-    if (frame.channel === "keepalive") return;
+    if (frame.channel === "keepalive") {
+      // At the end only the last ping counts. A client whose pongs get lost on the way would keep the Session for ever.
+      if (this.#ending !== null) this.#silent = silent;
+      return;
+    }
     if (this.passthrough) return this.#kind?.frame(frame, data);
     if (frame.channel === "credit") {
       this.#sendCredit.set(frame.stream, this.#credit(frame.stream) + frame.bytes);
@@ -269,7 +304,7 @@ export class Session {
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
-    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+    this.#keepalive = setInterval(() => this.#keep(), KEEPALIVE_MS);
     try {
       this.#kind = this.#start(redeemed.jobId, redeemed.spec);
     } catch (error) {
@@ -289,6 +324,7 @@ export class Session {
           spec.kind === "run" &&
           spec.argv[0] === COPY_COMMAND &&
           spec.stdin &&
+          !spec.input &&
           spec.cwd === null &&
           !Object.keys(spec.env).length
         ) {
@@ -312,11 +348,20 @@ export class Session {
           });
         }
         const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
-        return processSession(
+        const input = spec.input ? exactInput(this, spec.input) : null;
+        const kind = processSession(
           this,
           async (sink) => {
             try {
-              return await deps.jobs.start(jobId, process, sink);
+              const bytes = await input?.whole;
+              const job = await deps.jobs.start(jobId, process, sink);
+              // A command may end without reading all of it.
+              if (bytes)
+                void job
+                  .stdin(bytes)
+                  .then(() => job.endStdin())
+                  .catch(() => {});
+              return job;
             } catch (error) {
               deps.jobs.failBeforeStart(jobId);
               throw error;
@@ -324,6 +369,7 @@ export class Session {
           },
           true,
         );
+        return input ? input.before(kind) : kind;
       }
       case "attach": {
         this.target = spec.jobId;
@@ -423,14 +469,36 @@ export class Session {
     this.#dropped.add(stream);
     this.#sendCredit.delete(stream);
     this.#recvLeft.delete(stream);
+    this.#windows.close(stream);
     this.#waiters.wake(stream);
   }
 
-  /** Gives the client `size` more bytes on a stream, once its input went on. */
-  grant(stream: number, size: number) {
-    if (size <= 0 || this.#phase !== "open") return;
-    this.#recvLeft.set(stream, (this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES) + size);
-    this.send({ channel: "credit", stream, bytes: size });
+  /** Gives the client new credit on a stream, once `taken` bytes of its input went on. */
+  grant(stream: number, taken: number) {
+    this.#give(stream, this.#windows.taken(stream, taken));
+  }
+
+  /** Opens the window of a stream, so the client may send more than `INITIAL_CREDIT_BYTES` ahead. */
+  widen(stream: number) {
+    if (this.#phase === "open") this.#give(stream, this.#windows.open(stream));
+  }
+
+  #give(stream: number, bytes: number) {
+    if (bytes <= 0 || this.#phase !== "open") return;
+    this.#recvLeft.set(stream, (this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES) + bytes);
+    this.send({ channel: "credit", stream, bytes });
+  }
+
+  /**
+   * Closes the Session once the client has every frame before this. A socket that closes drops what is still on its way:
+   * Bun after about 20 s, and each proxy in between by its own rule. So the close waits for the answer to a ping that goes
+   * last, which every WebSocket client sends by itself. Without one it ends when the client closes, as each does at the
+   * `exit`, or after some keepalives (`#keep`).
+   */
+  end(reason: string) {
+    if (this.#phase !== "open") return this.close(SESSION_CLOSE.ended, reason);
+    this.#ending ??= reason;
+    if (this.ws.ping(LAST) === 0) this.close(SESSION_CLOSE.ended, reason);
   }
 
   /** Closes the Session from the daemon's side. */
@@ -447,6 +515,7 @@ export class Session {
     clearTimeout(this.#timer);
     clearInterval(this.#keepalive);
     this.#abort.abort();
+    this.#windows.closeAll();
     this.#waiters.wakeAll();
     this.diagnostics?.close(code, local);
     this.#kind?.closed();
@@ -458,7 +527,7 @@ export class Session {
     const wentOn = this.working && this.isClosed;
     this.working = false;
     if (wentOn) this.#settle();
-    else this.close(SESSION_CLOSE.ended, "the op ended");
+    else this.end("the op ended");
   }
 
   #settle() {
@@ -480,6 +549,60 @@ const exitFrame = (exit: ShimExit, stream = 0): SessionFrame => ({
       : {}),
 });
 
+/** A connected client can stay silent for ever, and its bytes stay in memory meanwhile. */
+const INPUT_ARRIVES_MS = 5 * 60_000;
+
+/**
+ * The input of a command that somebody approved by its size and digest. It keeps the bytes until all arrived, and
+ * `whole` fails for any other ones, so the command never starts.
+ */
+function exactInput(session: Session, expected: { readonly bytes: number; readonly sha256: string }) {
+  const { promise: whole, resolve, reject } = Promise.withResolvers<Uint8Array>();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  let ended = false;
+  const end = () => {
+    ended = true;
+    parts.length = 0;
+    clearTimeout(timer);
+  };
+  const refuse = (why: string) => {
+    end();
+    reject(new Error(`${why}, so the command did not start. Run it again.`));
+  };
+  const timer = setTimeout(() => refuse("The input did not arrive within five minutes"), INPUT_ARRIVES_MS);
+  const take = (frame: SessionFrame) => {
+    if (frame.channel === "close") {
+      const bytes = Buffer.concat(parts);
+      if (size !== expected.bytes || createHash("sha256").update(bytes).digest("hex") !== expected.sha256)
+        return refuse("The input is not the one that this command was asked with");
+      end();
+      return resolve(bytes);
+    }
+    if (frame.channel !== "stdin" || frame.bytes.byteLength === 0) return;
+    if (size === 0) session.widen(0);
+    size += frame.bytes.byteLength;
+    if (size > expected.bytes)
+      return refuse("The input is longer than the one that this command was asked with");
+    parts.push(frame.bytes.slice());
+    session.grant(0, frame.bytes.byteLength);
+  };
+  return {
+    whole,
+    before: (kind: SessionKind): SessionKind => ({
+      frame(frame, raw) {
+        if (frame.stream !== 0 || (frame.channel !== "stdin" && frame.channel !== "close"))
+          return kind.frame(frame, raw);
+        if (!ended) take(frame);
+      },
+      closed() {
+        if (!ended) refuse("The Session closed before all of the input arrived");
+        kind.closed();
+      },
+    }),
+  };
+}
+
 /**
  * A process on stream 0: the Session that started it (`owner`), or one that attached. Closing the Session of its
  * owner stops the process (TERM, then KILL after the grace); an attached Session only stops following it.
@@ -493,7 +616,7 @@ function processSession(
     output: (bytes, channel) => session.write(0, channel, bytes),
     exit(exit) {
       session.send(exitFrame(exit));
-      session.close(SESSION_CLOSE.ended, "the Job ended");
+      session.end("the Job ended");
     },
     replaced: () => session.close(SESSION_CLOSE.ended, "another Session attached to the Job"),
   };
@@ -504,7 +627,7 @@ function processSession(
     },
     (error: unknown) => {
       session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
-      session.close(SESSION_CLOSE.ended, "the command did not start");
+      session.end("the command did not start");
       return null;
     },
   );
@@ -519,7 +642,7 @@ function processSession(
           // credit of a stream that it does not read yet.
           if (!widened) {
             widened = true;
-            session.grant(0, STREAM_WINDOW_EXTRA);
+            session.widen(0);
           }
           const size = frame.bytes.byteLength;
           void handle.then((job) => job?.stdin(frame.bytes)).then(() => session.grant(0, size));
@@ -605,7 +728,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           streams.set(stream, entry);
           session.openStream(stream);
           // The client reads the stream since before its `dial`.
-          session.grant(stream, STREAM_WINDOW_EXTRA);
+          session.widen(stream);
           const sendClose = () => {
             if (entry.sentClose || !current(stream, entry)) return;
             entry.sentClose = true;
@@ -741,8 +864,8 @@ function builtinSession(
   goesOn = false,
 ): SessionKind {
   const input = sessionInput(session);
-  // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
-  session.grant(0, STREAM_WINDOW_EXTRA);
+  // An older client takes this credit as any other grant.
+  session.widen(0);
   session.working = goesOn && !session.isClosed;
   run(input)
     .then(
@@ -825,7 +948,7 @@ function opSession(
         session.ownStatus = { code: null, signal: null };
         session.send({ channel: "exit", stream: 0, code: null, signal: null, error });
       }
-      session.close(SESSION_CLOSE.ended, error ?? "the plugin ended the Session");
+      session.end(error ?? "the plugin ended the Session");
     },
   });
   return { frame: (_frame, raw) => plugin.frame(raw), closed: () => plugin.close() };
@@ -911,7 +1034,11 @@ export class SessionServer {
       message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
       drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
-      close: (ws: ServerWebSocket<SessionData>, code: number) => sessionOf.get(ws)?.closed(code),
+      pong: (ws: ServerWebSocket<SessionData>, data: Buffer) => sessionOf.get(ws)?.heard(data.toString()),
+      close: (ws: ServerWebSocket<SessionData>, code: number) => {
+        sessionOf.get(ws)?.closed(code);
+        if (code === 1006) this.deps.broke?.();
+      },
     };
     const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();
     const fetch = (request: Request, server: Bun.Server<SessionData>) => {
@@ -934,6 +1061,11 @@ export class SessionServer {
           headers: { [REPLY_HEADER]: nonce, "cache-control": "no-store" },
         });
       }
+      // The same bytes for everybody who got past Access: whether an answer of this size gets through (`largePasses`).
+      if (request.method === "GET" && !url.search && request.headers.has(CHECK_HEADER))
+        return new Response(LARGE, {
+          headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
+        });
       const passId = url.searchParams.get(PASS_PARAM) ?? "";
       // No Pass, no work: the Pass decides, and Access only proved a known member. The endpoint reads no Access JWT:
       // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and
@@ -1099,7 +1231,7 @@ export function execPort(
       if (jobs.get(jobId) !== null) return jobs.stop(jobId, signal);
       // A Session with no process ends when its Job stops.
       if (sessions.close([jobId], SESSION_CLOSE.ended, "the Job was stopped") > 0) return;
-      throw new Error(`no Job ${jobId} runs on this machine`);
+      throw new Error(noSuchJob(jobId));
     },
     output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes),
     closeSessions: (jobIds, reason) =>

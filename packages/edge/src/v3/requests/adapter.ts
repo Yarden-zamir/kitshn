@@ -17,6 +17,8 @@ import type {
   Attempt,
   Change,
   FrozenAsk,
+  Needs,
+  Part,
   RequestAuthority,
   Review,
   Row,
@@ -43,13 +45,18 @@ export interface Kernel {
   /** Reconstruct current verifier and workflow constraints independently of the responding device. */
   identity(locator: Locator): Identity | null;
   /** Null for observed drift, Pause, failed owner simulation or restrictions. Throw on transient failure. */
-  operation(locator: Locator & { scope: ReturnType<typeof index>["scope"] }): Operation | null;
+  operation(
+    locator: Locator &
+      Partial<Pick<Review, "started">> & { scope: ReturnType<typeof index>["scope"]; needs?: Needs },
+  ): Operation | null;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
   commit(
     ask: Pick<FrozenAsk, "id" | "completion" | "op" | "target" | "scopeDigest">,
   ): "committed" | "confirmed";
   /** `ready`: everybody approved, and the call may come. */
+  /** The closed requests that something still runs on. */
+  kept?(): readonly string[];
   stage(
     change: Change & {
       ready: boolean;
@@ -135,12 +142,21 @@ class Authority implements RequestAuthority {
       ) === canonicalJson(review.origin)
     );
   }
-  current(review: Review) {
+  private replan(review: Review) {
     const locator = locate(review);
     const source = this.source(review);
-    const operation = this.kernel.operation({ ...locator, scope: source.scope });
-    if (!operation) return false;
-    const plan = source.plan(locator, operation, review.now, review.paths);
+    const { started, rows, now, paths } = review;
+    const operation = this.kernel.operation({ ...locator, scope: source.scope, started });
+    const answered = new Set(rows.flatMap(({ answer }) => (answer ? [answer.leaf as MemberId] : [])));
+    return operation && source.plan(locator, operation, now, paths, started ? answered : undefined);
+  }
+  digest(review: Review) {
+    const plan = this.replan(review);
+    steady(plan?.decision);
+    return plan.ask.scopeDigest;
+  }
+  current(review: Review) {
+    const plan = this.replan(review);
     if (
       !plan?.decision ||
       plan.ask.scopeDigest !== review.scopeDigest ||
@@ -158,6 +174,37 @@ class Authority implements RequestAuthority {
       return false;
     this.plans.set(review.origin, plan);
     return true;
+  }
+  part(review: Review, needs: Needs, noted: Part | undefined) {
+    const locator = locate(review);
+    const source = this.source(review);
+    const operation = this.kernel.operation({ ...locator, scope: source.scope, started: true, needs });
+    if (!operation) return null;
+    // Whoever set it up holds all of it alone, so no share of this request can take it away (`Named.covers`).
+    if (needs.length === 0) return { digest: "alone", paths: [] };
+    // Only who answered a question of this part. Another approver of the same request says nothing about it.
+    const answered = (rows: readonly string[]) =>
+      new Set(
+        review.rows.flatMap(({ id, answer }) =>
+          answer && rows.includes(id) ? [answer.leaf as MemberId] : [],
+        ),
+      );
+    // The page was one for everybody. Only the shares of this part, and the people who answered for them, count.
+    const { readers: _all, lent: _lent, ...own } = operation;
+    // One share for each need, in the same order.
+    const all = own.spec.requirements.map((need) => canonicalJson(need));
+    const paths = noted?.paths ?? needs.map((need) => review.paths[all.indexOf(canonicalJson(need))]!);
+    const plan = source.plan(
+      locator,
+      { ...own, spec: { ...own.spec, requirements: needs } },
+      review.now,
+      paths,
+      answered,
+    );
+    if (!plan?.decision) return null;
+    if (plan.evaluate(reservations(plan, review), answerProofsForEligibility).verdict === "refuse")
+      return null;
+    return { digest: plan.ask.scopeDigest, paths: plan.ask.paths };
   }
   plan(review: Review) {
     if (!this.plans.has(review.origin)) steady(this.current(review));
@@ -243,6 +290,7 @@ class Authority implements RequestAuthority {
     const { id, op, completion, target, scopeDigest } = review;
     return this.kernel.commit({ id, op, completion, target, scopeDigest });
   }
+  kept = () => this.kernel.kept?.() ?? [];
   stage(change: Change, review: Review, closed: boolean) {
     // An answer can remove other choices for the same principal. Reconcile the remaining
     // rows against their previous recipients without notifying unchanged subscriptions twice.
@@ -302,7 +350,10 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     steady(continuation && !call.command);
     return { ...call, argsHash: fingerprint(call.argsHash, continuation) };
   }
-  function start(call: Call, id?: string) {
+  const originOf = (call: Call) =>
+    authority.source().origin(identity, s.auth.installation, bound(call, call.continuation));
+  /** `repeats`: only for a request that is there already. */
+  function start(call: Call, id?: string, repeats = false) {
     return s.store.transactionSync(() => {
       const { source, actor } = context();
       const now = s.now();
@@ -334,6 +385,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
+        if (repeats) return { state: "gone" } as const;
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
@@ -500,12 +552,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   return {
     start,
     /** Whether a request of exactly this call is open. */
-    waits: (call: Call) =>
-      requests.pending(
-        call.op,
-        authority.source().origin(identity, s.auth.installation, bound(call, call.continuation)),
-        s.now(),
-      ) !== null,
+    waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
+    /** The request on which exactly this call ran within a day, if its people could still approve it. */
+    ran(call: Call) {
+      const id = requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000);
+      return id !== null && requests.holds(id, s.now()) ? id : null;
+    },
     issueProof,
     take: (id: string) => requests.take(id, s.now()),
     submitProof,
@@ -588,7 +640,12 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
     stale: (id: string) => requests.stale(id, s.now()),
-    holds: (id: string) => kernel.enabled() === true && requests.holds(id, s.now()),
+    holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
+    parts: <T extends { readonly needs: Needs; readonly part?: Part }>(
+      id: string,
+      all: readonly T[],
+      at: number,
+    ) => requests.parts(id, all, at),
     confirm: (id: string) => {
       steady(kernel.enabled() === true);
       return requests.confirm(id);

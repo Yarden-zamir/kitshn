@@ -14,6 +14,7 @@ import type { IncomingMessage } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { endianness } from "node:os";
 import { basename, join } from "node:path";
+import { listen } from "../kept.ts";
 import { APP_EVENT_PATH, type AppEvents } from "./app-events.ts";
 import { meshSocketFolder, meshSocketOf, prepareMeshFolder, safeUnixSocketPath } from "./apphost.ts";
 import type { GrantTable } from "./grants.ts";
@@ -432,23 +433,18 @@ export async function serveMesh(
   };
   const listenOn = (host: string, listenPort: number) => {
     const entry = linkListener(resolveRequest, { ...options, admit });
-    return new Promise<
-      | { readonly ok: true; readonly port: number; readonly entry: typeof entry }
-      | { readonly ok: false; readonly error: NodeJS.ErrnoException }
-    >((resolve) => {
-      const onError = (error: NodeJS.ErrnoException) => {
-        entry.stop();
-        resolve({ ok: false, error });
-      };
-      entry.listener.once("error", onError);
-      entry.listener.listen(listenPort, host, () => {
-        entry.listener.off("error", onError);
+    return listen(entry.listener, { host, port: listenPort }, entry.lasting).then(
+      () => {
         entry.listener.on("error", (error: Error) =>
           options.log(`the loopback mesh (${host}) failed: ${errorText(error)}`),
         );
-        resolve({ ok: true, port: (entry.listener.address() as AddressInfo).port, entry });
-      });
-    });
+        return { ok: true as const, port: (entry.listener.address() as AddressInfo).port, entry };
+      },
+      (error: NodeJS.ErrnoException) => {
+        entry.stop();
+        return { ok: false as const, error };
+      },
+    );
   };
   const v4 = await listenOn("127.0.0.1", port);
   if (!v4.ok) {
@@ -899,21 +895,14 @@ export class CardMeshSockets {
     path: string,
     resolve: Parameters<typeof linkListener>[0],
   ): Promise<{ readonly path: string; readonly stop: () => void }> {
-    rmSync(path, { force: true });
-    const { listener, stop } = linkListener(resolve, this.#listenerOptions(cardId));
+    const { listener, lasting, stop } = linkListener(resolve, this.#listenerOptions(cardId));
     // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
     const priorUmask = process.umask(0o111);
     try {
-      await new Promise<void>((done, reject) => {
-        listener.once("error", reject);
-        listener.listen(path, () => {
-          listener.off("error", reject);
-          listener.on("error", (error: Error) =>
-            this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
-          );
-          done();
-        });
-      });
+      await listen(listener, { path }, lasting);
+      listener.on("error", (error: Error) =>
+        this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
+      );
     } catch (error) {
       stop();
       throw error;
@@ -928,7 +917,7 @@ export class CardMeshSockets {
     const scheme = this.#options.scheme ?? "https";
     const kept = again ? this.#kept[cardId] : undefined;
     const secret = kept?.secret ?? randomBytes(32).toString("base64url");
-    const { listener, stop } = linkListener(
+    const { listener, lasting, stop } = linkListener(
       (request) =>
         this.#signed(
           cardId,
@@ -936,21 +925,16 @@ export class CardMeshSockets {
         ),
       this.#listenerOptions(cardId),
     );
-    const port = await new Promise<number>((done, reject) => {
-      listener.once("error", reject);
-      listener.listen(kept?.port ?? 0, "127.0.0.1", () => {
-        listener.off("error", reject);
-        listener.on("error", (error: Error) =>
-          this.#options.log(`the proxy bridge of ${cardId} failed: ${errorText(error)}`),
-        );
-        done((listener.address() as AddressInfo).port);
-      });
-    }).catch((error: unknown) => {
+    try {
+      await listen(listener, { host: "127.0.0.1", port: kept?.port ?? 0 }, lasting);
+      listener.on("error", (error: Error) =>
+        this.#options.log(`the proxy bridge of ${cardId} failed: ${errorText(error)}`),
+      );
+      return { port: (listener.address() as AddressInfo).port, secret, stop };
+    } catch (error) {
       stop();
       if (kept === undefined) throw error;
-      return null;
-    });
-    if (port !== null) return { port, secret, stop };
+    }
     // Whoever has the port now may hear the old secret from the containers, so that one ends too.
     this.#options.log(
       `the proxy bridge of ${cardId} lost its port: deploy the app again to reach its proxies`,

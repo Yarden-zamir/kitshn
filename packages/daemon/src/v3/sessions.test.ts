@@ -17,7 +17,8 @@ import { Session as ClientSession, sessionKey } from "../../../kitshn/src/v3/ses
 import { runCli } from "kitshn/v3";
 import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
 import { writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { once } from "node:events";
+import { type AddressInfo, type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { UpdateHub } from "./update.ts";
@@ -28,6 +29,7 @@ import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
+import { largePasses } from "./session-health.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
 const PASS = "p".repeat(43);
@@ -256,6 +258,11 @@ describe("the session endpoint", () => {
           frames.push(frame);
           return frame.channel === "stdout" ? status : 1;
         },
+        ping: (mark: string) => {
+          expect([frames.at(-1)?.channel, closed]).toEqual(["exit", 0]);
+          queueMicrotask(() => session.heard(mark));
+          return 1;
+        },
         close: (code: number) => {
           closed = code;
         },
@@ -376,6 +383,14 @@ describe("the session endpoint", () => {
     async () => {
       const grants = new Map<string, Redeemed>();
       const { port, reports } = endpoint(({ passId }) => grants.get(passId) ?? new Error("unknown Pass"));
+      const ways = new Set<Socket>();
+      const way = createServer((near) => {
+        const far = connect(port, "127.0.0.1");
+        for (const socket of [near, far]) ways.add(socket.on("error", () => {}));
+        near.pipe(far).pipe(near);
+      }).listen(0, "127.0.0.1");
+      await once(way, "listening");
+      onTestFinished(() => void way.close());
       const api = await fakeKitshn((call) => {
         if (call.path === "/op/state.read")
           return answer({ places: [{ placeId: "box", name: "box", os: process.platform }] });
@@ -391,7 +406,7 @@ describe("the session endpoint", () => {
           pass,
           placeId: "box",
           jobId,
-          direct: `ws://127.0.0.1:${port}/session?pass=${pass}`,
+          direct: `ws://127.0.0.1:${(way.address() as AddressInfo).port}/session?pass=${pass}`,
           relay: "",
         });
       });
@@ -413,6 +428,13 @@ describe("the session endpoint", () => {
       expect(await cli("--sh", line)).toBe(0);
       expect(lines.join("")).toBe("ab");
       expect(await cli("--timeout", "0.5", "--", "sleep", "30")).toBe(255);
+      // The way breaks in the middle of the output.
+      lines.length = 0;
+      const broken = cli("--sh", "printf 12345; sleep 30");
+      await until(() => lines.includes("12345"), "the first output", SHIM.waitMs);
+      for (const socket of ways) socket.destroy();
+      expect(await broken).toBe(255);
+      expect(lines.at(-1)).toContain("Its output is not complete: 5 bytes arrived.");
       await until(
         () => reports.some((r) => r.jobId === "run2" && r.event.kind === "exit" && r.event.signal === "TERM"),
         "timeout stops the Job",
@@ -841,6 +863,23 @@ describe("the session endpoint", () => {
     expect(redeems).toEqual([]);
     expect(reports).toEqual([]);
   });
+  it("gives a large answer to whoever got past Access, and tells it from every other answer", async () => {
+    const { port } = endpoint(() => new Error("never"));
+    const token = { clientId: "id", clientSecret: "secret" };
+    expect(await largePasses(`http://127.0.0.1:${port}`, token, 5000)).toBe("yes");
+    let answer = async () => new Response("log in", { status: 302 });
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answer() });
+    onTestFinished(() => void other.stop(true));
+    const look = () => largePasses(`http://127.0.0.1:${other.port}`, token, 200);
+    expect(await look()).toBe("unsure");
+    answer = async () => new Response(null, { status: 530 });
+    expect(await look()).toBe("no");
+    // The head and the first bytes come, and the rest gets lost.
+    answer = async () =>
+      new Response(new ReadableStream({ start: (stream) => stream.enqueue(new Uint8Array(1000)) }));
+    expect(await look()).toBe("no");
+  });
+
   it("answers 401 and redeems nothing for a request with no Pass", async () => {
     const { port, redeems } = endpoint(() => new Error("never"));
     for (const path of ["/session", "/session?pass=short", "/session?pass="]) {
@@ -1102,10 +1141,8 @@ describe("the session endpoint", () => {
   });
 
   it("ends a stream whose port fails with exit, its error and close, and keeps the Session", async () => {
-    const free = createServer();
-    await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
-    const port = (free.address() as { port: number }).port;
-    await new Promise((resolve) => free.close(resolve));
+    // Nobody gets this port by chance. One that was free a moment ago can go to another test.
+    const port = 1;
     const session = endpoint(() => ({ jobId: J("refused"), spec: { kind: "forward", ports: [port] } }));
     const c = await client(session.port);
     await c.ready();
@@ -1305,6 +1342,126 @@ describe("the session endpoint", () => {
     expect(server.reserveUpdate()).toBe(true);
   });
 
+  it("ends the Session of a client that answers no ping, and keeps one that only answers pings", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    let pings = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: () => ++pings,
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const session = new Session(
+      socket,
+      {
+        jobs,
+        host: new PluginHost([demo]),
+        home: tempFolder(),
+        log: () => {},
+        redeem: async () => ({
+          jobId: J("silent"),
+          spec: { kind: "op", op: "demo.count", cardId: C("app"), caller: owner, input: {} },
+        }),
+      },
+      () => {},
+    );
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => timers.mock.calls.length > 0, "ready");
+    // A tab whose timers sleep: no frame, but its browser answers each ping.
+    for (let i = 0; i < 10; i++) {
+      tick();
+      session.heard();
+    }
+    expect(pings).toBe(10);
+    for (let i = 0; i < 3; i++) tick();
+    expect(closes).toEqual([]);
+    tick();
+    expect(closes).toEqual(["1000 the client went silent"]);
+  });
+
+  it("closes after the last frame only with the answer to a ping after it, also when the first one got lost", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    const pings: (string | undefined)[] = [];
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: (mark?: string) => pings.push(mark),
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const spec = { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} } as const;
+    const redeem = async () => ({ jobId: J("last"), spec });
+    const deps = { jobs, host: new PluginHost([demo]), home: tempFolder(), log: () => {}, redeem };
+    const session = new Session(socket, deps, () => {});
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => pings.length === 1, "the end of the op");
+    // The client still works on what came before: credit, and the answer to an older ping.
+    session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
+    session.heard("");
+    expect(closes).toEqual([]);
+    tick();
+    expect(pings[1]).toBe(pings[0]);
+    session.heard(pings[1]);
+    expect(closes).toEqual(["1000 the op ended"]);
+  });
+
+  it("ends without the answer to the last ping, also when the client still sends keepalives", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    let pings = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: () => ++pings,
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const spec = { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} } as const;
+    const redeem = async () => ({ jobId: J("no-pong"), spec });
+    const deps = { jobs, host: new PluginHost([demo]), home: tempFolder(), log: () => {}, redeem };
+    const session = new Session(socket, deps, () => {});
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => pings === 1, "the end of the op");
+    const keepalive = () => {
+      tick();
+      session.message(encodeFrame({ channel: "keepalive", stream: 0 }));
+    };
+    for (let i = 0; i < 2; i++) keepalive();
+    // Credit is for bytes that arrived, so the line still carries the rest.
+    session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
+    for (let i = 0; i < 3; i++) keepalive();
+    expect(closes).toEqual([]);
+    tick();
+    expect(closes).toEqual(["1000 the client went silent"]);
+  });
+
   it("fails the Job of an op whose connection breaks as the op starts", async () => {
     const { jobs, reports } = endpoint(() => new Error("unused"));
     let gone = 0;
@@ -1460,5 +1617,151 @@ describe("the session endpoint", () => {
     c.send({ channel: "close", stream: 0 });
     await until(() => c.closed() !== null, "the end");
     expect(seenChunks).toBe(1);
+  });
+});
+
+describe("an input that somebody approved by its size and digest", () => {
+  const approved = new TextEncoder().encode("one\ntwo\n");
+  const input = {
+    bytes: approved.byteLength,
+    sha256: new Bun.CryptoHasher("sha256").update(approved).digest("hex"),
+  };
+  const send = async (parts: readonly Uint8Array[], close = true) => {
+    const spec = { ...run("echo started; cat", true), input } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    for (const bytes of parts) session.send({ channel: "stdin", stream: 0, bytes });
+    if (close) session.send({ channel: "close", stream: 0 });
+    return { session, reports };
+  };
+
+  it("starts the command once all of it arrived", async () => {
+    const { session, reports } = await send([approved.slice(0, 3), approved.slice(3)]);
+    await session.ended;
+    expect(session.text("stdout")).toBe("started\none\ntwo\n");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["start", "exit"]);
+  });
+
+  for (const [what, parts] of [
+    ["other bytes", [new TextEncoder().encode("one\nTWO\n")]],
+    ["fewer bytes", [approved.slice(0, 4)]],
+    ["more bytes", [approved, approved]],
+    ["nothing", []],
+  ] as const)
+    it(`never starts the command with ${what}`, async () => {
+      const { session, reports } = await send(parts);
+      await session.ended;
+      expect(session.text("stdout")).toBe("");
+      const exit = session.frames.find((frame) => frame.channel === "exit");
+      expect(exit).toMatchObject({ code: null, error: expect.stringContaining("the command did not start") });
+      expect(reports.map(({ event }) => event.kind)).not.toContain("start");
+    });
+
+  it("never starts the command when the client leaves before the end", async () => {
+    const { session, reports } = await send([approved], false);
+    session.ws.close();
+    await session.ended;
+    await Bun.sleep(200);
+    expect(reports.map(({ event }) => event.kind)).not.toContain("start");
+  });
+});
+
+describe("the limits of an exact input", () => {
+  for (const [size, script] of [
+    [0, "wc -c"],
+    [16 * 1024 * 1024, "wc -c"],
+    [16 * 1024 * 1024, "exit 0"],
+  ] as const)
+    it(`delivers ${size} bytes to ${script}`, async () => {
+      const bytes = Buffer.alloc(size, 7);
+      const input = { bytes: size, sha256: createHash("sha256").update(bytes).digest("hex") };
+      const spec = { ...run(script, true), input } as JobSpec;
+      const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+      const session = await ClientSession.open(
+        {
+          jobId: J("j"),
+          placeId: C("box"),
+          pass: PASS,
+          direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+        },
+        await sessionKey(),
+        { kind: "direct", headers: {} },
+      );
+      const { pumpJob } = await import("../../../kitshn/src/v3/session.ts");
+      let out = "";
+      const result = await pumpJob(session, {
+        stdin: (async function* () {
+          yield bytes;
+        })(),
+        stdout: async (chunk) => {
+          out += Buffer.from(chunk).toString();
+        },
+        stderr: async () => {},
+      });
+      expect(result.code).toBe(0);
+      if (script === "wc -c") expect(out.trim()).toBe(String(size));
+      expect(reports.map(({ event }) => event.kind)).toEqual(["start", "exit"]);
+    }, 15000);
+
+  it("tracks three simultaneous full-sized uploads until their clients close", async () => {
+    const bytes = Buffer.alloc(16 * 1024 * 1024, 1);
+    const input = { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const spec = { ...run("wc -c", true), input } as JobSpec;
+    let id = 0;
+    const { port, reports } = endpoint(() => ({ jobId: J("job-" + ++id), spec }));
+    const clients = await Promise.all(
+      [1, 2, 3].map(async () => {
+        const session = await ClientSession.open(
+          {
+            jobId: J("j"),
+            placeId: C("box"),
+            pass: PASS,
+            direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+          },
+          await sessionKey(),
+          { kind: "direct", headers: {} },
+        );
+        session.on(0, () => {});
+        await session.write(0, bytes);
+        session.send({ channel: "keepalive", stream: 0 });
+        return session;
+      }),
+    );
+    expect(reports).toHaveLength(0);
+    for (const c of clients) c.send({ channel: "close", stream: 0 });
+    await Promise.all(clients.map((c) => c.ended));
+    expect(reports.filter((r) => r.event.kind === "start")).toHaveLength(3);
+    expect(reports.filter((r) => r.event.kind === "exit")).toHaveLength(3);
+  }, 15000);
+
+  it("starts nothing when the input does not arrive in five minutes", async () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    onTestFinished(() => timers.mockRestore());
+    const spec = { ...run("cat", true), input: { bytes: 100, sha256: "0".repeat(64) } } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    session.send({ channel: "stdin", stream: 0, bytes: new Uint8Array() });
+    session.send({ channel: "stdin", stream: 0, bytes: Buffer.from("part") });
+    await until(() => session.frames.some((f) => f.channel === "credit"), "credit");
+    const [over] = timers.mock.calls.filter(([, ms]) => ms === 5 * 60_000);
+    (over![0] as () => void)();
+    await session.ended;
+    await until(() => reports.length > 0, "end");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["exit"]);
+  });
+
+  it("reports a broken partial upload without a start", async () => {
+    const spec = { ...run("cat", true), input: { bytes: 100, sha256: "0".repeat(64) } } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    session.send({ channel: "stdin", stream: 0, bytes: Buffer.from("part") });
+    await until(() => session.frames.some((f) => f.channel === "credit"), "credit");
+    session.ws.close();
+    await session.ended;
+    await until(() => reports.length > 0, "end");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["exit"]);
   });
 });

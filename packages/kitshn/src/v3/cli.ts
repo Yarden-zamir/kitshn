@@ -2,6 +2,7 @@
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
+import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -28,6 +29,7 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
+  DRIVERS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -108,18 +110,19 @@ import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
-import { syncSubscriptions } from "./subscription-sync.ts";
-import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
+import { broughtBy, syncSubscriptions, type RecipeId } from "./subscription-sync.ts";
+import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access, type WaitForApproval } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
-import { discover } from "./discover.ts";
+import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
+import { address } from "./address.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -564,6 +567,15 @@ type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App
  * over it (one JSON line with the env, then the tar.gz), and prints the output of the machine. The bundle holds the
  * source, or only the Compose file of an app that builds nothing. No copy rests in kitshn.
  */
+/** Says which Actions of the recipe do not run by themselves any more. A deploy never starts one again. */
+function saysStopped(io: Pick<CliIo, "err">, cardId: string, answer: unknown) {
+  const stopped = isRecord(answer) && Array.isArray(answer["stopped"]) ? answer["stopped"] : [];
+  for (const name of stopped)
+    io.err(
+      `kitshn: ${name} does not run by itself, because its approvals ended. To start it again: kitshn op actions.configure '${JSON.stringify({ cardId, again: name })}'`,
+    );
+}
+
 async function deployComposeBundle(
   target: remote.Remote,
   dir: string,
@@ -574,10 +586,9 @@ async function deployComposeBundle(
   hostnames: readonly string[],
   env: AppEnv,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
-  actions: NonNullable<App["actions"]>,
+  brings: { readonly actions: NonNullable<App["actions"]> } & ReturnType<typeof broughtBy>,
   previewLimits: PreviewLimitsField,
   commit: string | undefined,
-  wait: DeployWait,
 ): Promise<string[]> {
   const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
   const [folder, paths] = builds
@@ -600,14 +611,26 @@ async function deployComposeBundle(
         envNames: Object.keys(env.values).sort(),
         ...releaseFields(compose, commit),
       },
-      actions,
+      ...brings,
       ...composeAccessFields(compose),
       ...previewLimits,
     };
     for (let tries = 0; ; tries++) {
-      const started = await sendDeploy(target, "deploy.start", input, wait);
+      const started = await callData(target.client, "deploy.start", input);
       const running = isRecord(started) ? started["running"] : undefined;
-      if (!isRecord(running)) return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+      if (!isRecord(running)) {
+        saysStopped(target.io, cardId, started);
+        return openBundleSession(
+          target,
+          cardId,
+          bundle,
+          started,
+          sessionKey,
+          env,
+          "deploy.start",
+          Object.keys(brings.actions).length > 0 || brings.subscriptions !== undefined,
+        );
+      }
       if (typeof running["jobId"] === "string") {
         target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
         return followDeploy(target, cardId, running["jobId"]);
@@ -768,11 +791,16 @@ async function apply(
         dir,
         app,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
+        {},
       );
       io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
     } else {
       const actions = app.actions ?? {};
-      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
+      saysStopped(
+        io,
+        cardId,
+        await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions }),
+      );
       io.out(`${appLabel}: ${Object.keys(actions).length} Action(s)`);
     }
     cards[key] = cardId;
@@ -817,19 +845,40 @@ async function deployService(
   dir: string,
   app: App,
   input: ReturnType<typeof serviceInput>,
+  events: ReturnType<typeof broughtBy>,
 ) {
   const { client } = target;
   const { env, secretKeys, ...settings } = input;
+  // kitshn gives them to the card when the service is live.
+  const brings = { ...(app.actions === undefined ? {} : { actions: app.actions }), ...events };
+  const start = (op: string, call: object) =>
+    callData(client, op, { ...call, ...brings }).catch((error: unknown) => {
+      // An older kitshn does not know a start that brings anything, and says that the machine is offline.
+      if (Object.keys(brings).length > 0 && error instanceof CliError && error.message.includes("is offline"))
+        return fail(
+          `${error.message} If the machine is online, this kitshn is older than the command line. Update kitshn first.`,
+        );
+      throw error;
+    });
+  let answer: unknown;
   let result: unknown;
   if (app.service?.source) {
+    // Only the machine gets the values, and it would refuse after everybody approved.
+    const shown = [...settings.command, ...settings.hostnames, settings.recipeKey, settings.environment];
+    if (holdsSecret(shown, env, secretKeys))
+      return fail(
+        "Pass the secrets of a service only through env. Its command and settings would show one to others.",
+      );
     await withBundle("service", dir, undefined, async (bundle) => {
       const sessionKey = await newSessionKey();
-      const grant = await callData(client, "service.publish", {
+      const call = {
         ...settings,
         files: bundle.files,
         envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
-      });
+      };
+      const grant = await start("service.publish", call);
+      answer = grant;
       await openBundleSession(
         target,
         input.cardId,
@@ -838,14 +887,27 @@ async function deployService(
         sessionKey,
         { values: env, secretKeys: new Set(secretKeys) },
         "service.publish",
+        (isRecord(grant) && grant["bringsActions"] === true) || events.subscriptions !== undefined,
       );
     });
     result = { started: true };
   } else {
-    result = await callData(client, FIELD_TARGETS.service.deploy, input);
+    answer = await start("service.apply", input);
+    result = answer;
   }
-  if (app.actions !== undefined)
-    await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });
+  if (app.actions !== undefined) {
+    const { cardId } = input;
+    const call = { cardId, actions: app.actions };
+    // An ordinary approval of the start does not cover them, so they ask by themselves.
+    if (!isRecord(answer) || answer["bringsActions"] !== true)
+      answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
+        target.io.err(
+          `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
+        );
+        throw error;
+      });
+    saysStopped(target.io, cardId, answer);
+  }
   return result;
 }
 
@@ -874,6 +936,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   op: "deploy.start" | "service.publish" = "deploy.start",
+  brings = false,
 ) {
   const grant = remote.grantOf(op, started);
   const machine = grant.placeId;
@@ -898,6 +961,26 @@ async function openBundleSession(
   }
   if (code !== 0)
     fail(`the deploy of ${cardId} failed (exit ${code}).${op === "deploy.start" ? TRY_AGAIN : ""}`);
+  if (brings) await untilHeard(target, cardId, grant.jobId);
+}
+
+/** How long a deploy waits until kitshn heard from the machine that the app is live. */
+const HEARD_MS = 10_000;
+/**
+ * The command line hears the end of a deploy from the machine. kitshn hears it by itself, and gives the card its Actions
+ * in the same step. So a deploy is over when kitshn says so too.
+ */
+async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: string) {
+  for (let waited = 0; waited < HEARD_MS; waited += 500) {
+    // It is a Job of its own, which needs no share. No answer is worth a request to somebody.
+    const job = await callData(client, "jobs.get", { cardId, jobId }, { noAsk: true }).catch(() => null);
+    // An older kitshn answers something else, or nothing.
+    if (!isRecord(job) || (job["state"] !== "running" && job["state"] !== "queued")) return;
+    await (io.sleep ?? remote.wait)(500);
+  }
+  io.err(
+    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions and functions change when it does.`,
+  );
 }
 
 const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";
@@ -1063,46 +1146,38 @@ const waitForApproval =
     }
   };
 
-/** Sends a deploy, and sends it again after its approval if somebody waits for that here. */
-async function sendDeploy(
-  target: remote.Remote,
-  name: string,
-  input: object,
-  { approvalMs, label }: DeployWait,
-): Promise<unknown> {
+/** The same target for the calls of a deploy: each one that needs an approval waits for it up to `ms`, then goes on. */
+function waitingTarget(target: remote.Remote, ms: number | null, label: string): remote.Remote {
   const { client, io } = target;
-  const send = () => client.call(name, input);
-  let answer = await send();
   // GitHub Actions does not wait: kitshn starts the run again after the approval.
-  const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
-  if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
-    answer = await waitForApproval(target)(name, answer, {
-      ms: approvalMs,
+  if (ms === null || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)) return target;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const send = () => client.call(name, input, options);
+    const answer = await send();
+    if (answer.ok || !("askId" in answer) || answer.identityRequest) return answer;
+    return waitForApproval(target)(name, answer, {
+      ms,
       send,
       waiting: (askId, recoveryLost) =>
         io.err(
           `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
         ),
     });
-  return dataOf(client, name, answer);
-}
-/** `approvalMs`: how long somebody waits here for an approval. null: not at all. */
-interface DeployWait {
-  readonly approvalMs: number | null;
-  readonly label: string;
+  };
+  return { ...target, client: { ...client, call: call as OpClient["call"] } };
 }
 
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
   target: remote.Remote,
   payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
-  { folder, approvalMs, label }: DeployWait & { folder: string },
+  { folder, label }: { readonly folder: string; readonly label: string },
 ): Promise<unknown> {
   const { client, io } = target;
   const name = FIELD_TARGETS["cf-app"].deploy;
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
-    const data = (await sendDeploy(target, name, payload, { approvalMs, label })) as {
+    const data = (await callData(client, name, payload)) as {
       readonly upload?: readonly (readonly string[])[];
     };
     if (!data.upload) return data;
@@ -1191,8 +1266,8 @@ async function deployApp(
   gh: GithubRunContext,
   deployParams: DeployParams,
   artifact: Artifact | null,
-  approvalMs: number | null,
   deployedCards: ReadonlyMap<string, string>,
+  recipe: RecipeId,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -1287,6 +1362,8 @@ async function deployApp(
     targetCardId = ensured.cardId;
   }
 
+  /** The subscriptions of this app. Only a production deploy changes them. */
+  const events = preview ? {} : broughtBy(app, { appCard: prodCardId, machine: null }, recipe, io.env);
   switch (field) {
     case "compose": {
       const compose = app.compose!;
@@ -1311,10 +1388,9 @@ async function deployApp(
           hostnames,
           env,
           dump,
-          actions,
+          { actions, ...events },
           previewLimits,
           commit,
-          { approvalMs, label },
         ),
       );
     }
@@ -1386,7 +1462,6 @@ async function deployApp(
 
       const data = await deployWorker(target, payload, {
         folder: cfApp.assets?.folder === undefined ? dir : join(dir, cfApp.assets.folder),
-        approvalMs,
         label,
       });
       const script = isRecord(data) ? String(data["script"]) : "?";
@@ -1465,6 +1540,7 @@ async function deployApp(
       let result = plan;
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       let waited = 0;
+      let copying = 0;
       for (let attempt = 0; result.state !== "confirmed"; attempt++) {
         // A live release only waits for its address, and a new address can need most of a minute. Each try can write
         // on the server, so the longer wait asks less often.
@@ -1483,6 +1559,13 @@ async function deployApp(
         })) as SiteRelease;
         if (result.revision !== plan.revision) return fail("The release reply names another revision.");
         if (result.state === "cleanup") break;
+        if (result.copying) {
+          // The Site moves to a machine, and works as before until all of its files are there.
+          if (result.copying !== copying)
+            io.err(`kitshn: ${label}The app moves to its machine. Files left: ${result.copying}.`);
+          copying = result.copying;
+          attempt = waited = 0;
+        }
       }
       const again = requestId ? "Run this workflow run again" : "Run the same command again";
       if (result.state === "cleanup")
@@ -1539,13 +1622,15 @@ async function deployApp(
         dir,
         app,
         serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
+        events,
       );
       return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
     }
     case "card-actions": {
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
-      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId: targetCardId, actions });
+      const set = { cardId: targetCardId, actions };
+      saysStopped(io, targetCardId, await callData(client, FIELD_TARGETS["card-actions"].deploy, set));
       const scheduled = Object.values(actions).filter((action) => action.schedule !== undefined).length;
       return done([`${Object.keys(actions).length} Action(s), ${scheduled} scheduled`]);
     }
@@ -1607,7 +1692,7 @@ async function deploy(
     }
     try {
       const deployed = await deployApp(
-        target,
+        waitingTarget(target, approvalMs, label),
         dir,
         key,
         label,
@@ -1615,7 +1700,6 @@ async function deploy(
         gh,
         deployParams,
         artifacts.get(key) ?? null,
-        approvalMs,
         await siblingCards(
           client,
           `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
@@ -1624,6 +1708,7 @@ async function deploy(
           only,
           gh.eventName === "pull_request" || closing,
         ),
+        { source: loaded.source, revision: commitOf(dir, io.env) },
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
@@ -1648,7 +1733,7 @@ async function deploy(
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
-        client,
+        waitingTarget(target, approvalMs, "").client,
         io,
         apps,
         cards,
@@ -1684,7 +1769,7 @@ async function saveRecipe(
  * The input of `<plugin>.logs` beyond `cardId`. The Worker and the daemon own the op schemas, so the CLI knows only
  * the built-ins; a custom plugin gets `{ cardId }`. Revisit when the OpRegistry lists plugin op inputs.
  */
-function logsInput(kind: string, cardId: string, tail: number, now: number): unknown {
+function logsInput(kind: string, cardId: string, tail: number, now: number): object {
   if (kind === "compose") return { cardId, tail };
   if (kind === "service") return { cardId, lines: tail };
   if (kind === "cf-app") return { cardId, text: "", from: now - 60 * 60_000, to: now };
@@ -1735,7 +1820,7 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
   if (live) return remote.logsLive(target, kind, cardId, (url) => followSocket(url, target.io, undefined));
   printLogs(
     target.io,
-    await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
+    await remote.readApproved(target, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
   );
   return EXIT.ok;
 }
@@ -1767,8 +1852,15 @@ async function kindOfCard(
       if (kind) return kind;
     }
   }
-  if (!existsSync(join(dir, RECIPE_FILE)))
-    return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
+  if (!existsSync(join(dir, RECIPE_FILE))) {
+    // A caller that may not read the recipe still sees what kind of app it is.
+    const state = await remote.readState(client).catch(() => null);
+    const look = state && remote.findCard(state, cardId)?.look;
+    const seen = Object.entries(DRIVERS).find(([driver]) => driver === look)?.[1].logs?.ops[0];
+    return (
+      seen?.split(".")[0] ?? usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`)
+    );
+  }
   await warnUntrusted(dir, io, await deployContext(client));
   const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
   const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.card());
@@ -1847,11 +1939,14 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 // ── share ────────────────────────────────────────────────────────────────────
 
 /** `share localhost:<port> --card`: an address of a card that stays. */
-async function sharePort(client: OpClient, io: CliIo, port: number, cardId: string, hostname: string) {
-  const data = await callData(client, "localhost.share", { cardId, hostname, port });
+async function sharePort(target: remote.Remote, port: number, cardId: string, hostname: string) {
+  const { io } = target;
+  const data = await remote.readApproved(target, "localhost.share", { cardId, hostname, port });
   io.out(`https://${hostname}`);
   if (isRecord(data) && data["online"] === false)
     io.err(`kitshn: nothing listens on port ${port} yet; the address shows the offline page until it does.`);
+  if (isRecord(data) && typeof data["endsAt"] === "number")
+    io.err(`kitshn closes this address at ${remote.clockTime(data["endsAt"])}, as approved.`);
   return EXIT.ok;
 }
 
@@ -1873,7 +1968,14 @@ async function inputText(io: CliIo, from: string): Promise<string> {
   return io.stdin();
 }
 
-async function op(client: OpClient, io: CliIo, name: string, json: string | undefined, options: CallOptions) {
+async function op(
+  client: OpClient,
+  mcp: McpTarget,
+  io: CliIo,
+  name: string,
+  json: string | undefined,
+  options: CallOptions,
+) {
   let input: unknown = {};
   if (json !== undefined) {
     try {
@@ -1883,7 +1985,17 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
+  const answer = await client.call(name, input, options);
+  if (!answer.ok && "error" in answer && answer.error.message === `No op ${name}.`) {
+    const { tools } = await toolDescriptors(mcp).catch(() => ({ tools: [] }));
+    return fail(
+      unknownOp(
+        name,
+        tools.map((tool) => tool.name),
+      ),
+    );
+  }
+  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
   return EXIT.ok;
 }
 
@@ -1923,6 +2035,7 @@ export const OPTIONS = {
   secrets: { type: "string", multiple: true },
   "no-stdin": { type: "boolean", short: "n" },
   stdin: { type: "boolean" },
+  "stdin-file": { type: "string" },
   detach: { type: "boolean" },
   notify: { type: "boolean" },
   json: { type: "boolean" },
@@ -1991,7 +2104,7 @@ function timeoutOf(value: string | undefined): number | null {
 }
 
 /** The client of the kitshn at `--server` or `KITSHN_SERVER`, with the credentials of `io`. */
-function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) {
+function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions, quiet = false) {
   const server = serverFlag ?? io.env["KITSHN_SERVER"] ?? "";
   if (!URL.canParse(server))
     return missing(
@@ -2005,10 +2118,10 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const identity =
     io.credentials || serviceToken(io.env) || hasOidc(io.env)
       ? undefined
-      : identityClient(new URL(server).origin, store, fetcher, io);
+      : identityClient(new URL(server).origin, store, fetcher, io, quiet);
   const target: remote.Remote = {
     client: remote.githubMasked(
-      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait),
+      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait, identity?.renew),
       io,
     ),
     io,
@@ -2189,7 +2302,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const { server, fetcher, store, auth, target: direct, identity } = serverOf(values.server, io, call);
+    const {
+      server,
+      fetcher,
+      store,
+      auth,
+      target: direct,
+      identity,
+    } = serverOf(values.server, io, call, values.json);
     const secrets = (values.secrets ?? [])
       .flatMap((value) => value.split(","))
       .filter((value) => value !== "");
@@ -2221,6 +2341,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       env: envOf(values.env ?? []),
       secrets,
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
+      ...(values.stdin ? {} : { stdinByDefault: io.stdinFile ? "refuse" : "drop" }),
+      ...(values["stdin-file"] === undefined ? {} : { stdinFile: resolve(io.cwd, values["stdin-file"]) }),
       detach: values.detach ?? false,
       notify: values.notify ?? false,
       json: values.json ?? false,
@@ -2266,14 +2388,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(client, mcp, io, rest, values, waitForApproval(target), identity);
+        return await access(registering(client), mcp, io, rest, values, waitForApproval(target), identity);
       case "ready":
-        return await ready(client, mcp, io, rest, values);
+        return await ready(registering(client), mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
       case "draft":
-        return await discover(command, client, mcp, io, rest, values);
+        return await discover(command, registering(client), mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];
         const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
@@ -2322,12 +2444,19 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
         });
       }
+      case "address": {
+        const wait = values["wait-for-approval"];
+        return await address(target, rest[0] ?? "", rest[1] ?? "", {
+          json: values.json ?? false,
+          approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
+        });
+      }
       case "share": {
         const wait = values["wait-for-approval"];
         const what = rest[0] ?? "";
         const port = portOf(what) ?? usage(SHARE_FILE);
         if (values.card !== undefined)
-          return await sharePort(client, io, port, values.card, required("hostname"));
+          return await sharePort(target, port, values.card, required("hostname"));
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,
@@ -2443,18 +2572,22 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "connection":
         return await (
           await import("./connection.ts")
-        ).connection(target, rest[0] ?? usage("connection needs a machine."), values.json ?? false);
+        ).connection(
+          { ...target, client: registering(client) },
+          rest[0] ?? usage("connection needs a machine."),
+          values.json ?? false,
+        );
       case "stats": {
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);
         const kind = values.kind;
-        const target =
+        const of =
           kind === undefined
             ? await remote.statsTarget(client, name)
             : kind === "place" || kind === "compose"
               ? ({ cardId: name, kind } as const)
               : usage(`--kind takes place or compose, not ${kind}.`);
-        return await stats(client, io, target, window, values.json ?? false);
+        return await stats(target, of, window, values.json ?? false);
       }
       case "requests":
         if (!identity) return fail("Requests need a personal login. Remove service or workflow credentials.");
@@ -2479,7 +2612,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, json, body === undefined ? {} : { body });
+        return await op(client, mcp, io, name, json, body === undefined ? {} : { body });
       }
     }
   } catch (error) {

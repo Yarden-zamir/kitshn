@@ -28,6 +28,9 @@ const studio = (wait: UpdateWait): WaitFacts => ({ connections: { studio: { ...c
 const single = (since: number): WaitFacts => ({
   connections: { studio: { ...connected, tunnel: { state: "ready", observedAt: NOW, singleSince: since } } },
 });
+const large = (state: { lostSince?: number; changedAt?: number }): WaitFacts => ({
+  connections: { studio: { ...connected, tunnel: { state: "ready", observedAt: NOW, large: state } } },
+});
 const runs = (agent: "connected" | "disconnected"): WaitFacts => ({
   connections: { pi: { ...connected, agent, lastSeen: NOW - 3 * HOUR } },
   waits: {
@@ -52,6 +55,20 @@ describe("the lines of a card", () => {
     expect(snapshotOf({ ...stateBody(), waits }).waits).toEqual(waits);
     expect(snapshotOf(stateBody()).waits).toBeUndefined();
     expect(() => snapshotOf({ ...stateBody(), waits: [] })).toThrow("invalid waits");
+  });
+
+  it("says that large answers get lost, and what kitshn did about it", () => {
+    const at = (hour: number, minute: number) => new Date(2026, 11, 16, hour, minute).getTime();
+    const said = (state: Parameters<typeof large>[0]) => texts(large(state), "studio");
+    expect(said({ lostSince: at(9, 5) })).toEqual([
+      "Large answers do not get through the tunnel, since 09:05.",
+    ]);
+    expect(said({ changedAt: at(9, 10) })).toEqual([
+      "Large answers did not get through the tunnel. kitshn changed its protocol at 09:10.",
+    ]);
+    expect(said({ lostSince: at(9, 15), changedAt: at(9, 10) })).toEqual([
+      "Large answers do not get through the tunnel. kitshn changed its protocol at 09:10, but that did not help.",
+    ]);
   });
 
   it("says what the update of a machine waits for", () => {
@@ -142,7 +159,7 @@ describe("Health", () => {
       waitingRuns: [],
       ...facts,
     } satisfies HealthInput);
-  const NEW = ["update_waits", "tunnel_single", "site_closed"];
+  const NEW = ["update_waits", "tunnel_single", "tunnel_large", "site_closed"];
   const added = (facts: WaitFacts) => issues(facts).filter(({ kind }) => NEW.includes(kind));
 
   it("shows nothing new on a normal day", () => {
@@ -165,6 +182,10 @@ describe("Health", () => {
       { kind: "update_waits", when: "later", cardId: "studio", fix: { kind: "update" } },
     ]);
     expect(added(single(NOW - 61 * MINUTE))).toMatchObject([{ kind: "tunnel_single", when: "later" }]);
+    expect(added(large({ lostSince: NOW - MINUTE }))).toMatchObject([{ kind: "tunnel_large", when: "now" }]);
+    const [changed] = added(large({ changedAt: NOW - MINUTE }));
+    expect(changed).toMatchObject({ kind: "tunnel_large", when: "later" });
+    expect(changed!.detail).toContain("Large answers did not get through the tunnel.");
     expect(added(closed(NOW - 6 * MINUTE))).toMatchObject([{ kind: "site_closed", when: "now" }]);
     // Nobody can do anything about these.
     for (const why of ["starting", "unsaid", "failed"] as const)
@@ -210,6 +231,21 @@ describe("the address of a page", () => {
     show({ text: "It can ask for a login.", link: "https://dash.cloudflare.com/" });
     expect(screen.getByRole("link").getAttribute("href")).toBe("https://dash.cloudflare.com/");
   });
+});
+
+it("says on the card of a Site that its new files start nothing, and what to do", () => {
+  render(
+    <CardWaits
+      card={machine("trek-site")}
+      graph={graph}
+      snapshot={{ viewer: "you", waits: { runs: [], closed: {}, files: ["trek-site"] } } as never}
+      now={NOW}
+      source={{} as RoomsSource}
+      gateOptions={{ complete: true, pauseMode: "off" }}
+    />,
+  );
+  expect(screen.getByText(/keeps its new files on a machine.*where\.subject names the Site/)).toBeTruthy();
+  expect(screen.getByText("New files")).toBeTruthy();
 });
 
 describe("Update now", () => {

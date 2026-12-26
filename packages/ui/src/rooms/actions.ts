@@ -12,6 +12,7 @@ import {
   actionMetadata,
   type DiscoveryParam,
   type InputChoices,
+  hidesKey,
   httpActionKeyRefs,
   secretReadOp,
   valueReadOp,
@@ -132,9 +133,6 @@ export function actionRequirements(card: Card, action: CardAction): Requirement[
   return needs;
 }
 
-/** A key reference that `shownCard` hid from a viewer who may not name the key (`{secret:[hidden]}`). */
-export const HIDDEN_KEY_REF = ":[hidden]}";
-
 /**
  * Whether the viewer may run an Action. An `http` Action that sends a key the viewer may not name shows it masked, and
  * a masked reference names no key that the rule could check, so the Action never runs from this viewer.
@@ -147,10 +145,7 @@ export function actionGate(
   now: number,
   options?: GateOptions,
 ): Gate {
-  if (
-    action.http !== null &&
-    JSON.stringify([action.http.headers, action.http.body]).includes(HIDDEN_KEY_REF)
-  )
+  if (action.http !== null && hidesKey(JSON.stringify([action.http.headers, action.http.body])))
     return { kind: "deny", reason: "It sends a key that you may not read." };
   return gateOf(graph, viewer, actionRequirements(card, action), now, options);
 }
@@ -239,7 +234,13 @@ export const httpRunAction: RunAction = (cardId, action, params, opts) =>
 
 /** What the last scheduled run did: `ScheduleOutcome` of packages/edge/src/v3/kernel/schedules.ts. */
 export type ScheduleOutcome =
-  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline" | "skipped:running";
+  | "started"
+  | "failed"
+  | "skipped:paused"
+  | "skipped:unauthorized"
+  | "skipped:ended"
+  | "skipped:offline"
+  | "skipped:running";
 
 /**
  * One row of `actions.schedules`: an Action of the card that starts on its own (a cron, a trigger or both), its next
@@ -260,6 +261,16 @@ export interface ActionSchedule {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret in it. */
   readonly lastError: string | null;
+  /** Who approved that it runs by itself, and how that ended. None: it needs no approval. */
+  readonly approval?: ActionApproval | null;
+}
+export interface ActionApproval {
+  readonly request: string;
+  readonly at: number;
+  /** Those whom the viewer sees, of `people`. */
+  readonly by: readonly MemberId[];
+  readonly people: number;
+  readonly ended: { readonly at: number; readonly why: string; readonly by?: MemberId | null } | null;
 }
 
 /** `actions.schedules` of a card. */
@@ -267,6 +278,47 @@ export type ActionSchedulesSource = (cardId: CardId, call?: ReadCall) => Promise
 
 const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
+
+export function approvalOf(value: unknown): ActionApproval | null {
+  if (!isRecord(value) || typeof value.request !== "string" || typeof value.at !== "number") return null;
+  const { ended } = value;
+  const by = Array.isArray(value.by) ? value.by.filter((id): id is MemberId => typeof id === "string") : [];
+  return {
+    request: value.request,
+    at: value.at,
+    by,
+    people: typeof value.people === "number" ? value.people : by.length,
+    ended:
+      isRecord(ended) && typeof ended.at === "number"
+        ? { at: ended.at, why: String(ended.why), by: textOrNull(ended.by) as MemberId | null }
+        : null,
+  };
+}
+const dayOf = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+/** Whether an Action runs by itself on approvals, or why it stopped. `nameOf`: null for somebody whom the viewer does not see. */
+export function approvalText(
+  { at, by, people, ended }: ActionApproval,
+  nameOf: (id: MemberId) => string | null,
+  words = { runs: "Runs by itself", over: "It does not run by itself." },
+): string {
+  if (ended === null) {
+    const names = by.map(nameOf);
+    const seen = names.every((name) => name !== null) && names.length === people && people > 0;
+    const who = seen
+      ? new Intl.ListFormat("en", { type: "conjunction" }).format(names)
+      : `${people} ${people === 1 ? "person" : "people"}`;
+    return `${words.runs}, approved by ${who} on ${dayOf(at)}`;
+  }
+  if (ended.why === "copy") return `Its approvals are not in this copy. ${words.over}`;
+  const who = ended.by == null ? null : nameOf(ended.by);
+  const why =
+    ended.why === "pause"
+      ? "kitshn was paused"
+      : ended.why === "end"
+        ? `${who ?? "somebody"} ended it`
+        : "a share that it rests on changed or ended";
+  return `On ${dayOf(ended.at)}, ${why}. ${words.over}`;
+}
 
 /** One row as the map reads it, or null when it has no Action name. */
 const scheduleOf = (value: unknown): ActionSchedule | null =>
@@ -282,6 +334,7 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
         lastCheckedAt: numberOrNull(value.lastCheckedAt),
         consecutiveFailures: typeof value.consecutiveFailures === "number" ? value.consecutiveFailures : 0,
         lastError: textOrNull(value.lastError),
+        approval: approvalOf(value.approval),
       }
     : null;
 
@@ -297,6 +350,7 @@ const OUTCOME_TEXT: Readonly<Record<ScheduleOutcome, string>> = {
   failed: "did not start",
   "skipped:paused": "skipped, kitshn was paused",
   "skipped:unauthorized": "skipped, whoever scheduled it lost access",
+  "skipped:ended": "skipped, its approvals ended",
   "skipped:offline": "skipped, the machine was offline",
   "skipped:running": "skipped, previous run still active",
 };

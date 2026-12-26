@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { RequestPrompt } from "./RequestPrompt.tsx";
+import { RequestPrompt, requestWords } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -87,6 +87,101 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("shows a line of a kind that it does not know first, and promises no Undo", () => {
+  const decision = {
+    headline: "Rename Blog",
+    lines: [line.change("Takes a new name"), { text: "Costs 3 credits", kind: "costs" }],
+    undo: "history",
+    access: "none",
+  };
+  const show = (changes: object) =>
+    render(
+      <RequestPrompt
+        request={{ ...request, decision: { ...decision, ...changes } } as unknown as RequestView}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const { container, unmount } = show({});
+  const first = screen.getByRole("region", { name: "Read this first" });
+  expect(first.textContent).toContain("Costs 3 credits");
+  expect(container.textContent!.indexOf("Costs 3 credits")).toBeLessThan(
+    container.textContent!.indexOf("Takes a new name"),
+  );
+  expect(screen.queryByText("Can be undone")).toBeNull();
+  unmount();
+  // The same for an Undo and an access that it cannot read.
+  show({ lines: [], undo: { within: 60 }, access: "sometimes" });
+  expect(document.body.textContent).toContain("kitshn does not know if this can be undone.");
+  expect(screen.getByText("Access time not stated")).toBeTruthy();
+});
+
+it("says of a service what it can reach, before its command and the red boxes", () => {
+  const show = (op: string) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{
+          ...request,
+          op,
+          names: { caller: "Kim", target: "Status page" },
+          command: {
+            argv: ["node", "server.js"],
+            service: true,
+            facts: [{ label: "Runs", value: "until somebody stops it" }],
+            variables: ["TOKEN"],
+            input: "none",
+          },
+          decision: {
+            headline: null,
+            lines: [line.decides("It runs directly on Studio.")],
+            undo: { lost: "What it does stays done." },
+            access: "none",
+          },
+        }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    const text = container.textContent!;
+    unmount();
+    return text;
+  };
+  const text = show("service.publish");
+  const order = [
+    "Start a new version of Status page",
+    "It runs directly on Studio.",
+    "What it does stays done.",
+    "Kim set TOKEN. You do not see its value",
+    "node server.js",
+    "How it runs",
+  ].map((part) => text.indexOf(part));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+  expect(show("service.apply")).toContain("Start Status page with this command");
+});
+
+it("says before the touch what else a verification opens, and for which login", () => {
+  const verification = { ...approval, kind: "verification", actions: ["verify"] } as const;
+  const login = { since: Date.now() - 60_000, current: false, shared: false };
+  const show = (minutes?: number) =>
+    render(
+      <RequestPrompt
+        request={{ ...request, rows: [verification], login: minutes ? { ...login, minutes } : login }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const { container, unmount } = show(10);
+  const line = screen.getByText(/^For 10 minutes after this/);
+  expect(line.textContent).toMatch(/Laptop, signed in .+, needs no other verification/);
+  const button = screen.getByRole("button", { name: "Verify" });
+  expect(line.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.contains(line)).toBe(true);
+  unmount();
+  show();
+  expect(screen.queryByText(/minutes after this/)).toBeNull();
+});
+
 it("rechecks the deadline at click even while a background timer is suspended", async () => {
   vi.useFakeTimers();
   const onRespond = vi.fn();
@@ -96,7 +191,7 @@ it("rechecks the deadline at click even while a background timer is suspended", 
   expect(onRespond).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(approve()).toBeNull();
-  expect(screen.getByText("Request expired.")).toBeTruthy();
+  expect(screen.getByText(/^Nobody answered in time/)).toBeTruthy();
 });
 
 it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as const)(
@@ -106,6 +201,29 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
     expect(approve()).toBeNull();
   },
 );
+
+it("says how a command ended, and leads to its Jobs", () => {
+  const shown = (ran: NonNullable<RequestView["ran"]>, onMap = true) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{ ...request, state: "consumed", target: "card:studio", ran }}
+        onMap={onMap}
+        onRespond={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const found = [container.textContent, screen.queryByRole("link")?.getAttribute("href") ?? null];
+    unmount();
+    return found;
+  };
+  const jobs = "/#activity/studio";
+  expect(shown("well")).toEqual([expect.stringContaining("It ran and ended without an error."), jobs]);
+  expect(shown("badly")).toEqual([expect.stringContaining("It ran and ended with an error."), jobs]);
+  expect(shown("unsure")).toEqual([expect.stringContaining("It is not known whether it started."), jobs]);
+  expect(shown("unsure", false)[1]).toBeNull();
+  // It has no Job yet.
+  expect(shown("starts")).toEqual([expect.stringContaining("kitshn starts it now."), null]);
+});
 
 it("says what happens with the workflow run, and links it only when somebody has to start it", () => {
   const url = "https://github.com/acme/shop/actions/runs/1";
@@ -141,7 +259,7 @@ it("counts the approvals of a shared request, also after your own one", () => {
   const waiting = { ...approval, id: "2", actions: [], nonce: null };
   rerender(<RequestPrompt request={{ ...request, rows: [rows[0]!, waiting] }} {...props} />);
   expect(approve()).toBeNull();
-  expect(bar()).toBe("1 of 2 approved");
+  expect(bar()).toBe(`Waiting for ${waiting.label}.Close`);
   // One approval needs no count.
   rerender(<RequestPrompt request={request} {...props} />);
   expect(bar()).not.toContain("of 1 approved");
@@ -219,7 +337,7 @@ it("drops a delayed preflight after dismissal on another device", async () => {
   await act(async () => pending.resolve({ ...account, requests: [request] }));
   expect(source.respond).not.toHaveBeenCalled();
   expect(approve()).toBeNull();
-  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+  expect(screen.getByText(/This request is over/)).toBeTruthy();
 });
 
 it("reconciles a lost reply without replaying a denial or leaking transport errors", async () => {
@@ -233,7 +351,7 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
   // A request that opens after a tap rests first.
   await enabled("Approve once");
   click("Deny");
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   expect(source.respond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "deny" });
   expect(screen.queryByText(/private/)).toBeNull();
 });
@@ -332,7 +450,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   click("Sign it out");
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/Request cancelled/);
+  await screen.findByText(/^It was taken back/);
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 
@@ -379,7 +497,7 @@ it("rereads after focus returns before the verification callback settles", async
   source.load.mockResolvedValue({ ...account, requests: [] });
   await act(async () => result.resolve());
   expect(screen.queryByText("Verify")).toBeNull();
-  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+  expect(screen.getByText(/This request is over/)).toBeTruthy();
   expect(source.verify).toHaveBeenCalledOnce();
 });
 
@@ -407,6 +525,21 @@ it("blocks a response after a proof lapses and refreshes without submitting", as
   expect(approve()).toBeNull();
   expect(source.respond).not.toHaveBeenCalled();
   expect(source.load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps Approve when somebody else approves in the meantime", async () => {
+  const { source, refresh } = fixture();
+  const other = { ...approval, id: "other", label: "Dana", actions: [], nonce: null };
+  const at = (answered: boolean) => ({ ...request, rows: [approval, { ...other, answered }] });
+  source.load.mockResolvedValue({ ...account, requests: [at(false)] });
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Approve once");
+  source.load.mockResolvedValue({ ...account, requests: [at(true)] });
+  await refresh();
+  expect(screen.getByText(/1 of 2 approved/i)).toBeTruthy();
+  await enabled("Approve once");
+  await act(async () => click("Approve once"));
+  expect(source.respond).toHaveBeenCalledOnce();
 });
 
 it("shows the way to the next request only after this one has a result", async () => {
@@ -461,4 +594,118 @@ it("shows what is final or open of an account request, and the sentence of the W
   expect(screen.getByRole("region", { name: "Open to the internet" })).toBeTruthy();
   expect(screen.getByText("Access forever")).toBeTruthy();
   expect(screen.queryByText("Can be undone")).toBeNull();
+});
+
+it("says in its title when a look is into the data", () => {
+  const of = (text: string) => requestWords({ op: "card.look", target: "card:trip", text });
+  expect(of("look into the data of the card trip for an hour")).toBe("Look into the data of");
+  expect(of("look inside the card trip for an hour")).toBe("Look inside");
+});
+
+it("says what can differ at each run before what cannot be undone, and when it runs for its reader", () => {
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "actions.configure",
+        command: {
+          argv: ["restic", "backup"],
+          service: true,
+          schedule: "0 3 * * *",
+          facts: [],
+          variables: [],
+          input: "none",
+        },
+        decision: {
+          headline: 'Let "Nightly backup" run by itself',
+          lines: [
+            line.decides("It runs every day at 03:00 UTC, as Kim."),
+            line.differs("It runs the scripts as they are then."),
+            line.final("What a run does stays done."),
+          ],
+          undo: "call",
+          access: "none",
+        },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).toContain("until it ends");
+  expect(screen.queryByRole("button", { name: "Approve once" })).toBeNull();
+  const order = [
+    'Let "Nightly backup" run by itself',
+    "every day at 03:00 UTC",
+    "Each run can differ",
+    "Cannot be undone",
+    "restic backup",
+    "The next time for you",
+  ].map((part) => text.indexOf(part));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+});
+
+it("says what a deploy runs by itself before how its runs can differ, and what the approval counts for", () => {
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "deploy.start",
+        decision: {
+          headline: null,
+          lines: [
+            line.decides("backup runs by itself, every day at 03:00 UTC, as Kim."),
+            line.differs("backup: It runs the scripts as they are then."),
+            line.final("What a run does stays done."),
+          ],
+          undo: { lost: "What a run does stays done." },
+          access: "none",
+        },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).toContain("for this deploy and what runs by itself");
+  expect(text).not.toContain("Undo by hand");
+  expect(text.split("What it asks for")).toHaveLength(2);
+  expect(text.indexOf("every day at 03:00 UTC")).toBeLessThan(text.indexOf("Each run can differ"));
+});
+
+it("counts the approval of a subscription until it ends", () => {
+  const lines = [
+    line.decides("It runs each time somebody pushes."),
+    line.differs("Whoever can push writes it."),
+  ];
+  const decision = { headline: null, lines, undo: { lost: "x" }, access: "none" } as const;
+  const { container } = render(
+    <RequestPrompt
+      request={{ ...request, op: "subscriptions.create", decision }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  expect(container.textContent).toContain("until it ends");
+  expect(container.textContent).not.toContain("this deploy");
+});
+
+it("the name of a variable cannot hide a part of itself", () => {
+  const name = "A\u202e";
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "service.apply",
+        names: { caller: "Kim", target: "Status page" },
+        command: { argv: ["./x"], service: true, facts: [], variables: [name], input: "none" },
+        decision: { headline: null, lines: [line.decides("x")], undo: { lost: "y" }, access: "none" },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).not.toContain("\u202e");
 });

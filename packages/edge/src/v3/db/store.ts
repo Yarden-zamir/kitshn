@@ -1062,8 +1062,17 @@ export function pruneHistory(sql: SqlStorage, now: number) {
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
   sql.exec(
-    `UPDATE jobs SET state='lost', ended_at=?
+    // It stays unknown whether one of them started after all.
+    `UPDATE jobs SET state='lost', ended_at=?, progress=json_set(coalesce(progress,'{}'),'$.unconfirmed',json('true'))
      WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?`,
+    now,
+    now - DAY,
+  );
+  // A command whose machine never reported its end, a day after its caller gave up on it.
+  sql.exec(
+    `UPDATE jobs SET state='lost', ended_at=?
+     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='running'
+       AND json_extract(progress,'$.unreported') < ?`,
     now,
     now - DAY,
   );
@@ -1411,6 +1420,20 @@ export const getCfObject = (sql: SqlStorage, kind: string, key: string): CfObjec
 export const cfObjectsOfKind = (sql: SqlStorage, kind: string): ReadonlyArray<CfObject> =>
   sql.exec<CfObjectRow>("SELECT * FROM cf_objects WHERE kind = ? ORDER BY key", kind).toArray().map(cfObject);
 
+/** Whether an object of this card has an error. A record or a route has its host as the key, an Access object its id. */
+export const cfObjectFails = (sql: SqlStorage, cardId: string, hosts: readonly string[]): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM cf_objects WHERE kind IN ('dns','worker_route','page_worker')
+         AND key IN (SELECT value FROM json_each(?)) AND error IS NOT NULL
+       UNION ALL SELECT 1 FROM cf_objects WHERE kind IN ('access_app','access_policy')
+         AND key > ? || ':' AND key < ? || ';' AND error IS NOT NULL LIMIT 1`,
+      JSON.stringify(hosts),
+      cardId,
+      cardId,
+    )
+    .toArray().length > 0;
+
 export const deleteCfObject = (sql: SqlStorage, kind: string, key: string): void => {
   sql.exec("DELETE FROM cf_objects WHERE kind = ? AND key = ?", kind, key);
 };
@@ -1424,26 +1447,39 @@ export interface StoreValue {
   readonly value: string;
   readonly encrypted: boolean;
 }
-type ValueRow = { card_id: string; key: string; value: string; encrypted: number };
+type ValueRow = { card_id: string; key: string; value: string; encrypted: number; set_at: number | null };
 
 export const putValue = (sql: SqlStorage, value: StoreValue): void => {
   sql.exec(
-    `INSERT INTO "values" (card_id, key, value, encrypted) VALUES (?, ?, ?, ?)
-     ON CONFLICT (card_id, key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted`,
+    // Two writes in one moment are two values, so the time always moves on.
+    `INSERT INTO "values" (card_id, key, value, encrypted, set_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (card_id, key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted,
+       set_at = max(excluded.set_at, coalesce("values".set_at, 0) + 1)`,
     value.cardId,
     value.key,
     value.value,
     Number(value.encrypted),
+    Date.now(),
   );
 };
 
-export const getValue = (sql: SqlStorage, cardId: string, key: string): StoreValue | null => {
+export const getValue = (
+  sql: SqlStorage,
+  cardId: string,
+  key: string,
+): (StoreValue & { readonly setAt: number | null }) | null => {
   const row = first(
     sql.exec<ValueRow>(`SELECT * FROM "values" WHERE card_id = ? AND key = ?`, cardId, key).toArray(),
   );
   return row === null
     ? null
-    : { cardId: row.card_id, key: row.key, value: row.value, encrypted: bool(row.encrypted) };
+    : {
+        cardId: row.card_id,
+        key: row.key,
+        value: row.value,
+        encrypted: bool(row.encrypted),
+        setAt: row.set_at,
+      };
 };
 
 /** Both kinds and their preview overrides. Validation needs the stored bytes as well as key presence. */

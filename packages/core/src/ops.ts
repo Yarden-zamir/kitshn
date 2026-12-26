@@ -3,6 +3,7 @@
 import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
+import { addressChange, configHostnames } from "./card-look.ts";
 import { Schema } from "effect";
 import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTemplate } from "./ask.ts";
 import {
@@ -21,8 +22,12 @@ import {
   sizeText,
   type Said,
   type Shows,
+  stopsAt,
+  type AskNames,
+  VERSION,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookSays, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
   LEVELS,
@@ -41,9 +46,11 @@ import {
   EXTERNAL_PREFIX,
   OP_PATTERN,
   PLACE_INGRESSES,
+  LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
   isCapabilityKey,
   parseCardIcon,
+  isRecord,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 import { endText, isAddress, isTimeZone, SHARE_MAX } from "./guest.ts";
@@ -149,22 +156,12 @@ export const RecipientSchema = Schema.Union([
   }),
 ]);
 export type Recipient = typeof RecipientSchema.Type;
+/** A share also names a machine by its card. That means the Member of the machine itself, never an agent on it. */
+const ShareRecipientSchema = Schema.Union([...RecipientSchema.members, Schema.Struct({ machine: CardId })]);
 
 const { who: _, ...sharedFields } = wireFields;
 const shareFields = {
   ...sharedFields,
-  who: Schema.Array(RecipientSchema)
-    .check(Schema.isMinLength(1), Schema.isMaxLength(SHARE_MAX), Schema.isUnique())
-    .check(
-      Schema.makeFilter((who: readonly Recipient[]) =>
-        who.every(
-          (each) =>
-            !("create" in each) || (each.create.verifier === "person" && isAddress(each.create.externalId)),
-        )
-          ? undefined
-          : "create takes a person and one email address",
-      ),
-    ),
   /** The IANA zone that the caller meant `endsAt` in, so that the approver and the answer show the same date. */
   timeZone: Schema.optionalKey(
     Schema.String.check(
@@ -173,6 +170,25 @@ const shareFields = {
     ),
   ),
 };
+const shareWith = <Who extends Schema.Top>(who: Who) =>
+  Schema.Union([
+    Schema.Struct({ targetKind: Schema.Literal("room"), targetId: RoomId, ...shareFields, who }),
+    Schema.Struct({ targetKind: Schema.Literal("card"), targetId: CardId, ...shareFields, who }),
+  ]);
+/** A share as kitshn judges and keeps it: each machine is its Member by then. */
+export const NamedShareSchema = shareWith(Schema.Array(RecipientSchema));
+const shareWho = Schema.Array(ShareRecipientSchema)
+  .check(Schema.isMinLength(1), Schema.isMaxLength(SHARE_MAX), Schema.isUnique())
+  .check(
+    Schema.makeFilter((who: readonly (typeof ShareRecipientSchema.Type)[]) =>
+      who.every(
+        (each) =>
+          !("create" in each) || (each.create.verifier === "person" && isAddress(each.create.externalId)),
+      )
+        ? undefined
+        : "create takes a person and one email address",
+    ),
+  );
 
 /**
  * A Wire that the approver of a first deploy (`deploy.ensure_card`) puts on the new card: for an existing Member, or for
@@ -276,7 +292,7 @@ const IN_EFFECTS =
 const OPENS_UPLOADS = always(
   parts(
     (
-      who: string | readonly Recipient[],
+      who: string | readonly (typeof ShareRecipientSchema.Type)[],
       { targetKind, targetId, level, ops, needsPasskey, asks }: Omit<Wire, "id" | "who" | "endsAt">,
       names,
     ) =>
@@ -300,16 +316,20 @@ const OPENS_UPLOADS = always(
 );
 const IN_PLAN = "The text of the request says the whole plan (`organizeText`).";
 type Settings = Readonly<Record<string, unknown>>;
+type SetCapability = { readonly cardId: string; readonly capability: string; readonly config: Settings };
+const changedAddresses = ({ cardId, capability, config }: SetCapability, names: AskNames) =>
+  addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
-function capabilityLines(key: string, config: Settings): readonly AskLine[] {
-  const { hostname, hostnames, lanPort, ...rest } = config;
+function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
+  const { hostname: _, hostnames: _all, lanPort, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
     );
-  const addresses = [...new Set([...words(hostname), ...words(hostnames)])];
+  const addresses = configHostnames(config);
   return [
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
+    ...stopsAt(gone),
     ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
@@ -527,7 +547,7 @@ export const kernelOps = {
   }),
   "card.move": defineOp({
     input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }),
-    output: Changed,
+    output: Schema.Struct({ ...Changed.fields, warning: Schema.optionalKey(Schema.String) }),
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
     shows: { cardId: TARGET, toRoomId: leftOut(IN_EFFECTS) },
@@ -651,17 +671,30 @@ export const kernelOps = {
     after: BY_HISTORY,
   }),
   "card.set_capability": defineOp({
-    input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
+    input: Schema.Struct({
+      cardId: CardId,
+      capability: CapabilityKeySchema,
+      config: CapabilityConfig,
+      /** The `version` of the capability that this config replaces, from `state.read`. */
+      version: Schema.optionalKey(Schema.Int),
+    }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
     shows: {
       cardId: TARGET,
-      capability: decides("Capability"),
-      config: parts((config: Settings, { capability }: { readonly capability: string }) =>
-        capabilityLines(capability, config),
+      // A request about an address names it in its title, so there the capability is a detail.
+      capability: parts((capability: string, input: SetCapability, names) => {
+        const { added, gone, first } = changedAddresses(input, names);
+        return [
+          (added.length + gone.length > 0 || first ? detail : deciding)(said`Capability: ${capability}`),
+        ];
+      }),
+      config: parts((config: Settings, input: SetCapability, names) =>
+        capabilityLines(input.capability, config, changedAddresses(input, names).gone),
       ),
+      version: VERSION,
     },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
@@ -674,6 +707,46 @@ export const kernelOps = {
     shows: { cardId: TARGET, capability: decides("Capability") },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
+  }),
+  "card.look": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      ops: Schema.Array(Schema.Literals(LOOK_OPS)).check(Schema.isMinLength(1), Schema.isUnique()),
+      /** Only for the data of a Site: the level whose entries it shows. */
+      level: Schema.optionalKey(Level),
+    }),
+    output: Schema.Struct({ ...Changed.fields, request: Schema.String, endsAt: Time }),
+    description:
+      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), or the data of a Site as level shows it, for a caller who needs several approvals for them. The approvals cover exactly these reads of this caller until endsAt. It ends earlier with a share or an approver that it rests on, and card.look_end ends it.",
+    ask: { text: "{look} the card {cardId} for an hour" },
+    shows: {
+      cardId: TARGET,
+      ops: decides.line((ops: readonly LookOp[], input: unknown) =>
+        lookSays(ops, (input as { readonly level?: typeof Level.Type }).level),
+      ),
+      level: leftOut("The lines about the data say it."),
+    },
+    after: ({ ops }) => ({
+      undo: {
+        lost: ops.some(looksIntoData)
+          ? "The entries can hold names, addresses and private words of other people. What was read stays known."
+          : "Logs and Jobs can hold names, addresses and keys. What was read stays known.",
+      },
+      access: { ms: LOOK_MS },
+    }),
+  }),
+  "card.look_end": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      request: Id,
+      action: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+    }),
+    output: Changed,
+    description:
+      "End an open look inside a card (request) now. The one who looks may always do it, and whoever controls the card. With action: that Action of the card stops running by itself on the approvals of this request. Whoever set it up or approved it may do that too.",
+    ask: { text: "end a look inside the card {cardId}" },
+    shows: { cardId: TARGET, request: PLUMBING, action: decides("Stops running by itself") },
+    after: { undo: { lost: "Only new approvals open it again." }, access: "none" },
   }),
   "card.set_tags": defineOp({
     input: Schema.Struct({
@@ -757,10 +830,7 @@ export const kernelOps = {
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
   "wire.share": defineOp({
-    input: Schema.Union([
-      Schema.Struct({ targetKind: Schema.Literal("room"), targetId: RoomId, ...shareFields }),
-      Schema.Struct({ targetKind: Schema.Literal("card"), targetId: CardId, ...shareFields }),
-    ]),
+    input: shareWith(shareWho),
     output: Schema.Struct({
       changeId: ChangeId,
       wires: Schema.Array(
@@ -782,7 +852,7 @@ export const kernelOps = {
       link: Schema.String,
     }),
     description:
-      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, or by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
+      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },
@@ -876,6 +946,15 @@ export const kernelOps = {
       "Set whether the machine's loopback mesh listener is on (loopback) or off. Local KITSHN_MESH_PORT=off always overrides to off.",
     ask: { text: "set the loopback mesh of the machine {placeId} to {mesh}" },
     shows: { placeId: TARGET, mesh: decides("Loopback mesh") },
+    after: BY_CALL,
+  }),
+  "place.set_local_network": defineOp({
+    input: Schema.Struct({ placeId: CardId, localNetwork: Schema.Literals(LOCAL_NETWORK_MODES) }),
+    output: Changed,
+    description:
+      "Set whether a Session with the machine goes straight over the local network when caller and machine share one (direct), or always through the tunnel (off). With off, the machine tells kitshn no local address and opens no port.",
+    ask: { text: "set the direct route on the local network of the machine {placeId} to {localNetwork}" },
+    shows: { placeId: TARGET, localNetwork: decides("Local network") },
     after: BY_CALL,
   }),
   "machine.join": defineOp({
@@ -1010,10 +1089,20 @@ export interface OpError {
   readonly unconfirmed?: true;
   /**
    * `offline`: the machine that runs the target card is not connected now. `budget`: kitshn wrote its event rows of
-   * today, and the same call works after midnight UTC.
+   * today, and the same call works after midnight UTC. `approval`: the call needs one and said to ask nobody
+   * (`NO_ASK_HEADER`), so nobody was asked.
    */
   readonly code:
-    "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "offline" | "budget" | "internal";
+    | "invalid"
+    | "refused"
+    | "passkey"
+    | "not-found"
+    | "k105"
+    | "paused"
+    | "offline"
+    | "budget"
+    | "approval"
+    | "internal";
   readonly message: string;
 }
 
@@ -1047,7 +1136,16 @@ export type RouteOpName = (typeof routeOpNames)[number];
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */
+/** A schema drops the keys that it does not know, so an entry with two recipients would silently mean one of them. */
+function checkRecipients(input: unknown) {
+  const who = isRecord(input) && Array.isArray(input["who"]) ? (input["who"] as unknown[]) : [];
+  for (const each of who)
+    if (isRecord(each) && ["memberId", "machine", "create"].filter((kind) => kind in each).length > 1)
+      throw new Error("Name each recipient in one way: memberId, machine or create.");
+}
+
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
+  if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
   return Schema.decodeUnknownSync(schema)(
     input,
@@ -1076,11 +1174,23 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     const share = input as OpInput<"wire.share">;
     return {
       people: share.who
-        .map((each) => showValue("memberId" in each ? each.memberId : each.create.externalId.toLowerCase()))
+        .map((each) =>
+          showValue(
+            "memberId" in each
+              ? each.memberId
+              : "machine" in each
+                ? each.machine
+                : each.create.externalId.toLowerCase(),
+          ),
+        )
         .join(", "),
       end: endText(share.endsAt, share.timeZone),
     };
   }
+  if (name === "card.look")
+    return {
+      look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",
+    };
   if (name === "routes.configure")
     return { routes: said`${(input as OpInput<"routes.configure">).routes.map(routeWords)}`.text };
   if (name === "machine.join") {

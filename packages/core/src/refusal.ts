@@ -126,9 +126,9 @@ const REASONS = {
     "Another deploy of this app started, or somebody changed your access.",
     "Run the deploy again if you still want this version.",
   ),
-  "service-asks-one": says(
-    "Several people can't approve a service yet.",
-    "Ask an owner for a share that needs one approval or none.",
+  "access-ended-meanwhile": says(
+    "kitshn paused, or the access for this ended, before it was done. Nothing changed.",
+    "Send it again once you have the access.",
   ),
   "deploy-unread": says(
     "The deploy stopped while it went live, and Cloudflare doesn't say now which version is live.",
@@ -193,6 +193,10 @@ const REASONS = {
   starting: says("kitshn is still turning combined approvals on.", "Try again in about two minutes."),
   paused: says("kitshn is paused.", "Resume it, then try again."),
   changed: says("Somebody changed access while you edited this.", "Review it again."),
+  "settings-changed": says(
+    "Somebody changed these settings in the meantime.",
+    "Look at them again, then try once more.",
+  ),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
   "limited-share": own<{ readonly what: string; readonly why: string }>(({ what, why }) => ({

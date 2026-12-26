@@ -318,7 +318,7 @@ On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its
 
 ## Keep services and Actions running on this machine: `kitshn apply`
 
-Use `kitshn apply` for local `service` and `cardActions` apps. A service requires `exec.run` or full `control` on the machine. After a daemon restart, repeat `apply` for a service that reports `needs-env`.
+Use `kitshn apply` for local `service` and `cardActions` apps. A service requires `exec.run` or full `control` on the machine. An update of kitshn does not touch a running service. After a reboot, a crash or a manual restart of the daemon, repeat `apply` for a service that reports `needs-env`.
 
 ```ts
 import { action, cardActions, defineApps, secret, service } from "kitshn";
@@ -338,6 +338,6 @@ kitshn apply --app sync --machine vps-1
 
 ### Find the service and restore its environment
 
-Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. Any other card of that machine with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only: after a daemon restart, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
+Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. Any other card of that machine with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only. An update of kitshn hands the running service and its env on, so it goes on (on Windows it restarts). After any other restart of the daemon, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. A service sees a change of the login settings of its card only at its next start. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
 
 See [Run a command and check its Job](remote.md).

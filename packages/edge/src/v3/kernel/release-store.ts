@@ -27,6 +27,38 @@ export function routeEvidence(graph: Graph, id: CardId, now: number, projection?
   });
 }
 
+interface RoutePlan {
+  readonly hostnames: string[];
+  readonly placeId: CardId;
+  readonly managesData: boolean;
+  readonly retire: unknown;
+  readonly finishes?: boolean;
+  readonly tunnelId: string | null;
+}
+const routePlan = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as RoutePlan;
+/** New files alone. Whoever else gets access before the address is confirmed sees the same files a moment later. */
+const takesNewAccess = ({ hostnames, retire, finishes, managesData, placeId }: RoutePlan) =>
+  hostnames.length > 0 && !retire && !finishes && !managesData && placeId === PLACE_EDGE_ID;
+
+/**
+ * Whether a live version still has the route that it went live on. Until its address is confirmed, somebody may share it:
+ * `observeSiteRoutes` confirms it once the new access is in place.
+ */
+export function keepsRoute(sql: SqlStorage, graph: Graph, row: ReleaseRow, now: number) {
+  const evidence = routeEvidence(graph, row.card_id, now);
+  if (evidence === row.activated) return true;
+  if (row.state !== "routing" || !takesNewAccess(routePlan(row))) return false;
+  return (
+    sql
+      .exec(
+        "SELECT 1 WHERE json_valid(?1) AND json_remove(?1,'$.access')=json_remove(?2,'$.access')",
+        row.activated,
+        evidence,
+      )
+      .toArray().length > 0
+  );
+}
+
 export type ReleaseRow = {
   revision: string;
   card_id: CardId;
@@ -49,6 +81,13 @@ export const stagedAt = (revision: string) =>
   REVISION.test(revision) ? Date.parse(revision.replace(REVISION, "$1-$2-$3T$4:$5:$6.$7Z")) : NaN;
 /** Until when a release that started on an approval can go live. The same call goes on until then. */
 export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60 * 1000;
+
+/**
+ * A move to a machine that did not finish. The Site works at Cloudflare as before. The same deploy goes on with it for a
+ * day, and nothing else waits for it.
+ */
+export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(plan,'$.retire.kind') IS 'site'
+  AND json_extract(plan,'$.until') IS NULL`;
 
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
@@ -142,14 +181,8 @@ export function observeSiteRoutes(
   const current = currentProjection(sql);
   const fresh = current?.facts ?? loadGraph(sql);
   for (const row of pending) {
-    const { hostnames, retire, finishes, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
-      hostnames: string[];
-      placeId: CardId;
-      managesData: boolean;
-      retire: unknown;
-      finishes?: boolean;
-      tunnelId: string | null;
-    };
+    const own = routePlan(row);
+    const { hostnames, retire, tunnelId } = own;
     const card = graph.cards.get(row.card_id);
     const local = retire === null && (!hostnames.length || lanCardsOf(graph).has(row.card_id));
     // routesSite checks the socket and DNS agree. The matching tunnel must also be the approved one.
@@ -183,11 +216,7 @@ export function observeSiteRoutes(
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
     if (
       evidence &&
-      hostnames.length &&
-      !retire &&
-      !finishes &&
-      !managesData &&
-      placeId === PLACE_EDGE_ID &&
+      takesNewAccess(own) &&
       fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
       activeSiteRevision(sql, row.card_id) === row.revision
     ) {

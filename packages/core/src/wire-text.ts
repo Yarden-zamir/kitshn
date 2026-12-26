@@ -28,13 +28,19 @@ const unseen = (role: string) => `You do not see this ${role}. kitshn checks it 
 export const UNSEEN_RECIPIENT = unseen("recipient");
 export const UNSEEN_APPROVER = unseen("approver");
 
+const UNSEEN = ":hidden-";
+/** Stands for an approver whom the reader does not see on the map. It says that there is one, and nothing else. */
+export const unseenApprover = (n: number) => (UNSEEN + n) as MemberId;
+export const isUnseenApprover = (id: string) => id.startsWith(UNSEEN);
+export const UNSEEN_PERSON = "somebody whom you do not see";
+
 type Members = { readonly members: ReadonlyMap<MemberId, Member> };
 // A single review can name the same people on many descendant Cards.
 const collisions = new WeakMap<Members, ReadonlySet<string>>();
 /** The name of a member, with its id when two members share the name. An unknown member keeps its id. */
 export function distinctName(graph: Members, id: string) {
   const member = graph.members.get(id as MemberId);
-  if (!member) return id;
+  if (!member) return isUnseenApprover(id) ? UNSEEN_PERSON : id;
   let duplicates = collisions.get(graph);
   if (!duplicates) {
     duplicates = duplicateNames(graph.members.values());
@@ -59,7 +65,7 @@ export function ageLabel(ms: number) {
 export function methodLabel(id: string) {
   switch (id) {
     case "access-passkey":
-      return "Cloudflare · valid passkey session (10 min)";
+      return "Passkey login at Cloudflare";
     case "trusted-device":
       return "Trusted device";
     case BROWSER_VERIFICATION_METHOD:
@@ -79,6 +85,14 @@ export function methodLimit(method: VerificationMethod | undefined, age: number)
   return "Cannot verify a single action";
 }
 
+/** `Dana and one more`: everybody who has to approve. */
+export function approverList(ids: readonly MemberId[], name: (id: MemberId) => string): string {
+  const seen = ids.filter((id) => !isUnseenApprover(id));
+  const more = ids.length - seen.length;
+  const rest =
+    more === 0 ? [] : [`${more === 1 ? "one" : more} ${seen.length > 0 ? "more" : "whom you do not see"}`];
+  return new Intl.ListFormat("en", { type: "conjunction" }).format([...seen.map(name), ...rest]);
+}
 /** Who approves, in the same words wherever a share shows it. */
 export const approverText = (name: string, self: boolean | undefined) =>
   name + (self === false ? ", never for their own request" : "");

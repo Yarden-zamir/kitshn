@@ -2,7 +2,9 @@
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
 import {
   INTENT_HEADER,
+  LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
@@ -25,6 +27,10 @@ export type OpAnswer<T = unknown> =
       readonly ok: false;
       readonly askId: string;
       readonly identityRequest?: true;
+      /** The last approval starts the call, so nobody has to wait or send it again. */
+      readonly startsItself?: true;
+      /** The command will get no input, although this client offered some, as it always does. */
+      readonly withoutInput?: true;
       readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
@@ -40,6 +46,8 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
+  /** The time for each answer of kitshn. A wait for approvals between two of them has its own (`requestWait`). */
+  readonly limitMs?: number;
   /** Stop waiting without aborting an operation that may already have committed. */
   readonly requestWait?: {
     readonly signal?: AbortSignal | undefined;
@@ -48,6 +56,8 @@ export interface CallOptions {
   };
   /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
   readonly noAsk?: true;
+  /** This call goes out again on its approvals: never ask anew (`REPEAT_HEADER`). */
+  readonly repeats?: boolean;
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
   readonly intent?: string;
 }
@@ -115,6 +125,10 @@ export const opPath = (name: string, passkey = false, oidc = false) =>
 export const askLink = (server: string, askId: string) =>
   new URL(`/ask/${encodeURIComponent(askId)}`, server).href;
 
+/** The same call without the input that kitshn said it would not get, so no later share gives it back. */
+export const withoutStdin = (input: unknown) =>
+  isRecord(input) ? { ...input, stdin: false, stdinByDefault: undefined } : input;
+
 /** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
 function toAnswer(value: unknown): OpAnswer | null {
   if (!isRecord(value)) return null;
@@ -160,9 +174,18 @@ export function opClient(
   headers: Credentials,
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
-  waitForRequest?: (name: string, id: string, signal: AbortSignal) => Promise<void>,
+  waitForRequest?: (name: string, id: string, signal: AbortSignal, withoutInput: boolean) => Promise<void>,
+  /** Makes a login of kitshn from one that is from before combined approvals. False: there is nothing to make. */
+  renew?: () => Promise<boolean>,
 ): OpClient {
-  async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
+  const call = (name: string, input: unknown, own?: CallOptions) => attempt(name, input, own);
+  /** `renewed`: the second try of a call, with a new login. There is no third one. */
+  async function attempt(
+    name: string,
+    input: unknown,
+    own: CallOptions = {},
+    renewed = false,
+  ): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
     const authHeaders = await callHeaders(
       headers,
@@ -191,15 +214,22 @@ export function opClient(
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
         ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
+        ...(options.repeats ? { [REPEAT_HEADER]: "1" } : {}),
+        // The WebSocket of Node takes no certificate (session.ts).
+        ...(process.versions.bun ? { [LOCAL_ROUTE_HEADER]: "1" } : {}),
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
         ...(options.body === undefined
           ? { "content-type": "application/json" }
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
       },
       body: options.body ?? json,
-      signal: options.signal ?? null,
     } satisfies RequestInit;
-    async function send(parent?: string): Promise<OpAnswer> {
+    const { limitMs, signal: stopped } = options;
+    const signalNow = () =>
+      limitMs === undefined
+        ? (stopped ?? null)
+        : AbortSignal.any([AbortSignal.timeout(limitMs), ...(stopped ? [stopped] : [])]);
+    async function send(parent?: string, body = init.body): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
         const transportFailure = (error: unknown): never => {
@@ -209,10 +239,21 @@ export function opClient(
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
-        const response = await fetcher(
-          url,
-          parent ? { ...init, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
-        ).catch(transportFailure);
+        const response = await fetcher(url, {
+          ...init,
+          body,
+          signal: signalNow(),
+          ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
+        }).catch(transportFailure);
+        const again = async () =>
+          !renewed && !personal && !service && !oidc && !options.passkey && (await renew?.())
+            ? attempt(name, input, { ...own, requestId }, true)
+            : null;
+        // Only the refusal of a login from before says so. Nothing happened, so the same call goes once more.
+        if (response.status === 403 && response.headers.get("Kitshn-Identity") === "on") {
+          const answer = await again();
+          if (answer) return answer;
+        }
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";
@@ -242,9 +283,23 @@ export function opClient(
             "data" in raw
           )
             return fail("Cannot continue this identity request. Check the request before acting again.");
+          if (raw["startsItself"] === true)
+            return { ok: false, askId: raw["askId"], identityRequest: true, startsItself: true };
           if ((service || oidc) && !("handle" in raw))
-            return { ok: false, askId: raw["askId"], identityRequest: true };
-          if (!personal || !waitForRequest)
+            return {
+              ok: false,
+              askId: raw["askId"],
+              identityRequest: true,
+              ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
+            };
+          // The new login finds the same request, and waits for it.
+          const answer = await again();
+          if (answer) return answer;
+          if (!personal)
+            return fail(
+              `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,
+            );
+          if (!waitForRequest)
             return fail("Cannot continue this identity request. Check the request before acting again.");
           const wait = options.requestWait;
           const signals = [AbortSignal.timeout(wait?.timeoutMs ?? 15 * 60_000)];
@@ -252,9 +307,12 @@ export function opClient(
           if (wait?.signal) signals.push(wait.signal);
           const stop = AbortSignal.any(signals);
           await wait?.pending?.();
-          await waitForRequest(name, raw["askId"], stop);
+          await waitForRequest(name, raw["askId"], stop, raw["withoutInput"] === true);
           if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
-          return send(raw["askId"]);
+          return send(
+            raw["askId"],
+            raw["withoutInput"] === true ? JSON.stringify(withoutStdin(input)) : init.body,
+          );
         }
         const answer = toAnswer(raw);
         if (personal && !response.ok && (answer?.ok || (answer && "askId" in answer)))

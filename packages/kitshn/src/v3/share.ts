@@ -5,7 +5,7 @@ import { HOSTNAME, isIncluded, zoneCardId, zoneOfCard, type CardId } from "@kits
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, EACH_ASKS } from "@kitshn/core/client";
 import { askLink } from "./client.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import {
@@ -22,7 +22,7 @@ import {
 } from "./common.ts";
 import { shareTtlOf } from "./syntax.ts";
 import { runApproved, stoppedText } from "./approval.ts";
-import { findPlace, readState, type Place, type Remote } from "./remote.ts";
+import { clockTime, findPlace, readState, type Place, type Remote } from "./remote.ts";
 
 const DEFAULT_TTL = "1h";
 
@@ -161,9 +161,22 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   let keep = false;
   const setup = async (op: string, input: Record<string, unknown>) => {
     keep = true;
-    let answer = await client.call(op, input, {
-      requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
-    });
+    const send = (noAsk?: true) =>
+      client.call(op, input, {
+        requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
+        ...(noAsk ? { noAsk } : {}),
+      });
+    // Before the first step asks somebody: whether each of the steps would.
+    let answer = await send(op === "card.create" || undefined);
+    if (!answer.ok && "error" in answer && answer.error.code === "approval") {
+      if (answer.error.message === EACH_ASKS) {
+        keep = false;
+        return fail(
+          `This makes a card, opens its address and deletes the card again, and each step would ask for approvals. With a card that stays, it asks once: kitshn share localhost:${share.port} --card <card> --hostname ${hostname}`,
+        );
+      }
+      answer = await send();
+    }
     if (share.approvalMs !== undefined && !signalled) {
       const result = await runApproved(remote, op, answer, {
         ms: share.approvalMs,
@@ -222,7 +235,10 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    const publicEnd = share.public ? Date.now() + ttl : null;
+    // Several approvals open the address for a time of their own.
+    const approvedEnd =
+      isRecord(shared) && typeof shared["endsAt"] === "number" ? shared["endsAt"] : Infinity;
+    const publicEnd = share.public ? Math.min(Date.now() + ttl, approvedEnd) : null;
     if (publicEnd !== null)
       await setup("wire.set", {
         wireId: null,
@@ -240,17 +256,22 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    const remaining = publicEnd === null ? ttl : publicEnd - Date.now();
-    if (remaining <= 0) return fail("The public share expired during setup.");
+    const approvedFor = approvedEnd - Date.now();
+    const remaining = Math.min(publicEnd === null ? ttl : publicEnd - Date.now(), approvedFor);
+    if (remaining <= 0) return fail("The share expired during setup.");
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
       io.err(
         `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
       );
     const duration = ttl - remaining >= 1000 ? Math.ceil(remaining / 1000) + "s" : ttlText;
-    io.err(`kitshn: Ctrl-C to stop; expires in ${duration}.`);
+    const byApproval = approvedFor < ttl;
+    const ends = byApproval ? `closes at ${clockTime(approvedEnd)}, as approved` : `expires in ${duration}`;
+    io.err(`kitshn: Ctrl-C to stop; ${ends}.`);
     const reason = await waitForStop(io, remaining, signalPromise);
-    io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${label}.`);
+    io.err(
+      `kitshn: ${reason === "ttl" ? `${byApproval ? "the approved time" : ttlText} passed` : "stopping"}; removing ${label}.`,
+    );
     return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {
     if (keep) {

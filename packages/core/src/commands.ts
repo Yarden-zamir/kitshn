@@ -2,17 +2,14 @@ import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
 
-/** The changes of the map that a page sends with its verified login, so they can ask for a verification too. */
-export const identityMapOperations = [
+/** The changes of the map that can ask several people. */
+export const mapOperations = [
   "room.rename",
+  "card.look",
+  "card.look_end",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",
-] as const satisfies readonly OpName[];
-
-/** The changes of the map that can ask several people. */
-export const mapOperations = [
-  ...identityMapOperations,
   "card.create",
   "card.move",
   "card.delete",
@@ -21,6 +18,7 @@ export const mapOperations = [
   "card.remove_capability",
   "place.set_ingress",
   "place.set_mesh",
+  "place.set_local_network",
   "room.create",
   "room.move",
   "room.turn_into_room",
@@ -38,6 +36,10 @@ export const deployOperations = [
 ] as const;
 
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
+
+/** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
+export const answersOnce = (name: string) =>
+  ["proxy.issue_token", "github.mint_token", "accounts.login"].includes(name);
 
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";

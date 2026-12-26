@@ -1,6 +1,7 @@
 // The server entry: the client entry plus the Effect Schema OpRegistry.
 export * from "./client.ts";
 export * from "./ask-inputs.ts";
+export * from "./schedule-words.ts";
 export * from "./version-changes.ts";
 export * from "./code-change.ts";
 export * from "./ops.ts";
@@ -16,3 +17,5 @@ export * from "./secret-mask.ts";
 export * from "./builtin-client.ts";
 export * from "./drivers.ts";
 export * from "./request-contract.ts";
+export { OPERATION_LEVELS } from "./levels.generated.ts";
+export { CARD_OPERATIONS } from "./card-operations.generated.ts";

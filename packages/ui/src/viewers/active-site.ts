@@ -1,6 +1,7 @@
 // The `site` plugin ops of a `site` card (packages/edge/src/v3/plugins/site.ts): its Active Site config, its data and
 // the log of its queued hook calls. The types come from the runtime contract as type-only imports, so the map bundle
 // takes no `effect` (bundle-guard.ts); the decoders check the outer shape only, because the Worker owns the schemas.
+import { approvalOf, type ActionApproval } from "../rooms/actions.ts";
 import {
   EVERYONE_MEMBER_ID,
   atLeast,
@@ -93,6 +94,8 @@ export interface RowsPage {
 export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
+  /** The hooks and webhooks that rest on approvals, by `hook:<name>` and `webhook:<name>`. */
+  readonly approvals: (cardId: CardId, call?: ReadCall) => Promise<ReadonlyMap<string, ActionApproval>>;
   readonly kvGet: (cardId: CardId, key: string, call?: ReadCall) => Promise<EntryView>;
   readonly kvSet: (
     cardId: CardId,
@@ -107,7 +110,7 @@ export interface SitesSource {
     id: string,
     ifVersion: number | string,
   ) => Promise<void>;
-  readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
+  readonly sql: (cardId: CardId, sql: string, opts?: ReadCall) => Promise<QueryResult>;
   readonly uploadStats: (cardId: CardId, call?: ReadCall) => Promise<UploadStats>;
   readonly deliveries: (cardId: CardId, call?: ReadCall) => Promise<readonly HookDelivery[]>;
   readonly replay: (cardId: CardId, deliveryId: string) => Promise<HookDelivery>;
@@ -119,7 +122,7 @@ export interface SitesSource {
   /** `site.go_back`: starts and answers at once. `time` shows how it goes. `to` is a time in milliseconds. */
   readonly goBack: (cardId: CardId, to: number) => Promise<void>;
   readonly undoGoBack: (cardId: CardId, change: number) => Promise<void>;
-  readonly exportData: (cardId: CardId) => Promise<SiteSnapshot>;
+  readonly exportData: (cardId: CardId, opts?: ReadCall) => Promise<SiteSnapshot>;
   readonly importData: (cardId: CardId, snapshot: SiteImport) => Promise<{ kv: number; rows: number }>;
 }
 
@@ -186,6 +189,16 @@ export const httpSites: SitesSource = {
   async configure(cardId, active) {
     await call("site.configure", { cardId, active });
   },
+  approvals: async (cardId, opts) => {
+    const data = await call("site.approvals", { cardId }, opts);
+    if (!isRecord(data) || !Array.isArray(data.approvals)) return fail("site.approvals");
+    return new Map(
+      data.approvals.flatMap((each) => {
+        const approval = isRecord(each) ? approvalOf(each.approval) : null;
+        return approval && typeof each.name === "string" ? [[each.name, approval] as const] : [];
+      }),
+    );
+  },
   kvGet: async (cardId, key, opts) => decodeEntry(await call("site.kv_get", { cardId, key }, opts)),
   kvSet: async (cardId, key, value, ifVersion) =>
     decodeEntry(
@@ -201,7 +214,7 @@ export const httpSites: SitesSource = {
   async deleteRow(cardId, collection, id, ifVersion) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id, ifVersion });
   },
-  sql: async (cardId, sql) => decodeQuery(await call("site.sql", { cardId, sql })),
+  sql: async (cardId, sql, opts) => decodeQuery(await call("site.sql", { cardId, sql }, opts)),
   async uploadStats(cardId, opts) {
     const data = await call("site.uploads_stats", { cardId }, opts);
     if (!isRecord(data) || typeof data.count !== "number" || typeof data.totalBytes !== "number")
@@ -239,7 +252,7 @@ export const httpSites: SitesSource = {
   async undoGoBack(cardId, change) {
     await call("site.undo_go_back", { cardId, change }, { passkey: true });
   },
-  exportData: async (cardId) => decodeSnapshot(await call("site.export", { cardId })),
+  exportData: async (cardId, opts) => decodeSnapshot(await call("site.export", { cardId }, opts)),
   async importData(cardId, snapshot) {
     const data = await call("site.import", { cardId, snapshot });
     if (!isRecord(data) || typeof data.kv !== "number" || typeof data.rows !== "number")

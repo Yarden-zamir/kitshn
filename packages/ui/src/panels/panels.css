@@ -99,6 +99,10 @@
   flex-wrap: wrap;
   align-items: center;
 }
+/* On a phone, the text keeps a row with its tag, and the buttons share the next one. */
+.panel-locked > .grow {
+  flex: 1 1 11rem;
+}
 .panel-locked-why {
   flex-basis: 100%;
 }

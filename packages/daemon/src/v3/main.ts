@@ -13,6 +13,7 @@ import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, isServed, updateGate } from "../boot.ts";
+import { adopt, holds, stopForGood } from "../kept.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 import { defaultPluginSocket } from "./cli-shared.ts";
 
@@ -85,6 +86,8 @@ export type Command =
   | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
   /** The job-shim of one Job (job-shim.ts): the daemon starts it, never a person. */
   | { readonly kind: "job-shim"; readonly folder: string }
+  /** The TLS of the streams to other machines (tls-helper.ts): the daemon starts it, never a person. */
+  | { readonly kind: "tls-helper" }
   /**
    * `kitshn ssh-shim`: the `kitshn-ssh` of the app CLI in this binary, for `GIT_SSH_COMMAND`, `rsync -e` and the
    * ProxyCommand of `kitshn ssh`.
@@ -150,6 +153,7 @@ export function parseCommand(
     const target = rest.find((word) => !word.startsWith("-"));
     return { kind: "help", command: target ?? (isHelp(rest) ? "help" : null) };
   }
+  if (name === "tls-helper" && rest.length === 0) return { kind: "tls-helper" };
   if (name === "job-shim")
     return rest.length === 1 && rest[0] !== ""
       ? { kind: "job-shim", folder: rest[0]! }
@@ -274,6 +278,7 @@ export async function runDaemon(config: DaemonConfig, runtime: Runtime): Promise
     runtime.onSignal(signal, async () => {
       if (stopping) return;
       stopping = true;
+      stopForGood();
       runtime.log(`${signal}: the daemon stops`);
       try {
         await stop();
@@ -338,6 +343,8 @@ async function main() {
       await (await import("./job-shim.ts")).runJobShim(command.folder);
       process.exit(0);
       return;
+    case "tls-helper":
+      return (await import("./tls-helper.ts")).runTlsHelper();
     case "usage": {
       // C6 of the UX audit: bad arguments exit 2, with the synopsis of the command as the next step.
       const { usageHint } = await import("kitshn/help");
@@ -349,7 +356,9 @@ async function main() {
     }
     case "run": {
       const { config } = command;
-      if (await isServed(config.pluginSocket)) {
+      adopt();
+      // A socket that this daemon kept over its update answers too.
+      if (!holds({ path: config.pluginSocket }) && (await isServed(config.pluginSocket))) {
         const { usageHint } = await import("kitshn/help");
         console.error(
           `kitshn: the kitshn service already runs on this machine. To restart it, run: kitshn service restart\n${usageHint("run", "daemon")}`,

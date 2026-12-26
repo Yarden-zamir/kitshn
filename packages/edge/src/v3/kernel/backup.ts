@@ -19,7 +19,15 @@ import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  stillAllowed,
+  type OpContext,
+  type Plugin,
+} from "../plugins/contract.ts";
 import { placeOfClient, type ConnectBridge } from "./connect.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { pauseModeOf } from "./op.ts";
@@ -95,7 +103,7 @@ export interface BackupConfig {
   /** K-1815: the Worker secret `KITSHN_BACKUP_KEY`, from which each card's repository password comes. */
   readonly key: string;
   readonly sql: SqlStorage;
-  readonly bridge: Pick<ConnectBridge, "sendJob">;
+  readonly bridge: Pick<ConnectBridge, "sendJob" | "connected">;
   readonly publish: (events: readonly Broadcast[]) => void;
 }
 
@@ -241,6 +249,20 @@ export interface Backups {
 export function backups(config: BackupConfig): Backups {
   const { sql, bridge, publish } = config;
 
+  const offline = (cardId: CardId) =>
+    new PluginError("offline", `The machine of ${cardId} is not connected. Try again when it is online.`);
+  function placeFor(cardId: CardId): CardId {
+    const card = store.getCard(sql, cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const placeId = machinePlace(card);
+    if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+    return placeId;
+  }
+  /** Nobody is asked for a Job that no machine takes now. */
+  const beforeAsk = ({ cardId }: { readonly cardId: CardId }, _member: string, asks: boolean) => {
+    if (asks && !bridge.connected(placeFor(cardId))) throw offline(cardId);
+  };
+
   /**
    * Sends one job to the place of `cardId` and records its row, with the run ids in `progress` so a later restore
    * finds them. Nothing is written when the machine is offline or kitshn is paused.
@@ -254,21 +276,16 @@ export function backups(config: BackupConfig): Backups {
     kind: "backup" | "restore",
     runs: { readonly [key: string]: string },
     command: (password: string) => JobCommand,
+    context?: OpContext,
   ): Promise<string> {
     const password = await backupPassword(config.key, cardId);
+    if (context) stillAllowed(context);
     // From here on synchronous: the row exists before any `jobResult` of the daemon can arrive.
     // K-1504: checked again after the await, so a pause that came meanwhile still stops the job.
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
-    const card = store.getCard(sql, cardId);
-    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    const placeId = machinePlace(card);
-    if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+    const placeId = placeFor(cardId);
     const id = newJobNumber();
-    if (!bridge.sendJob(placeId, id, command(password)))
-      throw new PluginError(
-        "offline",
-        `The machine of ${cardId} is not connected. Try again when it is online.`,
-      );
+    if (!bridge.sendJob(placeId, id, command(password))) throw offline(cardId);
     const job: store.Job = {
       id: String(id),
       // The machine itself for a machine card, whose own `placeId` is null.
@@ -309,21 +326,32 @@ export function backups(config: BackupConfig): Backups {
     now: number,
     cardId: CardId,
     commandId?: string,
+    context?: OpContext,
   ) {
     const runId = crypto.randomUUID() as CardId;
-    const jobId = await dispatch(caller, cause, commandId, now, cardId, "backup", { runId }, (password) => ({
-      kind: "backup",
+    const jobId = await dispatch(
+      caller,
+      cause,
+      commandId,
+      now,
       cardId,
-      runId,
-      password,
-      // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found. The files of visitors do
-      // not count, so strangers who fill a Site cannot stop the backups of every app.
-      bucketBytes:
-        Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0) -
-        ((JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "{}") as Partial<StorageParts>).uploads ?? 0),
-      // K-1817: prune once a week, on Sundays (UTC).
-      prune: new Date(now).getUTCDay() === 0,
-    }));
+      "backup",
+      { runId },
+      (password) => ({
+        kind: "backup",
+        cardId,
+        runId,
+        password,
+        // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found. The files of visitors do
+        // not count, so strangers who fill a Site cannot stop the backups of every app.
+        bucketBytes:
+          Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0) -
+          ((JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "{}") as Partial<StorageParts>).uploads ?? 0),
+        // K-1817: prune once a week, on Sundays (UTC).
+        prune: new Date(now).getUTCDay() === 0,
+      }),
+      context,
+    );
     return { jobId, runId };
   }
 
@@ -355,6 +383,7 @@ export function backups(config: BackupConfig): Backups {
         ...onCard("control"),
         shows: { cardId: TARGET },
         after: BY_CALL,
+        beforeAsk,
         run: (context, input) =>
           backup(
             context.caller.memberId,
@@ -362,6 +391,7 @@ export function backups(config: BackupConfig): Backups {
             context.now,
             input.cardId,
             context.caller.commandId,
+            context,
           ),
       }),
       restore: callOp({
@@ -382,9 +412,21 @@ export function backups(config: BackupConfig): Backups {
               ? said`a time that kitshn does not know (${id})`
               : said`${timeText(at)} (${id})`;
           }),
-          paths: decides("Replaces what is there now at"),
+          paths: decides.line((paths: readonly string[]) => [
+            said`Replaces what is there now at: ${paths}`,
+            said`First kitshn keeps what is there now as another backup.`,
+          ]),
         },
         after: BY_CALL,
+        beforeAsk(input, memberId, asks) {
+          beforeAsk(input, memberId, asks);
+          const point = restorePoints(sql, input.cardId).find(({ runId }) => runId === input.runId);
+          if (asks && point && point.state !== "succeeded")
+            throw new PluginError(
+              "invalid",
+              `The backup ${input.runId} did not succeed, so it restores nothing.`,
+            );
+        },
         async run(context, input) {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
           const beforeRunId = crypto.randomUUID() as CardId;
@@ -405,6 +447,7 @@ export function backups(config: BackupConfig): Backups {
               password,
               paths: input.paths,
             }),
+            context,
           );
           return { jobId, runId: beforeRunId };
         },

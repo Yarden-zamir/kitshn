@@ -1,8 +1,8 @@
-import { describeTarget, findTargets, type DiscoveryTarget } from "@kitshn/core/discovery";
+import { NOT_REGISTERED, describeTarget, findTargets, type DiscoveryTarget } from "@kitshn/core/discovery";
 import { HIDDEN_PLACE_ID, parseDoDraft } from "@kitshn/core/client";
 import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 import { fail, usage } from "../cli-error.ts";
-import { isOidc, type OpClient } from "./client.ts";
+import { isOidc, type CallOptions, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { paramHint } from "./completion.ts";
 import { findCard, readState } from "./remote.ts";
@@ -41,6 +41,23 @@ export async function discoverySupport(mcp: McpTarget) {
   const catalog = await toolDescriptors({ ...mcp, credentials: async () => auth });
   return { ...catalog, passive: supportsPassive(catalog, "state.read") };
 }
+/**
+ * A client for commands that only look. A look makes no Member, so for the first command of a new agent this makes the
+ * plain `state.read` once, which needs no approval, and looks again.
+ */
+export function registering(client: OpClient): OpClient {
+  let tried = false;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const answer = await client.call(name, input, options);
+    if (tried || answer.ok || !("error" in answer) || answer.error.message !== NOT_REGISTERED) return answer;
+    tried = true;
+    const read = await client.call("state.read", {});
+    if (read.ok) return client.call(name, input, options);
+    return "error" in read ? read : answer;
+  };
+  return { ...client, call: call as OpClient["call"] };
+}
+
 export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeof discoverySupport>>) {
   if (!catalog.passive)
     return fail(

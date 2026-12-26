@@ -14,7 +14,16 @@ import {
 import { renderAsk } from "../../../core/src/ask.ts";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
-import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoable } from "./consequences.ts";
+import {
+  accessText,
+  changesOf,
+  commandMusts,
+  merged,
+  mustsOf,
+  revisionOf,
+  sentenceOf,
+  undoable,
+} from "./consequences.ts";
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 import { demoReleaseAsks } from "./demo-releases.ts";
@@ -181,6 +190,10 @@ describe("the inputs of a call", () => {
   it("take the place of a text that names only the access, and of no other text", () => {
     expect(titles(decided({ lines: inputs }, bare))).toEqual(["What it asks for"]);
     expect(titles(decided({ lines: [] }, bare))).toEqual(["Exactly this"]);
+    const look = { ...bare, op: "card.look", command: "look inside the card Shop for an hour" };
+    expect(titles(decided({ lines: inputs }, look))).toEqual(["What it asks for"]);
+    const site = { ...bare, op: "site.configure", command: "set the Active Site features of Shop" };
+    expect(titles(decided({ lines: inputs }, site))).toEqual(["What it asks for"]);
     const text = `service.apply ${"y".repeat(120)}`;
     expect(titles(decided({ lines: inputs }, { ...bare, command: text }))).toEqual([
       "Exactly this",
@@ -256,4 +269,43 @@ it("puts a name in place of an id only where kitshn put the target", () => {
   expect(text({ ...notes, spots: [{ at: 21, length: 5, is: "card" }] })).toBe(
     "Change the card box: notes box",
   );
+});
+
+it("says in one red box what of a command stays hidden, and nothing when all shows", () => {
+  const red = (variables: string[], input: Parameters<typeof commandMusts>[0]["input"] = "none") =>
+    merged(commandMusts({ argv: ["ls"], facts: [], variables, input }, "Kim")).filter(
+      ({ tone }) => tone === "coral",
+    );
+  expect(red([])).toEqual([]);
+  expect(red(["NODE_OPTIONS", "DATABASE_URL"])[0]!.lines).toEqual([
+    "Kim set NODE_OPTIONS and DATABASE_URL. You do not see their values, and they can change what the command does.",
+  ]);
+  expect(red([], { bytes: 2048, sha256: "a".repeat(64) })[0]!.lines).toEqual([
+    "Kim sends a file of 2 KB to it. You do not see what is in the file.",
+  ]);
+  const both = red(["LEVEL"], "typed");
+  expect(both).toHaveLength(1);
+  expect(both[0]!.lines).toEqual([
+    "Kim set LEVEL. You do not see its value, and it can change what the command does.",
+    "Kim can type anything into it while it runs, and you do not see it.",
+  ]);
+});
+
+it("shows each hidden character in a row of a command, so a folder cannot look like another one", () => {
+  const facts = [{ label: "Folder", value: "/srv/\u202Egpj.exe\n/etc" }];
+  const rows = commandMusts({ argv: ["ls"], facts, variables: [], input: "none" }, "Kim").find(
+    ({ title }) => title === "Where and with what",
+  )!.lines;
+  expect(rows).toEqual(["\u2068Folder\u2069 · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
+});
+
+it("shows a query alone, with its line breaks and every character that hides", () => {
+  const facts = [{ label: "Value name, a text", value: "Pear" }];
+  const argv = ["SELECT 1\nWHERE 'a' = \"b\u200b\" -- Approve once"];
+  const command = { argv, query: true, facts, variables: [], input: "none" } as const;
+  const musts = commandMusts(command, "Kim").filter(({ lines }) => lines.length > 0);
+  expect(musts.map(({ title, lines }) => [title, ...lines])).toEqual([
+    ["The query, 2 lines", "SELECT 1↵\nWHERE 'a' = \"b\\u200b\" -- Approve once"],
+    ["The values in it", "\u2068Value name, a text\u2069 · \u2068Pear\u2069"],
+  ]);
 });

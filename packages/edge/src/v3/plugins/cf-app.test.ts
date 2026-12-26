@@ -109,6 +109,36 @@ describe("cf-app", () => {
     expect(await callPlugin(plugin(api), "cf-app.teardown", { cardId: "app1" })).toEqual({});
   });
 
+  it("teardown keeps the storage once the access ended, and the same call goes on later", async () => {
+    const { api, calls } = fakeApi();
+    const ids = new Map([
+      ["CACHE", "ns-1"],
+      ["PAGES", "ns-2"],
+    ]);
+    const kv = {
+      get: (_: unknown, name: string) => ids.get(name) ?? null,
+      put: () => {},
+      list: () => [...ids].map(([name, namespaceId]) => ({ name, namespaceId })),
+      removeAll: () => ids.clear(),
+    };
+    const teardown = (allowed: () => boolean) =>
+      callPlugin(
+        cfAppPlugin({ ...config(api), kv }),
+        "cf-app.teardown",
+        { cardId: "app1" },
+        { authorized: allowed },
+      );
+    const deleted = () =>
+      calls.filter((call) => call.includes("/namespaces/")).map((call) => call.split("/").at(-1));
+    // It ends while the first storage goes.
+    await expect(teardown(() => deleted().length === 0)).rejects.toThrow("before it was done");
+    expect(deleted()).toEqual(["ns-1"]);
+    expect(ids.size).toBe(2);
+    await teardown(() => true);
+    expect(deleted()).toEqual(["ns-1", "ns-1", "ns-2"]);
+    expect(ids.size).toBe(0);
+  });
+
   it("exposes each hostname as a worker exposure and records deploys as jobs", () => {
     const registry = createRegistry([plugin(fakeApi().api)]);
     expect(registry.exposuresOf(pluginCard({ ...app, id: cardId("app1") }))).toEqual([

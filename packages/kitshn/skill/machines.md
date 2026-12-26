@@ -9,6 +9,8 @@ Join a machine to run commands, host apps or connect a local plugin such as T3 C
 - **Check the map.** Review Wires on the destination Room and its parents. In **Who → Auto sets**, check grants to **Machines** (`all:machines`). The new machine joins that set automatically. Choose **Private** to avoid grants from a shared Room. Grants from the top Room still apply.
 - **On a shared host**, other local users can use the loopback mesh with the machine’s access. To disable it, set `KITSHN_MESH_PORT=off` in the daemon service environment. On Linux, you can create a user service override before the join.
 
+- **On a network that you do not trust**, the machine opens a port for a moment when you call it from the same network. Only that call gets in. To turn this off, set **Local network** to **Off** on the machine Card, or `KITSHN_LOCAL_NETWORK=off` in the daemon service environment.
+
 ### Disable the mesh on Linux
 
 ```sh
@@ -101,6 +103,10 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - A machine with an older version can only say that its update waits.
 - While a machine is offline, its card says how many runs of [events](events.md) wait for it. Turn it on, and they start.
 - **1 connection instead of 4** means that the tunnel hangs on its last connection to Cloudflare. When that one breaks, the public pages of the machine close. Check its network and run `kitshn service restart --tunnel` on it. Its pages and open terminals are away for a moment.
+- **Large answers get lost in its tunnel** means that the pages of the machine stay empty from outside, although everything runs. A VPN on the machine can do that. kitshn asks for a large answer through the tunnel every five minutes, and soon after the machine wakes or changes its network. If three in a row get lost while small ones pass, it changes the protocol of the tunnel from QUIC to HTTP/2 and says when. Open terminals and pages of the machine are away for a moment. The usual protocol comes back when the machine starts again or changes its network.
+- A call from one machine to an app on another ends with `504` after about 20 seconds when that machine gives no answer through Cloudflare at all. An app that only takes its time is not cut.
+
+- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. kitshn removes old build cache itself, but only where Docker runs without root in the account of kitshn. Elsewhere, look at `docker system df` on the machine.
 
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.
 

@@ -420,8 +420,11 @@ export function releaseFolder() {
   return { dir, bundle: join(dir, "bundle"), tarball: join(dir, "release.tar.gz") };
 }
 
-/** The Worker of this source as a release. */
-export function buildRelease({ dir, bundle, tarball }: ReturnType<typeof releaseFolder>) {
+/** The Worker of this source as a release. `edit`: what a test changes in it, such as a time that nobody waits for. */
+export function buildRelease(
+  { dir, bundle, tarball }: ReturnType<typeof releaseFolder>,
+  edit?: (worker: string) => string,
+) {
   const config = join(dir, "wrangler.json");
   const worker = join(import.meta.dirname, "worker.ts");
   const settings = { compatibility_date: "2026-10-20", compatibility_flags: ["nodejs_compat"] };
@@ -429,6 +432,7 @@ export function buildRelease({ dir, bundle, tarball }: ReturnType<typeof release
   const args = ["exec", "wrangler", "deploy", "--dry-run", "--outdir", bundle, "-c", config];
   const quiet = { WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true" };
   execFileSync("pnpm", args, { env: { ...process.env, ...quiet } });
+  if (edit) writeFileSync(join(bundle, "worker.js"), edit(readFileSync(join(bundle, "worker.js"), "utf8")));
   writeFileSync(join(bundle, "assets.json"), "{}");
   stampRelease(bundle, tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa");
 }

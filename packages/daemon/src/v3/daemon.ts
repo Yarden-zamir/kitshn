@@ -5,7 +5,13 @@ import type { CardId, CardIssue, PlaceMeshMode, UidCheckMode } from "@kitshn/cor
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
-import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import {
+  KEEPALIVE_MS,
+  SESSION_CLOSE,
+  SESSION_PATH,
+  probeSession,
+  sessionHostname,
+} from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -45,8 +51,10 @@ import {
   connectLoop,
   redeemOverLink,
 } from "./connect.ts";
+import { cacheCleaner } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
+import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
@@ -58,6 +66,7 @@ import { recoverReleases, setComposeContainment } from "./plugins/compose-releas
 import { sitePlugin } from "./plugins/site.ts";
 import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
+import { holds } from "../kept.ts";
 import { opening } from "./opening.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { copiesRoot, copyKeeper } from "./copies.ts";
@@ -81,8 +90,24 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
-import { probeEdge, probeTunnel, sessionProblem, singleSince, tunnelStatus } from "./session-health.ts";
-import { CALM, type TunnelWatch, dropPin, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
+import {
+  type Passes,
+  edgeSource,
+  largePasses,
+  probeEdge,
+  probeTunnel,
+  sessionProblem,
+  singleSince,
+  tunnelStatus,
+} from "./session-health.ts";
+import {
+  CALM,
+  LargeAnswers,
+  type TunnelWatch,
+  dropPin,
+  serviceTunnelWatch,
+  watchTunnel,
+} from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
 import {
@@ -95,6 +120,7 @@ import {
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
+import { TlsHelper } from "./tls-helper.ts";
 import { UpdateHub, type UpdateSessions, UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
@@ -222,9 +248,13 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
  * A loopback port of this daemon, kept in the file `name` of the data folder. It stays the same across starts, because
  * the tunnel leads there. When another program has it by now, a new one takes its place, so the start goes on.
  */
-export async function keptPort(data: string, name: "session-port" | "gate-port"): Promise<number> {
+export async function keptPort(
+  data: string,
+  name: "session-port" | "gate-port" | "local-port",
+): Promise<number> {
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
+  if (holds({ host: "127.0.0.1", port: kept })) return kept;
   const port =
     (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
     (await bindMetricsPort(0));
@@ -534,15 +564,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   );
 
+  const until = opening(options.openingMs);
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
     localService: (cardId) => host.localService(cardId),
     log,
+    until,
   });
   grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
-  const until = opening(options.openingMs);
   const states = new PluginStates();
   const exposures = new ExposureOutcomes();
   exposures.onChange((plugin, outcome) => {
@@ -554,13 +585,22 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const listen = options.sessionListen ?? { port: await keptPort(data, "session-port") };
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
+  // The direct route on the local network (#930): on the map, and `KITSHN_LOCAL_NETWORK=off` wins.
+  const localDoor = new LocalDoor({
+    service: sessionService,
+    port: await keptPort(data, "local-port"),
+    wanted: () => process.env["KITSHN_LOCAL_NETWORK"] !== "off" && policy?.localNetwork() === "direct",
+    log,
+  });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
+  const cleanCache = cacheCleaner({ data, runner, log });
   const metrics = new Metrics({
     runner,
     apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
     previewLimits: (cardId) => composePreviewLimits(data, cardId),
     onHealth: (cardId, health) => current?.cardHealth(cardId, health),
+    onDisk: (issues) => void cardIssues.report("kitshn", placeId, issues),
     host: () => readHost(data),
     log,
   });
@@ -576,7 +616,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     onReport: () => reportSoon(),
     protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
   });
-  const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
+  const service = servicePlugin({
+    data,
+    access,
+    log,
+    onPublished: () => host.refreshExposures(),
+    inUse: (folder) => jobs.uses(folder),
+  });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const sites = sitePlugin({
     data,
@@ -601,6 +647,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         metrics.deployed(cardId);
         host.refreshExposures();
       },
+      onBuilt: () => void cleanCache(),
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
@@ -650,7 +697,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
   await jobs.recover();
   let policy: MachinePolicy | undefined;
+  /** The session host of a machine, or null before kitshn named its zone. */
+  const sessionOrigin = (machineId: string) => {
+    const { zone } = machine.get();
+    const host = zone === null ? null : sessionHostname(machineId, zone);
+    return host === null ? null : `https://${host}`;
+  };
   const sessions = new SessionServer({
+    broke: () => large?.soon(),
     generation: () => (current?.accepted ? current.generation : null),
     authorized: (id) => policy?.allowsSession(id) ?? false,
     jobs,
@@ -695,6 +749,42 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  const places = osProbes(runner);
+  let boot: Promise<string | null> | undefined;
+  const large =
+    tunnelWatch &&
+    new LargeAnswers({
+      data,
+      log,
+      large: async () => {
+        const origin = sessionOrigin(placeId);
+        return origin === null ? "unsure" : largePasses(origin, identity, 15_000);
+      },
+      small: async () => {
+        const [origin, generation] = [sessionOrigin(placeId), current?.generation];
+        if (origin === null || generation === undefined) return false;
+        const login = {
+          "cf-access-client-id": identity.clientId,
+          "cf-access-client-secret": identity.clientSecret,
+        };
+        const url = new URL(SESSION_PATH, origin);
+        return (await probeSession(fetch, url, login, generation)).outcome === "reached";
+      },
+      place: async () => {
+        boot ??= places.bootKey().catch(() => null);
+        const [started, source] = await Promise.all([boot, edgeSource()]);
+        return source === null ? null : `${started} ${source}`;
+      },
+      http2: async (on) => {
+        if (!tunnelWatch.installed() || isTunnelRemoved(data)) return false;
+        restarting = true;
+        try {
+          return await tunnelWatch.http2(on);
+        } finally {
+          restarting = false;
+        }
+      },
+    });
   let checkAfterAccept = false;
   let single: number | null = null;
   const checkSessions = async () => {
@@ -721,10 +811,19 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       };
       const session = sessionProblem(factsForSession);
       const keptCopies = copies.report();
+      const { since: lost = null, changedAt = null } = large?.state() ?? {};
       if (connection === current)
         connection?.reportTunnel({
           sample: { observedAt, state: tunnelStatus(factsForSession) },
           ...(single === null ? {} : { singleMs: Math.max(0, observedAt - single) }),
+          ...(lost === null && changedAt === null
+            ? {}
+            : {
+                large: {
+                  ...(lost === null ? {} : { lostMs: Math.max(0, observedAt - lost) }),
+                  ...(changedAt === null ? {} : { changedMs: Math.max(0, observedAt - changedAt) }),
+                },
+              }),
           update: updates.waits(),
           ...(keptCopies === undefined ? {} : { copies: keptCopies }),
         });
@@ -743,6 +842,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         watchState = step.state;
         if (step.restart && (tunnel === "down" || tunnel === "stopped"))
           void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
+        else void large?.look(tunnelStatus(factsForSession) === "ready" && connection?.accepted === true);
       }
     } finally {
       checking = false;
@@ -780,7 +880,24 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     jobs.close();
   };
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
+  // Windows has no update in place, so there a helper would only cost memory.
+  const helper =
+    process.platform === "win32"
+      ? null
+      : new TlsHelper({ data, command: selfCommand(), lease: () => grants.validUntil, log });
+  const through = new Map<string, Promise<Passes>>();
   const linkOptions = {
+    // Many requests can wait for one machine, and one look tells all of them.
+    through: (machineId: string) => {
+      const origin = sessionOrigin(machineId);
+      if (origin === null) return Promise.resolve<Passes>("unsure");
+      const look =
+        through.get(machineId) ??
+        largePasses(origin, identity, 8000).finally(() => through.delete(machineId));
+      through.set(machineId, look);
+      return look;
+    },
+    ...(helper === null ? {} : { helper }),
     reach,
     token: () => identity,
     log,
@@ -849,6 +966,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
               routes: mesh?.routes() ?? [],
             },
             composeGuard: true,
+            localRoute: true,
             lanDoors: lanDoors.list(),
           };
         },
@@ -857,6 +975,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     );
   } catch (err) {
     links.stop();
+    helper?.stop();
     stopSessions();
     throw err;
   }
@@ -900,6 +1019,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     return meshSwitch;
   };
   await syncMesh();
+
+  const tellLocal = () => localDoor.tell(current);
+  const localTimer = setInterval(() => void tellLocal(), KEEPALIVE_MS);
+  localTimer.unref?.();
 
   // Placement facts (`place:docker`, `place:gpu`): probed in the background, so a slow `docker info` never holds the
   // start; a change sends `status` again.
@@ -961,6 +1084,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     await keptPort(data, "gate-port"),
     undefined,
     until,
+    log,
   );
   policy = new MachinePolicy({
     gateway,
@@ -969,17 +1093,25 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     cursor: recovery.cursor,
-    renewDoors: ports.syncDoors,
-    close: (ids, expired) =>
+    renewDoors: () => {
+      helper?.renew();
+      return ports.syncDoors();
+    },
+    close: (ids, expired) => {
+      if (ids === null) localDoor.close();
       sessions.close(
         ids,
         expired ? SESSION_CLOSE.lease : SESSION_CLOSE.revoked,
         expired ? "Machine policy expired." : "Access revoked.",
-      ),
+      );
+    },
     async sync() {
-      const liveCards = new Set(grants.all().map((table) => table.cardId));
-      cardIssues.pruneCards(liveCards);
+      helper?.renew();
+      cardIssues.pruneCards(grants, placeId);
+      // Without a lease nothing is open, and that says nothing about the approvals.
+      if (policy?.fresh() && localhost.closeEnded(grants)) host.refreshExposures();
       const wanted = wantedDoors(grants.all());
+      void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
       if (
@@ -1002,8 +1134,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const placeWatch = new PlaceWatch({
     data,
     placeId,
-    probes: osProbes(runner),
-    emit: (event) => localEvents.emit(event),
+    probes: places,
+    emit: (event) => {
+      if (event.type === "place.wake") large?.soon();
+      localEvents.emit(event);
+    },
     log,
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
@@ -1070,6 +1205,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         localEvents.online(message.subscribed);
       },
       deliveries,
+      expectLocal: (name) => localDoor.expect(name),
       // A revoked or deleted machine stops its offline triggers at once.
       refused: () => {
         policy?.clear();
@@ -1100,10 +1236,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
+    clearInterval(localTimer);
+    localDoor.close();
     placeWatch.stop();
     localEvents.stop();
     deliveries.stop();
     links.stop();
+    helper?.stop();
     meshStopped = true;
     await meshSwitch;
     mesh?.stop();
@@ -1430,7 +1569,10 @@ export class CardIssueStore {
     }
   }
 
-  pruneCards(liveCards: ReadonlySet<CardId>): void {
+  /** Drops the reports about cards that left the machine. Without a lease nobody knows which did, so all stay. */
+  pruneCards(grants: Pick<GrantTable, "all" | "validUntil">, placeId: CardId): void {
+    if (grants.validUntil === 0) return;
+    const liveCards = new Set([placeId, ...grants.all().map((table) => table.cardId)]);
     for (const [plugin, cards] of this.#byPlugin) {
       for (const cardId of cards.keys()) {
         if (liveCards.has(cardId)) continue;

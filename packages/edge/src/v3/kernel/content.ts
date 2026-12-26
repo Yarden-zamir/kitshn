@@ -41,6 +41,7 @@ import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
+import { movedCopy } from "./site-retention.ts";
 import { howToPublish } from "@kitshn/core/publish";
 import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
 import { OLD_ASSET_MS, isHashedAsset, isRelativePath, validFallback } from "@kitshn/core/paths";
@@ -131,12 +132,24 @@ export const signOutEverybody = (sql: SqlStorage, now: number) =>
 /** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
 export interface ContentViewer {
   readonly login: ContentLogin | null;
+  /** Without a person: the client id of the Access service token that the Worker verified (`serviceMember`). */
+  readonly service?: string | null;
   readonly proofs?: MachineAccess | undefined;
   readonly now: number;
 }
 
 /**
- * A card that everyone views answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
+ * The Member behind an Access service token on the address of a card: a machine, as its own daemon sends it
+ * (`reachOf`). A `token` leaf counts only for an inbound webhook, and its client id never stands for a machine.
+ */
+function serviceMember(graph: Graph, clientId: string, webhook: boolean): MemberId | null {
+  const token = findLeaf(graph, "token", clientId);
+  if (token !== null) return webhook ? token : null;
+  return machineMember(graph, clientId);
+}
+
+/**
+ * A card that everyone views answers anyone, except in `lockdown`. A private card answers a person or a machine that holds it in full (no op list,
  * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
  */
 function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): number | "private" | false {
@@ -145,6 +158,10 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
   const id = cardId as CardId;
   if (!graph.cards.has(id)) return false;
   const pauseMode = pauseModeOf(sql);
+  const machine =
+    viewer.login === null && viewer.service && pauseMode === "off"
+      ? serviceMember(graph, viewer.service, false)
+      : null;
   if (projection) {
     const access = projection.access(id, viewer.now, pauseMode);
     if (access.bypass)
@@ -152,6 +169,10 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
         projection.compileOffline((g) => publicUntil(effectiveAudience(g, cardTarget(id), viewer.now))) ||
         false
       );
+    if (machine !== null)
+      return access.allow.some((entry) => entry.leafId === machine && !entry.needsPasskey)
+        ? "private"
+        : false;
     const { login } = viewer;
     if (
       !login ||
@@ -173,6 +194,12 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
   const audience = effectiveAudience(graph, cardTarget(id), viewer.now);
   const until = publicUntil(audience);
   if (until && pauseMode !== "lockdown") return until;
+  if (machine !== null)
+    return audience.grants.some(
+      (grant) => grant.leafId === machine && isFullGrant(grant) && !grant.needsPasskey,
+    )
+      ? "private"
+      : false;
   const { login } = viewer;
   if (login === null || pauseMode !== "off") return false;
   if (login.issuedAt * 1000 < signedOutAt(sql)) return false;
@@ -240,6 +267,18 @@ function siteKeys(prefix: string, pathname: string): string[] {
 }
 
 /**
+ * The version that Cloudflare still shows of a Site that went to a machine, until its address goes there too, or null
+ * for any other Site. Its data is there for reading, and the object of the Site takes no change.
+ */
+function leftVersion(sql: SqlStorage, card: Card): string | null {
+  if (card.placeId === null || card.placeId === PLACE_EDGE_ID) return null;
+  const copy = movedCopy(sql, card.id);
+  const waits = `SELECT 1 FROM site_releases WHERE card_id=? AND state='routing' AND json_extract(plan,'$.retire.kind')='site'`;
+  // A later release on the machine does not end the wait of the move for its address.
+  return copy && sql.exec(waits, card.id).toArray().length > 0 ? (copy.shows ?? "") : null;
+}
+
+/**
  * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches
  * `siteHostnames` of `files.ts` (`hostnames` wins when set, else `hostname`) and skips sites placed on a machine,
  * whose daemon serves them over the tunnel instead of R2 / SiteDO.
@@ -248,7 +287,6 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
   const host = hostname.toLowerCase();
   let match: Card | null = null;
   for (const card of (currentProjection(sql)?.facts ?? loadGraph(sql)).cards.values()) {
-    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) continue;
     const data = capabilityConfig(card, "workload");
     if (!data || (data.driver !== "site" && data.driver !== "file")) continue;
     const hosts = Array.isArray(data.hostnames)
@@ -257,6 +295,7 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
         ? [data.hostname]
         : [];
     if (!hosts.some((name) => typeof name === "string" && name.toLowerCase() === host)) continue;
+    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID && leftVersion(sql, card) === null) continue;
     if (match) return { broken: "several cards claim " + hostname };
     match = card;
   }
@@ -327,12 +366,14 @@ function hostContent(
             previous: string | null;
           }>(
             `SELECT h.revision, json_extract(r.plan,'$.only') AS only, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects, json_extract(r.plan,'$.liveAt') AS live_at, json_extract(r.plan,'$.previous') AS previous
-  FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
+  FROM (SELECT card_id, coalesce(?2, revision) AS revision FROM site_heads WHERE card_id=?1) h
+  LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id`,
             card.id,
+            leftVersion(sql, card),
           )
           .toArray()[0]
       : undefined;
-  const revision = head?.revision ?? null;
+  const revision = head?.revision || null;
   if (isEmptySite(sql, card.id))
     return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
@@ -638,13 +679,13 @@ export function resolveActiveSite(
   sql: SqlStorage,
   hostname: string,
   viewer: ContentViewer,
-  /** The client id of an Access service token, which only an inbound webhook route takes (a token leaf or a machine). */
-  service: string | null = null,
+  /** The request is for an inbound webhook, which a `token` leaf may call too (`serviceMember`). */
+  webhook = false,
 ): ActiveSiteAnswer {
   const card = cardOfHost(sql, hostname);
   if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
   if (card === null || workloadDriver(card) !== "site") return { kind: "none" };
-  return siteVisit(sql, card, hostname, viewer, service);
+  return siteVisit(sql, card, hostname, viewer, webhook);
 }
 
 /** Who calls the Active Site of a card, wherever it runs. The caller proved the login for this host of the card. */
@@ -653,7 +694,7 @@ export function siteVisit(
   card: Card,
   hostname: string,
   viewer: ContentViewer,
-  service: string | null = null,
+  webhook = false,
 ): ActiveSiteAnswer {
   viewer = observedViewer(sql, card, hostname, viewer);
   const config = activeConfigOf(card);
@@ -676,8 +717,8 @@ export function siteVisit(
   const leafId =
     login !== null
       ? findLeaf(graph, "person", login.email.toLowerCase())
-      : service !== null
-        ? (findLeaf(graph, "token", service) ?? machineMember(graph, service))
+      : viewer.login === null && viewer.service
+        ? serviceMember(graph, viewer.service, webhook)
         : null;
   const open = (index: Graph) => signedInLevel(index, cardId, viewer.now);
   /** What each verified login holds here. A service token proves no person, so it gains nothing. */

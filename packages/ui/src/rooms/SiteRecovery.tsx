@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { type CardId, type ReleaseProgress, RECEIPT_TTL, VERSION_REQUEST } from "@kitshn/core/client";
 import { callOp, isPasskeyRefusal } from "../lib/op.ts";
-import { messageOf, useLoad } from "../panels/load.tsx";
+import { messageOf, useLoad, AskLine } from "../panels/load.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Button } from "../primitives/Button.tsx";
 import {
@@ -14,7 +14,7 @@ import {
   selectedPages,
   type Missing,
 } from "./drop/static-site.ts";
-import { BACKGROUND, type callPluginOp } from "../lib/plugin-op.ts";
+import { type callPluginOp } from "../lib/plugin-op.ts";
 import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
 import { useHold } from "../lib/reload.ts";
@@ -62,11 +62,10 @@ export function SiteRecovery(props: Props) {
   const { viewer, cardId, liveTick } = props;
   const checked = useRef(new Set<string>());
   const unlocked = useRef(false);
-  const { state, reload } = useLoad(
-    async () => {
+  const load = useLoad(
+    async (call) => {
       const query = cardId ? { cardId } : {};
-      const read = (passkey: boolean) =>
-        props.plugin("release.inspect", query, null, { ...BACKGROUND, passkey });
+      const read = (passkey: boolean) => props.plugin("release.inspect", query, null, { ...call, passkey });
       let reply = await read(unlocked.current);
       if (unlocked.current && isPasskeyRefusal(reply)) {
         unlocked.current = false;
@@ -78,8 +77,10 @@ export function SiteRecovery(props: Props) {
     viewer + "/" + cardId,
     liveTick,
   );
+  const { state, reload } = load;
   const [notice, setNotice] = useState<{ message: string; requestId?: string }>({ message: "" });
   if (state.status === "loading") return null;
+  if (load.asks) return <AskLine load={load} what="the state of the last releases" />;
   if (state.status === "failed")
     return (
       <div className="panel-note" role="alert">

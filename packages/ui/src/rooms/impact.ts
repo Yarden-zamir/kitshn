@@ -32,7 +32,9 @@ import {
   type Target,
   type Wire,
   roomTarget,
+  approverList,
 } from "@kitshn/core/client";
+import type { RoomsSnapshot } from "./source.ts";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace, memberName } from "./face.ts";
 import { activeMapWire, cardsInside, isConnectedApp } from "./model.ts";
@@ -50,6 +52,9 @@ export interface Gate {
   readonly viaWhoName?: string;
   /** Who answers the Ask. */
   readonly approverName?: string;
+  readonly approvers?: readonly MemberId[];
+  /** More than one person has to. */
+  readonly several?: boolean;
   /** One sentence: why this gate applies. */
   readonly reason: string;
   /** The word on the gate tag when it is not the word of `kind`: `Paused`. */
@@ -69,7 +74,19 @@ export interface GateOptions {
   readonly requireVisibleWire?: boolean;
   /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
+  /** Everybody who approves a Wire, where that is more than the one that the graph names. */
+  readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
+  /** The open looks inside. One of the viewer covers its reads. */
+  readonly looks?: RoomsSnapshot["looks"];
 }
+export const gateOptionsOf = (
+  snapshot: Pick<RoomsSnapshot, "admin" | "pauseMode" | "approvers" | "looks">,
+): GateOptions => ({
+  complete: snapshot.admin,
+  pauseMode: snapshot.pauseMode,
+  approvers: snapshot.approvers,
+  looks: snapshot.looks,
+});
 
 const isPaused = (options?: GateOptions) => options?.pauseMode !== undefined && options.pauseMode !== "off";
 
@@ -127,8 +144,21 @@ export function gateOf(
 ): Gate {
   const relax = (gate: Gate): Gate => (options?.complete === false && gate.kind === "deny" ? ALLOW : gate);
   if (!graph.members.has(viewer)) return relax({ kind: "deny", reason: "You are not on this map." });
+  // A Room that the viewer does not see, such as the top one.
+  const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
+  if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
   const verdict = evaluateRule(graph, { caller: viewer, passkey: false, requirements }, now);
   if (verdict.verdict === "run") return ALLOW;
+  // A terminal covers one call, and the map does not know which one.
+  const looks =
+    options?.looks?.filter(({ caller, until, terminal }) => !terminal && caller === viewer && until > now) ??
+    [];
+  if (
+    requirements.every(({ targetId, op }) =>
+      looks.some(({ cardId, ops }) => cardId === targetId && op !== null && ops.includes(op)),
+    )
+  )
+    return ALLOW;
   if (verdict.verdict === "ask") {
     if (isPaused(options)) return { kind: "deny", reason: "kitshn is paused (no new approvals)." };
     const [first] = verdict.pending;
@@ -139,11 +169,14 @@ export function gateOf(
       graph,
       myGrants(graph, viewer, first.requirement, false, now).find((grant) => grant.asks === approver),
     );
-    const approverName = memberName(graph, approver);
+    const all = (wire && options?.approvers?.[wire.id]) ?? [approver];
+    const approverName = approverList(all, (id) => memberName(graph, id));
     return {
       kind: "ask",
       ...via(graph, wire),
       approverName,
+      approvers: all,
+      several: all.length > 1,
       reason: `Asks ${approverName}${wire ? ` via ${wireText(graph, wire)}` : ""}.`,
     };
   }
@@ -205,10 +238,7 @@ export function kernelGate(
 ): Gate {
   if (isPaused(options) && blockedByPause(call))
     return { kind: "deny", label: "Paused", reason: "kitshn is paused." };
-  const requirements = kernelRequirements(graph, call);
-  const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
-  if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
-  return gateOf(graph, viewer, requirements, now, options);
+  return gateOf(graph, viewer, kernelRequirements(graph, call), now, options);
 }
 
 /** Whether a new page in this Room needs a request: for its card, or only for its release. */

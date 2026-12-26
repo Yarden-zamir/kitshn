@@ -9,7 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
 import type { HealthDiagnostics } from "../panels/source.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
-import { healthIssues, type HealthInput, type Issue } from "./health.ts";
+import { healthIssues, kindLabel, type HealthInput, type Issue } from "./health.ts";
 import { HealthView } from "./HealthView.tsx";
 import { useHealth } from "./useHealth.ts";
 
@@ -167,6 +167,17 @@ describe("what counts as Fix now", () => {
         .map((each) => each.kind);
     expect(kinds({}).toSorted()).toEqual(["app_drift", "app_health", "disk.full"]);
     expect(kinds({ photos: missing })).toEqual(["app_missing"]);
+  });
+
+  it("says which machine has a nearly full disk, how much is free, and that it can wait", () => {
+    const detail = "Disk nearly full: 22 GB of 315 GB free.";
+    const cardIssues = {
+      studio: [{ kind: "machine_disk", severity: "warning" as const, since: NOW, detail }],
+    };
+    const found = healthIssues(input({ cardIssues })).find((each) => each.kind === "machine_disk");
+    expect(found).toMatchObject({ when: "later", icon: "machine", text: detail, cardId: "studio" });
+    expect(found?.name).toBe("studio");
+    expect(kindLabel("machine_disk")).toBe("Disk of a machine nearly full");
   });
 
   it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
@@ -421,6 +432,20 @@ describe("what counts as Fix now", () => {
     });
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
+  });
+});
+
+describe("a Site whose new files start nothing", () => {
+  it("is one entry with what to do, and opens its card", () => {
+    const site = C("trek-site");
+    const waits = (files?: CardId[]) => ({ waits: { runs: [], closed: {}, ...(files && { files }) } });
+    const [found, ...more] = only("files_missed", healthIssues(input(waits([site]))));
+    expect(found).toMatchObject({ when: "later", cardId: site, fix: { kind: "card", cardId: site } });
+    expect(found!.text).toContain("New files start nothing");
+    expect(found!.detail).toContain("keeps its new files on a machine");
+    expect(found!.detail).toContain("where.subject names the Site, and runOn its machine");
+    expect(more).toEqual([]);
+    expect(only("files_missed", healthIssues(input(waits())))).toEqual([]);
   });
 });
 

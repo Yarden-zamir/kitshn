@@ -321,12 +321,16 @@ async function openLens(page: Page, lens: "Links" | "Access" | "Placement") {
   return menu;
 }
 
-/** The open lens popover sits inside the window, below the topbar, clear of the pager and the highlight pill. */
+/** The open lens popover sits inside the window, below the topbar, clear of the pager and the highlight pill. The topbar stays in one line. */
 async function lensMenuClear(page: Page) {
   await inWindow(page, ".lens-pop");
   await apart(page, ".lens-pop", ".topbar");
   await apart(page, ".lens-pop", ".pager");
   await apart(page, ".lens-pop", ".who-dock");
+  const menu = await page.locator(".top-menu").boundingBox();
+  const logo = await page.locator(".brand").boundingBox();
+  if (!menu || !logo || Math.abs(menu.y - logo.y) > 3)
+    throw new Error("The menu wrapped below the logo with a lens active.");
 }
 
 /** Highlights dana from the Who panel and leaves the pill alone on the map. */
@@ -633,6 +637,7 @@ const CHECKS: readonly Check[] = [
   // Every request of the Inbox, one after the other.
   map("inbox", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.locator(".request-pick", { hasNotText: "@example.com" }).first().click();
     const next = page.getByRole("button", { name: "Next request" });
     for (;;) {
       const title = await page.locator(".decision-title").textContent();
@@ -645,11 +650,14 @@ const CHECKS: readonly Check[] = [
       await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
     }
   }),
-  // The Inbox with approvals and requests of the account.
+  map("inbox-list", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.locator(".request-pick", { hasText: "dana@example.com" }).waitFor();
+  }),
+  // A request of several people, from the same list.
   map("inbox-account", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.getByRole("button", { name: "Account" }).click();
-    await page.getByRole("button", { name: /^Change who can use Journal/ }).click();
+    await page.locator(".request-pick", { hasText: "dana@example.com" }).click();
     await firstScreen(page);
   }),
   map("pending-move", async (page) => {
@@ -972,10 +980,6 @@ const CHECKS: readonly Check[] = [
   map("lens-links", async (page) => {
     await openLens(page, "Links");
     await lensMenuClear(page);
-    const menu = await page.locator(".top-menu").boundingBox();
-    const logo = await page.locator(".brand").boundingBox();
-    if (!menu || !logo || Math.abs(menu.y - logo.y) > 3)
-      throw new Error("The menu wrapped below the logo with the Links lens active.");
   }),
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {

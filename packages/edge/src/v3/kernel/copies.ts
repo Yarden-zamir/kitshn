@@ -452,7 +452,7 @@ export class Copies {
           "Only an owner of kitshn does this, in person. Nobody can share or approve it.",
         );
       // Only a call that came with a passkey login has this time.
-      if (Math.abs(now - (caller.passkeyAt ?? 0)) > ACCESS_WINDOW_MS)
+      if (caller.lately || Math.abs(now - (caller.passkeyAt ?? 0)) > ACCESS_WINDOW_MS)
         throw new PluginError("passkey", "Confirm with your passkey first. This works only on /op/passkey/.");
       return caller.memberId;
     };

@@ -4,6 +4,7 @@ import {
   capabilityConfig,
   cardTarget,
   kernelOps,
+  refusalSentence,
   workloadDriver,
   type CapabilityKey,
   type Card,
@@ -13,10 +14,12 @@ import {
   type AnyShows,
   type AskLine,
   type AskTemplate,
+  type CardAlone,
   type CardId,
   type Level,
   type MemberId,
   type OpError,
+  type Requirement,
   type Shows,
   type Target,
 } from "@kitshn/core";
@@ -27,10 +30,22 @@ import type { Identity } from "../kernel/router.ts";
 /** The schema of a card id, taken from the kernel ops so that plugin and kernel ids never differ. */
 export const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
 
+/** A call that would change nothing. Whoever could ask several people gets this answer, and nobody is asked. */
+export class Unchanged extends Error {
+  constructor(readonly data: Readonly<Record<string, unknown>>) {
+    super("Nothing to change");
+  }
+}
+
 /** An expected op failure with the code of the `/op` answer. Anything else that a handler throws is a bug. */
 export class PluginError extends Error {
   readonly code: OpError["code"];
-  constructor(code: OpError["code"], message: string) {
+  /** `verify`: what a passkey would open, when the input of the call names no card (`verifyFirst` in op.ts). */
+  constructor(
+    code: OpError["code"],
+    message: string,
+    readonly verify?: readonly Requirement[],
+  ) {
     super(message);
     this.code = code;
   }
@@ -128,7 +143,7 @@ export function readWorkload<T>(
   const card = cards.get(id);
   if (card === null) throw missing(id);
   const driver = workloadDriver(card);
-  if (driver === null || !drivers.includes(driver))
+  if (!drivers.some((each) => each === driver))
     throw new PluginError(
       "invalid",
       `Card ${id} is ${driver === null ? "no workload" : `a ${driver} workload`}, not a ${drivers.join(" or ")} workload.`,
@@ -140,7 +155,7 @@ export function readWorkload<T>(
 
 /** The caller of a plugin op: the leaf that a verifier proved and that the one rule checked. */
 export interface PluginCaller {
-  readonly approvalId?: import("@kitshn/core").AskId;
+  readonly basis?: import("../kernel/passes.ts").Basis;
   readonly commandId?: string;
   readonly memberId: MemberId;
   /** The client id with which the machine of the caller signed in this request (`Caller.machineClient`). */
@@ -150,8 +165,12 @@ export interface PluginCaller {
   readonly passkey?: boolean;
   /** When that login was made. */
   readonly passkeyAt?: number;
+  /** `Caller.lately` */
+  readonly lately?: true;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
+  /** `REPEAT_HEADER`: use the approvals that are there, and ask nobody anew. */
+  readonly repeats?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
   /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
@@ -170,7 +189,26 @@ export interface PluginCaller {
   readonly ownRepoId?: string;
 }
 
+/** What a call finds out when combined approvals ask for it, for their page and for what they cover (`OpBase.several`). */
+export interface Found {
+  readonly says?: readonly AskLine[];
+  /** Lines that may be different by the time the call runs, such as how many files there are. */
+  readonly now?: readonly AskLine[];
+  /** What nobody can take back. */
+  readonly lost?: string;
+  /**
+   * Which version of a thing the call reads or replaces. The same call may run again for a day while it is still that
+   * one, and another one asks anew.
+   */
+  readonly version?: string;
+}
+
 export interface OpContext {
+  /**
+   * On a request with several approvals: a ticket for one part of what the call gives, which a later call of the same
+   * person sends to read that part on the same approvals, for a day (`OpBase.several`).
+   */
+  readonly ticket?: (of: string) => Promise<string>;
   /** Consume the exact approval inside the Site config transaction, after validation. */
   readonly authorizeSiteCommit?: (commit: () => string) => string;
   /**
@@ -185,6 +223,11 @@ export interface OpContext {
   readonly body: ReadableStream<Uint8Array> | null;
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
   readonly start?: Start;
+}
+/** For a call that waited for something outside of kitshn, right before it writes. */
+export function stillAllowed({ authorized }: Pick<OpContext, "authorized">) {
+  if (authorized?.() === false)
+    throw new PluginError("refused", refusalSentence({ reason: "access-ended-meanwhile" }));
 }
 
 /** A deploy between its approval and the moment when it is live (kernel/starts.ts). */
@@ -211,7 +254,17 @@ export interface Start {
    * the settings that this deploy just wrote. `actions`: what the card gets once the app runs. false: a newer deploy
    * took its place.
    */
-  attempt(next: { job: string; live: string | null; actions: string | null }, now: number): boolean;
+  attempt(
+    next: {
+      job: string;
+      live: string | null;
+      actions: string | null;
+      before: import("../kernel/schedules.ts").Actions;
+      ended: readonly string[];
+      events?: readonly import("../kernel/brought-events.ts").BroughtEvent[];
+    },
+    now: number,
+  ): boolean;
   end(): void;
 }
 
@@ -288,6 +341,8 @@ interface OpBase<I extends Schema.Top> {
   }>;
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
+  /** It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). */
+  readonly withDeploy?: true;
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
    * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and
@@ -302,6 +357,11 @@ interface OpBase<I extends Schema.Top> {
   readonly passesOn?: { readonly shows: AnyShows; readonly input: unknown };
   /** Why a `gate: "handler"` op needs no `shows`: its handler makes a screen of its own, or never a request. */
   readonly ownScreen?: string;
+  /** A query that the caller wrote. It stands alone in its box, because it can hold any words, and its values below it. */
+  query?(input: I["Type"]): {
+    readonly text: string;
+    readonly values: readonly { readonly label: string; readonly value: string }[];
+  };
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
   headline?(input: I["Type"]): string;
   /**
@@ -310,6 +370,35 @@ interface OpBase<I extends Schema.Top> {
    * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
+  /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
+  ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
+  /**
+   * Only for a call that combined approvals ask for, and after the check that a share of the caller reaches its target.
+   * Any other caller, also one with an ordinary approval, costs and reads nothing of this.
+   */
+  readonly several?: {
+    /** It throws why the call cannot work. `parts`: whether the share also reaches `partsBy`. */
+    find(input: I["Type"], parts: boolean): Promise<Found>;
+    /** What takes the place of the lines of an ordinary request. */
+    readonly page?: import("../kernel/service-page.ts").Page;
+    /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
+    pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
+    /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
+    readonly together?: readonly string[];
+    /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */
+    readonly partsBy?: string;
+    /** The approved copy that this call belongs to, and what of it the call reads. */
+    fromCopy?(input: I["Type"]): {
+      readonly op: string;
+      readonly ticket: string;
+      readonly of: () => Promise<string | null>;
+    } | null;
+  };
+  /**
+   * What a `read: "caller"` op needs approvals for, where the caller's own shares show nothing. It applies only if
+   * combined approvals can give it. The call then runs on the request (`caller.basis`).
+   */
+  asksFor?(input: I["Type"], caller: PluginCaller): readonly Need[];
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.
@@ -331,8 +420,16 @@ interface OpBase<I extends Schema.Top> {
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */
   readonly unbound?: readonly string[];
+  /**
+   * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
+   * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
+   * value changed. It answers where each value comes from for this caller now, or null when the input says it all: a
+   * change of that asks again too. Never a value.
+   */
+  readsValues?(input: I["Type"], caller: PluginCaller): unknown;
   /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
+  readonly cardAlone?: CardAlone;
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
@@ -355,8 +452,13 @@ export const onCard = (level: Level) => ({
   level,
   requires: (input: { readonly cardId: CardId }): readonly Need[] => [{ ...cardTarget(input.cardId), level }],
 });
+/** The same, and its handler checks nothing else of the caller (`CardAlone`). */
+export const onCardAlone = (level: Level) => ({ ...onCard(level), cardAlone: true as CardAlone });
 
 /**
+ * An op whose handler checks its caller itself does that before anything else. Without a passkey the check throws, the
+ * person verifies, and `verifyFirst` (op.ts) runs the same handler again from its start.
+ *
  * An op says what an approval of it leaves behind (`after`) and where each input stands on the page of the request
  * (`shows`). Only an op that never raises an Ask by itself leaves both out: a `caller` read, and one whose handler asks
  * at its own gate, which then says why its request has a screen of its own (`ownScreen`).
@@ -366,7 +468,7 @@ export const callOp = <I extends Schema.Top, O extends Schema.Top>(
     (
       | { readonly after: After<I["Type"]>; readonly shows: Shows<I["Type"]> }
       | { readonly after: After<I["Type"]>; readonly passesOn: NonNullable<CallOp<I, O>["passesOn"]> }
-      | { readonly read: "caller" }
+      | { readonly read: "caller"; readonly asksFor?: never }
       | { readonly gate: "handler"; readonly ownScreen: string }
     ),
 ) => ({ mode: "call", ...op }) as CallOp<I, O>;

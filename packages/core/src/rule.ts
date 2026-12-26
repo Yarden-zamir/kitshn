@@ -23,6 +23,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
+import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
@@ -333,6 +334,10 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       return call.input.placeId === null
         ? [room(call.input.roomId)]
         : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
+    // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
+    case "card.look":
+      return lookRequires(call.input.cardId, call.input.ops, call.input.level);
+    case "card.look_end":
     case "card.stage_icon":
     case "card.set_data":
     case "card.set_tags":
@@ -361,6 +366,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       ];
     case "place.set_ingress":
     case "place.set_mesh":
+    case "place.set_local_network":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":

@@ -11,6 +11,8 @@ import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
 import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
+import { operationReference, type Projection } from "./operation-references.ts";
+import { FAILED_MOVE } from "./release-store.ts";
 import { cardHostnames, daemonTunnels, includedRefusal } from "./hosts.ts";
 import { readFingerprint, removed } from "./drift.ts";
 
@@ -93,6 +95,8 @@ export function recoverServiceCalls(sql: SqlStorage, now: number) {
 export const SERVICE_PUBLISH_OP = "service.publish";
 /** The call that replaces a service in place. It records a `deploy` Job. */
 export const SERVICE_APPLY_OP = "service.apply";
+/** What starts a service. As for a deploy, a newer one of the same app takes the place of the older request. */
+export const SERVICE_STARTS: readonly string[] = [SERVICE_PUBLISH_OP, SERVICE_APPLY_OP];
 
 /** The placement record of a driver that keeps one. */
 const recordKind = (card: Pick<store.Card, "capabilities">) => {
@@ -197,6 +201,43 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
     store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
 }
 
+const SERVICE_STOPPED = "service-stopped";
+/** Whoever stops a service wants it off, so no approval from before starts it again (`serviceVersion`). */
+export const serviceStops = (sql: SqlStorage, id: string) =>
+  store.putPluginKv(sql, SERVICE_STOPPED, id, new TextEncoder().encode(crypto.randomUUID()).buffer);
+/** What the approvals of a service count for: the last deploy or removal that ended well, and the last stop. */
+export function serviceVersion(sql: SqlStorage, id: string): string {
+  const [last] = sql
+    .exec<{ id: string }>(
+      `SELECT id FROM jobs WHERE card_id=? AND ${PLACEMENT_JOBS} AND state='succeeded'
+        ORDER BY COALESCE(ended_at,created_at) DESC, rowid DESC LIMIT 1`,
+      id,
+    )
+    .toArray();
+  const stopped = store.getPluginKv(sql, SERVICE_STOPPED, id);
+  return `${last?.id ?? "none"}.${stopped ? new TextDecoder().decode(stopped) : "none"}`;
+}
+
+/** Whether the approvals of a `service.publish` were for another version than the one that its files would replace now. */
+export function otherVersion(
+  sql: SqlStorage,
+  request: string,
+  { op, cardId }: { readonly op: string; readonly cardId: string | null },
+): boolean {
+  if (op !== SERVICE_PUBLISH_OP || cardId === null) return false;
+  const values = operationReference(sql, request)?.values;
+  return values !== undefined && !values.startsWith(serviceVersion(sql, cardId) + ".");
+}
+/** Whether somebody stopped the service since its files began to come in on these approvals. */
+export function stoppedSince(
+  sql: SqlStorage,
+  { review, values }: Pick<Projection, "review" | "values">,
+): boolean {
+  const [first] = review.spec.requirements;
+  if (review.op !== SERVICE_PUBLISH_OP || values === undefined || !first) return false;
+  return values.split(".")[1] !== serviceVersion(sql, first.targetId).split(".")[1];
+}
+
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
 
 /** Share the site_visible scan between placement and progress. Never expose the release plan. */
@@ -217,6 +258,7 @@ export function releaseRows(sql: SqlStorage) {
       FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
       WHERE (r.current=1 OR r.state IN ('staging','activating'))
         AND (r.current=1 OR NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL)
+        AND NOT (json_valid(r.plan) AND ${FAILED_MOVE})
       ORDER BY r.card_id,(r.current=1 AND r.state='routing') DESC,r.revision DESC`),
     (row) => row.card_id,
   );
@@ -348,6 +390,8 @@ export async function checkSiteMoves(
 
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
+  if (workloadDriver(card) === "unknown")
+    return "This version of kitshn does not know what runs here, so it cannot move it. Update kitshn first.";
   const edge = (target ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
   if (edge !== ((card.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID))
     for (const host of cardHostnames(card)) {

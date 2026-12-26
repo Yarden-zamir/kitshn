@@ -31,10 +31,12 @@ import {
   type AskNames,
   type Said,
   TARGET,
+  always,
   decides,
   details,
   said,
   sizeText,
+  timeText,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
@@ -50,6 +52,7 @@ import {
   envStoreIds,
   type EnvCheckInput,
   type Given,
+  envSources,
   envValues,
   storeConsumers,
   type StoreView,
@@ -68,7 +71,7 @@ import {
 
 /** The row key of a preview override. Keys cannot hold `:`, so an override never clashes with a key. */
 export const PREVIEW_PREFIX = "preview:";
-const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
+export const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
 
 /** An environment variable name, because `inject` hands keys to workloads as variables. */
 const Key = Schema.String.check(Schema.isPattern(SECRET_KEY_PATTERN));
@@ -321,7 +324,7 @@ function valueAccess(
    * The cards as a caller sees them: nothing of a card that it neither views nor reads a key of, so `env`, `bindings`
    * and `from` never probe which cards or keys exist. It opens a value only of a key that it may read.
    */
-  function view(runs: Runs, exists = (id: string) => cards.get(id as CardId) !== null): StoreView {
+  function view(runs: Runs, exists = (id: string) => cards.get(id as CardId) !== null) {
     // A key that the card lacks is readable when the caller could read it in either kind, so it shows as missing.
     const readable = (storeId: string, key: string) => {
       if (!exists(storeId)) return false;
@@ -355,7 +358,8 @@ function valueAccess(
       hasPreviewValue: (storeId, key) => knows(storeId, key) && rows.get(storeId, overrideKey(key)) !== null,
       readable,
       value: (storeId, key, preview) => plain(storeId, preview ? overrideKey(key) : key),
-    };
+      knows,
+    } satisfies StoreView & { knows: typeof knows };
   }
 
   /**
@@ -492,21 +496,78 @@ const KeyEntry = Schema.Struct({
 });
 
 /** The `secrets`, `values` and `stores` plugins over the values of every card. */
+const KIND = { secret: said`secret`, value: said`plain value` };
+type OfKey = { readonly cardId: string; readonly key: string; readonly preview?: boolean };
+type Use = "app" | "previews";
+/** What the call meets under its name. `changes`: which ones go, in these words. A read changes none. */
+const meets = (
+  secret: boolean,
+  none: Said,
+  changes?: (preview: boolean) => readonly (readonly [Use, Said])[],
+) =>
+  always(
+    decides.line((_: unknown, { cardId, key, preview = false }: OfKey, names) => {
+      // Also when the page may not say it: another value in between asks again.
+      const goes = (changes?.(preview) ?? []).map(([use, does]) => ({
+        use,
+        does,
+        at: names.setAt(cardId, key, use),
+      }));
+      const held = names.held(cardId, key, "app");
+      if (held === undefined) return said`Not everybody who reads this may know whether there is one now.`;
+      if (held !== null && (held === "secret") !== secret)
+        return said`This will fail: ${key} is a ${KIND[held]} now.`;
+      if (held === null) return preview ? FAILS : none;
+      const lines = goes
+        .filter(({ use }) => names.held(cardId, key, use))
+        .map(({ does, at }) =>
+          at === null ? said`${does} that is there now.` : said`${does} from ${timeText(at)}.`,
+        );
+      return changes && lines.length === 0 ? NONE : lines;
+    }),
+  );
+const FAILS = said`This will fail: there is none now.`;
+const NONE = said`There is none now.`;
+
 export function valuesPlugins(config: StoresConfig): Plugin[] {
   const { rows } = config;
   const access = valueAccess(config);
   const { keyOnce, metaOf, keysOf, secretOf, plain } = access;
 
+  /** Whether the key is a secret. It must be there. */
+  const kindOf = (cardId: string, key: string): boolean => {
+    const held = secretOf(cardId, key);
+    if (held === null) throw new PluginError("not-found", `${cardId} has no key ${key}.`);
+    return held;
+  };
+  /** A key must also be of the kind of the op. */
+  const checkKind =
+    (secret: boolean) =>
+    ({ cardId, key }: OfKey) => {
+      const held = kindOf(cardId, key);
+      if (held !== secret)
+        throw new PluginError(
+          "invalid",
+          `${key} of ${cardId} is a ${held ? "secret: use secrets.*" : "plain value: use values.*"} for it.`,
+        );
+    };
+  /** The same before anybody is asked, for a caller who may know what the card holds. Else the page says it. */
+  const early =
+    <I extends OfKey>(check: (input: I) => void) =>
+    (input: I, memberId: MemberId, asks: boolean) => {
+      if (!asks) return;
+      const runs = runsFor(config.graph(), { memberId, passkey: false }, Date.now());
+      if (
+        runs(cardTarget(input.cardId as CardId), "control", "secrets.list") ||
+        access.view(runs).knows(input.cardId, input.key)
+      )
+        check(input);
+    };
+
   /** The value that this caller gets for a key, after the preview rules. The key must be of the kind of the op. */
   async function valueFor(context: OpContext, cardId: CardId, key: string, secret: boolean): Promise<string> {
     const meta = metaOf(cardId);
-    const held = secretOf(cardId, key);
-    if (held === null) throw new PluginError("not-found", `${cardId} has no key ${key}.`);
-    if (held !== secret)
-      throw new PluginError(
-        "invalid",
-        `${key} of ${cardId} is a ${held ? "secret: read it with secrets.read" : "plain value: read it with values.read"}.`,
-      );
+    checkKind(secret)({ cardId, key });
     if (context.caller.preview) {
       const override = await plain(cardId, overrideKey(key));
       if (override !== null) return override;
@@ -528,8 +589,18 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       return { ...cardTarget(cardId), level: "control" as const, op: readOp(secret ?? true, key) };
     });
 
-  const write = (secret: boolean) =>
-    callOp({
+  const write = (secret: boolean) => {
+    const check = ({ cardId, key, preview }: OfKey) => {
+      const held = secretOf(cardId, key);
+      if (held !== null && held !== secret)
+        throw new PluginError(
+          "invalid",
+          `${key} of ${cardId} is a ${held ? "secret" : "plain value"}; delete it before you set it as a ${secret ? "secret" : "plain value"}.`,
+        );
+      if (preview && held === null)
+        throw new PluginError("not-found", `${cardId} has no key ${key} to override.`);
+    };
+    return callOp({
       description: secret
         ? "Set a secret of any card (sealed), or with preview: true its value for pull request previews."
         : "Set a plain value of any card, or with preview: true its value for pull request previews.",
@@ -541,26 +612,20 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         secret: ["value"],
       },
       shows: {
-        cardId: TARGET,
         key: decides(secret ? "Secret" : "Value"),
         value: decides("New value (kitshn does not show it)", (value: string) =>
           sizeText(new TextEncoder().encode(value).length),
         ),
         preview: decides.when("Only for previews.", "For the app itself."),
+        cardId: meets(secret, NONE, (preview) => [[preview ? "previews" : "app", said`Replaces the one`]]),
       },
       after: lost("A value that this replaces goes for good."),
+      beforeAsk: early(check),
       async run(context, input) {
         refusePreviewWrite(context);
         metaOf(input.cardId);
-        const held = secretOf(input.cardId, input.key);
-        if (held !== null && held !== secret)
-          throw new PluginError(
-            "invalid",
-            `${input.key} of ${input.cardId} is a ${held ? "secret" : "plain value"}; delete it before you set it as a ${secret ? "secret" : "plain value"}.`,
-          );
+        check(input);
         const rowKey = input.preview ? overrideKey(input.key) : input.key;
-        if (input.preview && held === null)
-          throw new PluginError("not-found", `${input.cardId} has no key ${input.key} to override.`);
         const value = secret ? await seal(await keyOnce(), input.cardId, rowKey, input.value) : input.value;
         rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
 
@@ -576,6 +641,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         return {};
       },
     });
+  };
 
   const remove = (secret: boolean) =>
     callOp({
@@ -587,21 +653,19 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         text: `delete the ${secret ? "secret" : "value"} {key} of {card} (only its preview value: {preview})`,
       },
       shows: {
-        cardId: TARGET,
         key: decides(secret ? "Deletes the secret" : "Deletes the value"),
-        preview: decides.when("Only the value for previews.", "Also the value for previews."),
+        preview: decides.when("Only the value for previews."),
+        cardId: meets(secret, FAILS, (preview) => [
+          ...(preview ? [] : [["app", said`Deletes the one`] as const]),
+          ["previews", preview ? said`Deletes the one` : said`Also deletes the one for previews,`],
+        ]),
       },
       after: lost("The value goes for good."),
+      beforeAsk: early(checkKind(secret)),
       async run(context, input) {
         refusePreviewWrite(context);
         metaOf(input.cardId);
-        const held = secretOf(input.cardId, input.key);
-        if (held === null) throw new PluginError("not-found", `${input.cardId} has no key ${input.key}.`);
-        if (held !== secret)
-          throw new PluginError(
-            "invalid",
-            `${input.key} of ${input.cardId} is a ${held ? "secret" : "plain value"}.`,
-          );
+        checkKind(secret)(input);
         rows.delete(input.cardId, overrideKey(input.key));
         if (!input.preview) rows.delete(input.cardId, input.key);
 
@@ -627,22 +691,36 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       requires: (input: { readonly cardId: CardId; readonly key: string }): readonly Need[] => [
         { ...cardTarget(input.cardId), level: "control", op: readOp(secret, input.key) },
       ],
-      shows: { cardId: TARGET, key: decides(secret ? "Reads the secret" : "Reads the value") },
+      shows: {
+        key: decides(secret ? "Reads the secret" : "Reads the value"),
+        cardId: meets(secret, FAILS),
+      },
+      readsValues: () => null,
       after: secret ? KEEPS : READS,
+      beforeAsk: early(checkKind(secret)),
       async run(context, input) {
         return { value: await valueFor(context, input.cardId, input.key, secret) };
       },
     });
 
   // Keep the list and completion under the same policy without loading any value to classify a key.
-  function visibleKeys(context: OpContext, cardId: CardId, passive = false) {
+  function visibleKeys(
+    context: Pick<OpContext, "caller"> & { readonly now?: number },
+    cardId: CardId,
+    passive = false,
+  ) {
     if (context.caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", "Sign in to list the keys of a card.");
     const target = cardTarget(cardId);
     const exists = config.cards.get(cardId) !== null;
     const keysFor = (passkey: boolean) => {
-      const runs = runsFor(config.graph(), { memberId: context.caller.memberId, passkey }, context.now);
-      const all = exists && runs(target, "control", "secrets.list");
+      const runs = runsFor(
+        config.graph(),
+        { memberId: context.caller.memberId, passkey },
+        context.now ?? Date.now(),
+      );
+      const all =
+        exists && (context.caller.basis?.kind === "request" || runs(target, "control", "secrets.list"));
       const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
       const shown = exists
         ? rows
@@ -688,6 +766,20 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         level: "control",
         read: "caller",
         requires: () => [],
+        asksFor(input, caller) {
+          try {
+            visibleKeys({ caller }, input.cardId);
+            return [];
+          } catch (error) {
+            // A passkey that opens it comes first, as before.
+            if (error instanceof PluginError && error.code === "refused")
+              return [{ ...cardTarget(input.cardId), level: "control" }];
+            throw error;
+          }
+        },
+        ask: { text: "list the keys of {cardId}" },
+        shows: { cardId: TARGET },
+        after: lost("Whoever asks learns the names of all keys, and no value."),
         async run(context, input) {
           const { shown, reads } = visibleKeys(context, input.cardId);
           const meta = metaOf(input.cardId);
@@ -757,15 +849,19 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           ),
           skipBlocked: details.when("Leaves out what a preview may not read."),
         },
+        readsValues: () => null,
         after: KEEPS,
+        beforeAsk({ cardId, keys }, memberId, asks) {
+          for (const key of keys ?? [])
+            early(() => void kindOf(cardId, key))({ cardId, key }, memberId, asks);
+        },
         async run(context, input) {
           const values: Record<string, string> = {};
           const secretKeys: string[] = [];
           const blocked: string[] = [];
           for (const key of input.keys ?? keysOf(input.cardId)) {
             try {
-              const secret = secretOf(input.cardId, key);
-              if (secret === null) throw new PluginError("not-found", `${input.cardId} has no key ${key}.`);
+              const secret = kindOf(input.cardId, key);
               values[key] = await valueFor(context, input.cardId, key, secret);
               if (secret) secretKeys.push(key);
             } catch (error) {
@@ -898,7 +994,30 @@ const bagsOf = (stored: StoredEnv) => [...(stored?.secrets ?? []), ...(stored?.s
 
 /** The env ops of app cards (K-808). */
 function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typeof valueAccess>): Plugin {
-  const viewFor = (context: OpContext): StoreView => {
+  const envInput = (input: {
+    readonly cardId: CardId;
+    readonly env: EnvSchema;
+    readonly previewStores?: Readonly<Record<string, string | null>>;
+    readonly given?: Given;
+  }) => {
+    const { cardId, env, previewStores: previewSwap = {}, given = null } = input;
+    const bindings = apps.bindings(cardId);
+    if (bindings === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    return { cardId, env, bindings, previewSwap, previewCard: apps.isPreview(cardId), given, bags: [] };
+  };
+  const checkBound = (
+    { stores = [], pins = {}, aliases = {} }: EnvBindingsType,
+    exists: (id: string) => boolean,
+  ) => {
+    const named = [
+      ...stores,
+      ...Object.values(pins),
+      ...Object.values(aliases).map(({ storeId }) => storeId),
+    ];
+    for (const id of new Set(named))
+      if (!exists(id)) throw new PluginError("invalid", `No card ${id} to bind.`);
+  };
+  const viewFor = (context: Pick<OpContext, "caller" | "now">): StoreView => {
     // All keys and preview checks already use the same graph for permission checks.
     const graph = config.graph();
     return access.view(
@@ -1005,21 +1124,12 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           previewStores: details("Previews take", swapText),
           given: details("Has already", givenKeys),
         },
+        readsValues: (input, caller) =>
+          envSources(envInput(input), viewFor({ caller, now: Date.now() }), caller.preview),
         after: KEEPS,
         async run(context, input) {
-          const bindings = apps.bindings(input.cardId);
-          if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const { cardId, env } = input;
           const { values, missing, reasons, problems } = await envValues(
-            {
-              cardId,
-              env,
-              bindings,
-              previewSwap: input.previewStores ?? {},
-              previewCard: apps.isPreview(cardId),
-              given: input.given ?? null,
-              bags: [],
-            },
+            envInput(input),
             viewFor(context),
             context.caller.preview,
           );
@@ -1044,19 +1154,16 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           bindings: decides("Takes its keys from", bindingText),
         },
         after: BY_CALL,
+        beforeAsk(input, memberId, asks) {
+          const sees = viewFor({ caller: { memberId, preview: false }, now: Date.now() });
+          if (asks) checkBound(input.bindings, (id) => !sees.visible(id) || !sees.missing(id));
+        },
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview cannot change the bindings of an app.");
           if (apps.bindings(input.cardId) === null)
             throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const named = [
-            ...(input.bindings.stores ?? []),
-            ...Object.values(input.bindings.pins ?? {}),
-            ...Object.values(input.bindings.aliases ?? {}).map((alias) => alias.storeId),
-          ];
-          for (const storeId of new Set(named))
-            if (config.cards.get(storeId as CardId) === null)
-              throw new PluginError("invalid", `No card ${storeId} to bind.`);
+          checkBound(input.bindings, (id) => config.cards.get(id as CardId) !== null);
           apps.setBindings(input.cardId, input.bindings);
           await config.onEnvChange?.({ appCardId: input.cardId });
           return {};

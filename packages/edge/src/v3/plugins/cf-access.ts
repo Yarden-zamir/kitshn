@@ -105,7 +105,7 @@ export async function verifyContentLogin(
 
 /**
  * The client id of an Access service token in a request (`common_name`), for the content apps of `audiences`, or null.
- * Only an inbound webhook of an Active Site takes it; every other content route opens to people only.
+ * The kernel decides whose it is (`serviceMember`): a machine, or for an inbound webhook any `token` leaf.
  */
 export async function verifyServiceLogin(
   tokens: readonly string[],

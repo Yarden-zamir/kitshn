@@ -383,6 +383,8 @@ const KV: Partial<Record<KvKind, readonly [string, unknown]>> = {
   "missing-app": ["shop", "nas"],
   "daemon-exposures": ["box/compose", "[]"],
   "deleted-sites": ["old-page", { deletedAt: NOW, hadLive: false }],
+  // Site moved to its machine: Cloudflare still keeps what it had.
+  "moved-sites": ["site", { until: 4102444800000, shows: null }],
   "join-retired": [`tunnel-lost-${OLD}`, { attempts: 0, retryAt: 1, kind: "tunnel" }],
   "join-orphan": [`token-lost-${OLD}`, { attempts: 0, retryAt: 1 }],
   "carried-ingress": [`tunnel-box-${OLD}`, { from: [`tunnel-before-${OLD}`], rules: [] }],

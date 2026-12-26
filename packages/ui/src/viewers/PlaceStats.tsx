@@ -4,6 +4,7 @@
 import { type CardId, type StatsWindow, memoryText, storageText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
+import { UNLOCK } from "../lib/plugin-op.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
 import type { StatsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -17,13 +18,13 @@ export interface PlaceStatsProps {
   readonly placeId: CardId;
   readonly name: string;
   readonly stats: StatsSource;
-  /** `open` reads on open; `load` and `passkey` wait for Load metrics (`statsRead`). */
+  /** `passkey` waits for Load metrics. The others read on open, and what needs an approval shows Ask (`statsRead`). */
   readonly read: StatsRead;
 }
 
 export function PlaceStats(props: PlaceStatsProps) {
   const [askedFor, setAskedFor] = useState<CardId | null>(null);
-  return props.read === "open" || askedFor === props.placeId ? (
+  return props.read !== "passkey" || askedFor === props.placeId ? (
     <PlaceStatsRead {...props} />
   ) : (
     <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAskedFor(props.placeId)} />
@@ -32,16 +33,12 @@ export function PlaceStats(props: PlaceStatsProps) {
 
 function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
-  // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
-  const { state, reload, unlock, why } = useLoad(
-    (call) =>
-      stats.place(
-        placeId,
-        window,
-        read === "open" ? call : { interactive: true, passkey: read === "passkey" },
-      ),
+  // Past Load metrics, a click starts each read with the passkey: the window, Refresh or Load metrics itself.
+  const load = useLoad(
+    (call) => stats.place(placeId, window, read === "passkey" ? UNLOCK : call),
     `${placeId} ${window}`,
   );
+  const { state, reload, unlock, why } = load;
   return (
     <section className="stats machine-section" aria-label={`Metrics of ${name}`}>
       <div className="stats-bar">
@@ -54,10 +51,11 @@ function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
       </div>
       <Loaded
         state={state}
+        load={load}
         what="the metrics"
         onRetry={reload}
         onUnlock={unlock}
-        why={read !== "open" && state.status === "failed" ? state.message : why}
+        why={read === "passkey" && state.status === "failed" ? state.message : why}
       >
         {(data) => {
           const { from, to } = windowSpan(window, data.samples);

@@ -189,10 +189,36 @@ jobs:
           pnpm exec tsc -p scripts/app-recipes
           node scripts/check-app-recipes.ts
 
+  # #926: the release binary updates itself while somebody calls it. Never on a computer with kitshn. The same on a
+  # Mac is mac-updates.yml, because no release waits for a Mac.
+  updates:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      # The daemon always calls port 443 there. Once, a program had that port of this runner, so the names get an address
+      # of their own, and the kernel sends it to the port of the test.
+      - name: Names of another machine for this test
+        run: |
+          echo "127.0.0.77 far-app.example.com far-t3.example.com" | sudo tee -a /etc/hosts
+          sudo iptables -t nat -A OUTPUT -d 127.0.0.77 -p tcp --dport 443 -j REDIRECT --to-ports 8443
+          sudo ss -ltnp 'sport = :443'
+      - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
+        env:
+          KITSHN_UPDATE_TRAFFIC: "1"
+          KITSHN_FAR_PORT: "8443"
+      - if: always()
+        run: sudo ss -ltnp 'sport = :443'
+
   check:
     name: kitshn v3 checks
     if: always()
-    needs: [source, checks, linux, packaging, plan]
+    needs: [source, checks, linux, packaging, updates, plan]
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ needs.source.outputs.sha }}

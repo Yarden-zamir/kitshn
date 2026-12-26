@@ -56,8 +56,14 @@ import {
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
-import { ADMISSION_MS, SITE_CLOSED } from "../shared/site-closed.ts";
-import { SiteData, type LiveSocket, type SiteVisitors } from "../shared/site-data.ts";
+import { ADMISSION_MS, SITE_CLOSED, SITE_MOVES } from "../shared/site-closed.ts";
+import {
+  SiteData,
+  snapshotDigest,
+  type MovingData,
+  type LiveSocket,
+  type SiteVisitors,
+} from "../shared/site-data.ts";
 import { GoBack, cloudflareHistory, type GoBackStep, type PointInTime } from "./go-back.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
@@ -133,6 +139,7 @@ export function holdMs(code: string): number | null {
     case "offline":
       return 60 * 60_000;
     case "token-pending":
+    case "approvals":
       return 5 * 60_000;
     default:
       return null;
@@ -164,12 +171,18 @@ interface HookResolver {
   siteRowShapes(id: string): Promise<{ shapes: Record<string, RowShape>; observed: number }>;
   /** Whether data that went through this change of the time is the data of now (`GoBack.mayAct`). */
   siteMayAct(siteId: string, change: number): Promise<boolean>;
+  /** Who owns the data of a Site that moves. `wait`: kitshn cannot say it yet. */
+  siteOwner(siteId: string): Promise<"cloudflare" | "machine" | "wait">;
   publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
   /** Tells the pages of a Site on a machine what became of a call. */
   siteHookChanged(siteId: string, message: HookMessage, principal: string | null): Promise<unknown>;
 }
+
+const MOVE_KEY = "move";
+/** A Site on a machine asks this often, for a kitshn that came back from a copy of before the move. */
+const OWNER_CHECK_MS = 24 * 60 * 60_000;
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
 const ATTACHMENT_MAX_BYTES = 8 * 1024;
@@ -245,8 +258,12 @@ export class SiteDO extends DurableObject {
   /** The app goes back to an earlier time (`site/go-back.ts`). */
   private readonly time: GoBack;
 
+  /** The Site moves to a machine or is there. Only kitshn opens it for changes again, and no clock does (`siteOwner`). */
+  private move: { readonly siteId: string; readonly askAt: number } | null;
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
+    this.move = ctx.storage.kv.get(MOVE_KEY) ?? null;
     ctx.storage.sql.exec(CRON_SCHEMA);
     ctx.storage.sql.exec(OUTBOX_SCHEMA);
     this.store = new SiteData(
@@ -276,6 +293,55 @@ export class SiteDO extends DurableObject {
     return this.store;
   }
 
+  /** The data for a change. */
+  private get open(): SiteData {
+    if (this.move !== null) throw new Error(SITE_MOVES);
+    return this.data;
+  }
+
+  private setMove(move: SiteDO["move"]): Promise<void> {
+    if (move === null) this.ctx.storage.kv.delete(MOVE_KEY);
+    else this.ctx.storage.kv.put(MOVE_KEY, move);
+    this.move = move;
+    return this.schedule();
+  }
+
+  /** RPC of the kernel: stops the changes until `until`, and answers the digest of what the machine must hold then. */
+  async holdChanges(siteId: string, until: number): Promise<string | null> {
+    const snapshot = this.data.exportMove();
+    await this.setMove({ siteId, askAt: until });
+    return snapshot && snapshotDigest(snapshot);
+  }
+
+  /** RPC of the kernel after a move that failed, and the alarm. Without an answer it stays closed for changes. */
+  async settleMove(): Promise<void> {
+    const { move } = this;
+    if (move === null) return;
+    const ask = async () => this.resolver().siteOwner(move.siteId);
+    const owner = await ask().catch(() => "wait" as const);
+    // Another move can have started meanwhile.
+    if (this.move !== move) return;
+    const askAt = Date.now() + (owner === "machine" ? OWNER_CHECK_MS : SAFETY_ALARM_MS);
+    await this.setMove(owner === "cloudflare" ? null : { ...move, askAt });
+  }
+
+  /** RPC of the Worker, for the machine that takes the Site. */
+  async exportMove(): Promise<MovingData | null> {
+    return this.data.exportMove();
+  }
+
+  /** RPC of the kernel before a move: the bytes of the keys, the rows and the list of files. */
+  async dataSize(): Promise<number> {
+    const all = this.data.exportSite();
+    return all ? new TextEncoder().encode(JSON.stringify(all)).byteLength : this.data.exportSize();
+  }
+
+  /** RPC of the kernel, 7 days after a move. The queue and the schedules stay, because they serve the machine too. */
+  async dropCopy(): Promise<void> {
+    this.store.importSite({ version: 1, kv: [], rows: [] });
+    this.ctx.storage.sql.exec("DELETE FROM uploads");
+  }
+
   /** The history of the database; tests replace it, because the local runtime has none. */
   protected history(): PointInTime {
     return cloudflareHistory(this.ctx);
@@ -291,7 +357,7 @@ export class SiteDO extends DurableObject {
   }
 
   async write(write: KvWrite): Promise<KvWriteResult> {
-    return this.data.write(write);
+    return this.open.write(write);
   }
 
   async getRow(collection: string, id: string): Promise<SiteRow | null> {
@@ -306,7 +372,7 @@ export class SiteDO extends DurableObject {
     return this.data.receipt(scope, id);
   }
   async stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): Promise<UploadStage> {
-    return this.data.stageUpload(request, upload, maxBytes);
+    return this.open.stageUpload(request, upload, maxBytes);
   }
   async finishUpload(
     request: SiteRequest,
@@ -315,7 +381,7 @@ export class SiteDO extends DurableObject {
     maxBytes: number,
   ): Promise<UploadCommit> {
     return this.announce(upload, (announce) =>
-      this.data.finishUpload(request, upload, digest, maxBytes, announce),
+      this.open.finishUpload(request, upload, digest, maxBytes, announce),
     );
   }
   async retireUploads(removed: string[]): Promise<string[]> {
@@ -345,15 +411,15 @@ export class SiteDO extends DurableObject {
     return this.enqueue(call);
   }
   async cleanupUpload(id: string, rule: RowRule, caller: RuleCaller) {
-    return this.data.deleteUpload(id, rule, caller);
+    return this.open.deleteUpload(id, rule, caller);
   }
   async writeRow(write: RowWrite, siteId: string, cause: JobCause | null): Promise<RowWriteResult> {
     if (this.data.pendingShapes) await this.resolveShapes();
-    if (write.change.kind !== "create") return this.data.writeRow(write);
+    if (write.change.kind !== "create") return this.open.writeRow(write);
     const storage = this.ctx.storage;
     // SQLite-backed storage includes SQL and the alarm in the same transaction. A failed wake rolls back both rows.
     const result = await storage.transaction(async () => {
-      const written = this.data.writeRow(write, (row) => recordSubmission(storage.sql, siteId, row, cause));
+      const written = this.open.writeRow(write, (row) => recordSubmission(storage.sql, siteId, row, cause));
       if (written.ok && !written.replayId) await this.wakeQueue();
       return written;
     });
@@ -392,18 +458,18 @@ export class SiteDO extends DurableObject {
 
   async recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "quota"> {
     return this.announce(upload, (announce) => {
-      const recorded = this.data.recordUpload(upload, maxTotalBytes, quota);
+      const recorded = this.open.recordUpload(upload, maxTotalBytes, quota);
       if (recorded === "ok") announce();
       return recorded;
     });
   }
 
   async stageFile(upload: SiteUpload, maxBytes: number) {
-    return this.data.stageFile(upload, maxBytes);
+    return this.open.stageFile(upload, maxBytes);
   }
 
   async finishFile(upload: SiteUpload, maxBytes: number) {
-    return this.data.finishFile(upload, maxBytes);
+    return this.open.finishFile(upload, maxBytes);
   }
 
   async getUpload(id: string): Promise<SiteUpload | null> {
@@ -411,7 +477,7 @@ export class SiteDO extends DurableObject {
   }
 
   async deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult> {
-    return this.data.deleteUpload(id, rule, caller);
+    return this.open.deleteUpload(id, rule, caller);
   }
 
   async uploadStats(): Promise<{ readonly count: number; readonly totalBytes: number }> {
@@ -439,7 +505,7 @@ export class SiteDO extends DurableObject {
 
   async importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null> {
     if (this.data.pendingShapes) await this.resolveShapes();
-    return this.data.importSite(snapshot);
+    return this.open.importSite(snapshot);
   }
 
   async signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }) {
@@ -480,6 +546,7 @@ export class SiteDO extends DurableObject {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.inflight.clear();
+    this.move = null;
     this.time.reset();
     this.store.reset();
     this.openDeliveries();
@@ -809,6 +876,7 @@ export class SiteDO extends DurableObject {
   override async alarm(): Promise<void> {
     // A step of going back plans the next alarm when the app opens again.
     if (this.time.closed) return;
+    if (this.move !== null && this.move.askAt <= Date.now()) await this.settleMove();
     const siteId = this.dueSite(Date.now());
     if (siteId === null) return this.schedule();
     if (!(await this.mayAct(siteId))) {
@@ -870,7 +938,8 @@ export class SiteDO extends DurableObject {
     const [cron] = this.ctx.storage.sql
       .exec<{ next: number | null }>("SELECT MIN(next_run_at) AS next FROM cron_state")
       .toArray();
-    const times = [waiting, safety, cron?.next ?? null, nextSubmission(this.ctx.storage.sql)].filter(
+    const submission = nextSubmission(this.ctx.storage.sql);
+    const times = [waiting, safety, cron?.next ?? null, submission, this.move?.askAt ?? null].filter(
       (time): time is number => time !== null,
     );
     const next = times.length === 0 ? null : Math.min(...times);
@@ -899,7 +968,15 @@ export class SiteDO extends DurableObject {
         this.inflight.delete(row.id);
         return;
       }
-      if (resolution.ok) {
+      // `replay` counts as a new call, because a person sends it.
+      if (row.updated_at < (resolution.since ?? 0))
+        outcome = {
+          ok: false,
+          retryable: false,
+          status: null,
+          error: "This call waited since before the hook was approved, so it is not sent.",
+        };
+      else if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
         const dispatch = {
           ...resolution.dispatch,
@@ -1109,6 +1186,7 @@ export function cloudflareSiteBackend(
     | "cleanupUpload"
     | "uploadStats"
     | "exportSite"
+    | "exportMove"
     | "importSite"
   >;
   return {
@@ -1145,6 +1223,7 @@ export function cloudflareSiteBackend(
     deleteUpload: (id, rule, caller) => stub.cleanupUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),
     exportSite: () => stub.exportSite(),
+    exportMove: () => stub.exportMove(),
     importSite: (snapshot) => stub.importSite(snapshot),
     live: (request, viewer) => {
       // Only the upgrade headers pass: the object trusts the viewer header, so the client's headers stay behind.

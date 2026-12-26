@@ -1,4 +1,5 @@
 import {
+  approverList,
   approverText,
   canonicalJson,
   distinctName,
@@ -53,11 +54,17 @@ export const lifetime = (endsAt: number | null) =>
 export function conditions(
   graph: Graph,
   wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey"> &
-    Partial<Pick<Wire, "self">>,
+    Partial<Pick<Wire, "self">> & {
+      readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
+    },
 ) {
+  // `asks` names only the first of several.
+  const all = (wire.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   return [
     wire.ops?.join(", "),
-    wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
+    all.length > 1
+      ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
+      : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
     lifetime(wire.endsAt),
   ]

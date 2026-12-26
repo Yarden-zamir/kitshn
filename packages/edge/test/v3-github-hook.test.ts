@@ -40,6 +40,8 @@ class GitHub {
   active = true;
   down = false;
   key = true;
+  /** What it sent, and the status that it got. null: it answers 500 for that. */
+  sent: { at: number; status: number }[] | null = [];
   /** Repos for which GitHub answers 502. */
   readonly broken = new Set<string>();
   owner = { login: "ann", type: "User" };
@@ -65,6 +67,18 @@ class GitHub {
       this.hook = JSON.parse(init!.body!) as NonNullable<GitHub["hook"]>;
       return Response.json({ ...this.hook, secret: "********" });
     }
+    if (path === "/app/hook/deliveries")
+      return this.sent === null
+        ? Response.json({ message: "Oops" }, { status: 500 })
+        : Response.json(
+            this.sent.map(({ at, status }, id) => ({
+              id,
+              delivered_at: new Date(at).toISOString(),
+              status_code: status,
+              event: "push",
+              repository_id: 999,
+            })),
+          );
     if (this.broken.has(path.slice("/repos/".length, -"/installation".length)))
       return Response.json({ message: "Bad gateway" }, { status: 502 });
     return this.held === null && /^\/(repos\/acme|repositories\/777)\//.test(path)
@@ -119,16 +133,17 @@ async function subscribe(object: string, spec: object = pushes, who = ana) {
   expect(answer.error?.message).toBeUndefined();
   return (answer.data?.["github"] ?? []) as string[];
 }
+const timeless = (line: string) => line.replace(/\d{4}-\d\d-\d\d at \d\d:\d\d UTC/, "<time>");
 /** What Health reads. */
 async function health(object: string) {
   const response = await send(object, ana, "/api/installation");
   expect(response.status).toBe(200);
   const { github: gaps } = (await response.json()) as { github: { text: string; url: string | null }[] };
-  return gaps.map(({ text, url }) => (url === null ? text : `${text} ${url}.`));
+  return gaps.map(({ text, url }) => timeless(url === null ? text : `${text} ${url}.`));
 }
 /** What a list of the subscriptions says of GitHub. */
 const listed = async (object: string, who = ana) =>
-  (await op(object, who, "subscriptions.list", {})).data?.["github"] ?? [];
+  (((await op(object, who, "subscriptions.list", {})).data?.["github"] ?? []) as string[]).map(timeless);
 const alarm = (object: string) => runInDurableObject(stub(object), (instance) => instance.alarm());
 
 async function sign(secret: string, body: string) {
@@ -160,13 +175,20 @@ async function sends(object: string, secret: string, event = "push") {
   return { status: response.status, body: await response.json() };
 }
 const TICK_PUSH = `GitHub does not tell kitshn about pushes yet. Tick Push on ${SETTINGS}/permissions.`;
-const NEVER_HEARD = `Everything looks right on the page of the GitHub App, but kitshn never heard from GitHub. Check Active under Webhook, and Recent Deliveries under Advanced, on ${SETTINGS}.`;
+const TICK_ACTIVE = `If there were pushes since then, tick Active under Webhook and save on ${SETTINGS}.`;
+const SILENT = `GitHub has not sent anything since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`;
+const QUIET = 10 * 60_000;
 
 describe("the first subscription to an event of GitHub", () => {
   it("sets the address and a secret that the Worker takes, and no other secret", async () => {
     const object = await seed();
     expect(await subscribe(object)).toEqual([]);
-    expect(github.calls).toEqual(["GET /app", "PATCH /app/hook/config", "GET /repos/acme/shop/installation"]);
+    expect(github.calls).toEqual([
+      "GET /app",
+      "PATCH /app/hook/config",
+      "GET /app/hook/deliveries",
+      "GET /repos/acme/shop/installation",
+    ]);
     const { secret, ...rest } = github.hook!;
     expect(rest).toEqual({
       url: "https://kit.example.com/join/hooks/github",
@@ -229,14 +251,14 @@ describe("the daily check", () => {
     });
     passes(DAY - 60_000);
     await alarm(object);
-    expect(github.calls).toHaveLength(3);
+    expect(github.calls).toHaveLength(4);
     passes(60_000);
     // The check has its own wake, and the next one does the other work.
     await alarm(object);
     expect(github.hook!.url).toBe("https://new.example.com/join/hooks/github");
     expect(github.hook!.secret).not.toBe(secret);
     await alarm(object);
-    expect(github.calls).toHaveLength(6);
+    expect(github.calls).toHaveLength(8);
     const due = await runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
     expect(due).toBeLessThanOrEqual(Date.now() + DAY);
   });
@@ -367,7 +389,7 @@ describe("what a person reads", () => {
     [
       "no webhook at all",
       () => (github.active = false),
-      `The webhook of the GitHub App is off. Tick Active and enter the Webhook URL https://kit.example.com/join/hooks/github on ${SETTINGS}.`,
+      `The webhook of the GitHub App is off. Tick Active, enter the Webhook URL https://kit.example.com/join/hooks/github and save on ${SETTINGS}.`,
     ],
     [
       "no installation on the repo",
@@ -546,7 +568,7 @@ describe("what a person reads", () => {
     const calls = github.calls.length;
     expect(await listed(object)).toEqual([TICK_PUSH]);
     expect(github.calls).toHaveLength(calls);
-    // Somebody without a subscription of their own reads nothing of it.
+    // Somebody who neither subscribed nor controls the app reads nothing of it.
     expect(await listed(object, bob)).toEqual([]);
     passes(LOOK_AGAIN_MS);
     expect(await listed(object, bob)).toEqual([]);
@@ -558,6 +580,42 @@ describe("what a person reads", () => {
     passes(LOOK_AGAIN_MS);
     expect(await listed(object)).toEqual([]);
     expect(github.calls).toHaveLength(repaired);
+  });
+
+  it("tells whoever controls the app, also without a subscription of their own", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      const workload = { driver: "cf-worker", repoId: "777", appKey: "app" };
+      putCard(sql, card("shop", { roomId: "team", capabilities: { workload } }));
+    });
+    await wireRepo(object, "w-shop", { targetKind: "card", targetId: "shop", level: "control" });
+    github.held = null;
+    const recipe = { source: "acme/shop", name: "build" };
+    const input = {
+      source: "acme/shop",
+      expected: [],
+      keep: [],
+      specs: [
+        {
+          ...pushes,
+          handler: { kind: "op", op: "files.delete", input: { cardId: "shop", path: null } },
+          recipe,
+        },
+      ],
+    };
+    expect((await op(object, run(1), "subscriptions.replace", input)).error?.message).toBeUndefined();
+    const lost = (repo: string) =>
+      `The GitHub App has no access to ${repo}. Give it access on https://github.com/apps/my-kitshn/installations/new.`;
+    const bobs = (level: "use" | "control") =>
+      inDb(object, (sql) =>
+        putWire(sql, wire("w-bob-shop", { who: "bob", targetKind: "card", targetId: "shop", level })),
+      );
+    await bobs("use");
+    expect(await listed(object, bob)).toEqual([]);
+    await bobs("control");
+    // Only the repository itself reads its name here, because nobody linked it.
+    expect(await listed(object, bob)).toEqual([lost("the repository of shop")]);
+    expect(await listed(object, run(1))).toEqual([lost("acme/shop")]);
   });
 
   it("names no repo to a Member who may no longer see its card", async () => {
@@ -578,7 +636,7 @@ describe("what a person reads", () => {
       deleteWire(sql, "w-bob-team");
       putWire(sql, wire("w-bob-two", { who: "bob", targetKind: "card", targetId: "two", level: "view" }));
     });
-    expect(names((await listed(object, bob)) as string[])).toEqual(new Set(["acme/two"]));
+    expect(names(await listed(object, bob))).toEqual(new Set(["acme/two"]));
     expect(names(await health(object))).toEqual(new Set(["acme/shop", "acme/two"]));
   });
 
@@ -645,16 +703,104 @@ describe("what a person reads", () => {
   });
 });
 
+describe("what GitHub says that it sent", () => {
+  const failed = (what: string) =>
+    `GitHub's last message ${what}, so kitshn does not know what it said. Send it again under Recent Deliveries on ${SETTINGS}/advanced.`;
+
+  it.each([
+    [
+      "a message that arrived, whatever the ones before got",
+      [
+        [2, 401],
+        [1, 202],
+      ],
+      [],
+    ],
+    [
+      "a refused message",
+      [
+        [1, 401],
+        [2, 202],
+      ],
+      [failed("failed with 401")],
+    ],
+    ["a login page instead of kitshn", [[1, 302]], [failed("failed with 302")]],
+    ["no answer at all", [[1, 0]], [failed("got no answer")]],
+    ["a failure that GitHub no longer keeps", [[4 * 24 * 60, 401]], []],
+  ] as const)("reads %s", async (_, sent, says) => {
+    const object = await seed();
+    github.sent = sent.map(([minutes, status]) => ({ at: Date.now() - minutes * 60_000, status }));
+    expect(await subscribe(object)).toEqual(says);
+    expect(await health(object)).toEqual(says);
+    expect(await listed(object)).toEqual(says);
+  });
+
+  it("finds a message that failed after the setup, and is quiet once it arrived", async () => {
+    const object = await seed();
+    expect(await subscribe(object)).toEqual([]);
+    passes(QUIET);
+    github.sent = [{ at: Date.now(), status: 503 }];
+    expect(await listed(object)).toEqual([failed("failed with 503")]);
+    passes(LOOK_AGAIN_MS);
+    github.sent.unshift({ at: Date.now(), status: 202 });
+    await sends(object, github.hook!.secret);
+    expect(await listed(object)).toEqual([]);
+  });
+
+  it("says that nothing was sent beside another gap, but not where GitHub has nothing to tell", async () => {
+    const object = await seed();
+    await addMachine(object, "mac");
+    delete github.app.permissions["checks"];
+    const checks = `The GitHub App may not write checks yet. Set Checks to Read and write on ${SETTINGS}/permissions.`;
+    const build = { ...pushes, runOn: "mac", handler: { kind: "command", run: "make" } };
+    expect(await subscribe(object, build)).toEqual([checks]);
+    passes(QUIET);
+    expect(await listed(object)).toEqual([checks, SILENT]);
+    github.held = { events: [], permissions: { metadata: "read" } };
+    passes(LOOK_AGAIN_MS);
+    expect(await listed(object)).toEqual([checks, expect.stringContaining("Accept them on")]);
+  });
+
+  it("says no more than it knows when GitHub does not list what it sent", async () => {
+    const object = await seed();
+    github.sent = null;
+    expect(await subscribe(object)).toEqual([]);
+    passes(QUIET);
+    expect(await health(object)).toEqual([
+      `Nothing came from GitHub since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`,
+    ]);
+  });
+
+  it("says no more than it knows of the time before the three days that GitHub lists", async () => {
+    const object = await seed();
+    await subscribe(object);
+    passes(4 * DAY);
+    expect(await health(object)).toEqual([
+      `Nothing came from GitHub since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`,
+    ]);
+  });
+
+  it("says that the messages arrive somewhere else", async () => {
+    const object = await seed();
+    await subscribe(object);
+    passes(QUIET);
+    github.sent = [{ at: Date.now(), status: 200 }];
+    expect(await health(object)).toEqual([
+      `GitHub says that its messages arrive, but none came here since kitshn set up the webhook on <time>. Look where they go under Recent Deliveries on ${SETTINGS}/advanced.`,
+    ]);
+  });
+});
+
 describe("a message with a correct signature", () => {
   it("ends the entry that says that nothing ever came", async () => {
     const object = await seed();
     await subscribe(object);
-    // Nobody pushed yet, so for a day it says nothing.
+    // Nobody pushed yet, so at first it says nothing.
     expect(await health(object)).toEqual([]);
     passes(DAY);
-    expect(await health(object)).toEqual([NEVER_HEARD]);
+    expect(await health(object)).toEqual([SILENT]);
     expect((await sends(object, "a secret of somebody else", "ping")).status).toBe(401);
-    expect(await health(object)).toEqual([NEVER_HEARD]);
+    expect(await health(object)).toEqual([SILENT]);
     expect((await sends(object, github.hook!.secret, "ping")).status).toBe(200);
     expect(await health(object)).toEqual([]);
   });
@@ -669,7 +815,7 @@ describe("a message with a correct signature", () => {
     expect(github.hook!.url).toContain("new.example.com");
     passes(DAY);
     // The message of the first day went to the old address.
-    expect(await health(object)).toEqual([NEVER_HEARD]);
+    expect(await health(object)).toEqual([SILENT]);
     await sends(object, github.hook!.secret);
     expect(await health(object)).toEqual([]);
   });

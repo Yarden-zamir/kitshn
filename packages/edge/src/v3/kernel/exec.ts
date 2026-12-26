@@ -2,7 +2,9 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { storeRequirements } from "./action-needs.ts";
 import {
+  type AskNames,
   askText,
   type AskText,
   ACTION_NAME,
@@ -50,6 +52,11 @@ import {
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
+  lookMs,
+  isTerminal,
+  leavesOf,
+  line,
+  utcTime,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -62,16 +69,22 @@ import {
   type HttpAction,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
+import {
+  noSuchJob,
+  type JobOutput,
+  type JobSpec,
+  type WaitResult,
+} from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { readAllNeed } from "../plugins/stores.ts";
+import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
-import { loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { identitySwitchedOn } from "./identity-switch.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -86,16 +99,28 @@ import {
   siteButtonRefusal,
   type Caller,
   type OpOutcome,
+  asksNobody,
+  severalOf,
   type PluginRun,
   withoutFields,
 } from "./op.ts";
-import { inputsOf } from "./ask-names.ts";
+import { openLooks } from "./looks.ts";
+import { approvalCovers, approvalStands } from "./standing.ts";
+import { inputsOf, type Inputs } from "./ask-names.ts";
+import { keyStays, keyUse, sshKeySays, terminalPage, type Terminal } from "./terminal-page.ts";
+import { SSH_SIGN_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
+import { linkJob, requestCommand } from "./operation-requests.ts";
+import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
   processEnv,
   sessionUrls,
   storePass,
   type PreparedPass,
+  type Basis,
+  OWN_SHARES,
+  EXACT_INPUT_UPDATE,
+  type Holds,
   type RedeemDeps,
   type SessionHosts,
 } from "./passes.ts";
@@ -112,12 +137,15 @@ export const SSH_CERT_TTL_MS = 5 * 60_000;
 /** An SSH certificate starts this much before its signing, so a machine clock that runs a little behind takes it. */
 const SSH_CLOCK_SKEW_MS = 60_000;
 /** The input fields that each call sends anew, which an approval does not bind (K-1714). */
-const PER_CALL_FIELDS = ["key", "sshPublicKey"];
+const PER_CALL_FIELDS = ["key", "sshPublicKey", "stdinByDefault"];
+
+/** The call has to wait for approvals, and its client offers input only because it always does. */
+class WithoutInput extends Error {}
 /** The newest Jobs that `jobs.list` answers. */
 export const JOBS_LIST_MAX = 50;
 
 /** What the exec ops need from the Durable Object: the daemons, the stores and the SSH CA. */
-export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject"> {
+export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "holds"> {
   /** Whether a daemon of the place is connected now. */
   readonly connected: (placeId: CardId) => boolean;
   /** `job-start`: resolves with the `result` data of the daemon (`WaitResult` with `wait`). */
@@ -137,10 +165,14 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject"> {
   ) => Promise<unknown>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
+  /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
+  readonly checksInput: (placeId: CardId) => boolean;
   /** Why the machine still runs an older version, or null. */
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
   readonly closeForUpdate: (placeId: CardId, jobIds: readonly JobId[]) => boolean;
+  /** The SSH keys that a machine offers (`ssh-agent.identities`). */
+  readonly sshKeys: (placeId: CardId, memberId: MemberId) => Promise<readonly SshIdentity[]>;
   /** Signs an SSH user certificate (ssh.ts); null when kitshn has no SSH CA (no KITSHN_STORES_KEY). */
   readonly sshCertificate: ((request: SshCertRequest) => Promise<string>) | null;
 }
@@ -178,6 +210,19 @@ function existingCard(graph: Graph, cardId: CardId): Card {
 function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement, now: number): void {
   const cardId = call.targetId as CardId;
   if (seesCard(graph, caller.memberId, cardId, now)) return;
+  // A share that waits for approvals shows the card too. The gate asks for them, at the level that the call needs.
+  const any = { ...call, level: "view" } as const;
+  const waits = limitedShare(sql, graph, caller.memberId, [any], now, call.op ?? "") !== null;
+  // The gate checks the open look itself.
+  const looks = () =>
+    openLooks(sql, now).some(
+      (look) =>
+        !look.terminal &&
+        look.caller === caller.memberId &&
+        look.cardId === cardId &&
+        look.ops.includes(call.op ?? ""),
+    );
+  if (waits && identitySwitchedOn(sql) && (!asksNobody(call.op ?? "", caller) || looks())) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }
@@ -233,30 +278,11 @@ function actionOf(card: Card, name: string): RecipeAction {
 const notifyOf = (requested: boolean | undefined, own: ActionNotify | undefined): ActionNotify =>
   requested === undefined ? (own ?? "never") : requested ? "always" : "never";
 
-/** The read of every key of each card whose values the process gets (`readAllNeed`), so the rule, Asks and passkeys apply. */
-function storeRequirements(graph: Graph, stores: readonly CardId[]): Requirement[] {
-  return stores.map((storeId) => {
-    if (!graph.cards.has(storeId)) throw new OpFailure("not-found", `No card ${storeId}.`);
-    return readAllNeed(storeId);
-  });
-}
-
 const need = (cardId: CardId, level: Level, op: string): Requirement => ({
   ...cardTarget(cardId),
   level,
   op,
 });
-
-/**
- * What a manual run of the Action `name` of `card` with no params needs: its level, and the read of each key that an
- * `http` Action sends or of each store that a command Action injects.
- */
-export function actionRunNeeds(graph: Graph, card: Card, name: string, action: RecipeAction): Requirement[] {
-  const own = need(card.id, action.level, actionOp(name));
-  return isHttpAction(action)
-    ? [own, ...httpActionGrants(card.id, action)]
-    : [own, ...storeRequirements(graph, (action.secrets ?? []) as CardId[])];
-}
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
 export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>
@@ -393,7 +419,13 @@ export async function observedExit(sql: SqlStorage, id: string, timeoutMs: numbe
 export function startedJob(sql: SqlStorage, jobId: string): store.Job | null {
   const job = store.getJob(sql, jobId);
   if (job === null || job.state !== "queued") return null;
-  const next: store.Job = { ...job, state: "running" };
+  // It is confirmed now.
+  const { unconfirmed: _unconfirmed, ...progress } = isRecord(job.progress) ? job.progress : {};
+  const next: store.Job = {
+    ...job,
+    state: "running",
+    progress: isRecord(job.progress) ? progress : job.progress,
+  };
   store.putJob(sql, next);
   return next;
 }
@@ -418,9 +450,23 @@ interface Plan {
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
-  readonly check: () => void;
+  readonly check: (asks?: true) => void;
+  /** What the page of a request with several approvals says about it, or why nobody can approve it. */
+  readonly found?: (readers: readonly MemberId[]) => Found;
+  /** The title of that page, where the operation alone does not say enough. */
+  readonly headline?: string;
+  /** More of that page, which says by name only what everybody sees who approves. */
+  readonly inputs?: Inputs | undefined;
+  /** What an approved call opens for a while, where its card alone does not say it (`OpenLook.from`). */
+  readonly from?: string;
   /** The writes of the call, in the transaction that uses its approval. */
-  readonly write: (pass: PreparedPass | null, approved?: boolean, approvalId?: AskId) => void;
+  readonly write: (
+    pass: PreparedPass | null,
+    /** What it runs on. */
+    basis: Basis,
+  ) => void;
+  /** The command, or the call of an `http` Action, and all that decides how it runs, as a page shows it. */
+  readonly command?: (names: AskNames) => ShownCommand;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
 }
@@ -437,11 +483,34 @@ export interface ApprovedRun {
   readonly preview: boolean;
 }
 
+/** What kitshn starts by itself runs once, because it uses up its request. Another share has nothing to use up. */
+export const ANOTHER_SHARE =
+  "The one who asked has another share now, so the approvals do not count. They have to send it again.";
+
+/** One exec call. Under approvals it gets only the input that somebody asked for, so the page warns only then. */
+export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOutcome> {
+  try {
+    return await runOnce(...call);
+  } catch (error) {
+    if (!(error instanceof WithoutInput)) throw error;
+    const [storage, caller, name, rawInput, ...rest] = call;
+    if ((rawInput as ExecOpInput<"exec.run">).stdinByDefault === "refuse")
+      throw invalid(
+        "This command needs approvals, and then it gets no input by itself, so your file would be lost. Nobody was asked. Send the file with --stdin-file <path> instead of <.",
+      );
+    const outcome = await runOnce(storage, caller, name, { ...(rawInput as object), stdin: false }, ...rest);
+    const { result } = outcome;
+    return !result.ok && "askId" in result && "identityRequest" in result
+      ? { ...outcome, result: { ...result, withoutInput: true } }
+      : outcome;
+  }
+}
+
 /**
  * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
  * and used already, so only a refusal of the rule, or a call that no longer gives the binding of the Ask, stops it.
  */
-export async function runExec(
+async function runOnce(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   caller: Caller,
   name: string,
@@ -455,7 +524,12 @@ export async function runExec(
   } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
-  const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
+  const offered =
+    isRecord(rawInput) && rawInput["stdinByDefault"] !== undefined && rawInput["stdin"] === true;
+  const plan =
+    name === "exec.ssh_key"
+      ? await sshKeyPlan(sql, caller, rawInput, now, plugins)
+      : planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
@@ -493,6 +567,25 @@ export async function runExec(
             passkey: caller.passkey,
             preview: caller.preview,
           };
+    const several = severalOf(sql, plan.op, graph, caller, plugins);
+    const after = afterOf<never>(
+      isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter,
+      bound as never,
+    );
+    const inputs = inputsOf(
+      isExecOpName(plan.op)
+        ? execOps[plan.op]
+        : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
+      bound,
+    );
+    /** Several people approve a terminal for an hour, and their page says what it can reach. */
+    const page = {
+      ...(isTerminal(plan.op) ? { after: { ...after, access: { ms: lookMs(plan.op) } } } : {}),
+      ...(plan.headline === undefined ? {} : { headline: plan.headline }),
+      ...(plan.inputs
+        ? { inputs: ((...of) => [...inputs(of[0], of[1]), ...plan.inputs!(...of)]) satisfies Inputs }
+        : {}),
+    };
     const answer = gate(
       storage,
       graph,
@@ -502,41 +595,72 @@ export async function runExec(
         ...plan.text,
         hash,
         requirements: plan.requirements,
-        after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
-        inputs: inputsOf(
-          isExecOpName(plan.op)
-            ? execOps[plan.op]
-            : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
-          bound,
-        ),
+        after,
+        inputs,
         ...(run === undefined ? {} : { run }),
+        ...(plan.command === undefined ? {} : { command: plan.command }),
       },
       paused,
       now,
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
+      several &&
+        ((call, rule) => {
+          const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
+          if (offered && combined) throw new WithoutInput();
+          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check(true) }, rule);
+        }),
     );
     if (answer.kind === "ask") return answer.outcome;
     gated = answer;
   }
   plan.check();
-  const approval = gated?.approval ?? null;
-  storage.transactionSync(() => {
+  const askId = approved?.askId ?? (gated?.approval?.id as AskId | undefined);
+  const basis: Basis = askId
+    ? { kind: "ask", id: askId }
+    : gated?.id
+      ? { kind: "request", id: gated.id }
+      : OWN_SHARES;
+  if (caller.onlyOn !== undefined) {
+    if (gated?.id !== caller.onlyOn) throw new OpFailure("refused", ANOTHER_SHARE);
+    if (caller.current?.() === false) throw refused({ reason: "request-closed", state: "expired" });
+  }
+  const endsAt = storage.transactionSync(() => {
     gated?.use(now);
-    command?.dispatch(approval?.id);
-    plan.write(
-      pass,
-      approval !== null || approved !== null,
-      approved?.askId ?? (approval?.id as AskId | undefined),
-    );
+    command?.dispatch(gated?.id ?? undefined);
+    plan.write(pass, basis);
+    return basis.kind === "request" && isTerminal(plan.op)
+      ? plugins.combined!("any")!.openLook(basis.id, plan.from)
+      : null;
   });
+  // "Who has access" names a terminal from now on.
+  const events: OpOutcome["events"] =
+    endsAt === null ? [] : [{ event: { type: "graph.changed", changeId: null }, to: "all" }];
   try {
-    return { result: { ok: true, data: await plan.finish() }, events: [] };
+    const data = await plan.finish();
+    return { result: { ok: true, data: endsAt === null ? data : { ...(data as object), endsAt } }, events };
   } catch (error) {
+    if (endsAt !== null) {
+      console.error("v3 approved terminal not opened", error);
+      const why = error instanceof OpFailure ? `${error.message.replace(/\.?$/, ".")} ` : "";
+      const message = `${why}Nothing opened. The approvals count until ${utcTime(endsAt)}, so try the same command again.`;
+      return { result: { ok: false, error: { code: "internal", message } }, events };
+    }
     if (error instanceof UnconfirmedJobRequest) {
       const failure = { code: "internal", message: error.message, unconfirmed: true } as const;
       return { result: { ok: false, error: failure }, events: [] };
     }
+    const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : null;
+    if (
+      basis.kind === "request" &&
+      requestCommand(sql, basis.id).ran === "refused" &&
+      error instanceof Error &&
+      code
+    )
+      throw new OpFailure(
+        code as OpFailure["code"],
+        `${error.message.replace(/\.?$/, ".")} It did not start, and its approvals are used. The next call asks again.`,
+      );
     throw error;
   }
 }
@@ -555,6 +679,74 @@ async function fromDaemon<T>(call: () => Promise<T>): Promise<T> {
 const noMachines = (name: string) =>
   new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
 
+/** A login and a signature are two things to give away, so the title of the page says which one it is. */
+const KEY_FOR = {
+  "ssh-auth": {
+    title: "Log in elsewhere with an SSH key",
+    ask: { text: "log in elsewhere with an SSH key of {card}" },
+  },
+  sshsig: { title: "Sign with an SSH key", ask: { text: "sign with an SSH key of {card}" } },
+};
+/**
+ * One SSH key of a machine, for one purpose. The machine names the key for the page, and the caller learns of it only
+ * after the approvals, or with a share that lets them sign already.
+ */
+async function sshKeyPlan(
+  sql: SqlStorage,
+  caller: Caller,
+  rawInput: unknown,
+  now: number,
+  plugins: Pick<PluginRun, "exec" | "combined">,
+): Promise<Plan> {
+  const { exec: runtime } = plugins;
+  if (runtime === undefined) throw noMachines("exec.ssh_key");
+  const input = decodeOr(() => decodeExecOpInput("exec.ssh_key", rawInput));
+  const graph = loadGraph(sql);
+  const card = targetCard(sql, graph, caller, input.cardId, "place", "control", SSH_SIGN_OP, now);
+  const requirements = [need(card.id, "control", SSH_SIGN_OP)];
+  // Only for somebody whom the rule or the approvals can let through, so nobody else learns whether there are keys.
+  const asker = { caller: caller.memberId, passkey: caller.passkey, requirements };
+  const may =
+    evaluateRule(graph, asker, now).verdict !== "refuse" ||
+    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+  const keys = may && runtime.connected(card.id) ? await runtime.sshKeys(card.id, caller.memberId) : [];
+  const named = keys.filter(({ fingerprint }) => !input.fingerprint || fingerprint === input.fingerprint);
+  const key = named.length === 1 ? named[0] : undefined;
+  const shows = "Its owner sees them with kitshn ssh-agent list --target <machine>";
+  const problem = !runtime.connected(card.id)
+    ? "This machine is offline, so nobody was asked. Try again when it is back."
+    : key
+      ? null
+      : named.length > 1
+        ? `This machine offers several SSH keys. Name the right one with --key <fingerprint>. ${shows}.`
+        : input.fingerprint
+          ? `This machine offers no SSH key with this fingerprint. ${shows}. A key with a certificate has another one there than in ssh-add -l.`
+          : "This machine offers no SSH key.";
+  const check = (asks?: true) => {
+    // `kitshn ssh-agent` stops on `invalid`. Whoever signs without approvals needs no single key, and goes on.
+    if (asks && problem) throw invalid(problem);
+    if (!runtime.connected(card.id)) throw offline(card.id);
+    if (problem) throw new OpFailure("not-found", problem);
+  };
+  const { cardId, purpose } = input;
+  return {
+    op: "exec.ssh_key",
+    requirements,
+    text: renderCardText(KEY_FOR[purpose].ask, input, {}, graph, card.id),
+    headline: KEY_FOR[purpose].title,
+    bound: { cardId, purpose, fingerprint: key?.fingerprint ?? null },
+    read: false,
+    lowersAccess: false,
+    runsOnApproval: null,
+    session: null,
+    check,
+    found: () => (check(true), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
+    from: keyUse(purpose, key?.fingerprint ?? ""),
+    write: () => {},
+    finish: () => Promise.resolve(key),
+  };
+}
+
 function planOf(
   sql: SqlStorage,
   graph: Graph,
@@ -571,7 +763,9 @@ function planOf(
     if (plugins.exec === undefined) throw noMachines(name);
     return plugins.exec;
   };
-  if (!isExecOpName(name) || name === "action.run") throw new OpFailure("not-found", `No op ${name}.`);
+  // The key has a plan of its own (`sshKeyPlan`).
+  if (!isExecOpName(name) || name === "action.run" || name === "exec.ssh_key")
+    throw new OpFailure("not-found", `No op ${name}.`);
   const op = name;
   const def = execOps[op];
   const textOf = (
@@ -603,6 +797,7 @@ function planOf(
           env: { ...input.env },
           tty: false,
           stdin: input.stdin,
+          ...(input.input ? { input: input.input } : {}),
         },
         options: input,
         requirements,
@@ -615,6 +810,14 @@ function planOf(
             : {}),
         }),
         bound: input,
+        command: commandPage(sql, input.argv, Object.keys(input.env).sort(), input, {
+          machine: card.id,
+          user: runtime.osUser(card.id),
+          folder: input.cwd,
+          home: "the home folder",
+          app: null,
+          notify: notifyOf(input.notify, undefined),
+        }),
         summary: input.argv[0] ?? op,
         now,
         runtime,
@@ -643,6 +846,9 @@ function planOf(
       let summary: string;
       let check = () => {};
       let extra = async (_jobId: JobId): Promise<Record<string, unknown>> => ({});
+      const page = (to: Parameters<typeof terminalPage>[3]) =>
+        terminalPage(graph, caller.memberId, graph.cards.get(placeId) ?? card, to);
+      let terminal: Terminal;
       if (op === "exec.ssh") {
         const requested = input as ExecOpInput<"exec.ssh">;
         // Before the rule, so nobody approves a call that can only fail. The Ask text and the binding take the user
@@ -651,17 +857,20 @@ function planOf(
         bound = ssh;
         spec = { kind: "ssh", ports: [SSH_PORT] };
         summary = `ssh as ${ssh.user}`;
+        terminal = page({ user: ssh.user });
         check = () => void sshUser(runtime, placeId, ssh);
         extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now), user: ssh.user });
       } else if (op === "exec.forward") {
         const port = (input as ExecOpInput<"exec.forward">).port;
         spec = { kind: "forward", ports: [port] };
+        terminal = page({ port });
         summary = `port ${port}`;
       } else {
         const port = capabilityConfig(card, "workload")?.["port"];
         if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)
           throw invalid(`The port card ${card.id} names no port.`);
         spec = { kind: "connect", ports: [port] };
+        terminal = page({ port });
         summary = `port ${port}`;
       }
       return sessionPlan({
@@ -674,6 +883,7 @@ function planOf(
         spec,
         requirements,
         text: textOf(bound, card, requirements),
+        terminal,
         bound,
         summary,
         keyThumbprint: input.key,
@@ -833,6 +1043,9 @@ function planOf(
           runsOnApproval: null,
           session: null,
           check: () => {},
+          ...(op === "jobs.stop"
+            ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+            : {}),
           write: () => {
             if (op === "jobs.stop") stopRun(plugins, job.id, now);
           },
@@ -870,6 +1083,15 @@ function planOf(
           card,
           placeId,
           spec: { kind: "attach", jobId },
+          terminal: terminalPage(graph, caller.memberId, card, {
+            job(readers) {
+              // The other kinds are connections, or run in kitshn.
+              if (job.kind !== "exec.run" && job.kind !== "action")
+                throw invalid(`The Job ${job.id} has no output that somebody could follow.`);
+              return allRead(graph, readers, job, now) ? (job.summary ?? job.kind) : null;
+            },
+            id: job.id,
+          }),
           requirements,
           text,
           bound: input,
@@ -902,6 +1124,9 @@ function planOf(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
             );
         },
+        ...(op === "jobs.stop"
+          ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+          : {}),
         write: () => {
           if (op !== "jobs.stop") return;
           sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
@@ -914,6 +1139,13 @@ function planOf(
             } catch (error) {
               // The machine also learns it at its next heartbeat.
               if (run !== null) return {};
+              // Its end was never reported, and the machine does not know it any more.
+              const gone = error instanceof Error && error.message.includes(noSuchJob(jobId));
+              if (gone && store.getJob(sql, jobId)?.state === "running") {
+                const ended = endJob(sql, jobId, "lost", Date.now());
+                if (ended !== null) publish([jobEvent(ended)]);
+                return {};
+              }
               if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
@@ -1017,12 +1249,31 @@ function actionPlan(
       env: {},
       tty: false,
       stdin: input.stdin,
+      ...(input.input ? { input: input.input } : {}),
     },
     options: input,
     notify: notifyOf(requested.notify, action.notify),
     requirements,
     text,
     bound: requested,
+    command: commandPage(sql, built.argv, [], input, {
+      machine: machineOf(card),
+      user: runsAt.service === null ? runtime.osUser(machineOf(card)) : "the one that the service sets",
+      service: runsAt.service,
+      folder: runsAt.cwd,
+      home:
+        runsAt.service !== null
+          ? "the one that the service sets"
+          : runsAt.supervised
+            ? "the folder of the app"
+            : "the home folder",
+      // A command in a running app sees what the app sees.
+      inherits: runsAt.service !== null || runsAt.supervised,
+      app: card.id,
+      action: { name: actionName, title: action.title },
+      limit: action.timeoutMs,
+      notify: notifyOf(requested.notify, action.notify),
+    }),
     summary: op,
     actionName,
     now,
@@ -1069,10 +1320,11 @@ function httpActionPlan(
     lowersAccess: false,
     runsOnApproval: null,
     session: null,
+    command: httpPage(sql, card.id, actionName, action, notifyOf(requested.notify, action.notify)),
     check: () => {},
-    write: (_pass, approved = false) => {
+    write: (_pass, basis) => {
       run = startHttpAction({
-        approved,
+        basis,
         sql,
         card,
         name: actionName,
@@ -1119,7 +1371,7 @@ export async function startHttpAction(input: {
   readonly card: Card;
   readonly name: string;
   readonly action: HttpAction;
-  readonly approved?: boolean;
+  readonly basis: Basis;
   readonly origin?: ExecutionOrigin;
   readonly caller: JobCaller;
   readonly requirements: readonly Requirement[];
@@ -1146,12 +1398,14 @@ export async function startHttpAction(input: {
   });
   const job: store.Job = { ...queued, state: "running" };
   store.putJob(sql, job);
+  linkJob(sql, input.basis, job.id);
   caller.siteAction?.action.trackJob(job.id);
   if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
   input.onJob?.(job.id as JobId);
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
+    const holds = await holdsFor(input.basis, input.runtime);
     check = await runHttpCheck(
       input.runtime,
       caller.memberId,
@@ -1163,7 +1417,7 @@ export async function startHttpAction(input: {
         return (
           current?.state === "running" &&
           current.placeId === PLACE_EDGE_ID &&
-          dispatchAllowed(input, caller, input.approved)
+          dispatchAllowed(input, caller, input.basis, holds)
         );
       },
     );
@@ -1217,6 +1471,7 @@ export async function startScheduledAction(input: {
   readonly startTimeoutMs?: number;
   /** Runs with the write of the Job row, before the daemon starts it, with its id. */
   readonly onJob?: (jobId: JobId) => void;
+  readonly basis: Basis;
 }): Promise<JobId> {
   const { sql, card, action } = input;
   if (action.service !== undefined && workloadDriver(card) !== "compose")
@@ -1264,7 +1519,7 @@ export async function startScheduledAction(input: {
     ...(input.onJob === undefined ? {} : { onJob: input.onJob }),
   });
   plan.check();
-  plan.write(null);
+  plan.write(null, input.basis);
   const started = (await plan.finish()) as { readonly jobId: JobId };
   return started.jobId;
 }
@@ -1312,10 +1567,14 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<
   Caller,
-  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction"
+  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction" | "current"
 > & {
   readonly commandId?: string;
 };
+
+/** Prepared before the last check, which has to stay in one turn with the start. */
+const holdsFor = (basis: Basis, runtime: Pick<RedeemDeps, "holds">): Promise<Holds> =>
+  basis.kind === "request" ? runtime.holds() : Promise.resolve(() => false);
 
 /** Recheck the actual Action and authority after any key reads, just before dispatch. */
 function dispatchAllowed(
@@ -1328,16 +1587,31 @@ function dispatchAllowed(
     readonly actionName?: string;
   },
   caller: JobCaller,
-  approved = false,
+  basis: Basis,
+  holds: Holds,
 ): boolean {
   const { sql, card, requirements } = input;
-  if (pauseModeOf(sql) !== "off") return false;
+  if (pauseModeOf(sql) !== "off" || caller.current?.() === false) return false;
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
+  const approval = name === undefined ? undefined : actionsOf(fresh)[name]?.approval;
+  // Somebody can press End while kitshn prepares a run that no person started.
+  if (name !== undefined && approval !== undefined && input.origin && !approvalStands(sql, approval, name))
+    return false;
+  if (basis.kind === "request")
+    return (
+      holds({ request: basis.id, part: basis.part }, Date.now()) &&
+      stillCovered(sql, basis.id) &&
+      // What the caller holds alone can go in that time too.
+      (name === undefined ||
+        approval !== basis.id ||
+        approvalCovers(sql, graph, caller.memberId, approval, name, requirements, Date.now()))
+    );
+  const approved = basis.kind === "ask";
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements },
@@ -1374,6 +1648,8 @@ interface LaunchInput {
   readonly text: AskText;
   readonly bound: unknown;
   readonly summary: string;
+  /** Missing for a run that nobody can ask for, such as one of a schedule. */
+  readonly command?: Plan["command"] | undefined;
   /** The Action of an `action` Job. */
   readonly actionName?: string;
   readonly now: number;
@@ -1416,13 +1692,30 @@ function launchPlan(input: LaunchInput): Plan {
       throw invalid("This service Action is already running.");
   };
   const spec = input.spec as JobSpec;
+  if (input.spec.input) {
+    if (!options.stdin || options.wait === true || options.detach === true)
+      throw invalid("An exact input needs stdin and a Session: it goes with neither wait nor detach.");
+    // Before anybody is asked: an older machine would start the command with whatever arrives.
+    if (runtime.connected(placeId) && !runtime.checksInput(placeId)) throw invalid(EXACT_INPUT_UPDATE);
+  }
   const notify = input.notify ?? notifyOf(options.notify, undefined);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");
     return sessionPlan({
       sql,
       caller,
+      command: input.command,
       op: input.op,
+      // What somebody types can be any command, as in a terminal.
+      ...(options.stdin && !input.spec.input && input.op === "exec.run"
+        ? {
+            terminal: {
+              found: () => ({
+                lost: `Undo cannot take back what a command did. ${keyStays(nameOf(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
+              }),
+            },
+          }
+        : {}),
       kind: input.kind,
       card: input.card,
       placeId,
@@ -1437,7 +1730,11 @@ function launchPlan(input: LaunchInput): Plan {
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
       check: checkOverlap,
-      extra: async () => ({}),
+      // An older kitshn says neither, and drops the size and digest of an exact input without a word.
+      extra: async () => ({
+        ...(options.stdin ? {} : { stdin: false }),
+        ...(input.spec.input ? { checksInput: true } : {}),
+      }),
       now,
       runtime,
       publish: input.publish,
@@ -1456,7 +1753,7 @@ function launchPlan(input: LaunchInput): Plan {
     now,
   });
   const jobId = job.id as JobId;
-  let approved = false;
+  let basis = OWN_SHARES;
   const wait =
     options.wait === true
       ? { timeoutMs: options.timeoutMs ?? WAIT_TIMEOUT_MS, maxBytes: WAIT_OUTPUT_MAX_BYTES }
@@ -1474,16 +1771,18 @@ function launchPlan(input: LaunchInput): Plan {
         ? { placeId }
         : null,
     session: null,
+    ...(input.command ? { command: input.command } : {}),
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       checkOverlap();
     },
-    write: (_pass, usedApproval = false, approvalId) => {
-      approved = usedApproval;
+    write: (_pass, used) => {
+      basis = used;
       store.putJob(sql, job);
+      linkJob(sql, basis, jobId);
       // Save the link atomically. Only the acknowledgement below proves dispatch.
-      if (approvalId && options.detach)
-        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, approvalId);
+      if (basis.kind === "ask" && options.detach)
+        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, basis.id);
       caller.siteAction?.action.trackJob(job.id);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);
@@ -1492,6 +1791,14 @@ function launchPlan(input: LaunchInput): Plan {
       input.publish([jobEvent(job)]);
       const fail = (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
+        const now = store.getJob(sql, job.id);
+        // It started. Such an error, like its time limit, says nothing about how it ended. The machine reports that.
+        if (basis.kind === "request" && now?.state === "running") {
+          // The daily clean-up ends it as `lost` if no report comes.
+          const progress = { ...(isRecord(now.progress) ? now.progress : {}), unreported: Date.now() };
+          store.putJob(sql, { ...now, progress, summary: message.slice(0, 2000) });
+          return;
+        }
         const ended = endJob(sql, job.id, { error: message }, Date.now());
         if (ended !== null) input.publish([jobEvent(ended)]);
       };
@@ -1500,13 +1807,14 @@ function launchPlan(input: LaunchInput): Plan {
           options.secrets.length === 0
             ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
+        const holds = await holdsFor(basis, runtime);
         const current = store.getJob(sql, jobId);
         if (
           !current ||
           current.state !== "queued" ||
           current.placeId !== placeId ||
           jobExecution(current).state === "stopping" ||
-          !dispatchAllowed(input, caller, approved)
+          !dispatchAllowed(input, caller, basis, holds)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
@@ -1544,6 +1852,7 @@ function launchPlan(input: LaunchInput): Plan {
               ...current,
               progress: { ...(isRecord(current.progress) ? current.progress : {}), unconfirmed: true },
             });
+            input.publish([jobEvent(current)]);
           }
           if (wait === null && current && current.state !== "queued")
             return { ...notifies(sql, caller.memberId, notify), kind: "started", jobId };
@@ -1559,6 +1868,8 @@ function launchPlan(input: LaunchInput): Plan {
 }
 
 interface SessionInput {
+  /** What several people read before they approve it. */
+  readonly terminal?: Terminal;
   readonly sql: SqlStorage;
   readonly caller: JobCaller;
   readonly op: string;
@@ -1571,6 +1882,7 @@ interface SessionInput {
   readonly bound: unknown;
   readonly summary: string;
   readonly keyThumbprint: string;
+  readonly command?: Plan["command"] | undefined;
   readonly stores?: readonly CardId[];
   readonly notify?: ActionNotify;
   /** The Action of an `action` Job. */
@@ -1620,15 +1932,18 @@ function sessionPlan(input: SessionInput): Plan {
     read: false,
     lowersAccess: false,
     runsOnApproval: null,
+    ...(input.command ? { command: input.command } : {}),
+    ...(input.terminal ? { found: input.terminal.found, inputs: input.terminal.inputs } : {}),
     session: input.spec,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
     },
-    write: (pass, _approved, approvalId) => {
+    write: (pass, basis) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
+        linkJob(sql, basis, job.id);
         caller.siteAction?.action.trackJob(job.id);
         if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       }
@@ -1641,7 +1956,7 @@ function sessionPlan(input: SessionInput): Plan {
           op: input.op,
           keyThumbprint: input.keyThumbprint,
           machineClient: caller.machineClient,
-          ...(approvalId ? { approvalId } : {}),
+          basis,
           context: {
             caller: caller.memberId,
             // A caller with no Wire (the owner of a Job) has no requirement; the Pass then rides on the Job itself.
@@ -1663,6 +1978,32 @@ function sessionPlan(input: SessionInput): Plan {
         ...(await input.extra(job.id as JobId)),
       };
     },
+  };
+}
+
+/** Whether everybody who reads the page of a request may read this Job. An approver may be allowed less than the caller. */
+function allRead(graph: Graph, readers: readonly MemberId[], job: store.Job, now: number): boolean {
+  const leaves = readers.flatMap((each) => [...leavesOf(graph, each)]);
+  return leaves.length > 0 && leaves.every((leaf) => seesJob(graph, leaf, job, now));
+}
+
+/**
+ * Whose work somebody wants to stop, and what stays. Whoever approves may be allowed to stop Jobs and not to read them,
+ * so the page names the Job only where all of its readers may. A Job that ended is no question for anybody.
+ */
+function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], now: number): Found {
+  if (!ACTIVE_JOB_STATES.some((state) => state === job.state))
+    throw invalid("This Job is over already, so there is nothing to stop.");
+  const known = allRead(graph, readers, job, now);
+  return {
+    says: (known
+      ? [
+          said`Stops the Job: ${job.summary ?? job.kind}`,
+          said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+        ]
+      : [said`Stops the Job ${job.id}. What it does stays unnamed: not everybody here may read Jobs.`]
+    ).map(({ text }) => line.decides(text)),
+    lost: "It does not go on from there. What it did until then stays.",
   };
 }
 

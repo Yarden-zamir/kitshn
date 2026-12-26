@@ -1,10 +1,27 @@
 // What the first screen of a request says, from the fields that the Worker sends (`AskDecision` of
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
-import { labelOf, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
+import {
+  lastsAnHour,
+  LINE_KINDS,
+  isRecord,
+  commandLines,
+  nextPlainTime,
+  visibleText,
+  labelOf,
+  storageText,
+  type Access,
+  type AskDecision,
+  type RequestView,
+} from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
+
+type Command = NonNullable<RequestView["command"]>;
+
+/** The block of what nobody can take back. */
+export const FINAL = "Cannot be undone";
 
 /** A block that Approve waits for: it never folds away, and the screen says so when it does not fit. */
 export interface Must {
@@ -23,17 +40,28 @@ export const WHOLE = 0.9;
 
 const UNKNOWN = "kitshn does not know if this can be undone.";
 
-/** The decision of a request from an installation that does not send one yet: every line may be final. */
-export const decisionOf = (
+/**
+ * What the Worker decided to say. One that does not say it yet: every line may be final. One that is newer than this
+ * screen, such as for an older Kitshn Desktop: what the screen cannot read counts as not stated.
+ */
+export function decisionOf(
   request: Pick<RequestView, "decision"> & { readonly effects?: readonly string[] },
-) =>
-  request.decision ??
-  ({
-    headline: null,
-    lines: (request.effects ?? []).map((text) => ({ text, kind: "final" })),
-    undo: null,
-    access: null,
-  } satisfies AskDecision);
+): AskDecision {
+  const { decision, effects = [] } = request;
+  if (!decision)
+    return {
+      headline: null,
+      lines: effects.map((text) => ({ text, kind: "final" })),
+      undo: null,
+      access: null,
+    };
+  const { undo, access } = decision;
+  const knowsUndo = isRecord(undo) ? "lost" in undo : ["history", "call", "nothing"].includes(undo ?? "");
+  const knowsAccess = isRecord(access)
+    ? "until" in access || "ms" in access
+    : ["none", "forever"].includes(access ?? "");
+  return { ...decision, undo: knowsUndo ? undo : null, access: knowsAccess ? access : null };
+}
 
 export const isOpen = (lines: readonly string[]): Must => ({
   title: "Open to the internet",
@@ -45,14 +73,26 @@ export const isOpen = (lines: readonly string[]): Must => ({
 const linesOf = (decision: AskDecision, kind: AskDecision["lines"][number]["kind"]) =>
   decision.lines.filter((line) => line.kind === kind).map((line) => line.text);
 
-/** What cannot be undone, and what opens to people who did not sign in. */
+const isUnread = ({ kind }: AskDecision["lines"][number]) => !LINE_KINDS.includes(kind);
+
+/** Something runs later, and nobody who approves it now sees what it does then. */
+export const differsOf = (decision: AskDecision): Must => ({
+  title: "Each run can differ",
+  icon: "warn",
+  tone: "warning",
+  lines: linesOf(decision, "differs"),
+});
+
+/** What this screen has no place for, what cannot be undone, and what opens to people who did not sign in. */
 export function warningsOf(decision: AskDecision): Must[] {
   const { undo } = decision;
   const final = linesOf(decision, "final");
   if (final.length === 0)
     final.push(...(undo === null ? [UNKNOWN] : typeof undo === "object" ? [undo.lost] : []));
+  const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
-    { title: "Cannot be undone", icon: "warn", tone: "coral", lines: final },
+    { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
+    { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
 }
@@ -76,9 +116,12 @@ export const inputsOf = (decision: AskDecision): Must => ({
   lines: linesOf(decision, "decides"),
 });
 
-/** The text of an operation without a sentence of its own: only the access that it needs (`requirementsText`). */
+/** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
 const isBare = (op: string, text: string) =>
-  text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1));
+  lastsAnHour(op) ||
+  // Its lines name each feature that changes, and say so when none does.
+  op === "site.configure" ||
+  (text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1)));
 /** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
 export const exactly = (op: string, text: string, decision: AskDecision): Must => {
   const command = op.startsWith("exec.");
@@ -90,6 +133,77 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
     mono: true,
   };
 };
+
+/** The page says the times in UTC, because everybody reads the same one. This one is for its reader. */
+function nextFor(schedule: string, now: number): readonly string[] {
+  const at = nextPlainTime(schedule, now);
+  if (at === null) return [];
+  const text = new Date(at).toLocaleString(undefined, {
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return [`The next time for you · ${text}`];
+}
+
+/** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
+export function commandMusts(
+  { argv, facts, variables, input, http, query, service, schedule }: Command,
+  caller: string,
+  now = Date.now(),
+): readonly Must[] {
+  // A query has no arguments to keep apart, so it needs no quotes around it.
+  const lines = query
+    ? argv.join(" ").replaceAll("↵", "\\u21b5").replaceAll("\t", "  ").split("\n").map(visibleText)
+    : commandLines(argv);
+  const many = lines.length > 1 ? `, ${lines.length} lines` : "";
+  const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
+  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables.map(visibleText));
+  return [
+    {
+      title: "You do not see everything",
+      icon: "warn",
+      tone: "coral",
+      lines: [
+        ...(variables.length > 0
+          ? [
+              `${caller} set ${names}. You do not see ${values}, and ${they} can change what the command does.`,
+            ]
+          : []),
+        ...(typeof input === "object"
+          ? [
+              `${caller} sends a file of ${storageText(input.bytes)} to it. You do not see what is in the file.`,
+            ]
+          : []),
+        ...(input === "typed"
+          ? [`${caller} can type anything into it while it runs, and you do not see it.`]
+          : []),
+      ],
+    },
+    {
+      title: http ? "The call" : (query ? "The query" : "The command") + many,
+      icon: "command",
+      tone: "warning",
+      lines: [lines.join(query ? "↵\n" : "\n")],
+      mono: true,
+    },
+    {
+      title: query ? "The values in it" : service ? "How it runs" : "Where and with what",
+      icon: query ? "sliders" : "machine",
+      tone: "plain",
+      lines: [
+        ...(schedule === undefined ? [] : nextFor(schedule, now)),
+        // Marks around a value keep text that runs from right to left inside of it.
+        ...facts.map(
+          ({ label, value }) => `\u2068${visibleText(label)}\u2069 · \u2068${visibleText(value)}\u2069`,
+        ),
+        ...(typeof input === "object"
+          ? [`Input · ${storageText(input.bytes)}, exactly these: SHA-256 ${input.sha256.slice(0, 12)}`]
+          : []),
+      ],
+    },
+  ];
+}
 
 /** The other effects, less the one that the sentence says. */
 export const changesOf = (decision: AskDecision): readonly string[] =>
@@ -140,7 +254,7 @@ export function mustsOf(ask: AskView): Must[] {
 
 /** Whether Undo in History takes all of the change back. */
 export const undoable = ({ undo, lines }: AskDecision) =>
-  undo === "history" && !lines.some((line) => line.kind === "final");
+  undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
 
 const HOUR = 3_600_000;
 const span = (ms: number) => {

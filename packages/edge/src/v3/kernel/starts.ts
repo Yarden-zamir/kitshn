@@ -5,7 +5,10 @@ import { refusalSentence, type CardId, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
+import type { BroughtEvent } from "./brought-events.ts";
+import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
+import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** The op of the machine that deploys a Compose app, which names its Job. */
 export const COMPOSE_BUNDLE_OP = "compose.deploy_bundle";
@@ -34,8 +37,28 @@ export type StartRow = {
 /** What a card gets once its Compose app runs: its Actions, and what the page said (`version-lines.ts`). */
 export interface Landing {
   readonly actions: string | null;
-  readonly says: Says;
+  /** The Actions of the card when it started. */
+  readonly before?: Actions;
+  /** Those of them that somebody had ended by then. */
+  readonly ended?: readonly string[];
+  readonly says?: Says;
+  /** The subscriptions that its people approved with it. */
+  readonly events?: readonly BroughtEvent[];
 }
+/**
+ * People approved what the first try would change. The next one goes by that too, and brings nothing that their page did
+ * not name.
+ */
+const seenBefore = (older: StartRow | undefined, approval: string | null): Partial<Landing> => {
+  // A start without one had no try yet.
+  if (!older?.upload || approval === null || older.approval !== approval) return {};
+  const { before, ended, events = [] } = landingOf(older);
+  return { ...(before === undefined ? {} : { before }), ...(ended === undefined ? {} : { ended }), events };
+};
+export const SERVICE_WORKS =
+  "Another deploy of this service works right now, so this one did not start. Start it again when that one is over.";
+export const landingOf = (start: StartRow | undefined) =>
+  JSON.parse(start?.upload ?? '{"actions":null}') as Landing;
 type Same = Pick<StartRow, "card_id" | "op" | "caller"> & Partial<Pick<StartRow, "plan" | "live">>;
 
 /** Whether nothing else happened to the app since the deploy started, or wrote its own settings (`Start.attempt`). */
@@ -68,7 +91,9 @@ const endJobs = (sql: SqlStorage, jobs: readonly { job: string }[], summary: str
 /** Runs in the transaction that uses the approval up. */
 export function beginStart(
   sql: SqlStorage,
-  start: Pick<StartRow, "card_id" | "op" | "caller" | "plan" | "live" | "approval">,
+  start: Pick<StartRow, "card_id" | "op" | "caller" | "plan" | "live" | "approval"> & {
+    readonly job?: string | undefined;
+  },
   now: number,
 ): StartRow {
   requireNoneOpened(sql, start.card_id);
@@ -81,7 +106,7 @@ export function beginStart(
       `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,at)
        VALUES (?,?,?,?,?,?,?,'staging',?) RETURNING *`,
       start.card_id,
-      crypto.randomUUID(),
+      start.job ?? crypto.randomUUID(),
       start.op,
       start.caller,
       start.plan,
@@ -91,6 +116,45 @@ export function beginStart(
     )
     .one();
 }
+
+/**
+ * The start of a service that brings Actions. The next start of the same app takes its place, but not while this one
+ * works: the machine refuses a second one then, and the first would go live without its Actions.
+ */
+export function beginBringing(
+  sql: SqlStorage,
+  start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
+  landing: Landing,
+  now: number,
+): void {
+  // It ends when the machine says so, starts again or is another computer. A Job whose end nobody heard needs a stop.
+  const works = openedDeploy(sql, start.card_id, SERVICE_PUBLISH_OP);
+  if (works)
+    throw new OpFailure(
+      "refused",
+      `${SERVICE_WORKS} If it hangs, stop it first: kitshn jobs stop ${start.card_id} ${works.job}`,
+    );
+  const [older] = sql
+    .exec<StartRow>("DELETE FROM deploy_starts WHERE card_id=? RETURNING *", start.card_id)
+    .toArray();
+  sql.exec(
+    `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,upload,at)
+     VALUES (?,?,?,?,'',NULL,?,'activating',?,?)`,
+    start.card_id,
+    start.job,
+    start.op,
+    start.caller,
+    start.approval,
+    JSON.stringify({ ...landing, ...seenBefore(older, start.approval) }),
+    now,
+  );
+}
+/** The requests of the deploys that did not end yet. */
+export const startedOn = (sql: SqlStorage): string[] =>
+  sql
+    .exec<{ id: string }>("SELECT approval AS id FROM deploy_starts WHERE approval IS NOT NULL")
+    .toArray()
+    .map(({ id }) => id);
 
 export function endOldStarts(sql: SqlStorage, now: number) {
   const old = sql
@@ -105,14 +169,14 @@ export function endOldStarts(sql: SqlStorage, now: number) {
   endJobs(sql, old, "This deploy did not finish within 24 hours. Deploy again.", now);
 }
 
-/** The Job of a Compose deploy whose Session opened on this machine and that did not end, as far as kitshn knows. */
-export const openedDeploy = (sql: SqlStorage, cardId: CardId) =>
+/** The Job of a deploy whose Session opened on this machine and that did not end, as far as kitshn knows. */
+export const openedDeploy = (sql: SqlStorage, cardId: CardId, op = COMPOSE_BUNDLE_OP) =>
   sql
     .exec<{ job: string; since: number }>(
       `SELECT id AS job, created_at AS since FROM jobs
         WHERE card_id=?1 AND place_id=(SELECT place_id FROM cards WHERE id=?1) AND ${OPENED.replace("?", "?2")}`,
       cardId,
-      COMPOSE_BUNDLE_OP,
+      op,
     )
     .toArray()[0];
 /** A Session can open while a call waits for something else. */
@@ -168,7 +232,16 @@ export function startHandle(
         "job=?, live=?, upload=?",
         next.job,
         next.live,
-        says ? JSON.stringify({ actions: next.actions, says } satisfies Landing) : null,
+        says
+          ? JSON.stringify({
+              actions: next.actions,
+              before: next.before,
+              ended: next.ended,
+              ...(next.events ? { events: next.events } : {}),
+              ...seenBefore(startOf(sql, job), approval),
+              says,
+            } satisfies Landing)
+          : null,
       );
     },
     end: () => void endStart(sql, job),

@@ -1,3 +1,5 @@
+import * as ops from "../lib/plugin-op.ts";
+import { ASK } from "../lib/plugin-op.ts";
 import {
   buildGraph,
   KERNEL_SETS,
@@ -10,6 +12,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import type { ActionApproval } from "../rooms/actions.ts";
 import { EVERYONE_MEMBER_ID } from "../rooms/model.ts";
 import { accessSummary, importOf } from "./active-site.ts";
 import { ActiveSitePanel } from "./ActiveSitePanel.tsx";
@@ -65,6 +68,56 @@ const section = (name: string) =>
   userEvent.click(
     within(screen.getByRole("group", { name: "Active Site section" })).getByRole("button", { name }),
   );
+
+for (const mixed of [false, true])
+  it(`refreshes rows when a look ends, mixed=${mixed}`, async () => {
+    const now = Date.now();
+    const input = demoGraph(now);
+    const wire = input.wires.find(({ id }) => id === "w-games-you")!;
+    const both = {
+      ...wire,
+      targetKind: "card" as const,
+      targetId: SITE,
+      level: "control" as const,
+      ops: null,
+    };
+    const plain = { ...both, id: "plain" as WireId, asks: null, level: "view" as const };
+    const graph = buildGraph({ ...input, wires: mixed ? [both, plain] : [both] });
+    const sites = demoRoomsSource({ latencyMs: 0, live: false }).sites;
+    const rows = vi.spyOn(sites, "rows");
+    const page = (open: boolean) => (
+      <ActiveSitePanel
+        initialSection="data"
+        card={graph.cards.get(SITE)!}
+        graph={graph}
+        viewer={"you" as never}
+        now={now}
+        sites={sites}
+        gateOptions={{
+          complete: true,
+          approvers: { "w-games-you": ["dana", "sam"] as never },
+          looks: open
+            ? [
+                {
+                  id: "r",
+                  caller: "you" as never,
+                  cardId: SITE,
+                  ops: ["site.rows_list", "site.kv_get"],
+                  until: now + 60000,
+                },
+              ]
+            : [],
+        }}
+        onNotice={vi.fn()}
+      />
+    );
+    const { rerender } = render(page(true));
+    await screen.findByRole("list", { name: "Rows of guestbook" });
+    expect(rows).toHaveBeenCalledTimes(1);
+    rows.mockResolvedValue({ rows: [], cursor: null });
+    rerender(page(false));
+    await waitFor(() => expect(screen.queryByText(/Count me in for day 3!/)).toBeNull());
+  });
 
 describe("accessSummary", () => {
   it("says who opens the site, from the everyone Wire and the wired Members", () => {
@@ -251,7 +304,7 @@ describe("ActiveSitePanel", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     await userEvent.click(screen.getByRole("button", { name: "Export .json" }));
     await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(exportData).toHaveBeenCalledWith(SITE);
+    expect(exportData).toHaveBeenCalledWith(SITE, expect.objectContaining(ASK));
     expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(/^trek-site-.*\.json$/);
   });
 
@@ -339,4 +392,47 @@ describe("ActiveSitePanel", () => {
       ),
     );
   });
+});
+
+it("keeps an ordinary export in progress until the download arrives", async () => {
+  const { holdCount } = await import("../lib/reload.ts");
+  const { sites } = renderPanel();
+  await section("Data");
+  vi.spyOn(sites, "exportData").mockImplementation(() => new Promise(() => {}));
+  const before = holdCount();
+  await userEvent.click(screen.getByRole("button", { name: "Export .json" }));
+  expect.soft(holdCount()).toBeGreaterThan(before);
+  expect((screen.getByRole("button", { name: /Import .json/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("shows who approved a hook, and ends or starts it by its name", async () => {
+  const target = { kind: "external", urlStore: { storeId: "vault", key: "URL" } };
+  const hooks = { contact: { target, approval: "r1" }, mail: { target, approval: "r1" }, own: { target } };
+  const { sites } = renderPanel(graphWith("view", { hooks }));
+  const at = Date.UTC(2026, 11, 24, 12);
+  const approval = { request: "r1", at, by: ["you"] as never, people: 2, ended: null };
+  const ended = { at, why: "pause" };
+  vi.spyOn(sites, "approvals").mockResolvedValue(
+    new Map<string, ActionApproval>([
+      ["hook:contact", approval],
+      ["hook:mail", { ...approval, ended }],
+    ]),
+  );
+  const op = vi.spyOn(ops, "callPluginOp").mockResolvedValue({ ok: true, data: {} } as never);
+  await section("Automation");
+  const list = screen.getByRole("region", { name: "Outgoing hooks" });
+  expect(await within(list).findByText(/Works, approved by 2 people on/)).toBeTruthy();
+  expect(within(list).getByText(/kitshn was paused\. It takes no calls\./)).toBeTruthy();
+  // The one without approvals has neither button.
+  await userEvent.click(within(list).getByRole("button", { name: "End" }));
+  expect(op).toHaveBeenLastCalledWith("card.look_end", {
+    cardId: SITE,
+    request: "r1",
+    action: "hook:contact",
+  });
+  expect(await screen.findByText("contact does not work any more.")).toBeTruthy();
+  op.mockResolvedValue({ ok: false, askId: "a1" } as never);
+  await userEvent.click(within(list).getByRole("button", { name: "Ask again" }));
+  expect(op).toHaveBeenLastCalledWith("site.configure", { cardId: SITE, again: "hook:mail" });
+  expect(await screen.findByRole("link", { name: /Open the request/ })).toBeTruthy();
 });

@@ -8,10 +8,11 @@ import { placeLabel } from "./face.ts";
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { approvalText, type ActionApproval } from "./actions.ts";
 import {
   DELIVERY_BADGE,
   attemptsText,
@@ -53,8 +54,7 @@ export function CardEvents(props: CardEventsProps) {
   /** The subscription whose Delete waits for its confirm. */
   const [deleting, setDeleting] = useState<SubscriptionView | null>(null);
   if (loaded.state.status === "loading") return null;
-  if (loaded.locked)
-    return <Locked what="the events of this card" onUnlock={loaded.unlock} why={loaded.why} />;
+  if (loaded.locked || loaded.asks) return <Blocked load={loaded} what="the events of this card" />;
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
   const { subscriptions, deliveries, locked } = cardEvents(graph, card, loaded.state.data);
@@ -97,7 +97,22 @@ export function CardEvents(props: CardEventsProps) {
             starts={startedBy(graph, card, subscription, props.now)}
             subscription={subscription}
             busy={busy === subscription.id}
+            mine={subscription.owner === viewer}
             onDelete={() => setDeleting(subscription)}
+            onEnd={() =>
+              void act(
+                subscription.id,
+                () => source.endSubscription(subscription.id),
+                `${subscription.spec.on} starts nothing here any more. A run that goes on now ends by itself.`,
+              )
+            }
+            onAgain={() =>
+              void act(
+                subscription.id,
+                () => source.askAgain(subscription),
+                `${subscription.spec.on} runs by itself again.`,
+              )
+            }
           />
         ))}
       </ul>
@@ -171,10 +186,14 @@ function SubscriptionRow(props: {
   readonly starts: string | null;
   readonly subscription: SubscriptionView;
   readonly busy: boolean;
+  /** Only its subscriber asks again. */
+  readonly mine: boolean;
   readonly onDelete: () => void;
+  readonly onEnd: () => void;
+  readonly onAgain: () => void;
 }) {
   const { graph, subscription } = props;
-  const { spec } = subscription;
+  const { spec, approval } = subscription;
   const subject = spec.where.subject;
   const owner = graph.members.get(subscription.owner as MemberId)?.name ?? subscription.owner;
   return (
@@ -187,6 +206,7 @@ function SubscriptionRow(props: {
             <Tag tone="stone">{`Room ${graph.rooms.get(subject.room as Card["roomId"])?.name ?? subject.room}`}</Tag>
           )}
           {spec.offline === true && <Tag tone="accent">offline</Tag>}
+          {approval?.ended && <Tag tone="coral">Stopped</Tag>}
         </span>
         <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
         {spec.files !== undefined && (
@@ -202,15 +222,41 @@ function SubscriptionRow(props: {
             {" on GitHub Actions"}
           </span>
         )}
+        {approval && (
+          <span className="ops-meta card-ops-wrap">
+            {approvalText(approval as ActionApproval, (id) => graph.members.get(id)?.name ?? null)}
+          </span>
+        )}
+        {approval?.dropped !== undefined && (
+          <span className="muted ops-meta">
+            {approval.dropped === 1
+              ? "1 event that waited was dropped."
+              : `${approval.dropped} events that waited were dropped.`}
+          </span>
+        )}
         {props.starts !== null && (
           <p className="everyone-danger" role="note">
             {props.starts}
           </p>
         )}
       </div>
-      <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onDelete}>
-        Delete
-      </Button>
+      <span className={`card-panel-row${approval?.ended ? " card-events-stopped" : ""}`}>
+        {approval?.ended && props.mine && (
+          <Button size="sm" disabled={props.busy} onClick={props.onAgain}>
+            Ask again
+          </Button>
+        )}
+        {/* One red button at a time: what still runs ends first. */}
+        {approval && !approval.ended ? (
+          <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onEnd}>
+            End
+          </Button>
+        ) : (
+          <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onDelete}>
+            Delete
+          </Button>
+        )}
+      </span>
     </li>
   );
 }

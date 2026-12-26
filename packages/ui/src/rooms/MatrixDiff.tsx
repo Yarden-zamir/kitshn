@@ -1,7 +1,17 @@
 // The one read-only Access Matrix of a change: who holds each tier after it, with what it gains and loses. The card
 // panel, `Move to…`, the drag bar, the group panel and a pending move all show this component, so a move reads the
 // same wherever it shows. The model comes from `tierDiff` (impact.ts).
-import type { Card, Graph, Level, Member, Room, Wire } from "@kitshn/core/client";
+import {
+  approverList,
+  type Card,
+  type Graph,
+  type Level,
+  type Member,
+  type Room,
+  type Wire,
+  type WireRequirement,
+} from "@kitshn/core/client";
+import { memberName } from "./face.ts";
 import type { ReactNode } from "react";
 import { roomPath } from "../primitives/room-path.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -49,13 +59,21 @@ export function WireTags({
   wire,
   via,
   now,
+  requirements,
 }: {
   readonly graph: Graph;
   readonly wire: Wire;
+  /** What combined approvals check on this Wire. `wire` names only the first approver. */
+  readonly requirements?: readonly WireRequirement[] | undefined;
   /** The Room that the Wire sits on, for an inherited chip. */
   readonly via: string | null;
   readonly now: number;
 }) {
+  const asked = requirements?.length
+    ? requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
+    : wire.asks !== null
+      ? [wire.asks]
+      : [];
   return (
     <>
       {wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>}
@@ -67,11 +85,14 @@ export function WireTags({
           {timeLeft(wire.endsAt, now)}
         </span>
       )}
-      {wire.asks !== null && (
+      {asked.length > 0 && (
         <span className="chip-tag">
           <Icon name="bell" />
-          {`asks ${graph.members.get(wire.asks)?.name ?? wire.asks}`}
+          {`asks ${approverList(asked, (id) => memberName(graph, id))}`}
         </span>
+      )}
+      {requirements?.some((row) => row.kind === "signed-check") && (
+        <span className="chip-tag">needs a signed check</span>
       )}
       {wire.needsPasskey && (
         <span className="chip-key" role="img" aria-label="Needs passkey">

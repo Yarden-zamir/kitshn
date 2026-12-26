@@ -207,6 +207,14 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
       expiresAt: now + 5 * DAY,
     },
   ],
+  studio: [
+    {
+      kind: "machine_disk",
+      severity: "warning",
+      since: now - 5 * HOUR,
+      detail: "Disk nearly full: 22 GB of 315 GB free.",
+    },
+  ],
   "trek-site": [
     {
       kind: "camera.storage_low",
@@ -664,10 +672,10 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       const link = "https://kitshn.example.com/";
       const wires = who.map((each, index) => {
         const wireId = `${newId}-${index}` as WireId;
-        if ("memberId" in each)
+        if (!("create" in each))
           return {
             wireId,
-            memberId: each.memberId,
+            memberId: "memberId" in each ? each.memberId : (each.machine as string as MemberId),
             address: null,
             created: false,
             existing: false,

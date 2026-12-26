@@ -1,3 +1,5 @@
+import type { Brought, BroughtEvent } from "./brought-events.ts";
+import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
 import {
@@ -14,16 +16,33 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { serviceCall, servicePage, withActions } from "./service-page.ts";
+import {
+  CONFIGURE_OP,
+  actionsOfDeploy,
+  checkActions,
+  checkSize,
+  stillStarts,
+  stoppedActions,
+  type Actions,
+} from "./schedules.ts";
+import { SERVICE_WORKS, type StartRow } from "./starts.ts";
+import type { ReservedTargets } from "./http-action.ts";
+import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   foundApps,
   holdServicePlace,
   markMissing,
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
+  SERVICE_STARTS,
   serviceProblem,
+  serviceStops,
   teardownProblem,
 } from "./workload-placement.ts";
 import {
+  RecipeEventsSchema,
+  type RecipeEvents,
   KEEPALIVE_MS,
   LEASE_MS,
   machinePolicy,
@@ -39,6 +58,9 @@ import {
   placeGrantTable,
   runsOn,
   type Card,
+  type Member,
+  type OpenLook,
+  utcTime,
   type CardId,
   type CardIssue,
   type Graph,
@@ -54,8 +76,12 @@ import {
   capabilityKeys,
   machinePlace,
   linksOf,
+  cardHostnames,
   workloadDriver,
+  localNetworkOf,
   placeMesh,
+  type LocalRoute,
+  type LocalRouteState,
   previewOf,
   type MeshProxyTarget,
   type DaemonGrants,
@@ -76,12 +102,19 @@ import {
   isRelease,
   speaksEventJobs,
   speaksSiteCalls,
+  speaksSiteMoves,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
+  speaksLocalNetwork,
+  type LocalDoorAt,
   BundleFiles,
   EnvNames,
   speaksBundleFiles,
+  doorOp,
+  speaksDoors,
+  speaksApprovedPorts,
+  speaksExactInput,
   type PolicyView,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -114,14 +147,27 @@ import {
   type TunnelReport,
   validateJsonSchema,
   type JsonSchema,
+  line,
+  said,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
+import { noSuchRelease } from "./ask-names.ts";
 import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey, lanCardsOf } from "../reconcile/plan.ts";
-import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  stillAllowed,
+  type Found,
+  type Need,
+  type Plugin,
+  type PluginCaller,
+} from "../plugins/contract.ts";
+import { BEAM_OP } from "kitshn/beam";
 import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
@@ -142,15 +188,21 @@ import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
   dropRevokedGates,
+  OWN_SHARES,
+  type Basis,
   preparePass,
+  lookEndsAt,
   revokedJobs,
+  type Holds,
   sessionUrls,
   storePass,
   type RedeemResult,
   type StoreEnv,
+  allOf,
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
+import { openLooks } from "./looks.ts";
+import { cardTitle, findLeaf, loadGraph, daemonCaller, nameOf } from "./graph.ts";
 import { unattendedGraph } from "./unattended.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -158,6 +210,7 @@ import {
   claimsOf,
   daemonTunnels,
   exposureScopeKey,
+  ingressOf,
   type DaemonTunnel,
 } from "./hosts.ts";
 import { claimRequirements, type Claimer } from "./zones.ts";
@@ -177,6 +230,10 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
+/** A cold kernel waits this long for its first listing of Cloudflare. A listing usually takes some hundred ms. */
+const FIRST_LISTING_MS = 2000;
+/** Somebody waits for the start of a Session, so that waits only this long. */
+const SESSION_LISTING_MS = 300;
 /** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
@@ -206,12 +263,28 @@ export interface ConnectConfig {
   readonly hookClientIds?: (graph: Graph, now: number) => ReadonlyMap<CardId, string>;
   /** Throws why a card may not hold these hostnames, before a machine deploy that names them (`deploy.start` too). */
   readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[], viewer: MemberId) => void;
+  /** The hosts and zones of kitshn itself, which no `http` Action calls. */
+  readonly reservedTargets?: () => ReservedTargets;
+  /** The Actions that a service brings. The card gets them once the start of this Job ended well. */
+  readonly brings?: {
+    begin(
+      start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
+      actions: Actions | null,
+      events: readonly BroughtEvent[],
+    ): void;
+    /** The subscriptions of the recipe, where several people decide about them. */
+    events(caller: MemberId, events: RecipeEvents): Brought | null;
+    land(job: string): void;
+    end(job: string): void;
+  };
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
   readonly extraZones?: readonly string[];
   /** Hostnames that the Worker serves itself besides `hosts`, so no daemon exposure can claim them. */
   readonly reservedHosts?: readonly string[];
+  /** The name of this Worker at Cloudflare. Missing: no machine reaches a Site at Cloudflare. */
+  readonly edgeScript?: string;
 }
 
 /** Capability 5: the `plugin_kv` kind of the plugin states of machines. The scope key is `<placeId>/<plugin>`. */
@@ -325,6 +398,7 @@ export function acceptExposures(
       hostname,
       service,
       ...(plugin === "site" && exposure.siteSocket ? { siteSocket: exposure.siteSocket } : {}),
+      ...(plugin === "localhost" && exposure.approved ? { approved: exposure.approved } : {}),
     });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
@@ -483,6 +557,8 @@ interface Attachment {
   readonly sshReady?: boolean | null;
   readonly sshAgain?: boolean;
   readonly mesh?: PlaceMeshMode;
+  /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
+  readonly local?: LocalDoorAt | null;
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
   readonly plugins: readonly PluginReport[];
@@ -542,6 +618,13 @@ function readUpdateAttempt(
   return { release: raw, id: -1 };
 }
 
+const largeSince = (
+  { lostMs, changedMs }: { readonly lostMs?: number; readonly changedMs?: number },
+  now: number,
+): NonNullable<TunnelReport["large"]> => ({
+  ...(lostMs === undefined ? {} : { lostSince: now - lostMs }),
+  ...(changedMs === undefined ? {} : { changedAt: now - changedMs }),
+});
 const waitingSince = ({ waitedMs, count, open }: WaitingUpdate, now: number) => ({
   since: now - waitedMs,
   count,
@@ -628,6 +711,61 @@ function namedAddresses(name: string, rawInput: unknown): readonly string[] | "i
   // The daemon reads only the list, which may give up the last address.
   return hostname === undefined ? (hostnames ?? null) : "invalid";
 }
+/** What a request with several approvals says about these, and why some of them ask nobody. */
+const FOUND = {
+  "ports.open_door": (): Found => ({
+    says: [
+      line.decides(
+        "Everybody behind that address reaches the port, such as everybody in the same home or office.",
+      ),
+      line.decides("What answers there often asks for no password."),
+    ],
+    lost: "What somebody does over the port stays.",
+  }),
+  "localhost.share": (input: unknown, _ingress: unknown, addresses: readonly string[]): Found => ({
+    says: [
+      ...addresses.flatMap((each) =>
+        isRecord(input) && input["hostname"] !== each
+          ? [line.decides(`The card has the address ${each} too, and it opens with this one.`)]
+          : [],
+      ),
+      line.decides("Whoever may open this card reaches the program behind the port at that address."),
+      line.decides("Such a program often asks for no password, and can show the files of its folder."),
+    ],
+    lost: "What somebody does there stays.",
+  }),
+  [BEAM_OP]: (input: unknown): Found => {
+    // Without it, the approvals would also count for another file with this name.
+    if (!isRecord(input) || typeof input["sha256"] !== "string")
+      throw new PluginError(
+        "invalid",
+        "Name the SHA-256 of the file, so that the approvals are for this file.",
+      );
+    return {
+      says: [
+        line.decides("It goes into the inbox folder of the machine. Nothing opens it there."),
+        line.decides("kitshn does not see what is in the file."),
+      ],
+    };
+  },
+  // The approvals are for the port that is open there now. Another one on the same card is another question.
+  "localhost.stop": (_input: unknown, open: string | undefined): Found => ({
+    says: [
+      line.decides("Nobody reaches the port at its address any more. The program behind it goes on."),
+      ...(open ? [line.decides(said`Open there now: ${open}`.text)] : []),
+    ],
+  }),
+} as const;
+
+const DOOR_OP = "ports.open_door";
+const LOCAL_PORT_OP = "localhost.share";
+const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
+  look.terminal === DOOR_OP && look.from !== undefined;
+
+const decodeShare = Schema.decodeUnknownOption(machineOps["localhost.share"].input);
+const decodePort = Schema.decodeUnknownOption(machineOps["ports.set"].input);
+const decodeEvents = Schema.decodeUnknownOption(RecipeEventsSchema);
+const decodeActions = Schema.decodeUnknownOption(RecipeActions);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -660,6 +798,10 @@ interface PendingCall {
 
 /** What the bridge asks of the Durable Object for Sessions (section 3). */
 export interface SessionHooks {
+  /** Whether a used request of combined approvals still holds (`Holds`). Missing: this kitshn has none. */
+  readonly holds?: Holds;
+  /** Several people approved a port, for this IP address or at an address of its own. Answers until when it is open. */
+  readonly opens?: (request: string, from?: string) => number;
   /** `session-redeem` (passes.ts `redeemPass`). */
   readonly redeem: (
     placeId: CardId,
@@ -674,7 +816,7 @@ export interface SessionHooks {
  * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
-const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
+export const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
@@ -725,7 +867,10 @@ export class ConnectBridge {
   private readonly calls = new Map<string, PendingCall>();
   readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
+  /** The wait for the first listing (`firstListing`). Null: it is over, or there was none. */
+  private listing: Promise<void> | null | undefined;
 
+  private readonly holds: Holds = (on, at) => this.sessions.holds?.(on, at) ?? false;
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly config: ConnectConfig,
@@ -775,6 +920,14 @@ export class ConnectBridge {
           }),
         );
       });
+  }
+
+  /** Whether Cloudflare confirmed that an address leads to this Worker (`routedScripts`). */
+  private leadsHere(sql: SqlStorage): (host: string) => boolean {
+    const { edgeScript } = this.config;
+    if (edgeScript === undefined) return () => false;
+    const scripts = routedScripts(sql);
+    return (host) => scripts.get(host) === edgeScript;
   }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -833,6 +986,26 @@ export class ConnectBridge {
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
       ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
     };
+  }
+
+  /**
+   * Whether a caller with a Pass gets a direct route to the machine, or why not. Only the caller knows whether both are in
+   * one network: a VPN gives either of them another public address, and one can come over IPv4 and the other over IPv6.
+   */
+  localRoute(place: Card): LocalRouteState {
+    if (localNetworkOf(place) === "off") return "off";
+    const attachment = this.socketOf(place.id)?.attachment;
+    if (attachment?.local) return "ready";
+    return speaksLocalNetwork(attachment?.protocol ?? "") ? "none" : "old";
+  }
+
+  /** Tells the machine that one caller comes over its local network, and answers where. Null: this one cannot. */
+  invite(place: Card): LocalRoute | null {
+    const found = this.socketOf(place.id);
+    if (!found?.attachment.local || this.localRoute(place) !== "ready") return null;
+    const name = `${crypto.randomUUID().replaceAll("-", "")}.local.invalid`;
+    send(found.socket, { type: "local-expect", name });
+    return { ...found.attachment.local, name };
   }
 
   /** What the machine last said, if it connected after `since`: whether SSH needs its command again. Else null. */
@@ -902,6 +1075,11 @@ export class ConnectBridge {
         return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
     }
     return null;
+  }
+
+  /** Whether the daemon of a place checks an input before it starts a command. */
+  checksInput(placeId: CardId): boolean {
+    return speaksExactInput(this.socketOf(placeId)?.attachment.protocol ?? "");
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */
@@ -1171,6 +1349,7 @@ export class ConnectBridge {
             state: message.sample.state,
             observedAt: now,
             ...(message.singleMs === undefined ? {} : { singleSince: now - message.singleMs }),
+            ...(message.large === undefined ? {} : { large: largeSince(message.large, now) }),
           },
           ...(message.update === undefined
             ? {}
@@ -1240,6 +1419,8 @@ export class ConnectBridge {
         ]);
         return this.sendUpdate(socket);
       }
+      case "local-network":
+        return void keep(socket, { ...attachment, local: message.at });
       case "result": {
         const pending = this.calls.get(message.id);
         if (pending === undefined || pending.placeId !== attachment.placeId) return;
@@ -1364,7 +1545,8 @@ export class ConnectBridge {
           if (pending.projectionRevision !== projection?.revision) return;
           settleCapabilitySync(sql, pending.dispatch);
           if (pending.revoked.length > 0) {
-            const drop = (index: Graph) => dropRevokedGates(sql, index, Date.now(), pending.revoked);
+            const drop = (index: Graph) =>
+              dropRevokedGates(sql, index, Date.now(), pending.revoked, this.holds);
             if (projection) projection.compileOffline(drop);
             else drop(graph());
           }
@@ -1395,8 +1577,20 @@ export class ConnectBridge {
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
   ) {
+    const before = attachmentOf(socket);
+    const facts = () => externalFacts(this.ctx.storage.sql);
+    // The policy that the machine has lets a new Session start. Without one, or while a change waits, it can refuse it.
+    const has =
+      this.listing === undefined &&
+      before?.revision !== undefined &&
+      before.applied === before.revision &&
+      (before.expiresAt ?? 0) > Date.now();
+    let listing: Promise<void> | null = null;
     let result: RedeemResult;
     try {
+      listing = this.firstListing(placeId, facts(), Date.now());
+      // Before the Pass is spent, so a connection that ends meanwhile costs none.
+      if (listing && !has) await Promise.race([listing, scheduler.wait(SESSION_LISTING_MS)]);
       result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
@@ -1406,10 +1600,12 @@ export class ConnectBridge {
     if (socket.readyState !== WebSocket.OPEN) return;
     const attached = attachmentOf(socket);
     if (!attached || this.withheld(attached)) return;
-    if (result.ok) {
+    // An attach joins a Job that this policy can name as ended.
+    const later = has && this.listing && result.ok && result.job.spec.kind !== "attach";
+    if (result.ok && !later) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
-      this.sendPolicy(socket, current, externalFacts(this.ctx.storage.sql), Date.now());
+      this.sendPolicy(socket, current, facts(), Date.now());
     }
     send(
       socket,
@@ -1417,6 +1613,8 @@ export class ConnectBridge {
         ? { type: "session-redeemed", requestId: message.requestId, ok: true, job: result.job }
         : { type: "session-redeemed", requestId: message.requestId, ok: false, error: result.error },
     );
+    // The new gate follows with the proof.
+    if (later) await this.pushTo(socket, facts(), Date.now());
   }
 
   /**
@@ -1529,6 +1727,28 @@ export class ConnectBridge {
       this.jobDone(next);
   }
 
+  /** What an address of a machine must not be, for `acceptExposures`. */
+  private exposureRules(placeId: CardId, plugin: string, graph: Graph): ExposureRules {
+    const { sql } = this.ctx.storage;
+    const heldNow = claimedHostnames(sql, graph);
+    return {
+      zone: this.config.zone || null,
+      extraZones: this.config.extraZones ?? [],
+      reserved: this.reservedHosts(),
+      claimed: claimedHostnames(sql, graph, placeId, plugin),
+      // Against every claim, this report's own earlier one included: a hostname that the card held stays free.
+      zoneRefusal: (cardId, hostname) =>
+        machineZoneRefusal(
+          graph,
+          heldNow,
+          placeId,
+          { cardId, hostnames: [hostname] },
+          "zone.expose" satisfies RouteOpName,
+          Date.now(),
+        ),
+    };
+  }
+
   /**
    * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket, and runs the reconciler
    * when stored exposures changed. The daemon gets `exposure-result` for each bucket, also for a list that changed
@@ -1544,29 +1764,8 @@ export class ConnectBridge {
   ) {
     const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
-    const heldNow = claimedHostnames(sql, graph);
-    const { accepted, dropped } = acceptExposures(
-      graph,
-      placeId,
-      reported,
-      {
-        zone: this.config.zone || null,
-        extraZones: this.config.extraZones ?? [],
-        reserved: this.reservedHosts(),
-        claimed: claimedHostnames(sql, graph, placeId, plugin),
-        // Against every claim, this report's own earlier one included: a hostname that the card held stays free.
-        zoneRefusal: (cardId, hostname) =>
-          machineZoneRefusal(
-            graph,
-            heldNow,
-            placeId,
-            { cardId, hostnames: [hostname] },
-            "zone.expose" satisfies RouteOpName,
-            Date.now(),
-          ),
-      },
-      plugin,
-    );
+    const rules = this.exposureRules(placeId, plugin, graph);
+    const { accepted, dropped } = acceptExposures(graph, placeId, reported, rules, plugin);
     for (const { reason } of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
@@ -1796,8 +1995,8 @@ export class ConnectBridge {
     const revoked = lockdown
       ? new Map<CardId, JobId[]>()
       : projection
-        ? projection.compileOffline((index) => revokedJobs(sql, index, now))
-        : revokedJobs(sql, graph, now);
+        ? projection.compileOffline((index) => revokedJobs(sql, index, now, this.holds))
+        : revokedJobs(sql, graph, now, this.holds);
     for (const socket of this.ctx.getWebSockets(placeId === undefined ? DAEMON_TAG : placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) continue;
@@ -1816,12 +2015,34 @@ export class ConnectBridge {
     }
   }
 
-  private async pushTo(socket: WebSocket, graph: Graph, now: number) {
+  private async pushTo(socket: WebSocket, graph: Graph, now: number): Promise<void> {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     if (this.withheld(attachment)) return;
+    const listing = this.firstListing(attachment.placeId, graph, now);
+    if (listing) {
+      await listing;
+      return this.pushTo(socket, externalFacts(this.ctx.storage.sql), Date.now());
+    }
     const projection = this.sendPolicy(socket, attachment, graph, now);
     return this.pushEvents(socket, graph, now, attachment, projection);
+  }
+
+  /**
+   * A kernel that just started cannot prove a passkey login before its first listing of Cloudflare. A policy without the
+   * proof would end those logins, and the next one would let them in again. So the first policy waits for the listing, at
+   * most `FIRST_LISTING_MS`. The machine keeps the one that it has. Only a lockdown does not wait.
+   */
+  private firstListing(placeId: CardId, graph: Graph, now: number): Promise<void> | null {
+    const { sql } = this.ctx.storage;
+    const access = this.machineAccess;
+    if (this.listing === null || !access?.expected || pauseModeOf(sql) === "lockdown") return null;
+    if (this.listing !== undefined) return this.listing;
+    this.policyCards(graph, placeId, now, currentProjection(sql));
+    const read = access.current(now) ? undefined : access.pending;
+    return (this.listing = read
+      ? Promise.race([read, scheduler.wait(FIRST_LISTING_MS)]).then(() => void (this.listing = null))
+      : null);
   }
 
   private policyCards(
@@ -1932,8 +2153,8 @@ export class ConnectBridge {
     const projection = delivery === "identity" ? currentProjection(sql, true) : undefined;
     const revokedAt = (at: number) =>
       projection
-        ? projection.compileOffline((index) => revokedJobs(sql, index, at))
-        : revokedJobs(sql, graph, at);
+        ? projection.compileOffline((index) => revokedJobs(sql, index, at, this.holds))
+        : revokedJobs(sql, graph, at, this.holds);
     if (projection) graph = projection.facts;
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
@@ -1957,12 +2178,16 @@ export class ConnectBridge {
       reserved: this.reservedHosts(),
       claimed: claimsOf(graph, exposures),
       adminHost,
+      leadsHere: this.leadsHere(sql),
     };
     const hosts = new Map<CardId, string[]>();
     // A `lan` card gets no tunnel host: the shared machine's tunnel gate never serves it.
     const lanCards = lanCardsOf(graph);
     for (const [hostname, id] of rules.claimed) {
+      const card = graph.cards.get(id);
       if (
+        // Its card names the address of a local port, and only an open port answers there.
+        (card && workloadDriver(card) === "local-port" && !tunnels.has(id)) ||
         (lanCards.has(id) && id !== placeId) ||
         !runsOn(graph, id, placeId) ||
         tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
@@ -1985,8 +2210,42 @@ export class ConnectBridge {
       }
     const placeCard = graph.cards.get(placeId);
     // The desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
-    const mesh = placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
+    const mesh =
+      placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
+    /** The cards with a local port that several people approved, and its end. */
+    const approvedPorts = new Map<CardId, number>();
+    if (exposures.some(({ approved }) => approved !== undefined)) {
+      const looks = new Map(openLooks(sql, now).map(({ id, until }) => [id, until]));
+      for (const { cardId, approved } of exposures)
+        if (approved !== undefined) approvedPorts.set(cardId, looks.get(approved) ?? now);
+    }
+    const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
+    /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
+    const approvedDoors = (cardId: CardId, at: number) => {
+      const { port, protocol } = capabilityConfig(graph.cards.get(cardId)!, "workload") ?? {};
+      // The page named no other port, and a card without one asks nobody.
+      if (typeof port !== "number" || typeof protocol !== "string") return [];
+      return doors.flatMap(({ id, caller, cardId: of, from, until }) => {
+        const leaf = graph.members.get(caller);
+        return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(allOf(id), at)
+          ? [
+              {
+                memberId: caller,
+                entryPlaceId: placeId,
+                connectionId: id,
+                cardId,
+                placeId,
+                level: "use" as const,
+                op: doorOp({ port, protocol }, from),
+                endsAt: until,
+                source: "wire" as const,
+                externalId: leaf.externalId,
+              },
+            ]
+          : [];
+      });
+    };
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at, projection);
@@ -2010,8 +2269,14 @@ export class ConnectBridge {
                   : gatewayRoutes(graph, bindings, at, mode),
               }
             : {}),
-          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
-            ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
+          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null) ||
+          (mode === "off" && doors.some(({ cardId }) => cardId === table.cardId))
+            ? {
+                clientGrants: {
+                  paused: mode !== "off",
+                  grants: [...(clients?.get(table.cardId) ?? []), ...approvedDoors(table.cardId, at)],
+                },
+              }
             : {}),
           ...(table.capabilities?.includes("external:t3")
             ? {
@@ -2027,7 +2292,8 @@ export class ConnectBridge {
               }
             : {}),
           ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
-          tunnelHosts: hosts.get(table.cardId) ?? [],
+          tunnelHosts:
+            at < (approvedPorts.get(table.cardId) ?? Infinity) ? (hosts.get(table.cardId) ?? []) : [],
         })),
         at,
         adminHost,
@@ -2042,8 +2308,13 @@ export class ConnectBridge {
         ...mesh,
       };
     };
+    const ends = [
+      ...lookEndsAt(sql, placeId, now),
+      ...doors.map(({ until }) => until),
+      ...approvedPorts.values(),
+    ];
     const { current, transitions, expiresAt } = projection
-      ? projection.schedule(now, deadline, view)
+      ? projection.schedule(now, deadline, view, ends)
       : machinePolicy(graph, now, deadline, view);
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, {
@@ -2300,6 +2571,9 @@ export class ConnectBridge {
     return null;
   }
 
+  /** The services that a machine starts right now with their Actions. */
+  private readonly applying = new Set<CardId>();
+
   /**
    * The machine op `name` as a one-op plugin, for the registry of one call, or null when no connected machine of the
    * target card reports it. The registry decodes the target and the one rule checks the level that the daemon
@@ -2313,10 +2587,19 @@ export class ConnectBridge {
   machinePlugin(
     graph: Graph,
     name: string,
-    rawInput: unknown,
+    given: unknown,
     caller: Claimer,
     builtInOnly = false,
   ): Plugin | null {
+    // kitshn gives them to the card when the service is live. The machine has no use for them.
+    const {
+      actions: brought,
+      subscriptions: sentEvents,
+      ...sentOn
+    } = SERVICE_STARTS.includes(name) && isRecord(given)
+      ? given
+      : { actions: undefined, subscriptions: undefined };
+    const rawInput = brought === undefined && sentEvents === undefined ? given : sentOn;
     if (isOpName(name) || retiredOp(name) !== null) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
@@ -2374,6 +2657,75 @@ export class ConnectBridge {
           );
     // A service apply is a deploy Job, so the card stays busy until its outcome is known.
     const job = name === SERVICE_APPLY_OP ? "deploy" : jobOf(short);
+    /** A removal must run where the app was started. */
+    const checkPlace = () => {
+      const { sql } = this.ctx.storage;
+      const problem =
+        name === "compose.remove"
+          ? teardownProblem(sql, cardId, placeId)
+          : ["service.publish", "service.apply", "service.remove"].includes(name)
+            ? serviceProblem(sql, cardId, placeId)
+            : null;
+      if (problem) throw new PluginError("refused", problem);
+    };
+    // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
+    const takesEnv =
+      !plugin.external && name === COMPOSE_ROLLBACK_OP && isRecord(rawInput) && rawInput["env"] === undefined;
+    const storedEnv = ({ memberId, passkey = false }: PluginCaller) =>
+      this.appEnv(cardId, { memberId, passkey });
+    const service = plugin.external ? null : serviceCall(name, rawInput);
+    const actions =
+      brought === undefined || plugin.external ? null : Option.getOrNull(decodeActions(brought));
+    const recipeEvents =
+      sentEvents === undefined || plugin.external ? null : Option.getOrNull(decodeEvents(sentEvents));
+    const eventsOf = (memberId: MemberId) =>
+      recipeEvents ? (this.config.brings?.events(memberId, recipeEvents) ?? null) : null;
+    const reserved = () => this.config.reservedTargets?.() ?? { hosts: [], zones: [] };
+    /**
+     * Notes what this start brings: its Actions, and the subscriptions that its people approved. An ordinary approval
+     * of the start does not cover them. `actions`: whether it brings those.
+     */
+    const bring = ({ memberId, passkey = false, basis }: PluginCaller, job: string) => {
+      if ((!actions && !recipeEvents) || !this.config.brings) return null;
+      const need = { ...cardTarget(cardId), level: "control", op: CONFIGURE_OP } as const;
+      const alone = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, Date.now());
+      const approval = basis?.kind === "request" ? basis.id : null;
+      const events = (approval !== null && eventsOf(memberId)?.on(approval)) || [];
+      const sets = approval !== null || alone.verdict === "run" ? actions : null;
+      if (sets === null && events.length === 0) return null;
+      if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
+      this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
+      return { actions: sets !== null, functions: events.length > 0 };
+    };
+    /** Tells the caller that `actions.configure` has nothing left to do. */
+    const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
+      if (!brings?.actions || !isRecord(answer)) return answer;
+      const stopped = stoppedActions(this.ctx.storage.sql, card, actions!);
+      return { ...answer, bringsActions: true, ...(stopped.length > 0 ? { stopped } : {}) };
+    };
+    const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
+    const who = nameOf(graph, caller.memberId);
+    /** Why the machine would refuse it, or why nobody could give it. */
+    const ready = (memberId: MemberId, asks: boolean) => {
+      if (sentEvents !== undefined && recipeEvents === null)
+        throw new PluginError("invalid", "The subscriptions of this service do not fit their schema.");
+      if (brought !== undefined && actions === null)
+        throw new PluginError("invalid", "The Actions of this service do not fit their schema.");
+      if (configIssues.length > 0)
+        throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
+      // No approval gives an address that the card may not hold, so such a call never asks.
+      if (addresses !== null) validateAddresses(memberId);
+      if (actions) checkSize(card, actions, memberId);
+      // The page could not say what it does, and the machine would refuse it.
+      if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
+      if (asks) checkPlace();
+      if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
+        const { releaseTag } = rawInput as { readonly releaseTag?: string };
+        const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
+        if (problem) throw new PluginError("invalid", problem);
+      }
+      if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+    };
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -2388,9 +2740,9 @@ export class ConnectBridge {
         }),
       ],
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
-        // No approval gives an address that the card may not hold, so such a call never asks.
-        if (addresses !== null) validateAddresses(memberId);
-        if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+        ready(memberId, asks);
+        // Else the service would go live without them. `actions.configure` knows the passkey of the caller.
+        if (actions) checkActions(graph, { memberId, passkey: true }, card, actions, Date.now(), reserved());
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -2398,7 +2750,58 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
-      passesOn: passesOn(name, plugin.external === true, spec.mode === "session", rawInput),
+      ...(service
+        ? {
+            several: withActions(
+              servicePage(this.ctx.storage.sql, graph, service, {
+                card,
+                placeId,
+                user: this.osUser(placeId),
+                who,
+              }),
+              actions === null && recipeEvents === null
+                ? null
+                : {
+                    events: () => eventsOf(caller.memberId),
+                    sql: this.ctx.storage.sql,
+                    card,
+                    placeId,
+                    who,
+                    actions,
+                    find: () =>
+                      actions &&
+                      actionsOfDeploy(
+                        graph,
+                        card,
+                        actions,
+                        { memberId: caller.memberId, passkey: false },
+                        reserved(),
+                      ),
+                    ready: () => ready(caller.memberId, true),
+                  },
+            ),
+          }
+        : {}),
+      ...(!plugin.external && Object.hasOwn(FOUND, name)
+        ? {
+            several: {
+              find: async () => {
+                if (name === DOOR_OP)
+                  this.checkDoor(placeId, card, graph.members.get(caller.memberId), rawInput);
+                const open = daemonTunnels(this.ctx.storage.sql, graph).find(
+                  (each) => each.cardId === cardId,
+                );
+                if (name === LOCAL_PORT_OP) this.checkLocalPort(placeId, card, open, rawInput, graph);
+                return FOUND[name as keyof typeof FOUND](
+                  rawInput,
+                  open && ingressOf(open.service),
+                  card ? cardHostnames(card) : [],
+                );
+              },
+            },
+          }
+        : {}),
+      passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>
         !plugin.external && Object.hasOwn(machineOps, name)
@@ -2429,49 +2832,82 @@ export class ConnectBridge {
       spec.mode === "call"
         ? callOp({
             ...base,
+            ...(takesEnv ? { ready: (_input, caller) => storedEnv(caller) } : {}),
             output: Schema.Unknown,
             run: async (context) => {
-              if (name === "compose.remove") {
-                const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
-                if (problem) throw new PluginError("refused", problem);
-              }
               // The running Job already holds the card, so a check in this turn fences a move that came first.
-              if (name === SERVICE_APPLY_OP || name === "service.remove") {
-                const problem = serviceProblem(this.ctx.storage.sql, cardId, placeId);
-                if (problem) throw new PluginError("refused", problem);
-              }
+              checkPlace();
               if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
-              if (configIssues.length > 0)
-                throw new PluginError(
-                  "invalid",
-                  `The config of ${kind} does not fit its schema: ${issuesText}.`,
-                );
               const { memberId } = context.caller;
               validateAddresses(memberId);
               // The approval said which release starts, so the machine does not choose another one.
               const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
-              // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
-              if (
-                !plugin.external &&
-                name === COMPOSE_ROLLBACK_OP &&
-                isRecord(rawInput) &&
-                rawInput["env"] === undefined
-              ) {
-                const env = await this.appEnv(cardId, {
-                  memberId: context.caller.memberId,
-                  passkey: context.caller.passkey ?? false,
-                });
+              if (takesEnv) {
+                const env = await storedEnv(context.caller);
+                stillAllowed(context);
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
               takeAddresses(memberId);
-              return this.call(placeId, {
+              if (["service.stop", "service.remove"].includes(name)) {
+                serviceStops(this.ctx.storage.sql, cardId);
+                // Files that still come in on approvals from before start nothing any more.
+                this.closeSessions(loadGraph(this.ctx.storage.sql), Date.now(), placeId);
+              }
+              const { basis } = context.caller;
+              if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
+                return await this.openDoor(placeId, basis.id, rawInput, message(memberId));
+              if (
+                name === LOCAL_PORT_OP &&
+                !plugin.external &&
+                basis?.kind === "request" &&
+                isRecord(rawInput)
+              ) {
+                const until = this.sessions.opens!(basis.id, String(rawInput["port"]));
+                const approved = { request: basis.id, until };
+                const opened = await this.untilEnd(approved.until, () =>
+                  this.call(placeId, { ...message(memberId), input: { ...rawInput, approved } }),
+                );
+                return { ...(opened as object), endsAt: approved.until };
+              }
+              const start = crypto.randomUUID();
+              const brings = bring(context.caller, start);
+              if (brings) this.applying.add(cardId);
+              const done = await this.call(placeId, {
                 ...message(memberId),
-                ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
-              });
+                // An ordinary share opens a local port with no end.
+                ...(isRecord(rawInput)
+                  ? {
+                      input: {
+                        ...rawInput,
+                        ...chosen,
+                        ...(name === LOCAL_PORT_OP && !plugin.external ? { approved: undefined } : {}),
+                      },
+                    }
+                  : {}),
+              })
+                .catch((error: unknown) => {
+                  if (!brings) throw error;
+                  this.config.brings!.end(start);
+                  // Also when only the answer got lost and the service runs.
+                  if (error instanceof Error)
+                    error.message += ` Its ${[...(brings.actions ? ["Actions"] : []), ...(brings.functions ? ["functions"] : [])].join(" and ")} are not set up. Deploy it again for that.`;
+                  throw error;
+                })
+                .finally(() => void (brings && this.applying.delete(cardId)));
+              if (brings) {
+                this.config.brings!.land(start);
+                return says(done, brings);
+              }
+              if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
+              const goesOn =
+                !plugin.external && ["service.stop", "service.remove"].includes(name)
+                  ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
+                  : [];
+              return goesOn.length > 0 && isRecord(done) ? { ...done, goesOn } : done;
             },
           })
         : callOp({
@@ -2480,8 +2916,9 @@ export class ConnectBridge {
             ...sessionBase,
             unbound: ["key"],
             output: Schema.Unknown,
-            run: (context) =>
-              short === DEPLOY_BUNDLE_OP
+            run: async (context) => {
+              let brings: ReturnType<typeof bring> = null;
+              const answer = await (short === DEPLOY_BUNDLE_OP
                 ? Promise.reject(
                     new PluginError(
                       "refused",
@@ -2491,7 +2928,7 @@ export class ConnectBridge {
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
                     machineClient: context.caller.machineClient,
-                    ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
+                    ...(context.caller.basis ? { basis: context.caller.basis } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
                     requirements: [
@@ -2507,8 +2944,13 @@ export class ConnectBridge {
                       : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                     // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
-                    withPass: () => takeAddresses(context.caller.memberId),
-                  }),
+                    withPass: (job) => {
+                      takeAddresses(context.caller.memberId);
+                      brings = bring(context.caller, job);
+                    },
+                  }));
+              return says(answer, brings);
+            },
           });
     return { kind, ops: { [short]: op } };
   }
@@ -2532,7 +2974,7 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
-      readonly approvalId?: import("@kitshn/core").AskId;
+      readonly basis?: Basis;
       /** A deploy that started: whether it goes on with the approval that it used up. */
       readonly approved?: boolean;
       readonly commandId?: string;
@@ -2590,7 +3032,7 @@ export class ConnectBridge {
           op: name,
           keyThumbprint: key,
           machineClient: call.machineClient,
-          ...(call.approvalId ? { approvalId: call.approvalId } : {}),
+          basis: call.basis ?? OWN_SHARES,
           context: {
             caller: call.memberId,
             requirements: call.requirements,
@@ -2617,6 +3059,17 @@ export class ConnectBridge {
     if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
     this.mapChanged();
     this.exposuresChanged();
+  }
+
+  /** The machine opens this port now, so the card names it too: `kitshn deploy` tells only the machine. */
+  private namePort(cardId: CardId, input: unknown): void {
+    const port = decodePort(input);
+    const { sql } = this.ctx.storage;
+    const workload = store.getCard(sql, cardId)?.capabilities.workload;
+    if (workload === undefined || Option.isNone(port)) return;
+    const config = { ...workload.config, port: port.value.port, protocol: port.value.protocol };
+    if (writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy }))
+      this.mapChanged();
   }
 
   /**
@@ -2703,10 +3156,11 @@ export class ConnectBridge {
   }
 
   /** Every machine updates itself, so this only covers a call that comes before that. */
-  requireSiteCalls(placeId: CardId, active: ActiveConfig): void {
+  requireSiteCalls(placeId: CardId, active: ActiveConfig, moves = false): void {
     const socket = this.socketOf(placeId);
-    const asks = KITSHN_FEATURES.some((feature) => active[feature] !== undefined);
-    if (asks && socket !== null && !speaksSiteCalls(socket.attachment.protocol ?? ""))
+    const asks = moves || KITSHN_FEATURES.some((feature) => active[feature] !== undefined);
+    const speaks = moves ? speaksSiteMoves : speaksSiteCalls;
+    if (asks && socket !== null && !speaks(socket.attachment.protocol ?? ""))
       throw new PluginError(
         "offline",
         `The machine ${placeId} gets its update of kitshn first. Try again in a few minutes.`,
@@ -2775,9 +3229,87 @@ export class ConnectBridge {
     });
   }
 
+  /** Why nobody can open this port on approvals. It asks nobody then. */
+  private checkDoor(placeId: CardId, card: Card, member: Member | undefined, input: unknown) {
+    if (!isRecord(input) || typeof input["ip"] !== "string" || isIP(input["ip"]) === 0)
+      throw new PluginError("invalid", "Name the IP address in ip.");
+    if (member?.kind !== "leaf" || member.verifier !== "person")
+      throw new PluginError("refused", "Only a person opens a port for an address.");
+    const { port, protocol } = capabilityConfig(card, "workload") ?? {};
+    if (typeof port !== "number" || typeof protocol !== "string")
+      throw new PluginError("refused", `${cardTitle(card)} names no port yet. Deploy it once more.`);
+    if (!speaksDoors(this.socketOf(placeId)?.attachment.protocol ?? ""))
+      throw new PluginError(
+        "refused",
+        `The machine of ${cardTitle(card)} cannot close a port by itself yet. Update that machine first.`,
+      );
+  }
+
+  /** Opens a port on approvals: the machine first hears for which address and until when. */
+  private async openDoor(
+    placeId: CardId,
+    request: string,
+    input: unknown,
+    message: Parameters<ConnectBridge["call"]>[1],
+  ) {
+    const from = isRecord(input) && typeof input["ip"] === "string" ? input["ip"] : "";
+    return await this.untilEnd(this.sessions.opens!(request, from), async () => {
+      const connected = this.socketOf(placeId);
+      if (!connected) throw new PluginError("offline", `The machine ${placeId} is not connected.`);
+      await this.pushTo(connected.socket, externalFacts(this.ctx.storage.sql), Date.now());
+      return await this.call(placeId, message);
+    });
+  }
+
+  /** Why nobody can open this local port on approvals. It asks nobody then. */
+  private checkLocalPort(
+    placeId: CardId,
+    card: Card,
+    open: DaemonTunnel | undefined,
+    input: unknown,
+    graph: Graph,
+  ) {
+    if (!speaksApprovedPorts(this.socketOf(placeId)?.attachment.protocol ?? ""))
+      throw new PluginError(
+        "refused",
+        `The machine of ${cardTitle(card)} cannot close a local port by itself yet. Update that machine first.`,
+      );
+    if (open && open.approved === undefined)
+      throw new PluginError(
+        "refused",
+        `${cardTitle(card)} has a port at ${open.hostname} already, for as long as nobody stops it. Stop that one first.`,
+      );
+    const share = decodeShare(input);
+    if (Option.isNone(share)) throw new PluginError("invalid", "Name the hostname and the port.");
+    const { hostname, port } = share.value;
+    // Its door on the network knows no approvals, so they could not close it.
+    if (lanCardsOf(graph).has(card.id))
+      throw new PluginError(
+        "refused",
+        `${cardTitle(card)} answers only on the local network, so nothing would open at ${hostname}.`,
+      );
+    const exposure = { kind: "tunnel", cardId: card.id, hostname, service: { kind: "port", port } } as const;
+    const rules = this.exposureRules(placeId, "localhost", graph);
+    const [problem] = acceptExposures(graph, placeId, [exposure], rules, "localhost").dropped;
+    if (problem) throw new PluginError("refused", `${hostname} cannot be the address: ${problem.reason}.`);
+  }
+
+  /** The approvals of a call are used, also where the machine fails. Whoever reads why can try again until their end. */
+  private async untilEnd<T>(until: number, run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new PluginError(
+        error instanceof PluginError ? error.code : "internal",
+        `${error.message.replace(/\.?$/, ".")} The approvals count until ${utcTime(until)}, so try the same call again.`,
+      );
+    }
+  }
+
   /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
   call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
-    if (message.op === "ports.open_door") {
+    if (message.op === DOOR_OP) {
       const sql = this.ctx.storage.sql;
       const projection = currentProjection(sql);
       if (projection) {
@@ -2786,6 +3318,15 @@ export class ConnectBridge {
         const card = cardId && projection.facts.cards.get(cardId);
         const mode = pauseModeOf(sql);
         const doors = card && projection.doors(card.id, Date.now(), mode);
+        const from = isRecord(message.input) ? message.input["ip"] : undefined;
+        const approved = openLooks(sql, Date.now()).some(
+          (look) =>
+            isDoor(look) &&
+            look.caller === caller.leafId &&
+            look.cardId === cardId &&
+            look.from === from &&
+            this.holds(allOf(look.id), Date.now()),
+        );
         if (
           !card ||
           machinePlace(card) !== placeId ||
@@ -2795,7 +3336,7 @@ export class ConnectBridge {
           leaf?.kind !== "leaf" ||
           leaf.verifier !== "person" ||
           leaf.externalId !== caller.externalId ||
-          (!doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
+          (!approved && !doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
         )
           return Promise.reject(
             new PluginError("refused", "This door requires a current unprotected use grant."),
@@ -2913,19 +3454,50 @@ function readAccessRows(sql: SqlStorage) {
     .toArray();
 }
 
-const accessByStorage = new WeakMap<SqlStorage, { epoch: string; rows: ReturnType<typeof readAccessRows> }>();
-
 // Only reuse the local rows. Re-evaluate the graph, provider evidence and deadlines on every build.
 // All cf_objects writes, including a change to an unrelated app with a duplicate AUD, rotate policy_epoch.
-function accessRows(sql: SqlStorage) {
-  const key = storageKey(sql);
-  const epoch = store.getMeta(sql, "policy_epoch");
-  const cached = accessByStorage.get(key);
-  if (cached && epoch === cached.epoch) return cached.rows;
-  const rows = readAccessRows(sql);
-  if (epoch !== null) accessByStorage.set(key, { epoch, rows });
-  return rows;
+function perPolicyEpoch<T>(read: (sql: SqlStorage) => T) {
+  const kept = new WeakMap<SqlStorage, { epoch: string; value: T }>();
+  return (sql: SqlStorage): T => {
+    const key = storageKey(sql);
+    const epoch = store.getMeta(sql, "policy_epoch");
+    const cached = kept.get(key);
+    if (cached && epoch === cached.epoch) return cached.value;
+    const value = read(sql);
+    if (epoch !== null) kept.set(key, { epoch, value });
+    return value;
+  };
 }
+
+const accessRows = perPolicyEpoch(readAccessRows);
+
+/**
+ * The Worker that Cloudflare confirmed to answer at each address. A machine sends its token to a Site only where that is
+ * kitshn, so neither a name in a card nor a DNS record of somebody else can point the token at another server. The
+ * reconciler writes a route before its record, and only a record with the proxy on, in the zone of the route, leads to
+ * it. An object that Cloudflare does not have any more (`gone`) proves nothing. A page Worker needs no record.
+ */
+const routedScripts = perPolicyEpoch((sql): ReadonlyMap<string, string> => {
+  const rows = sql
+    .exec<{ kind: string; host: string; script: string | null; zone: string | null; proxied: number | null }>(
+      `SELECT kind, lower(key) AS host,
+         json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script,
+         json_extract(applied, '$.body.zoneId') AS zone, json_extract(applied, '$.body.proxied') AS proxied
+       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND applied IS NOT NULL
+         AND CASE WHEN json_valid(error) THEN json_extract(error, '$.gone') END IS NOT 1`,
+    )
+    .toArray();
+  const records = new Map(
+    rows.flatMap(({ kind, host, zone, proxied }) => (kind === "dns" && proxied === 1 ? [[host, zone]] : [])),
+  );
+  return new Map(
+    rows.flatMap(({ kind, host, script, zone }) =>
+      script !== null && (kind === "page_worker" || (kind === "worker_route" && records.get(host) === zone))
+        ? [[host, script]]
+        : [],
+    ),
+  );
+});
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
@@ -2997,18 +3569,25 @@ export function cardAccess(
 }
 
 /**
- * The direct path (K-1609): the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
- * kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
+ * The `machineId` of a Site at Cloudflare in the reach list. No card and no session host can have this name. A daemon
+ * asks the session host of a silent peer whether its machine answers at all, and here nothing could.
+ */
+export const EDGE_SITE = "@edge";
+
+/**
+ * The direct path (K-1609): the cards on other machines, and the Sites at Cloudflare, that the place leaf reaches with a full, no-ask
+ * grant, the address of each, its kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
  * else the `address` or `hostname` of its body when that is a bare hostname inside the zone, no host of kitshn, and
  * held by this card (`claimed`). The link proxy sends the machine's credentials to the address, so a card body can
- * never point it elsewhere. A card with no such address has nothing to link to.
+ * never point it elsewhere. A Site at Cloudflare needs an address that `leadsHere`. A card with no such address has nothing to
+ * link to.
  */
 function reachOf(
   graph: Graph,
   placeId: CardId,
   now: number,
   tunnels: ReadonlyMap<CardId, string>,
-  rules: ExposureRules & { readonly adminHost: string | null },
+  rules: ExposureRules & { readonly adminHost: string | null; readonly leadsHere: (host: string) => boolean },
   projection?: Projection,
 ): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
@@ -3022,6 +3601,10 @@ function reachOf(
       ? text
       : null;
   };
+  const levelOn = (card: Card) =>
+    (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows
+      .filter((row) => row.leafId === leaf && (!projection || !row.needsPasskey))
+      .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
   const peers: Peer[] = [];
   const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
@@ -3032,10 +3615,23 @@ function reachOf(
       continue;
     }
     const machineId = machinePlace(card);
-    if (machineId === null) continue;
-    const level = (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows
-      .filter((row) => row.leafId === leaf && (!projection || !row.needsPasskey))
-      .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
+    if (machineId === null) {
+      if (workloadDriver(card) !== "site") continue;
+      const address = cardHostnames(card).find(
+        (host) => rules.leadsHere(host) && rules.claimed.get(host) === card.id,
+      );
+      const level = address === undefined ? null : levelOn(card);
+      if (address !== undefined && level !== null)
+        peers.push({
+          cardId: card.id,
+          machineId: EDGE_SITE,
+          address,
+          capabilities: capabilityKeys(card),
+          level,
+        });
+      continue;
+    }
+    const level = levelOn(card);
     if (machineId === placeId) {
       // A card of this same machine: the mesh reaches its loopback port or socket directly (`local`), so it needs no
       // address of its own; a card on a lan place has none.

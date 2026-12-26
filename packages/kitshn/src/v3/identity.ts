@@ -1,9 +1,9 @@
-import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
+import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
+import { isLook, REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
-import { RefusedError, SignedOutError, fail } from "../cli-error.ts";
+import { NotApproved, RefusedError, SignedOutError, fail } from "../cli-error.ts";
 import {
   askLink,
   checkPlan,
@@ -12,7 +12,7 @@ import {
   type Credentials,
   type Fetch,
 } from "./client.ts";
-import { isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { isRecord, NO_INPUT, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
@@ -59,6 +59,8 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 
 /** kitshn said no and why, and changed nothing. */
 class IdentityRefusal extends RefusedError {}
+/** An owner turned combined approvals off, so a login of theirs means nothing any more. */
+class IdentityOff extends RefusedError {}
 
 async function post(
   fetcher: Fetch,
@@ -77,6 +79,8 @@ async function post(
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
   checkPlan(response);
+  if (response.status === 404 && response.headers.get("Kitshn-Identity") === "off")
+    throw new IdentityOff("Combined approvals are off on this kitshn. Run kitshn login once more.");
   if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
@@ -95,13 +99,17 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const previous = saved?.identity && checkedLogin(origin, saved.identity);
   // Only the authority can rotate a still-live handle onto a new Access assertion.
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
-  const data = rotate
-    ? await post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : await post(fetcher, origin, loginHeaders(token), "capabilities", {
+  const asked = rotate
+    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
+    : post(fetcher, origin, loginHeaders(token), "capabilities", {
         version: 1,
         device: ("kitshn on " + hostname()).slice(0, 80),
       });
-  if (data === null && !previous) return undefined;
+  const data = await asked.catch((error: unknown) => {
+    if (error instanceof IdentityOff) return undefined;
+    throw error;
+  });
+  if (data === undefined || (data === null && !previous)) return undefined;
   const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
   return login;
@@ -109,27 +117,79 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
 
 const validTime = (time: number) => Number.isSafeInteger(time) && Number.isFinite(new Date(time).getTime());
 
+/** A newer kitshn can send a kind of line that this version does not know. It must not hide every other request. */
+const ReadRequest = Schema.Struct({
+  ...RequestView.fields,
+  decision: Schema.optionalKey(
+    Schema.Struct({
+      ...DecisionSchema.fields,
+      lines: Schema.Array(Schema.Struct({ text: Schema.String, kind: Schema.String })),
+      undo: Schema.Unknown,
+      access: Schema.Unknown,
+    }),
+  ),
+});
 const Inbox = Schema.Struct({
   person: Person,
-  requests: Schema.Array(RequestView),
+  requests: Schema.Array(ReadRequest),
 });
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
 
 // One command owns a snapshot. Even an exact retry must stop if another login replaced it.
-export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo) {
+export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo, quiet = false) {
   let pinned: LoginTokens | undefined;
+  let renewing: Promise<boolean> | undefined;
   async function current() {
     const tokens = await loginTokens(store, origin);
     pinned ??= tokens;
-    if (pinned.kitshn !== tokens.kitshn || pinned.identity?.handle !== tokens.identity?.handle) invalid();
+    if (pinned.kitshn !== tokens.kitshn) invalid();
+    // Another command renewed the same login meanwhile.
+    if (!pinned.identity) pinned = tokens;
+    if (pinned.identity?.handle !== tokens.identity?.handle)
+      return fail("Your login changed while this command ran. Run the same command again.");
     if (!pinned.identity) return undefined;
     const login = checkedLogin(origin, pinned.identity);
     if (login.expiresAt <= Date.now()) throw new SignedOutError(expiredLoginMessage(origin));
     if (!samePerson(login.person, tokens.identity?.person)) invalid();
     return { login, headers: loginHeaders(pinned.kitshn, login) };
   }
+  /**
+   * A login from before combined approvals gets what `kitshn login` would give it now: a login of kitshn, for the same
+   * sign-in at Cloudflare, which still counts. It proves nothing more, and no passkey. Calls that meet the old login at
+   * the same time wait for one renewal. One that failed can be tried again by a later call.
+   */
+  function renew(): Promise<boolean> {
+    return (renewing ??= makeLogin().then(
+      (made) => {
+        if (!made) renewing = undefined;
+        return made;
+      },
+      (error: unknown) => {
+        renewing = undefined;
+        throw error;
+      },
+    ));
+  }
+  async function makeLogin() {
+    if (!(await current())) {
+      const { kitshn } = pinned ?? invalid();
+      const identity = await connectIdentity(origin, kitshn, fetcher, store).catch((error: unknown) => {
+        if (!(error instanceof IdentityRefusal)) throw error;
+        throw new SignedOutError("Your login is from before combined approvals. Run kitshn login.");
+      });
+      if (!identity) return false;
+      // The login that another command saved first wins.
+      if (!(await current())) {
+        pinned = { ...(pinned ?? invalid()), identity };
+        await store.write(origin, pinned);
+      }
+    }
+    if (!quiet) io.err("kitshn renewed your login.");
+    return true;
+  }
+  const personalLogin = async () => (await current()) ?? ((await renew()) ? current() : undefined);
   /** An Ask read changes nothing, so it goes with a login that the same person renewed. Writes keep the snapshot. */
-  async function renewed(): Promise<Readonly<Record<string, string>> | null> {
+  async function newer(): Promise<Readonly<Record<string, string>> | null> {
     if (!pinned) return null;
     const tokens = await loginTokens(store, origin);
     if (tokens.kitshn === pinned.kitshn && tokens.identity?.handle === pinned.identity?.handle) return null;
@@ -144,8 +204,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     return loginHeaders(tokens.kitshn, login);
   }
   const credentials: Credentials = async (options) => {
-    const newer = options?.askRead && !options.passkey ? await renewed() : null;
-    if (newer) return newer;
+    const headers = options?.askRead && !options.passkey ? await newer() : null;
+    if (headers) return headers;
     const session = await current();
     if (!session) return personalHeaders(pinned ?? invalid(), options?.passkey);
     if (options?.passkey)
@@ -154,7 +214,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
   };
   async function inbox(opened?: string, signal?: AbortSignal) {
     const session =
-      (await current()) ?? fail("Requests need a personal login on a supported server. Run kitshn login.");
+      (await personalLogin()) ??
+      fail("Requests need a personal login on a supported server. Run kitshn login.");
     const data = await post(fetcher, origin, session.headers, "inbox", opened ? { opened } : {}, signal);
     let result;
     try {
@@ -297,7 +358,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     io.out(json ? '{"accepted":true}' : "Answer accepted.");
   }
 
-  function show(person: typeof Person.Type, requests: readonly RequestView[], json: boolean) {
+  function show(person: typeof Person.Type, requests: typeof Inbox.Type.requests, json: boolean) {
     const visible = requests.map((view) => ({
       ...view,
       rows: view.rows.map((row) => ({ ...row, nonce: undefined })),
@@ -311,7 +372,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     for (const view of visible) {
       io.out(
         safeText(
-          `${view.id}  ${view.state}  ${view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
+          `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
         ),
       );
       for (const text of [view.text, ...view.effects]) io.out("  " + safeText(text));
@@ -325,14 +386,20 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
   }
 
-  async function wait(name: string, id: string, stop: AbortSignal) {
+  async function wait(name: string, id: string, stop: AbortSignal, withoutInput = false) {
     if (!REQUEST_ID.test(id)) return invalid();
     let shown = false;
     for (;;) {
-      if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
+      if (stop.aborted) throw new NotApproved("Stopped waiting. Check the request before acting again.");
       const { person, view } = await read(id, stop);
-      if (view.op !== name || view.caller !== person.member) return invalid();
-      if (view.expiresAt <= Date.now()) return fail("Request expired. Check the target before acting again.");
+      // A request names the Action itself. The first read of logs, Jobs or status asks for the hour that opens them.
+      const same =
+        view.op === name ||
+        (name === "action.run" && view.op.startsWith("action.")) ||
+        (isLook(name) && view.op === "card.look");
+      if (!same || view.caller !== person.member) return invalid();
+      if (view.expiresAt <= Date.now())
+        throw new NotApproved("Request expired. Check the target before acting again.");
       if (view.state === "ready") {
         if (!view.rows.length || view.rows.some((row) => !row.answered))
           return fail("Request is missing required answers.");
@@ -340,9 +407,15 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         return;
       }
       if (view.state !== "pending")
-        return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
+        throw new NotApproved(`Request ${id} is ${view.state}. Check the target before acting again.`);
       if (!shown) {
-        io.err(safeText(`${person.email} · ${name} · ${requestLink(origin, id)}`));
+        const names = view.rows.flatMap((row) =>
+          row.kind === "approval" && !row.answered ? [row.label] : [],
+        );
+        const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+        io.err(safeText(names.length ? `Waiting for ${who} to approve: ${view.text}` : view.text));
+        io.err(safeText(requestLink(origin, id)));
+        if (withoutInput) io.err(NO_INPUT);
         if (view.rows.some((row) => row.kind === "verification" && !row.answered))
           io.err("Verify this request on a device where you are signed in.");
         shown = true;
@@ -357,6 +430,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     sharing,
     sharingStatus: status,
     commitSharing,
-    person: async () => (await current())?.login.person,
+    renew,
+    person: async () => (await personalLogin())?.login.person,
   };
 }

@@ -26,6 +26,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
 | [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
 | [`publish`](#publish-npm-and-daemon) | npm and daemon | Makes a page of a file or folder, or a new version of it. Changes no access. | Open the printed address. Check who can open it and which files it left out. | Up to 500 files. No headers, navigation fallback or Active Site. |
+| [`address`](#address-npm-and-daemon) | npm and daemon | Replaces the main address of a page. The old one stops answering at once. Changes no access and no file. | Open the printed address. It can still connect for a minute, and the command says so. | Pages only. The address of an app from a recipe changes in its recipe. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a local port. A public share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | Ports only. Use publish for files. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
 | [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
@@ -348,7 +349,7 @@ kitshn stats my-app-prod --window 24h
 
 ~~~text
 kitshn access <card> [--json]
-kitshn access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]
+kitshn access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]
 kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
@@ -357,7 +358,7 @@ kitshn access revoke <wire-id> [--preview] [--json]
 
 **Daemon only**  `--as-machine`
 
-- `grant` — share a Card with people by email address, or with a Member by ID
+- `grant` — share a Card with people by email address, a machine as machine:<name>, or a Member by ID
 - `edit` — change at least one condition on an existing Wire
 - `revoke` — remove one Wire by its exact ID
 
@@ -390,6 +391,23 @@ kitshn publish notes.md --room Team
 kitshn publish ./dist --to report.example.com
 ~~~
 
+### `address` (npm and daemon)
+
+~~~text
+kitshn address <page|address> <hostname> [--wait-for-approval <s>] [--json]
+~~~
+
+**Flags**  `--wait-for-approval <s>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn address report trip.example.com
+kitshn address old.example.com new.example.com
+~~~
+
 ### `share` (npm and daemon)
 
 ~~~text
@@ -415,7 +433,7 @@ kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [-
 kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `--sh <line>`, `-n, --no-stdin`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--sh <line>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -448,7 +466,7 @@ kitshn draft groceries search area=dairy --detach
 kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]
 ~~~
 
-**Flags**  `--secrets <store>...`, `--stdin`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--secrets <store>...`, `--stdin`, `--stdin-file <path>`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -636,12 +654,12 @@ kitshn paste --from laptop -c
 ### `ssh-agent` (npm and daemon)
 
 ~~~text
-kitshn ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
+kitshn ssh-agent --target <machine> [--for login|sign] [--key <fingerprint>] [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
 kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
 kitshn ssh-agent list [--target <machine> | --data <dir>] [--json]
 ~~~
 
-**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
+**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--for <login|sign>` (main form only), `--key <fingerprint>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
 
 **Daemon only**  `--as-machine` (with --target only)
 

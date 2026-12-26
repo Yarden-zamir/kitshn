@@ -4,7 +4,11 @@ import {
   CardDeployStateSchema,
   HIDDEN_RUN,
   capabilityConfig,
+  atLeast,
   cardTarget,
+  EVERYONE_MEMBER_ID,
+  isFullGrant,
+  signedInLevel,
   effectiveAudience,
   everyoneViews,
   inputLines,
@@ -32,20 +36,28 @@ import {
   type StartChange,
   type Target,
   type UploadHandler,
+  workloadDriver,
+  releaseTime,
+  type Card,
+  hostnamesElsewhere,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { serviceVersion } from "./workload-placement.ts";
+import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
-import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
+import { approvedOf, manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
-import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
+import { workflowOf } from "./recipes.ts";
+import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import { overrideKey } from "../plugins/stores.ts";
 
 /** The lines of what a call sends. `titled`: a title of its own takes the place of the `ask` text. */
 export type Inputs = (
@@ -85,6 +97,25 @@ const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
 const ReleaseProgress = Schema.Struct({ release: Schema.String });
 const rollbackRelease = Schema.decodeUnknownOption(ReleaseProgress);
 
+/** The releases of a Site on its machine, newest first, and the one that runs. null: kitshn cannot tell which. */
+function siteReleases(sql: SqlStorage, card: Card) {
+  const live = sql
+    .exec<{ revision: string; current: number; routed_at: number | null }>(
+      "SELECT revision, current, routed_at FROM site_releases WHERE card_id=? AND activated IS NOT NULL AND json_extract(plan, '$.placeId')=? ORDER BY revision DESC",
+      card.id,
+      card.placeId,
+    )
+    .toArray();
+  const deployed = live.find((each) => each.current === 1);
+  // A rollback on the machine changes no row here, so its Job says which release runs since.
+  const back = store.jobsOfCard(sql, card.id, ["rollback"]).find((job) => job.state !== "failed");
+  const since = deployed && back !== undefined && back.createdAt > (deployed.routed_at ?? 0);
+  const current = since
+    ? (Option.getOrNull(rollbackRelease(back.progress))?.release ?? null)
+    : (deployed?.revision ?? null);
+  return { live, current };
+}
+
 /**
  * The release that a rollback without one starts. A Compose app: the kept release before the active one, as the machine
  * picks it. A site on a machine: the newest release that went live, besides the current one. null: kitshn cannot tell.
@@ -100,24 +131,40 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
     return deploy.retainedReleases[at < 0 ? 1 : at + 1] ?? null;
   }
   if (workload["driver"] !== "site") return null;
-  const live = sql
-    .exec<{ revision: string; current: number; routed_at: number | null }>(
-      "SELECT revision, current, routed_at FROM site_releases WHERE card_id=? AND activated IS NOT NULL AND json_extract(plan, '$.placeId')=? ORDER BY revision DESC",
-      cardId,
-      card!.placeId,
+  const { live, current } = siteReleases(sql, card!);
+  return current === null ? null : (live.find((each) => each.revision !== current)?.revision ?? null);
+}
+
+/** When the version that runs now came: for a Site the release itself, else what the last finished Job did. */
+export function versionAt(sql: SqlStorage, card: Card): number | null {
+  const release = workloadDriver(card) === "site" ? siteReleases(sql, card).current : null;
+  if (release !== null) return releaseTime(release);
+  const [last] = sql
+    .exec<{ kind: string; at: number }>(
+      `SELECT kind, COALESCE(ended_at,created_at) AS at FROM jobs WHERE card_id=? AND ${PLACEMENT_JOBS}
+        AND state='succeeded' ORDER BY at DESC LIMIT 1`,
+      card.id,
     )
     .toArray();
-  const deployed = live.find((each) => each.current === 1);
-  if (deployed === undefined) return null;
-  // A rollback on the machine changes no row here, so its Job says which release runs since.
-  const back = store.jobsOfCard(sql, cardId, ["rollback"]).find((job) => job.state !== "failed");
-  let current: string = deployed.revision;
-  if (back !== undefined && back.createdAt > (deployed.routed_at ?? 0)) {
-    const progress = Option.getOrNull(rollbackRelease(back.progress));
-    if (progress === null) return null;
-    current = progress.release;
-  }
-  return live.find((each) => each.revision !== current)?.revision ?? null;
+  return last === undefined || last.kind === "teardown" ? null : last.at;
+}
+
+/** Why this rollback of a Compose app starts nothing, as far as kitshn knows its releases, or null. */
+export function noSuchRelease(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  tag: string | undefined,
+): string | null {
+  const card = graph.cards.get(cardId);
+  const known = card && Option.getOrNull(deployState(capabilityConfig(card, "workload")?.["deploy"]));
+  if (!known) return null;
+  const kept = known.retainedReleases;
+  const found =
+    tag === undefined ? previousRelease(sql, graph, cardId) !== null : kept.some((each) => each === tag);
+  return found
+    ? null
+    : `${cardId} keeps no release ${tag === undefined ? "before the current one" : tag}. Kept: ${kept.join(", ") || "none"}.`;
 }
 
 const RELEASE_FIELDS: Readonly<Record<string, string>> = {
@@ -155,10 +202,20 @@ export function askNames(
   if (asked === undefined) return names;
   const card = (id: string) => graph.cards.get(id as CardId);
   /** What an answer depends on, where the answer holds more or takes a part of the call. */
-  const basis: Readonly<Record<string, (id: string, other: string) => unknown>> = {
+  const basis: Readonly<Record<string, (id: string, other: string, last: string) => unknown>> = {
     storedActions: (id) => {
       const found = card(id);
       return found && [actionsOf(found), definerHolds(graph, found, now)];
+    },
+    // The page may not say it to everybody, and the call still depends on it.
+    // A removal and a stop leave the same words behind as no version at all.
+    versionAt: (id) => {
+      const found = card(id);
+      return found && (workloadDriver(found) === "service" ? serviceVersion(sql, id) : versionAt(sql, found));
+    },
+    setAt: (id, key, use) => {
+      const row = valueOf(sql, id, key, use as "app" | "previews");
+      return row && [row.setAt];
     },
     // Of a workload the lines say the driver and the rights on the host. Each deploy writes the rest.
     config: (id, capability) => {
@@ -173,11 +230,17 @@ export function askNames(
         const answer = read(...args);
         const ids = args.filter((arg) => typeof arg === "string") as readonly string[];
         const held = basis[name];
-        asked.set(JSON.stringify([name, ...ids]), held ? held(ids[0]!, ids[1]!) : answer);
+        asked.set(JSON.stringify([name, ...ids]), held ? held(ids[0]!, ids[1]!, ids[2]!) : answer);
         return answer;
       },
     ]),
   ) as unknown as AskNames;
+}
+
+/** What a `targetKey` names, in a few words. Anything else stays as it is. */
+export function targetText(names: Pick<AskNames, "card" | "room">, key: string): string {
+  if (key.startsWith("card:")) return names.card(key.slice(5)).text;
+  return key.startsWith("room:") ? "Room " + names.room(key.slice(5)).text : key;
 }
 
 /** What strangers can start once `finished` is the map, as `starts` says it for one share. */
@@ -197,6 +260,9 @@ export const startsOnceFinished = (
     ),
   ].map(line.open);
 
+const valueOf = (sql: SqlStorage, cardId: string, key: string, use: "app" | "previews") =>
+  store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
+
 /** When nobody can answer, nobody reads it, and nothing shows. */
 export const allSee =
   (graph: Graph, approver: MemberId | readonly MemberId[], now: number) =>
@@ -215,6 +281,11 @@ function plainNames(
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
+  /** undefined: not everybody who reads the page may know. */
+  const valueRow = (cardId: string, key: string, use: "app" | "previews") =>
+    all((leaf) => seesKey(graph, leaf, cardId as CardId, key, now, true))
+      ? valueOf(sql, cardId, key, use)
+      : undefined;
   const sees = allSee(graph, approver, now);
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
     let same = 0;
@@ -248,7 +319,7 @@ function plainNames(
   const shown = (sub: Subscription): UploadHandler => {
     const { on, where } = sub.spec;
     const hidden = { kind: "command", run: HIDDEN_RUN } as const;
-    if (all((reader) => readsCommand(graph, reader, sub, now))) return sub.spec;
+    if (all((reader) => readsCommand(graph, reader, sub, now, approvedOf(sql, sub)))) return sub.spec;
     if (!all((reader) => manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now)))
       return { on, where, handler: hidden };
     return sub.spec.handler.kind === "command" ? { ...sub.spec, handler: hidden } : sub.spec;
@@ -304,6 +375,17 @@ function plainNames(
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
     },
+    uses(id) {
+      const card = graph.cards.get(id as CardId);
+      if (card === undefined) return false;
+      const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
+      return (
+        signedInLevel(graph, card.id, now) === "use" ||
+        grants.some(
+          (grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant) && atLeast(grant.level, "use"),
+        )
+      );
+    },
     spends: (id) => spendsOpenly(graph, id as CardId, now),
     icon: (cardId, icon) => iconProblem(sql, cardId as CardId, icon),
     features(cardId) {
@@ -322,6 +404,10 @@ function plainNames(
       const card = graph.cards.get(cardId as CardId);
       return card === undefined ? [] : keptHostnames(card);
     },
+    hostnamesElsewhere(cardId, capability) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? [] : hostnamesElsewhere(card, capability);
+    },
     preview(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return card !== undefined && previewOf(card) !== null;
@@ -335,6 +421,17 @@ function plainNames(
             .sort();
     },
     previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
+    held(cardId, key, use) {
+      const row = valueRow(cardId, key, use);
+      return row && (row.encrypted ? "secret" : "value");
+    },
+    versionAt(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? null : versionAt(sql, card);
+    },
+    branch: (cardId) => workflowOf(sql, cardId as CardId).branch,
+    backedUp: (cardId) => restorePoints(sql, cardId as CardId).some(({ state }) => state === "succeeded"),
+    setAt: (cardId, key, use) => valueRow(cardId, key, use)?.setAt ?? null,
     backupTime: (cardId, runId) =>
       restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
   };

@@ -1,4 +1,5 @@
 import {
+  ageLabel,
   asTarget,
   buildGraph,
   buildWirePolicy,
@@ -6,6 +7,7 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  methodLabel,
   normalizeWireRequirements,
   principalOf,
   requirementKey,
@@ -65,6 +67,8 @@ export type Operation = {
    * they would answer for can be unavailable.
    */
   readers?: readonly MemberId[];
+  /** false: the page does not say who can open the target, so another share changes nothing about the request. */
+  audience?: false | undefined;
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
   /** A new request of the same caller for the same target ends its open ones for these operations. */
@@ -167,7 +171,14 @@ export function index(source: Source, trustVersion: string) {
           p.subject === row.subject &&
           p.revision,
       );
-  function plan(locator: Locator, operation: Operation, now: number, frozen?: readonly string[]) {
+  /** `answers`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
+  function plan(
+    locator: Locator,
+    operation: Operation,
+    now: number,
+    frozen?: readonly string[],
+    answers?: ReadonlySet<MemberId> | ((rows: readonly string[]) => ReadonlySet<MemberId>),
+  ) {
     const { spec, target, completion, revision } = operation;
     const { op, origin } = locator;
     const providers = (row: SignedCheckRow) => trusted(row, locator);
@@ -191,14 +202,20 @@ export function index(source: Source, trustVersion: string) {
       return { refused: "infeasible" as const };
     const paths = decision.selected.map((path) => path.wireId);
     const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
+    const answered = typeof answers === "function" ? answers([...rows.keys()]) : answers;
+    const audience = !answered && operation.audience !== false;
+    const counting = (leaves: readonly MemberId[] = []) =>
+      leaves.filter((leaf) => !answered || answered.has(leaf));
+    const known = (leaves: readonly MemberId[] | undefined) =>
+      counting(leaves).map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]);
     const eligible = [...decision.eligible].map(([id, leaves]) => [
       id,
-      leaves.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
-      decision.deniers.get(id)?.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
+      known(leaves),
+      known(decision.deniers.get(id)),
     ]);
     const involved = new Set([
       caller,
-      ...[...decision.eligible.values(), ...decision.deniers.values()].flat(),
+      ...counting([...decision.eligible.values(), ...decision.deniers.values()].flat()),
       EVERYONE_MEMBER_ID,
     ]);
     const wireIds = new Set(paths);
@@ -206,7 +223,7 @@ export function index(source: Source, trustVersion: string) {
     const targets = wireEdit ? affectedTargets(graph, spec) : spec.requirements;
     for (const need of [...targets, ...(requestedWire ? [requestedWire] : [])])
       for (const grant of effectiveAudience(graph, need, now).grants)
-        if (wireEdit || involved.has(grant.leafId)) wireIds.add(grant.source.wireId);
+        if (wireEdit || (audience && involved.has(grant.leafId))) wireIds.add(grant.source.wireId);
     const wires = input.wires.filter((w) => wireIds.has(w.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
     const checks = decision.rows
       .filter((r) => r.kind === "signed-check")
@@ -235,6 +252,8 @@ export function index(source: Source, trustVersion: string) {
       { caller, argsHash: origin.argsHash, approver: canonicalJson(eligible) },
       operation.lent ? { ...spec, requirements: [...spec.requirements, ...operation.lent] } : spec,
       now,
+      undefined,
+      audience,
     );
     const scopeDigest = fingerprint(origin.argsHash, [
       origin.installation,
@@ -261,10 +280,8 @@ export function index(source: Source, trustVersion: string) {
       const names = settings
         .methods(caller)
         .filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
-        .map((method) =>
-          method.id === "access-passkey" ? "Cloudflare · valid passkey session (10 min)" : method.id,
-        );
-      return [names.join(" or "), age === 0 ? "Every time" : "up to " + age / 1000 + " s"].join(" · ");
+        .map((method) => methodLabel(method.id));
+      return [names.join(" or "), ageLabel(age)].join(" · ");
     }
     const requirements: Requirement[] = decision.rows.map((row) => ({
       id: rowId(row),

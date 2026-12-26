@@ -1,3 +1,4 @@
+import { approvedHooks } from "./site-standing.ts";
 import { currentProjection, type Projection, type TimedWire } from "./external-projection.ts";
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
@@ -815,6 +816,7 @@ export async function reconcileCloudflare(input: {
     tunnels,
     adminHost: config.adminHost ?? null,
     hookTokenIds: input.hookTokenIds ?? new Map(),
+    approvedHooks: approvedHooks(sql, graph, now),
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
@@ -914,7 +916,8 @@ export async function reconcileCloudflare(input: {
     scriptOwners: (script: string) =>
       sqlWorkerScriptOwners(sql)(script).filter((id) => {
         const card = graph.cards.get(id);
-        return card === undefined || workloadDriver(card) === "cf-worker";
+        // Also where a later version runs something that this one does not know.
+        return card === undefined || ["cf-worker", "unknown"].includes(workloadDriver(card) ?? "");
       }),
     takeovers,
     pauseMode: () => pauseModeOf(sql),

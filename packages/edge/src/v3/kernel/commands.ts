@@ -158,9 +158,12 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
 
 /** A synchronous write and its receipt share a transaction. An external dispatch first records uncertainty. */
 export class Command {
-  readonly id = crypto.randomUUID();
+  /** Also the ID of the deploy that this call starts. A call that goes on with it keeps the ID. */
+  id: string = crypto.randomUUID();
   private dispatched = false;
   private linkedAsk: string | undefined;
+  /** The same call goes on with the deploy that it started, so its receipt starts again too. */
+  private goesOn = false;
   constructor(
     private readonly sql: SqlStorage,
     private readonly scope: string,
@@ -170,15 +173,24 @@ export class Command {
     private readonly askRecovery: "no-id" | "eligible" | "unavailable",
   ) {}
 
-  // Check before planning and again after an async gate. The first call may have removed its own targets.
-  replay(): OpOutcome | undefined {
+  /**
+   * Check before planning and again after an async gate. The first call may have removed its own targets.
+   * `start`: the deploy that is on its way (`findStart`). If another call made it, this one may already have run.
+   */
+  replay(start?: string): OpOutcome | undefined {
     const row = read(this.sql, this.scope);
     const record = row ?? read(this.sql, askScope(this.scope));
     if (!record) return;
-    if (record.binding !== this.binding || record.op !== this.name)
+    // The binding holds the name of the call too. A request names an Action by its own name, not as `action.run`.
+    if (record.binding !== this.binding)
       throw new CommandError("invalid", "This request id already belongs to a different command.");
     if (!row) {
       this.linkedAsk = record.id;
+      return;
+    }
+    this.goesOn = row.result === null && row.id === start;
+    if (this.goesOn) {
+      this.id = row.id;
       return;
     }
     if (row.result === null)
@@ -264,7 +276,8 @@ export class Command {
 
   private writeReceipt(scope: string, id: string, outcome: Receipt["outcome"], result: string | null) {
     this.sql.exec(
-      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
+      `INSERT ${this.goesOn ? "OR REPLACE " : ""}INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result)
+        VALUES (?,?,?,?,?,?,?)`,
       scope,
       id,
       this.name,

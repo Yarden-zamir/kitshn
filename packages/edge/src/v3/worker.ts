@@ -1,3 +1,4 @@
+import { seenMembers } from "./kernel/state.ts";
 import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
 import { dailyLimit, limitResponse } from "./plan-limit.ts";
@@ -64,6 +65,8 @@ import {
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { activeSiteRevision } from "./kernel/release-store.ts";
+import type { MovingSite } from "./kernel/release.ts";
+import { movedCopy } from "./kernel/site-retention.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -71,7 +74,7 @@ import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
 import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
-import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
+import { MOVES_NOW, SITE_CLOSED, isSiteClosed, isSiteMoving } from "./shared/site-closed.ts";
 import {
   atKitshn,
   routeActiveSite,
@@ -87,6 +90,9 @@ import {
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
+  SITE_FILE_KEY,
+  SITE_FILE_MD5,
+  SITE_MOVE_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
@@ -525,6 +531,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           : sitePlugin({
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
+              moved: (cardId) => movedCopy(sql, cardId) !== null,
               machineData: (placeId, cardId, memberId) =>
                 machineSiteData(async (input) => {
                   const bridge = this.deployBridge();
@@ -543,6 +550,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   Date.now(),
                 ),
               graph: () => loadGraph(sql),
+              sql,
+              seen: (memberId) => seenMembers(sql, memberId, Date.now()),
               time: this.siteTime(),
               blocks: this.siteBlocks(),
               configure: (cardId, active, memberId, authorize) =>
@@ -671,12 +680,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return app && workflowRun(app, repoId, runId);
   }
 
+  protected override startsWorkflows() {
+    return this.githubApp() !== null;
+  }
   protected override dispatchWorkflow(
     repoId: string,
     branch: string | null,
+    allowed?: () => void,
   ): Promise<{ repo: string; branch: string; url: string }> | null {
     const app = this.githubApp();
-    return app && dispatchWorkflow(app, repoId, branch);
+    return app && dispatchWorkflow({ ...app, ...(allowed ? { allowed } : {}) }, repoId, branch);
   }
 
   protected override async objectType(key: string): Promise<string | null> {
@@ -732,6 +745,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       zone: this.env.KITSHN_ZONE,
       extraZones: parseExtraZones(this.env.KITSHN_ZONE, this.env.KITSHN_ZONES).map((zone) => zone.name),
       reservedHosts: libraryHosts(this.env.KITSHN_ZONE),
+      edgeScript: EDGE_SCRIPT,
     };
   }
 
@@ -746,13 +760,18 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     if (sites !== undefined) await sites.getByName(cardId).closeVisitor(visitorId, blocked);
   }
 
-  protected override async purgeSite(cardId: CardId): Promise<void> {
-    const sites = this.env.SITE_DO;
-    if (sites !== undefined) await sites.getByName(cardId).purgeAll();
+  protected override siteObject(cardId: CardId): MovingSite | null {
+    return (this.env.SITE_DO?.getByName(cardId) as MovingSite | undefined) ?? null;
+  }
+
+  protected override async purgeSite(cardId: CardId, moved = false): Promise<void> {
+    const site = this.env.SITE_DO?.getByName(cardId);
+    await (moved ? site?.dropCopy() : site?.purgeAll());
     const bucket = this.env.BUCKET;
     if (bucket !== undefined) {
       await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
       await deletePrefix(r2Bucket(bucket), siteFilePrefix(cardId));
+      // A Site that moved needs none of these: its machine has the files of each release, and it never comes back here.
       await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
     }
   }
@@ -1013,25 +1032,30 @@ async function contentViewer(
   env: V3Env,
   library: "page" | "file" | null,
   stub: DurableObjectStub<ProductionKitshnV3>,
-  lookup: ReturnType<typeof createSiteCache>["auth"],
+  cache: Pick<ReturnType<typeof createSiteCache>, "auth" | "freshAuth">,
+  reuseAuth = false,
   ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
   const keys = teamKeys(env.ACCESS_TEAM_DOMAIN);
-  const auth = await lookup(
-    url.hostname,
-    () => stub.contentAuth(library === null ? url.hostname : null),
-    ctx,
-  );
-  const audiences = contentAudiences(env, library, auth.audiences);
-  const config = { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+  const configFrom = async (lookup: typeof cache.auth) => {
+    const auth = await lookup(
+      url.hostname,
+      () => stub.contentAuth(library === null ? url.hostname : null),
+      ctx,
+    );
+    const audiences = contentAudiences(env, library, auth.audiences);
+    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+  };
+  const config = await configFrom(reuseAuth ? cache.auth : cache.freshAuth);
   const viewer = await verifyContentLogin(tokens, config);
-  // Only inbound webhooks accept service tokens, using the same host audiences as the person check.
-  const service =
-    viewer === null && library === null && url.pathname.startsWith(`${ACTIVE_PREFIX}${INBOUND_ROUTE}`)
-      ? await verifyServiceLogin(tokens, { ...config, audiences: audiences.login })
-      : null;
-  return { viewer, service };
+  if (viewer !== null || library !== null) return { viewer, service: null };
+  const serviceOf = ({ audiences }: typeof config) =>
+    verifyServiceLogin(tokens, { ...config, audiences: audiences.login });
+  const service = await serviceOf(config);
+  // The kernel checks the application of a person again (`recheckAudience`). Only the Worker checks this one.
+  const again = service !== null && reuseAuth;
+  return { viewer, service: again ? await serviceOf(await configFrom(cache.freshAuth)) : service };
 }
 
 /** The `Content-Type` of an R2 object as kitshn serves it: the type of its upload. */
@@ -1233,9 +1257,16 @@ const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>)
   });
 
 /** Pages try again after a 503, and so does whoever sends a webhook. */
-const siteClosed = () =>
+const siteClosed = (error?: unknown) =>
   Response.json(
-    { error: { code: "closed", message: "The app goes back to an earlier time. Try again in a moment." } },
+    {
+      error: {
+        code: "closed",
+        message: isSiteMoving(error)
+          ? MOVES_NOW
+          : "The app goes back to an earlier time. Try again in a moment.",
+      },
+    },
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
 
@@ -1318,7 +1349,8 @@ export async function serveHost(
     env,
     library,
     stub,
-    reuseAuth ? cache.auth : cache.freshAuth,
+    cache,
+    reuseAuth,
     ctx,
   ).catch((error: unknown) => {
     // An Active Site call can write in the name of its visitor, so it never runs as nobody.
@@ -1335,11 +1367,12 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
+    const webhook = url.pathname.startsWith(ACTIVE_PREFIX + INBOUND_ROUTE);
     const ask = async () => ({
       at: cache.now(),
       site: (await (anonymousRead
         ? stub.activeSite(url.hostname, null, null)
-        : stub.activeSite(url.hostname, viewer, service))) as ActiveSiteAnswer,
+        : stub.activeSite(url.hostname, viewer, service, webhook))) as ActiveSiteAnswer,
     });
     const admission = anonymousRead ? await cache.active(url.hostname, ask, ctx) : await ask();
     const { site } = admission;
@@ -1375,7 +1408,7 @@ export async function serveHost(
       });
       return await answered.catch((error: unknown) => {
         // The app closed after the kernel answered who calls it.
-        if (isSiteClosed(error)) return siteClosed();
+        if (isSiteClosed(error)) return siteClosed(error);
         throw error;
       });
     }
@@ -1388,6 +1421,7 @@ export async function serveHost(
             ? { kind: "host", hostname: url.hostname, pathname: url.pathname, recheckAudience: reuseAuth }
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
+          service,
         );
   if (answer.kind === "objects") {
     const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
@@ -1584,14 +1618,7 @@ async function handleMachineSite(
   const visitor = new Request(url, { method, headers, body });
   // The data of this Site is on its machine, so nothing may write any here.
   if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
-  const { viewer } = await contentViewer(
-    contentTokens(visitor),
-    url,
-    env,
-    null,
-    stub,
-    isolateSites.freshAuth,
-  );
+  const { viewer } = await contentViewer(contentTokens(visitor), url, env, null, stub, isolateSites);
   const site = (await stub.machineSite(
     identity.externalId,
     cardId,
@@ -1611,6 +1638,43 @@ async function handleMachineSite(
   return marked;
 }
 const NOT_YOUR_SITE = "No Site of this machine.";
+
+/**
+ * The data of a Site that moves to the machine that asks (#912): all keys and rows with the list of files, or one file.
+ * R2 knows the MD5 of each file that arrived in one piece, as every upload does, so the machine can compare its copy.
+ */
+async function serveMove(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  rest: string,
+): Promise<Response> {
+  const identity = await verify(request);
+  const [cardId = "", revision = "", uploadId] = rest.split("/");
+  const mayRead =
+    request.method === "GET" &&
+    identity?.verifier === "token" &&
+    (await stub.siteMovesTo(identity.externalId, cardId, revision));
+  if (!mayRead || !env.SITE_DO) return text(NOT_YOUR_SITE, 403);
+  const site = env.SITE_DO.getByName(cardId);
+  const headers = { "cache-control": "no-store" };
+  // The RPC types recurse through `Json`, which TypeScript cannot follow.
+  if (uploadId === undefined)
+    return Response.json(await (site as unknown as SiteDO).exportMove(), { headers });
+  const upload = await site.getUpload(uploadId);
+  // The list that the machine has can be older, and the ID can name another file since then.
+  const same = upload && encodeURIComponent(upload.r2Key) === request.headers.get(SITE_FILE_KEY);
+  const file = same ? await env.BUCKET?.get(upload.r2Key) : null;
+  const md5 = file?.checksums.md5;
+  if (!file || !md5) {
+    await file?.body.cancel();
+    return text("kitshn has no such file with a checksum.", 404);
+  }
+  return new Response(file.body, {
+    headers: { ...headers, [SITE_FILE_MD5]: Buffer.from(md5).toString("hex") },
+  });
+}
 
 /** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
 const isDropId = (text: string) =>
@@ -2058,6 +2122,8 @@ const routes = {
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === SITE_CALLS_PATH) return handleMachineSite(request, env, stub, verify);
+    if (url.pathname.startsWith(SITE_MOVE_PATH))
+      return serveMove(request, env, stub, verify, url.pathname.slice(SITE_MOVE_PATH.length));
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === COPIES_PATH || url.pathname.startsWith(`${COPIES_PATH}/`))

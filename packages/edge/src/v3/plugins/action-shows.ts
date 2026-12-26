@@ -4,6 +4,7 @@
 import {
   addressText,
   command,
+  cronText,
   deciding,
   hiddenText,
   joined,
@@ -35,7 +36,7 @@ const keysOf = ({ headers = {}, body = "" }: RecipeAction) =>
   sorted(new Set([...Object.values(headers), body].flatMap((text) => keyRefsOf(text).map(({ key }) => key))));
 
 const STARTS = {
-  login: said`when the machine starts`,
+  login: said`when kitshn starts on the machine`,
   wake: said`when the machine connects again`,
   webhook: said`when somebody calls its webhook with its token`,
 };
@@ -50,8 +51,9 @@ const whatRuns = (action: RecipeAction) =>
   isHttp(action)
     ? said`${action.method ?? "GET"} ${addressText(action.url ?? "")}`
     : command(action.run ?? [""]);
+/** In words. Details has the cron itself. */
 const startsAlone = ({ schedule, trigger }: RecipeAction) => [
-  ...(schedule === undefined ? [] : [said`on the schedule ${schedule} (UTC)`]),
+  ...(schedule === undefined ? [] : [cronText(schedule)]),
   ...(trigger === undefined ? [] : [STARTS[trigger]]),
 ];
 /** In their order: a later store wins a key, and with it whether the key is a secret (`injectStores`). */
@@ -100,6 +102,12 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
         words: (action) => (startsAlone(action).length === 0 ? said`never` : said`${startsAlone(action)}`),
         says: said`It starts by itself`,
       },
+      part(
+        "detail",
+        ({ schedule = null }) => schedule,
+        (cron) => (cron === null ? null : said`${cron} (UTC)`),
+        said`Its schedule`,
+      ),
     ],
     // The part of the schedule says it.
     trigger: [],
@@ -238,8 +246,9 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
     kind: [],
     method: [],
     url: [],
-    // Only kitshn writes it, and a deploy keeps it.
+    // Only kitshn writes these, and a deploy keeps them.
     webhookNonce: [],
+    approval: [],
   },
 });
 
@@ -258,6 +267,17 @@ export const addedAction = parts(
   (actions: Actions | undefined, input: unknown, names) =>
     actionChanges({}, stampedBy(actions ?? {}, names.caller()), input, names).lines,
 );
+/** One of the card once more, for whoever sends the call. */
+export const startedAgain = parts((name: string | undefined, input: unknown, names) => {
+  const all = (names.config(targetOf(input), "actions") ?? {}) as Actions;
+  if (name === undefined) return [];
+  const action = Object.hasOwn(all, name) ? { [name]: all[name]! } : {};
+  return [
+    deciding(said`Starts the Action ${name} by itself again`),
+    ...actionChanges({}, stampedBy(action, names.caller()), input, names).lines,
+  ];
+});
+export const removes = (gone: readonly string[]) => said`Removes the Actions: ${gone}`;
 /** The whole set of Actions: those that the call does not name go. Missing: the card keeps the ones that it has. */
 export const allActions = parts((actions: Actions | null | undefined, input: unknown, names) => {
   const cardId = targetOf(input);
@@ -265,7 +285,7 @@ export const allActions = parts((actions: Actions | null | undefined, input: unk
   const after = actions === undefined ? before : names.storedActions(cardId, actions ?? {});
   const { lines, gone, same } = actionChanges(before, after, input, names);
   const kept = stays(same.length === 0 ? [] : [said`the Actions ${same}`]);
-  const says = [...lines, ...(gone.length === 0 ? [] : [deciding(said`Removes the Actions: ${gone}`)])];
+  const says = [...lines, ...(gone.length === 0 ? [] : [deciding(removes(gone))])];
   const compared = (all: readonly InputLine[], how: "same" | "change") =>
     all.map((each) => ({ ...each, compared: how }));
   if (actions === undefined || says.length > 0)

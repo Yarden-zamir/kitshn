@@ -5,6 +5,7 @@ import {
   CARD_TAGS,
   LEVELS,
   LINK_RELATIONS,
+  LOCAL_ROUTE_STATES,
   OPEN_WORK,
   PAUSE_MODES,
   PROBLEM_EFFECTS,
@@ -45,13 +46,24 @@ const MachinePlugin = Schema.Struct({
 });
 export const MachineInfo = Schema.Struct({
   checkAllowed: Schema.optionalKey(Schema.Boolean),
+  /** Whether a Session of this caller goes straight to the machine, or why not. Never where the machine is. */
+  localRoute: Schema.optionalKey(Schema.Literals(LOCAL_ROUTE_STATES)),
   connection: Schema.optionalKey(
     Schema.Struct({
       agent: Schema.Literals(["connected", "legacy", "disconnected"]),
       generation: Schema.NullOr(Schema.String),
       lastSeen: Schema.NullOr(Schema.Number),
       tunnel: Schema.NullOr(
-        Schema.Struct({ ...TunnelSample.fields, singleSince: Schema.optionalKey(Schema.Number) }),
+        Schema.Struct({
+          ...TunnelSample.fields,
+          singleSince: Schema.optionalKey(Schema.Number),
+          large: Schema.optionalKey(
+            Schema.Struct({
+              lostSince: Schema.optionalKey(Schema.Number),
+              changedAt: Schema.optionalKey(Schema.Number),
+            }),
+          ),
+        }),
       ),
       tunnelAgeMs: Schema.optionalKey(Schema.Number),
       checkAllowed: Schema.optionalKey(Schema.Boolean),
@@ -282,6 +294,13 @@ export const CardView = Schema.Struct({
   empty: Schema.optionalKey(Schema.Literals(["publish", "view"])),
   /** The live version of a Site on the edge. It starts with the time of its deploy in UTC, to the millisecond. */
   release: Schema.optionalKey(Schema.String),
+  /**
+   * kitshn still connects the addresses that the card has now. `failed`: Cloudflare refused one of its objects or did
+   * not answer, and kitshn tries again.
+   * Missing: nothing waits, or the card has no address. For a Site or a Worker its addresses are connected then. For an
+   * app that a machine runs, it only says that the machine has the settings.
+   */
+  connecting: Schema.optionalKey(Schema.Literals(["waiting", "failed"])),
   capabilities: Schema.Record(Schema.String, CapabilityView),
   links: Schema.Array(
     Schema.Struct({

@@ -47,9 +47,10 @@ export const lost = (what: string) => ({ undo: { lost: what }, access: "none" })
 /**
  * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
  * opens to people who did not sign in. `decides`: an input of the call that the decision depends on, such as a command.
- * `detail`: any other input, which only Details show. `change`: anything else.
+ * `detail`: any other input, which only Details show. `differs`: what nobody can know yet of something that runs later.
+ * `change`: anything else.
  */
-export const LINE_KINDS = ["change", "public", "final", "decides", "detail"] as const;
+export const LINE_KINDS = ["change", "public", "final", "decides", "detail", "differs"] as const;
 /** Whether a line says what the call sends. Any other line says what kitshn found about the change. */
 export const isInputLine = (kind: LineKind | undefined) => kind === "decides" || kind === "detail";
 export type LineKind = (typeof LINE_KINDS)[number];
@@ -64,6 +65,7 @@ export const line = {
   final: (text: string): AskLine => ({ text, kind: "final" }),
   decides: (text: string): AskLine => ({ text, kind: "decides" }),
   detail: (text: string): AskLine => ({ text, kind: "detail" }),
+  differs: (text: string): AskLine => ({ text, kind: "differs" }),
 };
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
@@ -88,6 +90,11 @@ export const RAW_BODY_META = "kitshn.com/raw-body";
  * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
  */
 export const NO_ASK_HEADER = "x-kitshn-no-ask";
+/**
+ * On a call that goes out again by itself after several people approved it: use their approvals, and never ask anew. The
+ * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
+ */
+export const REPEAT_HEADER = "x-kitshn-repeat";
 /** Resend this opaque token alongside the exact input on an anonymous retry. */
 export const CONTINUATION_ARG = "_continuation";
 /** The longest intent, on every route. */
@@ -184,6 +191,20 @@ export const visibleText = (text: string): string =>
         (_, at) => `\\u${found.charCodeAt(at).toString(16).padStart(4, "0")}`,
       ).join(""),
   );
+
+/**
+ * A command as a person reads it: each argument apart, in quotes where it is more than a plain word. A line break shows
+ * as `↵` at the end of its line, so nobody takes a new line for a new command.
+ */
+export const commandLines = (argv: readonly string[]): readonly string[] =>
+  argv
+    .map((arg) => {
+      if (PLAIN_WORD.test(arg)) return arg;
+      const quoted = arg.replace(/[\\"]/g, "\\$&").replaceAll("↵", "\\u21b5").replaceAll("\t", "\\t");
+      return `"${quoted.split("\n").map(visibleText).join("↵\n")}"`;
+    })
+    .join(" ")
+    .split("\n");
 
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {

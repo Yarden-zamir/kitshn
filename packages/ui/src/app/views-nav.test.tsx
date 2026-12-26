@@ -275,7 +275,11 @@ describe("view nav", () => {
 describe("Inbox links", () => {
   const openInbox = async () => {
     await userEvent.click(await within(nav()).findByRole("button", { name: /^Inbox, / }));
-    return screen.findByRole("dialog", { name: "Inbox" });
+    const inbox = await screen.findByRole("dialog", { name: "Inbox" });
+    await userEvent.click(
+      (await within(inbox).findAllByRole("button", { name: /riffle.*claude-laptop asks$/ }))[0]!,
+    );
+    return inbox;
   };
 
   it("leaves the Inbox for Who on the caller, and for the card panel on the target", async () => {

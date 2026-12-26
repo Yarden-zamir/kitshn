@@ -47,6 +47,7 @@ function deps(
     graph,
     pauseMode: more.pauseMode ?? "off",
     now: T0,
+    approved: () => null,
     reservedHosts: ["kit.example.com"],
     hookToken: async (cardId) => {
       tokensAsked.push(cardId);

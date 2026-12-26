@@ -20,7 +20,8 @@ import {
 import { opening } from "./opening.ts";
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { Peer } from "./protocol.ts";
-import { C, tempFolder } from "./testkit.ts";
+import type { Passes } from "./session-health.ts";
+import { C, tempFolder, until } from "./testkit.ts";
 
 const peer = (cardId: string, address: string): Peer => ({ cardId: C(cardId), machineId: "m2", address });
 const reachOf = (...peers: Peer[]) => {
@@ -243,6 +244,95 @@ describe("serveMesh on loopback", () => {
     // Without kitshn it answers as before, only later.
     const alone = await start(150);
     expect((await alone.get("shop")).status).toBe(403);
+  });
+
+  it("ends a request whose machine gives no answer at all with 504, and lets a slow app take its time", async () => {
+    let answer = Promise.withResolvers<void>();
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/open")
+          return new Response(
+            new ReadableStream({
+              async start(stream) {
+                stream.enqueue(new TextEncoder().encode("first "));
+                await answer.promise;
+                stream.enqueue(new TextEncoder().encode("last"));
+                stream.close();
+              },
+            }),
+          );
+        await answer.promise;
+        return new Response("late");
+      },
+    });
+    onTestFinished(() => void upstream.stop(true));
+    let through: Passes = "no";
+    const asked: string[] = [];
+    const lines: string[] = [];
+    const audits: number[] = [];
+    const mesh = await serveMesh(0, {
+      reach: reachOf(peer("grocer", `127.0.0.1:${upstream.port}`)),
+      token: () => ({ clientId: "id", clientSecret: "secret" }),
+      log: (line) => lines.push(line),
+      audit: (_card, _name, status) => audits.push(status),
+      scheme: "http",
+      silentMs: 30,
+      through: async (machineId) => {
+        asked.push(machineId);
+        return through;
+      },
+    });
+    onTestFinished(() => mesh.stop());
+    const port = mesh.port!;
+    const host = `grocer.kitshn.localhost:${port}`;
+
+    const lost = await send(port, host, "/page");
+    expect(lost).toMatchObject({ status: 504 });
+    expect(lost.body).toContain("through Cloudflare from the other machine");
+    // Two looks in a row, both at the machine of the card.
+    expect(asked).toHaveLength(2);
+    expect(new Set(asked).size).toBe(1);
+    expect(audits).toEqual([0]);
+    expect(lines).toEqual([
+      `link: 127.0.0.1:${upstream.port} failed: no answer comes through Cloudflare from the other machine.`,
+    ]);
+
+    // An answer that began goes on, although nothing else gets through any more.
+    const open = send(port, host, "/open");
+    await Bun.sleep(150);
+    expect(asked).toHaveLength(2);
+    // The machine answers, so the app may think as long as it wants.
+    through = "yes";
+    const slow = send(port, host, "/page");
+    await until(() => asked.length === 3, "a look at the machine");
+    await Bun.sleep(100);
+    answer.resolve();
+    expect(await slow).toMatchObject({ status: 200, body: "late" });
+    expect(await open).toMatchObject({ status: 200, body: "first last" });
+
+    // A caller that leaves first still leaves a line.
+    answer = Promise.withResolvers<void>();
+    const socket = connect(port, "127.0.0.1");
+    socket.write(`GET /page HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+    await until(() => asked.length === 4, "the next look");
+    socket.destroy();
+    await until(() => lines.length === 2, "the line of the caller that left");
+    expect(lines[1]).toContain("and the caller left");
+    answer.resolve();
+
+    // A WebSocket that nobody answers ends the same way.
+    through = "no";
+    answer = Promise.withResolvers<void>();
+    const upgrade = connect(port, "127.0.0.1");
+    let said = "";
+    upgrade.on("data", (chunk) => (said += String(chunk)));
+    upgrade.write(
+      `GET /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+    );
+    await until(() => said.includes("504 Gateway Timeout"), "the 504 of the WebSocket");
+    answer.resolve();
   });
 
   it("forwards path, query, body and WebSocket with the machine token, and drops a removed Wire at once", async () => {
@@ -902,6 +992,49 @@ describe("the own mesh socket of a card", () => {
     ].join("\n");
     expect(clientRowUids(table, "0100007F:C350", "0100007F:12AF")).toEqual([1000]);
   });
+});
+
+it.each([
+  ["reaches the other machine through the helper", true],
+  ["sends nothing when the Wire went while the helper connected", false],
+])("a WebSocket to another machine %s", async (_, stays) => {
+  let got = "";
+  const other = createServer((socket) => void socket.on("data", (data) => (got += String(data))));
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  onTestFinished(() => void other.close());
+  const { port } = other.address() as { port: number };
+  const reach = reachOf(peer("far", "far.example.com"));
+  const asked: string[] = [];
+  const mesh = await serveMesh(0, {
+    reach,
+    token: () => ({ clientId: "id", clientSecret: "secret" }),
+    log: () => {},
+    helper: {
+      async open(host, to) {
+        asked.push(`${host}:${to}`);
+        const socket = connect(port, "127.0.0.1");
+        await once(socket, "connect");
+        if (!stays) reach.replace([]);
+        return socket;
+      },
+      idOf: () => "id",
+      goesOn: () => {},
+    },
+  });
+  onTestFinished(() => mesh.stop());
+  const client = connect(mesh.port!, "127.0.0.1");
+  onTestFinished(() => void client.destroy());
+  client.on("error", () => {});
+  let closed = false;
+  client.on("close", () => (closed = true)).resume();
+  client.write(
+    `GET /live HTTP/1.1\r\nHost: far.kitshn.localhost:${mesh.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+  );
+  await Bun.sleep(200);
+  expect([asked, closed]).toEqual([["far.example.com:443"], !stays]);
+  if (stays) expect(got).toContain("CF-Access-Client-Secret: secret");
+  else expect(got).toBe("");
 });
 
 describe("mesh requests during startup", () => {

@@ -40,6 +40,27 @@ export const DecisionSchema = Schema.Struct({
   ),
 });
 
+export const CommandShown = Schema.Struct({
+  argv: Schema.Array(Schema.String),
+  /** kitshn itself makes this HTTP call: `argv` is its method and address. */
+  http: Schema.optionalKey(Schema.Literal(true)),
+  /** It is a query on the data of an app: `argv` is its text, and `facts` are the values that go into it. */
+  query: Schema.optionalKey(Schema.Literal(true)),
+  /** It starts something that goes on, such as a service. The lines of the request say first what it can reach. */
+  service: Schema.optionalKey(Schema.Literal(true)),
+  /** The cron in UTC on which it runs by itself. The page adds when that is for its reader. */
+  schedule: Schema.optionalKey(Schema.String),
+  /** Where and with what it runs, one row for each. */
+  facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
+  /** The names of the variables that the caller sets. Their values never show, but the approval covers them. */
+  variables: Schema.Array(Schema.String),
+  /** What the command reads: nothing, what the caller types later, or bytes that the approval covers. */
+  input: Schema.Union([
+    Schema.Literals(["none", "typed"]),
+    Schema.Struct({ bytes: Schema.Number, sha256: Schema.String }),
+  ]),
+});
+
 export const RequestView = Schema.Struct({
   id: Schema.String,
   installation: Schema.String,
@@ -48,13 +69,42 @@ export const RequestView = Schema.Struct({
   originDevice: Schema.NullOr(Schema.String),
   /**
    * When that login began, whether it is the one that reads this, and whether another one shares its Cloudflare sign-in
-   * with it, so that signing it out ends both.
+   * with it, so that signing it out ends both. `minutes`: how long a verification opens every share of that login that
+   * takes a passkey. Without it, a verification counts for this request only.
    */
   login: Schema.optionalKey(
-    Schema.Struct({ since: Schema.Number, current: Schema.Boolean, shared: Schema.Boolean }),
+    Schema.Struct({
+      since: Schema.Number,
+      current: Schema.Boolean,
+      shared: Schema.Boolean,
+      minutes: Schema.optionalKey(Schema.Number),
+    }),
   ),
   op: Schema.String,
   target: Schema.String,
+  /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
+  names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** Why the caller asks, in its own words. */
+  intent: Schema.optionalKey(Schema.String),
+  /** A command, apart from the words around it, because it can hold any words itself. */
+  command: Schema.optionalKey(CommandShown),
+  /** How the command ended that this request started. Never what it wrote. `unsure`: the machine gave no answer. */
+  ran: Schema.optionalKey(
+    Schema.Literals([
+      "waits",
+      "starts",
+      "runs",
+      "well",
+      "badly",
+      "stopped",
+      "unused",
+      "refused",
+      "lost",
+      "unsure",
+    ]),
+  ),
+  /** Why a command that everybody approved did not start yet. */
+  why: Schema.optionalKey(Schema.String),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */

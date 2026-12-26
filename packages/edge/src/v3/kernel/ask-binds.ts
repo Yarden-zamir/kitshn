@@ -22,8 +22,8 @@ type Part = Look | BuiltInCapability | "config" | "action" | "bindings" | "impor
 export interface Binds {
   readonly parts: readonly Part[];
   /**
-   * The page says who can open the target or loses it, so another audience ends the request. `approver`: not when the
-   * same person approved that change too (ask-keep.ts).
+   * The page says who can open the target or loses it, so another audience ends the request. `approver`: only until the
+   * call starts, and not when the same person approved that change too (ask-keep.ts).
    */
   readonly audience: "none" | "approver" | "anyone";
   /** It deletes the files of a Site, so another live version ends the request too. */
@@ -62,8 +62,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "exec.run": ITSELF,
   "exec.ssh": ITSELF,
   "exec.forward": ITSELF,
+  "exec.ssh_key": ITSELF,
   "action.run": to("action"),
-  "ports.connect": ITSELF,
+  "ports.connect": WORKLOAD,
   "jobs.attach": ITSELF,
   "jobs.stop": ITSELF,
   "place.update": ITSELF,
@@ -100,6 +101,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "site.visitors": ITSELF,
   "site.upload_read": ITSELF,
   "site.uploads_stats": ITSELF,
+  "site.approvals": ITSELF,
   "site.deliveries": ITSELF,
   "site.rows_list": ITSELF,
   "site.sql": ITSELF,
@@ -110,6 +112,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "backup.list": ITSELF,
   "plugins.list": ITSELF,
   "diagnostics.read": ITSELF,
+  "secrets.list": ITSELF,
   "identity.status": ITSELF,
   "github.resolve_repo": ITSELF,
   "copies.list": ITSELF,
@@ -126,6 +129,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "card.stage_icon": to("icon"),
   // Of these, only the ones that the call names (`AskSpec.fields`).
   "card.set_data": to("icon", "notes"),
+  // It names what it opens, so another setting of the app opens nothing else.
+  "card.look": ITSELF,
+  "card.look_end": ITSELF,
   "card.set_tags": to("tags"),
   // The request does not say which capability in a form that kitshn could read again.
   "card.set_capability": to("config"),
@@ -150,6 +156,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "machine.join": to("place"),
   "place.set_ingress": to("place"),
   "place.set_mesh": to("place"),
+  "place.set_local_network": to("place"),
 
   // Change an app.
   "release.deploy": RELEASE,

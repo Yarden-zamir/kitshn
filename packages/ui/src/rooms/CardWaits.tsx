@@ -36,7 +36,11 @@ interface CardWaitsProps {
   readonly nav?: EntityNav | undefined;
 }
 
-const TAGS: Readonly<Record<string, string>> = { closed: "Closed for now", address: "Address" };
+const TAGS: Readonly<Record<string, string>> = {
+  closed: "Closed for now",
+  address: "Address",
+  files: "New files",
+};
 
 export function CardWaits(props: CardWaitsProps) {
   const waits = waitsOf(props.graph, props.snapshot, props.card, props.now);

@@ -385,6 +385,27 @@ describe("httpRoomsSource.logs", () => {
     expect(sockets[0]!.close).toHaveBeenCalled();
   });
 
+  it("keeps the recent lines of a Worker when its live logs stay closed, and says why", async () => {
+    opFetch({
+      "/op/cf-app.logs": () =>
+        Response.json({
+          ok: true,
+          data: { state: "lines", lines: [{ at: 10, source: "log", text: "start" }], matched: 1, cut: false },
+        }),
+      "/op/cf-app.logs_live": () =>
+        Response.json(
+          { ok: false, error: { code: "refused", message: "Nobody can approve live logs." } },
+          { status: 403 },
+        ),
+    });
+    const run = await collect(httpRoomsSource.logs(card("docs", { driver: "cf-worker" }))!);
+    expect(run.lines.map(({ text }) => text)).toEqual(["log | start"]);
+    expect(run.end).toEqual({
+      kind: "done",
+      text: "These are the recent logs. Nobody can approve live logs.",
+    });
+  });
+
   it("ends a Worker stream with the Ask of cf-app.logs before it opens a tail", async () => {
     const fetch = opFetch({
       "/op/cf-app.logs": () => Response.json({ ok: false, askId: "ask-9" }, { status: 202 }),

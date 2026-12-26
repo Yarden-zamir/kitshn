@@ -4,6 +4,7 @@
 //
 // Two rules hold by type. An op that leaves out one of its inputs does not compile (`Shows`). And text of the caller
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
+import { nextPlainTime, scheduleWords } from "./schedule-words.ts";
 import type { ActiveConfig } from "./active-site.ts";
 import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
@@ -60,6 +61,9 @@ const word = (text: string) => Said.of([text], []);
 /** The same call gives the same request, so a line names a time and never how long ago it was. */
 export const timeText = (at: number): Said =>
   Number.isFinite(new Date(at).getTime()) ? word(utcTime(at)) : said`${at}`;
+/** Words for a cron that has plain ones. Any other is text of the caller. */
+export const cronText = (cron: string): Said =>
+  nextPlainTime(cron, 0) === null ? said`on the schedule ${cron} (UTC)` : word(scheduleWords(cron));
 export const sizeText = (bytes: number): Said => word(storageText(bytes));
 export function spanText(ms: number): Said {
   const [size, unit] = (
@@ -72,11 +76,16 @@ export function spanText(ms: number): Said {
   ).find(([each]) => ms >= each && ms % each === 0) ?? [1, "millisecond"];
   return word(`${ms / size} ${unit}${ms === size ? "" : "s"}`);
 }
-/** The time in a release tag (`20261221100000-abc1234`), or the tag itself when it holds none. */
+/** The time in a release tag (`20261221100000-abc1234`, for a Site also with milliseconds), or null. */
+export function releaseTime(tag: string): number | null {
+  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})?-/.exec(tag);
+  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!, +(at[7] ?? 0));
+  return time !== null && Number.isFinite(time) ? time : null;
+}
+/** That time, or the tag itself when it holds none. */
 export function releaseText(tag: string): Said {
-  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-/.exec(tag);
-  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!);
-  return time === null || !Number.isFinite(time) ? said`${tag}` : said`${timeText(time)} (${tag})`;
+  const time = releaseTime(tag);
+  return time === null ? said`${tag}` : said`${timeText(time)} (${tag})`;
 }
 
 /**
@@ -126,6 +135,8 @@ export interface AskNames {
   onMachine(cardId: string): boolean;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
+  /** Whether anybody on the internet may use the card, also after a sign-in that everybody can make. */
+  uses(id: string): boolean;
   /** Whether they may call this proxy, and so spend its key. */
   spends(id: string): boolean;
   /**
@@ -139,12 +150,27 @@ export interface AskNames {
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
   /** The addresses that a deploy keeps when the call names none. */
   hostnames(cardId: string): readonly string[];
+  /** The addresses that the card holds outside of this capability. */
+  hostnamesElsewhere(cardId: string, capability: string): readonly string[];
   /** Whether the card is the preview of a pull request, which gets less than the app itself. */
   preview(cardId: string): boolean;
   /** The proxies that the app calls outside APIs through now. */
   proxies(cardId: string): readonly string[];
   /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */
   previousRelease(cardId: string): string | null;
+  /**
+   * What the card holds under this name: a secret or a plain value. undefined: not everybody who reads the request may
+   * know.
+   */
+  held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
+  /** When the version that runs now came, or null when kitshn does not know. */
+  versionAt(cardId: string): number | null;
+  /** The branch whose workflow builds the app again, or null for the default branch. */
+  branch(cardId: string): string | null;
+  /** Whether kitshn keeps a backup of the card. */
+  backedUp(cardId: string): boolean;
+  /** When that one was set. null: there is none, nobody knows when, or not everybody may know. */
+  setAt(cardId: string, key: string, use: "app" | "previews"): number | null;
   /** When a backup run started, or null when kitshn keeps no such run. */
   backupTime(cardId: string, runId: string): number | null;
 }
@@ -392,6 +418,19 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
+export const stopsAt = (hosts: readonly string[]): Lines =>
+  hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+const stopsAnswering = (cardId: string, names: AskNames): Lines => stopsAt(names.hostnames(cardId));
+/** The place of `cardId` for a call that stops the app: where it answers now, and then no more. */
+export const STOPS = parts((cardId: string, _input: unknown, names) => stopsAnswering(cardId, names));
+/** The same for a call that removes it. The time of the version makes a newer one ask again. */
+export const REMOVES = parts((cardId: string, _input: unknown, names) => {
+  const at = names.versionAt(cardId);
+  return [
+    ...(at === null ? [] : [deciding(said`Removes the version from ${timeText(at)}.`)]),
+    ...stopsAnswering(cardId, names),
+  ];
+});
 /** The same for a deploy that keeps the addresses of the app when it names none. */
 export const keptAddresses = parts((hosts: readonly string[] | undefined, input: unknown, names) =>
   addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),

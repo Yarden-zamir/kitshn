@@ -52,6 +52,8 @@ function endTag(end: StreamEnd): { readonly text: string; readonly tone: TagTone
       return { text: "WAITS FOR ASK", tone: "warning" };
     case "passkey":
       return { text: "NEEDS PASSKEY", tone: "accent" };
+    case "asks":
+      return { text: "NEEDS APPROVAL", tone: "warning" };
   }
 }
 
@@ -169,7 +171,15 @@ export function SessionViewer({
   const end = state.kind === "ended" ? state.end : null;
   /** A passkey refusal at run time wins over an upfront gate that missed it. */
   const needsPasskey = end?.kind === "passkey";
-  const shownGate = needsPasskey && gate.kind !== "passkey" ? passkeyRefusal(end.text) : gate;
+  // The map of this viewer can lack the share that asks, so the gate did not know.
+  const needsAsk = end?.kind === "asks";
+  const blocks = needsPasskey || needsAsk;
+  const shownGate: Gate =
+    needsPasskey && gate.kind !== "passkey"
+      ? passkeyRefusal(end.text)
+      : needsAsk && gate.kind !== "ask"
+        ? { kind: "ask", reason: end.text }
+        : gate;
   const needle = query.trim().toLowerCase();
   const shown = lines.filter(
     (line) =>
@@ -179,14 +189,14 @@ export function SessionViewer({
   const errors = lines.filter((line) => line.channel === "stderr").length;
   const tag = stateTag(state);
   const again =
-    end === null || needsPasskey
+    end === null || blocks
       ? null
       : end.kind === "closed"
         ? "Reconnect"
         : end.kind === "exit"
           ? againLabel
           : "Restart";
-  const note = end === null || needsPasskey ? null : endNote(end);
+  const note = end === null || blocks ? null : endNote(end);
 
   return (
     <section className="stream" aria-label={label}>
@@ -215,7 +225,7 @@ export function SessionViewer({
           </Button>
         )}
       </div>
-      {(state.kind === "gated" || needsPasskey) && (
+      {(state.kind === "gated" || blocks) && (
         <div className="stream-gate">
           <ActionGate
             gate={shownGate}

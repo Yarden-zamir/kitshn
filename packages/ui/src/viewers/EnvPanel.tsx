@@ -15,7 +15,7 @@ import {
 } from "@kitshn/edge/store-env";
 import { useEffect, useRef, useState } from "react";
 import { isLocked, type ReadCall } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -102,12 +102,16 @@ function reachingStores(graph: Graph, cardId: CardId, bindings: EnvBindings) {
 }
 
 export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, onSummary }: EnvPanelProps) {
+  const got = useRef<Awaited<ReturnType<typeof recipes.read>> | undefined>(undefined);
   /** null: no production deploy stored a recipe for this card. */
   const checked = useLoad<Ready | null>(async (call) => {
-    const recipe = await recipes.read({ cardId: card.id }, call);
+    const recipe = got.current === undefined ? await recipes.read({ cardId: card.id }, call) : got.current;
+    // One approval opened it, and the check may still wait for another.
+    got.current = call.interactive ? recipe : undefined;
     const app = recipe === null ? null : appOfCard(recipe, card.id);
     if (recipe === null || app === null) return null;
     const check = await stores.check({ cardId: card.id }, undefined, call);
+    got.current = undefined;
     onSummary?.({ blocks: check.blocksDeploy.length, previews: previewOnly(check).length });
     return { recipe, appKey: app.key, env: app.env, check };
   });
@@ -169,6 +173,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
         }}
       />
     );
+  if (checked.asks) return <AskLine load={checked} what="the env of this app" />;
   if (loaded.status === "failed")
     return (
       <p className="matrix-alert" role="alert">

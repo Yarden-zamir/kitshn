@@ -1,11 +1,12 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
+import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
@@ -16,11 +17,13 @@ import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./s
  * set, on the Linux of GitHub: on a computer with kitshn, this daemon would meet the one that runs there.
  */
 const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/main.ts");
+const SSH_PROXY = join(import.meta.dirname, "../../../kitshn/src/v3/ssh-bin.ts");
 const IMAGE = "kitshn-test:busybox";
 /** The machine signs the host that it calls, and this name is this computer. */
 const HOST = "kit.localhost";
 const ANA = "ana@example.com";
 const BOB = "bob@example.com";
+const KIM = "kim@example.com";
 const TIMEOUT = 60_000;
 /** The path of a socket has at most 108 bytes, so the folder has a short name. */
 const home = mkdtempSync("/tmp/kwy-");
@@ -56,8 +59,14 @@ const signed =
   };
 
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
+  // What the commands and the machine said, also when a test ends by its time limit.
+  beforeEach(({ onTestFailed }) => onTestFailed(() => console.error(log.slice(-6000))));
+
   let cloudflare: LocalCloudflare;
   let kitshn: string;
+  let map: ReturnType<typeof door>;
+  /** The machine and the CLI do not reach kitshn. A Session goes on, because it has a way of its own. */
+  let away = false;
   let sessions: ReturnType<typeof door>;
   let sessionPort: number;
   let daemon: ChildProcess;
@@ -78,16 +87,34 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   });
 
   const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
-  const op = async (name: string, input: object) => {
-    const answer = (await (await cloudflare.as(ANA, `/op/${name}`, input)).json()) as any;
+  const op = async (name: string, input: object, email = ANA, passkey = false) => {
+    const path = `/op/${passkey ? "passkey/" : ""}${name}`;
+    const answer = (await (await cloudflare.as(email, path, input, passkey)).json()) as any;
     expect(answer, `${name}: ${JSON.stringify(answer.error)}\n${log}`).toMatchObject({ ok: true });
     return answer.data;
   };
 
+  /** The logins that the command line keeps for a person. */
+  const signedIn = new Map<string, LoginTokens>();
+  /** The address of kitshn as a person knows it, with Access in front of it. */
+  const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
+    const { pathname, search } = new URL(address);
+    const headers = Object.fromEntries(new Headers(init.headers));
+    const token = headers["cf-access-token"];
+    return cloudflare.visit(pathname + search, {
+      ...init,
+      headers: { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) },
+    });
+  }) as typeof fetch;
+
   /** One command of the CLI in the folder of the app. */
   async function cli(email: string, ...args: string[]) {
     let said = "";
-    const say = (text: string) => void (said += `${text}\n`);
+    // The log too, so a test that ends by its time limit shows what the command said until then.
+    const say = (text: string) => {
+      said += `${text}\n`;
+      log += `[${args[0]}] ${text}\n`;
+    };
     const write = async (bytes: Uint8Array) => say(new TextDecoder().decode(bytes));
     /** The host of a Session is a tunnel, and `sessions` stands in for it. */
     const here = (address: string | URL) => {
@@ -96,21 +123,33 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         ? `${protocol.replace("s:", ":")}//127.0.0.1:${sessionPort}${pathname}${search}`
         : String(address);
     };
-    const login = {
+    const login = signedIn.get(email) ?? {
       kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
       sessions: await cloudflare.login({ email }, "sessions"),
       passkey: null,
     };
     const io: CliIo = {
-      env: { PATH: process.env["PATH"], KITSHN_SERVER: kitshn, GITHUB_REPOSITORY: "ana/shop" },
+      env: {
+        PATH: process.env["PATH"],
+        KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
+        GITHUB_REPOSITORY: "ana/shop",
+        XDG_CONFIG_HOME: join(home, "cli"),
+      },
+      sshCommand: ["bun", SSH_PROXY],
       cwd: app,
       out: say,
       err: say,
       write,
       writeErr: write,
       sleep: (ms) => sleep(Math.min(ms, 500)) as Promise<void>,
-      fetch: ((address: string | URL, init?: RequestInit) => fetch(here(address), init)) as typeof fetch,
-      login: { read: async () => login, write: async () => "test" },
+      fetch: ((address: string | URL, init?: RequestInit) =>
+        new URL(address).origin === `https://${HOST}`
+          ? visit(address, init)
+          : fetch(here(address), init)) as typeof fetch,
+      login: {
+        read: async () => signedIn.get(email) ?? login,
+        write: async (_origin, tokens) => (signedIn.set(email, tokens), "test"),
+      },
       openSocket(url, headers, events) {
         const socket = new WebSocket(here(url), { headers } as any);
         socket.binaryType = "arraybuffer";
@@ -207,13 +246,19 @@ export default defineApps({
   }
 
   beforeAll(async () => {
-    buildRelease(release);
+    // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
+    buildRelease(release, (worker) => {
+      const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
+      expect(worker.match(waits)).toHaveLength(1);
+      return worker.replace(waits, (text) => `${text.split("=")[0]}= 5000`);
+    });
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
-    const map = door(
-      async () => Number((await cloudflare.address()).port),
+    map = door(
+      // Nothing listens on port 1.
+      async () => (away ? 1 : Number((await cloudflare.address()).port)),
       signed(cloudflare, (path) =>
         cloudflare.variable(/^\/connect\b/.test(path) ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
       ),
@@ -347,6 +392,16 @@ globalThis.fetch = Object.assign(
     expect(execFileSync("docker", ["ps", "-aq"], { encoding: "utf8" })).toBe("");
   });
 
+  /** The secrets of the Sites. */
+  let vaultId: string;
+  /** The tunnel of the machine, once the address goes there. A route to the Worker comes before the record. */
+  const tunnelOf = (host: string) => {
+    const { dns_records: records, routes } = cloudflare.lists;
+    const routed = routes!.some((each) => each["pattern"] === `${host}/*`);
+    const tunnel = records!.some((each) => each["name"] === host && each["type"] === "CNAME");
+    return tunnel && !routed ? portOf("gate-port") : null;
+  };
+
   it("gives the page of a Site the same at kitshn and on a machine", { timeout: 120_000 }, async () => {
     const got: string[] = [];
     cloudflare.internet = async (request) => {
@@ -356,7 +411,7 @@ globalThis.fetch = Object.assign(
       return new Response("thanks");
     };
     const store = { name: "Vault", roomId: "private", placeId: null, capabilities: { values_meta: {} } };
-    const { cardId: vaultId } = await op("card.create", store);
+    ({ cardId: vaultId } = await op("card.create", store));
     for (const [key, value] of Object.entries({ URL: RECEIVER, SECRET: WEBHOOK_SECRET }))
       await op("secrets.set", { cardId: vaultId, key, value, preview: false });
     const { members } = await get("/api/state");
@@ -371,9 +426,7 @@ export default defineApps({
 });`,
     );
     writeFileSync(join(app, "public/index.html"), "<!doctype html><title>The page</title>");
-    const browser = await SiteBrowser.open(cloudflare, (host) =>
-      host === "local.localhost" ? portOf("gate-port") : null,
-    );
+    const browser = await SiteBrowser.open(cloudflare, tunnelOf);
     try {
       for (const cardId of ["cloud", "local"]) {
         const runsOn = cardId === "local" ? { runsOn: [placeId] } : {};
@@ -396,5 +449,577 @@ export default defineApps({
     } finally {
       await browser.stop();
     }
+  });
+
+  it(
+    "moves a live Site to the machine, and its page answers all the time",
+    { timeout: 120_000 },
+    async () => {
+      const host = "cloud.localhost";
+      /** One request of a visitor, wherever the address goes now. */
+      const visit = async (path: string, text?: string) => {
+        const port = tunnelOf(host) ?? Number((await cloudflare.address()).port);
+        const headers = {
+          host,
+          "x-forwarded-proto": "https",
+          "mf-original-url": `https://${host}${path}`,
+          "content-type": "application/json",
+          authorization: `Bearer ${WEBHOOK_SECRET}`,
+        };
+        return new Promise<{ status: number; body: string }>((resolve) => {
+          const method = text === undefined ? "GET" : "POST";
+          const request = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (answer) => {
+            let body = "";
+            answer.on("data", (chunk) => (body += String(chunk)));
+            answer.on("end", () => resolve({ status: answer.statusCode!, body }));
+          });
+          request.on("error", (error) => resolve({ status: 0, body: String(error) }));
+          request.end(text && JSON.stringify({ text }));
+        });
+      };
+      const notes = async () =>
+        (JSON.parse((await visit("/_kitshn/data/notes?limit=200")).body).rows as any[]).map(
+          ({ data }) => data.text,
+        );
+      const before = await notes();
+      expect(before).toContain("from the page");
+
+      writeFileSync(
+        join(app, "kitshn.recipe.ts"),
+        `import { defineApps, site } from "kitshn";
+export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`,
+      );
+      const saved: string[] = [];
+      const seen: { at: number; what: string; status: number; body: string }[] = [];
+      let moving = true;
+      const watch = async (what: string, every: number, look: () => ReturnType<typeof visit>) => {
+        while (moving) {
+          const at = Date.now();
+          seen.push({ at, what, ...(await look()) });
+          await sleep(every);
+        }
+      };
+      let count = 0;
+      const moveStarts = Date.now();
+      const visitors = [
+        watch("page", 20, () => visit("/")),
+        watch("rows", 20, () => visit("/_kitshn/data/notes")),
+        watch("change", 100, async () => {
+          const text = `note ${++count}`;
+          const answer = await visit("/_kitshn/in/in", text);
+          if (answer.status === 201) saved.push(text);
+          return answer;
+        }),
+      ];
+      const { code, said } = await cli(ANA, "deploy", "--app", "cloud");
+      await sleep(1000);
+      moving = false;
+      await Promise.all(visitors);
+      expect(code, said + log).toBe(0);
+      expect(tunnelOf(host)).not.toBeNull();
+
+      /** The longest time from an answer that was not good to the next good one. */
+      const longest = (what: string) => {
+        let since: number | null = null;
+        let most = 0;
+        for (const { at, status } of seen.filter((each) => each.what === what)) {
+          if (status >= 400 || status === 0) since ??= at;
+          else if (since !== null) {
+            most = Math.max(most, at - since);
+            since = null;
+          }
+        }
+        expect(since, `${what} answers again`).toBeNull();
+        return most;
+      };
+      const times = Object.fromEntries(["page", "rows", "change"].map((what) => [what, longest(what)]));
+      const bad = seen.filter(({ status }) => status >= 400 || status === 0);
+      console.log(
+        `The move of a Site: milliseconds without a good answer ${JSON.stringify(times)}, all ${Date.now() - moveStarts}; ${count} changes, ${bad.length} refused`,
+      );
+      expect(bad.filter(({ what }) => what !== "change")).toEqual([]);
+      // Whatever was not saved said so.
+      for (const { status, body } of bad)
+        expect([status, body]).toEqual([503, expect.stringContaining("nothing was saved")]);
+      expect(new Set(await notes())).toEqual(new Set([...before, ...saved]));
+      expect(existsSync(join(data, "sites/cloud/data/site.db"))).toBe(true);
+      const kept = await op("site.export", { cardId: "cloud", beforeMove: true });
+      expect(kept.uploads).toHaveLength(1);
+    },
+  );
+
+  describe("a terminal that two people approve", () => {
+    /** Who approves together, and who asks. */
+    const people = { ana: "", kim: "", bob: "", box: "" };
+    const logins = new Map<string, Record<string, string>>();
+    /** What the page of kitshn sends for a person, with one login for all of it. */
+    async function send(email: string, route: string, body: object): Promise<any> {
+      const post = async (headers: Record<string, string>, route: string, body: object) => {
+        const init = { method: "POST", headers, body: JSON.stringify(body) };
+        const answer = await cloudflare.visit(`/api/identity/${route}`, init);
+        const data = (await answer.json()) as any;
+        expect(answer.status, `${route}: ${JSON.stringify(data)}`).toBe(200);
+        return data;
+      };
+      if (!logins.has(email)) {
+        const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+        const headers = { "cf-access-jwt-assertion": token, "content-type": "application/json" };
+        // `login` signs one second ahead.
+        await sleep(1100);
+        const { handle } = await post(headers, "capabilities", { version: 1 });
+        logins.set(email, { ...headers, "kitshn-login": handle });
+      }
+      return post(logins.get(email)!, route, body);
+    }
+    const change = async (wire: object) => {
+      const { viewer, revision } = await send(ANA, "sharing/snapshot", {});
+      const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
+      const review = await send(ANA, "sharing/review", proposal);
+      expect(await send(ANA, "sharing/commit", review)).toEqual({ state: "committed" });
+    };
+    /** Bob may do everything on a card, each time that Ana and Kim approve. Until the end of `during`. */
+    async function shared(endsAt: number | null, during: () => Promise<void>, targetId: string = placeId) {
+      const id = crypto.randomUUID();
+      // In the order in which kitshn keeps them.
+      const requirements = [people.ana, people.kim].sort().map((memberId) => ({
+        kind: "approval",
+        memberId,
+        self: true,
+      }));
+      const on = { targetKind: "card", targetId, level: "control", ops: null };
+      await change({ id, who: people.bob, ...on, endsAt, requirements });
+      await during();
+      // One that ended is gone already.
+      if (endsAt === null) await change({ id, delete: true });
+    }
+    /** Ana and Kim approve what this command of Bob asks. Answers the ID of the request. */
+    const both = (command: ReturnType<typeof cli>) =>
+      Promise.race([
+        approved(),
+        // A command that needs no more than the approvals can be done before this function hears of the last one.
+        command.then(({ code, said }) =>
+          code === 0
+            ? new Promise<never>(() => {})
+            : Promise.reject<string>(new Error(`ended too early: ${said}`)),
+        ),
+      ]);
+    async function approved() {
+      let id = "";
+      for (const email of [ANA, KIM]) {
+        const { request, row } = await until("the request", async () => {
+          const [request] = (await send(email, "inbox", {})).requests;
+          const row = request?.rows.find(({ actions }: any) => actions.includes("approve"));
+          return row ? { request, row } : null;
+        });
+        id = request.id;
+        const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
+        await send(email, "respond", { response });
+      }
+      return id;
+    }
+
+    /** Whether the command in this terminal still runs on the machine. */
+    const runs = (name: string) =>
+      existsSync(join(home, name)) && Date.now() - statSync(join(home, name)).mtimeMs < 2500;
+    /** `kitshn ssh` of Bob. Its command writes a file each second, until nobody hears it any more. */
+    const ssh = (name: string) =>
+      cli(BOB, "ssh", placeId, "--", `while printf .; do date > ${join(home, name)}; sleep 1; done`).then(
+        (end) => ({ ...end, name, at: Date.now() }),
+      );
+    const opened = (name: string) => until(`the terminal ${name}`, () => runs(name) || null);
+    /** The first one asks. The second one opens on the same approvals. */
+    async function two(name: string) {
+      const first = ssh(`${name}-1`);
+      const id = await both(first);
+      await opened(`${name}-1`);
+      const second = ssh(`${name}-2`);
+      await opened(`${name}-2`);
+      return { id, ends: Promise.all([first, second]) };
+    }
+    /** The commands on the machine end with their terminals. */
+    async function closed(ends: Awaited<ReturnType<typeof ssh>>[]) {
+      for (const { name, code, said } of ends) {
+        expect(code, said + log).toBe(255);
+        await until(`the end of ${name}`, () => !runs(name) || null);
+      }
+    }
+    async function closedInTime(ends: Awaited<ReturnType<typeof ssh>>[], endsAt: number) {
+      for (const { at, said } of ends) {
+        expect(at, said + log).toBeGreaterThanOrEqual(endsAt - 1000);
+        expect(at, said + log).toBeLessThan(endsAt + 5000);
+        expect(said).toMatch(/kitshn closed this terminal at .*, as approved. Ask again with: kitshn ssh/);
+      }
+      await closed(ends);
+    }
+
+    it("is ready", { timeout: TIMEOUT }, async () => {
+      // sshd of this computer starts, and trusts kitshn as `kitshn ssh install` leaves it.
+      const root = (...command: string[]) => execFileSync("sudo", ["-n", ...command], { encoding: "utf8" });
+      const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
+      root("systemctl", "start", "ssh");
+      root(bun, DAEMON, "ssh", "install", "--data", data);
+      const kim = { memberId: null, kind: "leaf", verifier: "person", externalId: KIM, name: "Kim" };
+      people.kim = (await op("member.set", kim)).memberId;
+      const { viewer, members } = await get("/api/state");
+      people.ana = viewer;
+      people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
+      people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
+      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
+        state: "starting",
+        blockers: [],
+      });
+      for (
+        const end = Date.now() + 20_000;
+        (await op("identity.status", {})).state !== "on";
+        await sleep(500)
+      )
+        expect(Date.now(), "combined approvals are on").toBeLessThan(end);
+      const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+      const sessions = await cloudflare.login({ email: BOB }, "sessions");
+      await sleep(1100);
+      // As from before combined approvals: his first command gets the new login by itself.
+      signedIn.set(BOB, { kitshn, sessions, passkey: null });
+      const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
+      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
+    });
+
+    it("opens twice, and closes when the share ends", { timeout: TIMEOUT }, async () => {
+      const endsAt = Date.now() + 25_000;
+      await shared(endsAt, async () => {
+        const { ends } = await two("time");
+        const [first, second] = await ends;
+        await closedInTime([first, second], endsAt);
+        const renewed = "kitshn renewed your login.";
+        expect([first.said.split(renewed).length, second.said.split(renewed).length]).toEqual([2, 1]);
+      });
+    });
+
+    it("closes both with one End", { timeout: TIMEOUT }, () =>
+      shared(null, async () => {
+        const { id, ends } = await two("end");
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        await closed(await ends);
+      }),
+    );
+
+    it("forwards a port, until End", { timeout: TIMEOUT }, () =>
+      shared(null, async () => {
+        const free = createServer();
+        const local = await listen(free);
+        free.close();
+        const forward = cli(BOB, "forward", placeId, `${step.port}:${local}`);
+        const id = await both(forward);
+        const ask = () => fetch(`http://127.0.0.1:${local}/`).then((answer) => answer.text());
+        expect(await until("the port", () => ask().catch(() => null))).toBe("x");
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        expect((await forward).code).toBe(1);
+        await expect(ask()).rejects.toThrow();
+      }),
+    );
+
+    it("opens a port for one address, until End and until its time", { timeout: TIMEOUT }, async () => {
+      const game = createServer((_request, response) => void response.end("game"));
+      const port = await listen(game);
+      const workload = { driver: "port", hostname: "game.localhost", port, protocol: "tcp" };
+      const { cardId: gameId } = await op("card.create", {
+        name: "Game",
+        roomId: "private",
+        placeId,
+        capabilities: { workload },
+      });
+      const { driver: _driver, ...set } = workload;
+      await op("ports.set", { cardId: gameId, ...set, srv: null, backup: null });
+      const wire = { wireId: null, targetKind: "card", targetId: gameId, who: people.kim, level: "control" };
+      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
+      /** The firewall of the machine lets this computer through or drops what it sends. */
+      const reaches = () =>
+        fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(700) }).then(
+          () => true,
+          () => false,
+        );
+      const closes = () => until("the end of the port", async () => !(await reaches()) || null);
+      const open = async () => {
+        const command = cli(
+          BOB,
+          "op",
+          "ports.open_door",
+          JSON.stringify({ cardId: gameId, ip: "127.0.0.1" }),
+        );
+        const id = await both(command);
+        const { code, said } = await command;
+        expect(code, said + log).toBe(0);
+        expect(await reaches(), said + log).toBe(true);
+        return id;
+      };
+      await closes();
+      await shared(
+        null,
+        async () => {
+          await op("card.look_end", { cardId: gameId, request: await open() }, BOB);
+          await closes();
+        },
+        gameId,
+      );
+      const endsAt = Date.now() + 10_000;
+      await shared(
+        endsAt,
+        async () => {
+          await open();
+          await closes();
+          expect(Date.now()).toBeGreaterThanOrEqual(endsAt - 1000);
+          expect(Date.now()).toBeLessThan(endsAt + 5000);
+        },
+        gameId,
+      );
+      game.close();
+    });
+
+    it(
+      "opens a local port at an address, and a machine that comes back does not",
+      { timeout: TIMEOUT },
+      async () => {
+        const dev = createServer((_request, response) => void response.end("dev"));
+        const port = await listen(dev);
+        const host = "dev.localhost";
+        const { cardId: devId } = await op("card.create", {
+          name: "Dev",
+          roomId: "private",
+          placeId,
+          capabilities: { workload: { driver: "local-port", hostname: host } },
+        });
+        const wire = { wireId: null, targetKind: "card", targetId: devId, needsPasskey: false, endsAt: null };
+        await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
+        await op("wire.set", { ...wire, who: "everyone", level: "view", ops: null, asks: null });
+        /** What a visitor of the address gets through the tunnel of the machine. */
+        const visitor = () =>
+          new Promise<string | null>((resolve) => {
+            const gate = tunnelOf(host);
+            if (gate === null) return resolve(null);
+            const headers = { host, "x-forwarded-proto": "https" };
+            const request = httpRequest({ host: "127.0.0.1", port: gate, path: "/", headers }, (answer) => {
+              let body = "";
+              answer.on("data", (chunk) => (body += String(chunk)));
+              answer.on("end", () => resolve(answer.statusCode === 200 ? body : null));
+            });
+            request.on("error", () => resolve(null));
+            request.end();
+          });
+        expect(await visitor()).toBeNull();
+        await shared(
+          null,
+          async () => {
+            const command = cli(BOB, "share", `localhost:${port}`, "--card", devId, "--hostname", host);
+            const id = await both(command);
+            const { code, said } = await command;
+            expect(code, said + log).toBe(0);
+            expect(said).toMatch(/kitshn closes this address at .*, as approved\./);
+            expect(await until("the address", visitor)).toBe("dev");
+            await op("card.look_end", { cardId: devId, request: id }, BOB);
+            await until("the end of the address", async () => ((await visitor()) === null ? true : null));
+            const gone = once(daemon, "exit");
+            daemon.kill();
+            await gone;
+            await start();
+            // Time for its report and for the answer of kitshn.
+            await sleep(3000);
+            expect(await visitor(), log).toBeNull();
+          },
+          devId,
+        );
+        dev.close();
+      },
+    );
+
+    it("signs commits with a key that stays on the machine", { timeout: TIMEOUT }, async () => {
+      const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
+      const init = ["ssh-agent", "init", "--data", data, "--comment", "dana@macbook"];
+      const publicKey = execFileSync(bun, [DAEMON, ...init], { env, encoding: "utf8" }).trim();
+      const repo = join(home, "repo");
+      const keyFile = join(home, "dana.pub");
+      const signers = join(home, "signers");
+      writeFileSync(keyFile, `${publicKey}\n`);
+      writeFileSync(signers, `dana@example.com ${publicKey}\n`);
+      const quiet = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", repo, ...args], { env: quiet, encoding: "utf8", stdio: "pipe" });
+      execFileSync("git", ["init", "-q", repo], { env: quiet });
+      for (const [name, value] of Object.entries({
+        "user.name": "Bob",
+        "user.email": "dana@example.com",
+        "gpg.format": "ssh",
+        "gpg.ssh.allowedSignersFile": signers,
+        "user.signingkey": keyFile,
+      }))
+        git("config", name, value);
+      const commit = (message: string) =>
+        cli(
+          BOB,
+          ...`ssh-agent --target ${placeId} -- git -C ${repo} commit -q --allow-empty -S -m`.split(" "),
+          message,
+        );
+      await shared(null, async () => {
+        const first = commit("one");
+        const id = await both(first);
+        expect(await first, log).toMatchObject({ code: 0 });
+        // The same approvals sign the next one.
+        expect(await commit("two"), log).toMatchObject({ code: 0 });
+        // Git itself checks both signatures with the public key.
+        for (const revision of ["HEAD", "HEAD~1"]) git("verify-commit", revision);
+        const again = async (purpose: string) =>
+          (await cloudflare.as(BOB, "/op/exec.ssh_key", { cardId: placeId, purpose })).status;
+        expect([await again("sshsig"), await again("ssh-auth")]).toEqual([200, 202]);
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        expect(await again("sshsig")).toBe(202);
+      });
+    });
+
+    it("starts a service from new files, once for each version", { timeout: TIMEOUT }, async () => {
+      const { cardId: statusId } = await op("card.create", {
+        name: "Status",
+        roomId: "private",
+        placeId,
+        capabilities: { workload: { driver: "service" } },
+      });
+      const wire = {
+        wireId: null,
+        targetKind: "card",
+        targetId: statusId,
+        needsPasskey: false,
+        endsAt: null,
+      };
+      await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", app, "-c", "user.name=Bob", "-c", `user.email=${BOB}`, ...args], {
+          env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      const version = (name: string) => {
+        writeFileSync(
+          join(app, "server.sh"),
+          `while :; do date > ${join(home, name)}; sleep 1 & wait $!; done\n`,
+        );
+        git("add", "kitshn.recipe.ts", "server.sh");
+        git("commit", "-q", "-m", name);
+      };
+      writeFileSync(
+        join(app, "kitshn.recipe.ts"),
+        `import { action, defineApps, service } from "kitshn";
+const clean = action({ title: "Clean", level: "control", schedule: "0 3 * * *", run: () => ["true"] });
+export default defineApps({
+  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"], actions: { clean } }),
+});`,
+      );
+      git("init", "-q");
+      const deploy = () => cli(BOB, "deploy", "--app", "status");
+      /** Ana and Kim say yes, and the same command then starts it. */
+      const approvedDeploy = async () => {
+        const command = deploy();
+        await both(command);
+        expect(await command, log).toMatchObject({ code: 0 });
+      };
+      /** Bob needs the app and its machine. */
+      const mayDeploy = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
+      await mayDeploy(async () => {
+        version("status-1");
+        await approvedDeploy();
+        await opened("status-1");
+        // The same yes was for its Action, and the command line is done only when the card has it.
+        const approvals = async () =>
+          (await op("actions.schedules", { cardId: statusId })).schedules.map((each: any) => each.approval);
+        const [first] = await approvals();
+        expect(first).toMatchObject({ people: 2, ended: null });
+        // The yes was for those files.
+        version("status-2");
+        await approvedDeploy();
+        await opened("status-2");
+        await until("the end of the version before", () => !runs("status-1") || null);
+        expect(await approvals()).toEqual([first]);
+      });
+      await op("service.remove", { cardId: statusId });
+      await until("the end of the service", () => !runs("status-2") || null);
+      rmSync(join(app, ".git"), { recursive: true });
+    });
+
+    it("runs an Action by itself on approvals, until End", { timeout: TIMEOUT }, async () => {
+      const ran = () =>
+        existsSync(join(home, "hook")) ? readFileSync(join(home, "hook"), "utf8").length : 0;
+      const command = ["sh", "-c", `printf x >> ${join(home, "hook")}`];
+      const actions = { hook: { title: "Hook", level: "control", run: command, trigger: "webhook" } };
+      await shared(null, async () => {
+        const ask = async (name: string, input: object) => {
+          const answer = await cloudflare.as(BOB, `/op/${name}`, input);
+          return { status: answer.status, body: (await answer.json()) as any };
+        };
+        const approvedCall = async (name: string, input: object) => {
+          expect(await ask(name, input), log).toMatchObject({ status: 202 });
+          const id = await approved();
+          const { status, body } = await ask(name, input);
+          expect(status, JSON.stringify(body) + log).toBe(200);
+          return { id, data: body.data };
+        };
+        const { id: request } = await approvedCall("actions.configure", { cardId: placeId, actions });
+        const { data } = await approvedCall("actions.webhook_token", { cardId: placeId, action: "hook" });
+        const call = () =>
+          cloudflare.visit(data.path, { method: "POST", headers: { authorization: `Bearer ${data.token}` } });
+        await call();
+        await until("the first run", () => ran() === 1 || null);
+        await until("its end", async () => {
+          const { schedules } = await op("actions.schedules", { cardId: placeId });
+          return schedules[0].lastStatus === "ok" || null;
+        });
+        await call();
+        await until("the second run", () => ran() === 2 || null);
+        await op("card.look_end", { cardId: placeId, request, action: "hook" }, KIM);
+        await call();
+        await sleep(2000);
+        expect(ran(), log).toBe(2);
+        // The end of a Job starts a command on the machine, until End.
+        const heard = () => existsSync(join(home, "heard"));
+        const spec = {
+          on: "job.ended",
+          where: { subject: placeId },
+          runOn: people.box,
+          handler: { kind: "command", run: `touch ${join(home, "heard")}` },
+        };
+        const { id: again } = await approvedCall("actions.configure", {
+          cardId: placeId,
+          actions: { hook: { ...actions.hook, title: "Hook again" } },
+        });
+        const { data: sub } = await approvedCall("subscriptions.create", spec);
+        const next = await op("actions.webhook_token", { cardId: placeId, action: "hook" });
+        const once = () =>
+          cloudflare.visit(next.path, { method: "POST", headers: { authorization: `Bearer ${next.token}` } });
+        await once();
+        await until("what the end of the Job starts", () => heard() || null);
+        await op("subscriptions.end", { subscriptionId: sub.subscriptionId }, KIM);
+        rmSync(join(home, "heard"));
+        await once();
+        await until("the fourth run", () => ran() === 4 || null);
+        await sleep(2000);
+        expect(heard(), log).toBe(false);
+        await op("subscriptions.delete", { subscriptionId: sub.subscriptionId });
+        expect(again).not.toBe(request);
+      });
+      await op("actions.configure", { cardId: placeId, actions: null });
+    });
+
+    // The last one: the machine stays away.
+    it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
+      const endsAt = Date.now() + 30_000;
+      await shared(endsAt, async () => {
+        const { ends } = await two("away");
+        away = true;
+        map.cut();
+        await until("the machine to be away", async () => {
+          const { machines } = await get("/api/plugins");
+          return machines.every((each: any) => each.placeId !== placeId || !each.connected) || null;
+        });
+        await sleep(3000);
+        expect([runs("away-1"), runs("away-2")]).toEqual([true, true]);
+        expect(Date.now()).toBeLessThan(endsAt - 1000);
+        await closedInTime(await ends, endsAt);
+      });
+    });
   });
 });

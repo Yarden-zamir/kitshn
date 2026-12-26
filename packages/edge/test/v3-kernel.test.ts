@@ -1415,7 +1415,10 @@ describe("Asks", () => {
     const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
     expect(await noAsk("agent")).toEqual({
       status: 403,
-      body: { ok: false, error: { code: "refused", message: "Skipped because X-Kitshn-No-Ask is set." } },
+      body: {
+        ok: false,
+        error: { code: "approval", message: "This needs an approval, and nobody was asked." },
+      },
     });
     expect(await asks()).toBe(0);
     // A one-shot approval waits for the real call: the call with the header neither runs nor spends it.
@@ -4186,6 +4189,9 @@ describe("plugin ops", () => {
           ...extra,
         };
         const actions = actionsPlugin({
+          seen: () => new Set(),
+          sql: state.storage.sql,
+          userOf: () => null,
           graph: () => loadGraph(state.storage.sql),
           schedules: () => [],
           reservedTargets: () => ({ hosts: [], zones: [] }),
@@ -8716,7 +8722,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
     expect(await noAskEnsure()).toEqual({
       status: 403,
-      body: { ok: false, error: { code: "refused", message: "Skipped because X-Kitshn-No-Ask is set." } },
+      body: {
+        ok: false,
+        error: { code: "approval", message: "This needs an approval, and nobody was asked." },
+      },
     });
     expect(await asks()).toBe(0);
     // An approved first deploy stays unused when a subsequent call carries X-Kitshn-No-Ask: 1.

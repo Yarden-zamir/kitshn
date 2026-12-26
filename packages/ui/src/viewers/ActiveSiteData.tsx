@@ -4,7 +4,9 @@
 import { VISITOR_ID, type Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
-import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
+import { useAskedRead } from "../lib/asked-read.ts";
+import { BACKGROUND, PluginOpRefused, type ReadCall } from "../lib/plugin-op.ts";
+import { NeedsApproval } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -39,6 +41,8 @@ import { useDraftHold, useHold } from "../lib/reload.ts";
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export interface ActiveSiteDataProps {
+  /** The look that shows this, or the own shares. Another one shows other entries. */
+  readonly seen: string;
   readonly card: Card;
   readonly config: ActiveConfig;
   readonly editable: boolean;
@@ -50,6 +54,7 @@ export interface ActiveSiteDataProps {
 
 export function ActiveSiteData({
   card,
+  seen,
   config,
   editable,
   save,
@@ -95,12 +100,13 @@ export function ActiveSiteData({
         }
         addLabel="Add query"
       />
-      {config.state === true && (
-        <StateEditor key={`state-${dataGen}`} card={card} sites={sites} gates={gates} />
+      {/* The line above asks for these. A look that ends takes them away again. */}
+      {config.state === true && !gates.view.several && (
+        <StateEditor key={`state-${seen}-${dataGen}`} card={card} sites={sites} gates={gates} />
       )}
-      {collections.length > 0 && (
+      {collections.length > 0 && !gates.view.several && (
         <RowsBrowser
-          key={`rows-${dataGen}`}
+          key={`rows-${seen}-${dataGen}`}
           card={card}
           collections={collections}
           sites={sites}
@@ -521,15 +527,15 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
   const [sql, setSql] = useState("SELECT collection, count(*) AS rows FROM rows GROUP BY collection");
   useDraftHold(sql);
   const [result, setResult] = useState<QueryResult | { readonly problem: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { asked, ask, reset } = useAskedRead();
   if (gates.control.kind === "deny") return null;
-  const run = () => {
-    setBusy(true);
-    sites
-      .sql(card.id, sql)
-      .then(setResult, (error: unknown) => setResult({ problem: message(error) }))
-      .finally(() => setBusy(false));
-  };
+  const asks = gates.control.kind === "ask" || asked.at === "waits";
+  const run = () =>
+    ask(
+      (call) => sites.sql(card.id, sql, call),
+      setResult,
+      (error) => setResult({ problem: message(error) }),
+    );
   const columns =
     result === null || "problem" in result
       ? []
@@ -542,12 +548,36 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
         <span className="grow" />
         <GateTag gate={gates.control} />
       </div>
-      <TextArea label="Query" value={sql} rows={3} onChange={setSql} />
-      <div className="as-row">
-        <Button size="sm" variant="primary" disabled={busy || sql.trim() === ""} onClick={run}>
-          Run
-        </Button>
-      </div>
+      <TextArea
+        label="Query"
+        value={sql}
+        rows={3}
+        onChange={(text) => {
+          // The approvals are for the query as it was.
+          reset();
+          setSql(text);
+        }}
+      />
+      {asks ? (
+        <NeedsApproval
+          what="this query, as you wrote it"
+          who={gates.control.approverName}
+          asked={asked}
+          disabled={sql.trim() === ""}
+          onAsk={run}
+        />
+      ) : (
+        <div className="as-row">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={asked.at === "asking" || sql.trim() === ""}
+            onClick={run}
+          >
+            Run
+          </Button>
+        </div>
+      )}
       {result !== null && "problem" in result && (
         <p className="as-problem" role="alert">
           {result.problem}
@@ -604,23 +634,22 @@ function Transfer({
     null,
   );
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const { asked, ask } = useAskedRead();
+  const busy = sending || asked.at === "asking";
   useHold(pending !== null || busy);
   if (gates.control.kind === "deny") return null;
   const title = cardFace(card).title;
-  const exportData = () => {
-    setBusy(true);
-    sites
-      .exportData(card.id)
-      .then(
-        (snapshot) => {
-          downloadFile(jsonFile(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot));
-          onNotice(`Exported ${snapshot.kv.length} keys and ${snapshot.rows.length} rows of ${title}.`);
-        },
-        (error: unknown) => onNotice(message(error)),
-      )
-      .finally(() => setBusy(false));
-  };
+  const asks = gates.control.kind === "ask" || asked.at === "waits";
+  const exportData = () =>
+    ask(
+      (call) => sites.exportData(card.id, call),
+      (snapshot) => {
+        downloadFile(jsonFile(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot));
+        onNotice(`Exported ${snapshot.kv.length} keys and ${snapshot.rows.length} rows of ${title}.`);
+      },
+      (error) => onNotice(message(error)),
+    );
   const pick = async (file: File | undefined) => {
     if (file === undefined) return;
     if (file.size > MAX_IMPORT_BYTES) {
@@ -652,7 +681,11 @@ function Transfer({
           onImported();
           onNotice(`Imported ${counts.kv} keys and ${counts.rows} rows into ${title}.`);
         },
-        (error: unknown) => setProblem(message(error)),
+        (error: unknown) => {
+          // The request is out, so there is nothing here to cancel any more.
+          if (error instanceof PluginOpRefused && error.request) setPending(null);
+          setProblem(message(error));
+        },
       )
       .finally(() => setBusy(false));
   };
@@ -671,12 +704,24 @@ function Transfer({
         <GateTag gate={gates.control} />
       </div>
       <p className="muted as-hint">
-        A JSON snapshot of keys and rows. Uploaded file bytes and queued hook calls stay out.
+        A JSON snapshot of keys and rows. It names the uploaded files, and <code>site.upload_read</code> of
+        the command line gives their bytes. Queued hook calls stay out.
       </p>
+      {asks && (
+        <NeedsApproval
+          what="one copy of all the data, with its files"
+          who={gates.control.approverName}
+          asked={asked}
+          disabled={busy}
+          onAsk={exportData}
+        />
+      )}
       <div className="as-row">
-        <Button size="sm" disabled={busy} onClick={exportData}>
-          Export .json
-        </Button>
+        {!asks && (
+          <Button size="sm" disabled={busy} onClick={exportData}>
+            Export .json
+          </Button>
+        )}
         <Button size="sm" disabled={busy} onClick={() => input.current?.click()}>
           Import .json…
         </Button>
@@ -737,7 +782,7 @@ export function ActiveSiteDeliveries({
   readonly card: Card;
   readonly now: number;
   readonly sites: SitesSource;
-  readonly gates: Pick<ActiveSiteDataProps["gates"], "control">;
+  readonly gates: Pick<ActiveSiteDataProps["gates"], "control" | "reads">;
   readonly onNotice: (message: string) => void;
 }) {
   const [list, setList] = useState<readonly HookDelivery[] | { readonly problem: string } | null>(null);
@@ -745,7 +790,7 @@ export function ActiveSiteDeliveries({
   const load = (call?: ReadCall) =>
     sites.deliveries(card.id, call).then(setList, (error: unknown) => setList({ problem: message(error) }));
   useEffect(() => {
-    if (gates.control.kind === "allow") void load(BACKGROUND);
+    if (gates.reads.kind === "allow") void load(BACKGROUND);
   }, []);
   const replay = (delivery: HookDelivery) => {
     setBusy(delivery.id);
@@ -768,7 +813,7 @@ export function ActiveSiteDeliveries({
         <div className="as-group-head">
           <span className="label">Queued hook calls</span>
           <span className="grow" />
-          <GateTag gate={gates.control} />
+          <GateTag gate={gates.reads} />
           <Button size="sm" onClick={() => void load()}>
             {list === null ? "Load" : "Refresh"}
           </Button>

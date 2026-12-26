@@ -12,7 +12,6 @@ import {
   type Graph,
   type JobState,
   type SiteReleaseState,
-  type WorkloadDriver,
 } from "@kitshn/core/client";
 import {
   FAILED_JOB_STATES,
@@ -26,17 +25,17 @@ import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
 import { healthOf } from "../rooms/health.ts";
-import { NOT_HERE, howToReturn, placementWarning, type PlacementRecords } from "../rooms/placement.ts";
+import {
+  HIDDEN_PLACE,
+  NOT_HERE,
+  howToReturn,
+  placementWarning,
+  type PlacementRecords,
+} from "../rooms/placement.ts";
 import { APP_DOWN, APP_TEXT } from "./health.ts";
 
-const APP_DRIVERS: ReadonlySet<WorkloadDriver | null> = new Set(["compose", "cf-worker", "service"]);
-const isApp = (card: Card) => {
-  try {
-    return APP_DRIVERS.has(workloadDriver(card));
-  } catch {
-    return false;
-  }
-};
+const APP_DRIVERS: ReadonlySet<string | null> = new Set(["compose", "cf-worker", "service"]);
+const isApp = (card: Card) => APP_DRIVERS.has(workloadDriver(card));
 
 export interface LiveApp {
   readonly card: Card;
@@ -161,7 +160,8 @@ export function liveApps(
     if (site === null && job?.kind === "teardown" && job.state === "succeeded") return [];
     const waiting =
       own.find((item): item is HistoryAskItem => item.kind === "ask" && item.state === "pending") ?? null;
-    const placement = placementWarning(card, placements);
+    const found = placementWarning(card, placements);
+    const placement = found === HIDDEN_PLACE ? null : found;
     const health = healthOf(cardHealth, card.id);
     const off = offOf(card, site, health, placement, job, waiting);
     const down = health !== undefined && APP_DOWN.includes(health.state);

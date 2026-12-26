@@ -4,7 +4,6 @@ import {
   EVENTS_RUN,
   askBinding,
   cardTarget,
-  evaluateRule,
   joined,
   line,
   said,
@@ -30,7 +29,14 @@ import {
 } from "./op.ts";
 import { validate } from "./event-ops.ts";
 import { ownRepoId, resolveRunOn, runOnText } from "./placement.ts";
-import { authorizedPlaces, eventProblem, subscriberProblem, type Subscription } from "./pubsub.ts";
+import {
+  NOT_APPROVED,
+  authorizedPlaces,
+  eventProblem,
+  subscriberProblem,
+  type Subscription,
+} from "./pubsub.ts";
+import { holdsNeed } from "./standing.ts";
 
 const OP = "subscriptions.replace";
 
@@ -57,11 +63,10 @@ const isBuild = (graph: Graph, owner: MemberId, { handler, where: { subject } }:
 
 /** What a build needs and does not have. `has`: the machines that may run it already. */
 function gapsOf(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: number) {
-  const lacks = (need: Requirement) =>
-    evaluateRule(graph, { caller: owner, passkey: false, requirements: [need] }, now).verdict !== "run";
+  const lacks = (need: Requirement) => !holdsNeed(graph, owner, need, NOT_APPROVED, now);
   // The shares name single machines, so one that joined later is missing here.
   const found = resolveRunOn(graph, spec.runOn, null, "without");
-  const authorized = authorizedPlaces(graph, owner, spec, now);
+  const authorized = authorizedPlaces(graph, owner, spec, now, NOT_APPROVED);
   const has = "places" in authorized ? authorized.places : [];
   return {
     keys: (spec.secrets ?? []).filter((cardId) => graph.cards.has(cardId) && lacks(readAllNeed(cardId))),
@@ -73,8 +78,9 @@ function gapsOf(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: numb
 /** The builds of these subscriptions that a share is missing for, by their ids. */
 export const buildsThatLack = (graph: Graph, subs: readonly Subscription[], now: number): string[] =>
   subs
-    .filter(({ owner, spec }) => {
-      if (!isBuild(graph, owner, spec)) return false;
+    .filter(({ owner, spec, request }) => {
+      // A machine that joined since needs new approvals of what rests on them.
+      if (request !== undefined || !isBuild(graph, owner, spec)) return false;
       const { keys, places } = gapsOf(graph, owner, spec, now);
       return keys.length + places.length > 0;
     })
@@ -105,6 +111,7 @@ export async function askForBuilds(
       memberId,
       spec,
       now,
+      NOT_APPROVED,
       builds.includes(spec) ? eventProblem : subscriberProblem,
     );
 

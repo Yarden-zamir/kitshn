@@ -594,6 +594,20 @@ describe("the push of a new issue (K-1907)", () => {
     });
   });
 
+  it("rings no phone for a disk that is nearly full, which only the Card of a machine can have", async () => {
+    const graph = map([wire("w-alice", "mac", "alice", { level: "control" })]);
+    const disk = issue("machine_disk", { detail: "Disk nearly full: 22 GB of 315 GB free." });
+    await inDb(async (sql) => {
+      writeDevices(sql, "alice", [device("alice-phone")]);
+      const [mac, claude] = ["mac" as CardId, "claude" as CardId];
+      const shown = recordCardIssue(sql, graph, mac, mac, [disk], NOW);
+      expect(shown.issues).toMatchObject([{ kind: "machine_disk", detail: disk.detail }]);
+      expect(cardIssuePush(sql, graph, mac, disk, NOW)).toBeNull();
+      expect(recordCardIssue(sql, graph, mac, claude, [disk], NOW).issues).toEqual([]);
+      expect(recordCardIssue(sql, graph, mac, mac, [], NOW).issues).toEqual([]);
+    });
+  });
+
   it("goes only to control holders who did not mute it", async () => {
     const graph = map([
       wire("w-alice", "claude", "alice", { level: "control" }),

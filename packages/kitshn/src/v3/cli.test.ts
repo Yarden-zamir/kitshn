@@ -106,7 +106,7 @@ function files(entries: Record<string, string>) {
 }
 
 const recipe = (apps: string) =>
-  `import { defineApps, compose, cfApp, site, file, ports, plugin, secret, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
+  `import { action, cardActions, cfApp, compose, defineApps, file, plugin, ports, secret, service, site, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
 
 const TSC = fileURLToPath(new URL("../../node_modules/.bin/tsc", import.meta.url));
 const CONTEXT = {
@@ -861,11 +861,64 @@ describe("kitshn deploy", () => {
       "kitshn.recipe.ts":
         'import { defineApps, service, action } from "kitshn"; export default defineApps({ web: service({ card: "bot", command:["web"], actions:{ sync:action({title:"Sync",level:"control",run:()=>["sync"],schedule:"* * * * *"}) } }) });',
     });
-    expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
+    const answer = (call: Recorded) =>
+      run(call.path === "/op/actions.configure" ? { stopped: ["sync"] } : {});
+    expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
     expect(op("actions.configure")?.input).toMatchObject({
       cardId: "bot",
       actions: { sync: { run: ["sync"], schedule: "* * * * *" } },
     });
+    expect(err.join("\n")).toContain(
+      `sync does not run by itself, because its approvals ended. To start it again: kitshn op actions.configure '{"cardId":"bot","again":"sync"}'`,
+    );
+  });
+
+  it("is done only when kitshn gave the card the Actions of the service", async () => {
+    files({
+      "app/kitshn.recipe.ts":
+        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ card: "web", source: true, command: ["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) } }) });',
+    });
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    for (const args of [
+      ["init", "-q"],
+      ["add", "."],
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
+    ])
+      execFileSync("git", args, { cwd: dir, env });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const runSession = vi.spyOn(remote, "runJobSession").mockResolvedValue(0);
+    const pause = vi.spyOn(remote, "wait").mockResolvedValue(undefined);
+    try {
+      const deploys = async (states: string[]) => {
+        const answer = (call: Recorded) =>
+          run(
+            call.path === "/op/jobs.get"
+              ? { id: "j", state: states.length > 1 ? states.shift() : states[0] }
+              : {
+                  kind: "session",
+                  jobId: "j",
+                  placeId: "machine",
+                  pass: "p",
+                  direct: "d",
+                  relay: "r",
+                  bringsActions: true,
+                },
+          );
+        expect(await cli(["deploy", "--dir", join(dir, "app")], answer)).toBe(EXIT.ok);
+        expect(op("actions.configure")).toBeUndefined();
+        const asked = server!.calls.filter(({ path }) => path === "/op/jobs.get");
+        for (const { headers } of asked) expect(headers["x-kitshn-no-ask"]).toBe("1");
+        return asked.length;
+      };
+      expect(await deploys(["running", "running", "succeeded"])).toBe(3);
+      expect(err.join("\n")).not.toContain("did not tell kitshn yet");
+      expect(await deploys(["running"])).toBe(20);
+      expect(err.join("\n")).toContain("web is live. Its machine did not tell kitshn yet");
+    } finally {
+      for (const each of [open, runSession, pause]) each.mockRestore();
+    }
   });
 
   it("streams only committed source and sends the service env in the Session header", async () => {
@@ -950,6 +1003,99 @@ describe("kitshn deploy", () => {
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");
     expect(op("service.apply")).toBeUndefined();
+  });
+
+  describe("a service that several people approve", () => {
+    const recipe = (options: string) =>
+      files({
+        "kitshn.recipe.ts": `import { action, defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ card: "web", ${options} }) });`,
+      });
+
+    const withAction =
+      'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }';
+
+    it("sends its Actions with the start, and leaves the rest to kitshn", async () => {
+      recipe(withAction);
+      const answer = (call: Recorded) =>
+        run(call.path === "/op/service.apply" ? { bringsActions: true, stopped: ["sync"] } : {});
+      expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+      expect(op("service.apply")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
+      expect(op("actions.configure")).toBeUndefined();
+      expect(err.join("\n")).toContain("sync does not run by itself");
+    });
+
+    it("sends its subscriptions with the start, and compares them afterwards", async () => {
+      const event = 'subscriptions: { boot: subscribe({ on: "place.boot", runOn: "box", run: "make" }) }';
+      files({
+        "kitshn.recipe.ts": `import { defineApps, service, subscribe } from "kitshn"; export default defineApps({ web: service({ card: "web", command: ["web"], ${event} }) });`,
+      });
+      await cli(["deploy"], () => run({}));
+      const { subscriptions } = op("service.apply")!.input as {
+        subscriptions: { source: string; specs: object[] };
+      };
+      expect(subscriptions.specs).toMatchObject([
+        {
+          on: "place.boot",
+          where: { subject: "web" },
+          recipe: { name: "boot", source: subscriptions.source },
+        },
+      ]);
+    });
+
+    it("sets them up itself when the start did not cover them, and says how to finish", async () => {
+      recipe(withAction);
+      expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
+      expect(op("actions.configure")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
+      const lost = (call: Recorded): Reply =>
+        call.path === "/op/actions.configure" ? refuse("kitshn is paused.", "paused") : run({});
+      expect(await cli(["deploy"], lost)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain(
+        "web is live, but its Actions are not set up yet. To finish: kitshn op",
+      );
+    });
+
+    it("says that kitshn can be older than the command line", async () => {
+      recipe(withAction);
+      const older = (call: Recorded): Reply =>
+        call.path === "/op/service.apply"
+          ? refuse("box is offline, so kitshn cannot deploy web now.", "offline")
+          : run({});
+      expect(await cli(["deploy"], older)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("Update kitshn first.");
+    });
+
+    it("sets up no Actions when nobody approved the start yet", async () => {
+      recipe(
+        'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
+      );
+      const asks: Reply = { json: { ok: false, askId: "a1", identityRequest: true }, status: 202 };
+      expect(await cli(["deploy"], (call) => (call.path === "/op/service.apply" ? asks : run({})))).not.toBe(
+        EXIT.ok,
+      );
+      expect(op("actions.configure")).toBeUndefined();
+    });
+
+    it("sends nothing when a secret stands in the command", async () => {
+      recipe('source: true, command:["web", "--token=hunter2-secret"], env:{TOKEN:secret.string()}');
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      for (const args of [
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
+      ])
+        execFileSync("git", args, { cwd: dir, env });
+      const values = {
+        values: { TOKEN: "hunter2-secret" },
+        missing: [],
+        problems: [],
+        secretKeys: ["TOKEN"],
+      };
+      expect(await cli(["deploy"], (call) => (call.path === "/op/stores.env" ? run(values) : run({})))).toBe(
+        EXIT.failed,
+      );
+      expect(op("service.publish")).toBeUndefined();
+      expect(err.join("\n")).toContain("only through env");
+    });
   });
 
   it("keeps the secret names beside the service environment on deploy", async () => {
@@ -1404,7 +1550,10 @@ export default defineApps({
   });
 
   /** Deploys a Site whose release has the state `stateAt(ms)` after so much waiting. */
-  async function deployUntil(stateAt: (waited: number) => string) {
+  async function deployUntil(
+    stateAt: (waited: number) => string,
+    copying: (waited: number) => number = () => 0,
+  ) {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",
@@ -1421,7 +1570,11 @@ export default defineApps({
             : call.path === "/op/release.activate"
               ? stateAt(waited) === "refused"
                 ? refuse("The approved release changed.", "refused")
-                : run({ ...release, state: stateAt(waited) })
+                : run({
+                    ...release,
+                    state: stateAt(waited),
+                    ...(copying(waited) ? { copying: copying(waited) } : {}),
+                  })
               : run({}),
     );
     const code = await runCli(["deploy"], {
@@ -1441,6 +1594,18 @@ export default defineApps({
     const { code, waited, message } = await deployUntil((ms) => (ms < 30_000 ? "routing" : "confirmed"));
     expect([code, message.split(WAITS).length - 1]).toEqual([EXIT.ok, 1]);
     expect(waited).toBeLessThan(35_000);
+  });
+
+  it("waits as long as files go to the machine, and then as long as ever for the address", async () => {
+    const minutes = 10 * 60_000;
+    const { code, waited, message } = await deployUntil(
+      (ms) => (ms < minutes ? "staging" : ms < minutes + 30_000 ? "routing" : "confirmed"),
+      (ms) => (ms < minutes / 2 ? 2 : ms < minutes ? 1 : 0),
+    );
+    expect(code, message).toBe(EXIT.ok);
+    expect(waited).toBeGreaterThan(minutes);
+    // Each number once.
+    for (const left of [2, 1]) expect(message.split(`Files left: ${left}.`)).toHaveLength(2);
   });
 
   it("says nothing of a wait when the address answers at once, and passes a refusal on at once", async () => {
@@ -2033,14 +2198,33 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(op("cf-app.assets_upload")).toBeUndefined();
     });
 
-    it("leaves other Asks in the same deploy alone", async () => {
+    it.each([
+      ["secrets.inject", null],
+      ["release.deploy", `{ web: site({ card: "web", output: "dist" }) }`],
+      ["service.apply", `{ web: service({ card: "web", command: ["node", "app.js"] }) }`],
+      ["ports.set", `{ web: ports({ card: "web", hostname: "web", port: 80, protocol: "tcp" }) }`],
+      [
+        "actions.configure",
+        `{ web: cardActions({ card: "web", actions: { go: action({ title: "Go", level: "control", run: () => ["true"] }) } }) }`,
+      ],
+      [
+        "subscriptions.replace",
+        `{ web: site({ card: "web", output: "dist", subscriptions: { go: subscribe({ on: "github.pushed", runOn: "box", run: "true" }) } }) }`,
+      ],
+    ])("waits for the approval of %s too, whatever the kind of the app", async (name, app) => {
+      if (app !== null) files({ "kitshn.recipe.ts": recipe(app) });
       const code = await cli(wait, (call) => {
-        if (call.path === "/op/secrets.inject") return ask("keys");
+        if (call.path === "/op/ask.read") return run(approved(name));
+        if (call.path === `/op/${name}` && calls(name).length === 1) return ask(name);
+        if (call.path.startsWith("/op/release."))
+          return run({ revision: "rev-1", placeId: "place-edge", state: "confirmed" });
+        if (call.path === "/op/state.read") return run({ viewer: { memberId: "me", name: "me" } });
         return answer(call);
       });
-      expect(code).toBe(EXIT.asked);
-      expect(op("ask.read")).toBeUndefined();
-      expect(op("cf-app.deploy")).toBeUndefined();
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls(name)).toHaveLength(2);
+      expect(calls(name)[1]!.input).toEqual(calls(name)[0]!.input);
+      expect(err.join("\n")).toContain(`${name} waits for approval: ${server.url}/ask/${name}`);
     });
 
     it("bounds a pending Ask without a retry", async () => {
@@ -2790,6 +2974,16 @@ describe("kitshn share", () => {
     expect(op("localhost.share")?.input).toEqual({ cardId: "dev", hostname: "dev.example.com", port: 3000 });
     expect(out).toEqual(["https://dev.example.com"]);
     expect(err.join("\n")).toContain("nothing listens on port 3000");
+  });
+
+  it("says when an approved address closes", async () => {
+    const endsAt = Date.now() + 60_000;
+    const code = await cli(
+      ["share", "localhost:3000", "--card", "dev", "--hostname", "dev.example.com"],
+      () => run({ online: true, endsAt }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(err.join("\n")).toMatch(/kitshn closes this address at .*, as approved\./);
   });
 });
 

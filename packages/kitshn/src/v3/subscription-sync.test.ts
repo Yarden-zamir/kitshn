@@ -9,7 +9,7 @@ import { recipeSource } from "./evaluate.ts";
 import type { Apps } from "./recipe.ts";
 import { snapshotOf, type LoadedRecipe } from "./recipe-cli.ts";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
-import { syncSubscriptions } from "./subscription-sync.ts";
+import { broughtBy, syncSubscriptions } from "./subscription-sync.ts";
 
 const spec = (name: string, over: object = {}) =>
   ({
@@ -256,6 +256,46 @@ describe("syncSubscriptions", () => {
     });
   });
 
+  it("a deploy brings exactly what the comparison sends afterwards", async () => {
+    const { client, calls } = fake([]);
+    await syncSubscriptions(client, io().io, apps, { app: "app-card" }, APP, null);
+    const [, sent] = calls.find(([name]) => name === "subscriptions.replace")!;
+    const at = { appCard: "app-card", machine: null };
+    expect(broughtBy(apps["app"]!, at, APP, {})).toEqual({
+      subscriptions: { source: APP.source, specs: (sent as { specs: unknown }).specs },
+    });
+    // The comparison says what is wrong with these.
+    expect(broughtBy(apps["app"]!, at, { ...APP, revision: "main" }, {})).toEqual({});
+    expect(broughtBy(apps["app"]!, { ...at, machine: "mac-1" }, APP, {})).toEqual({});
+    expect(broughtBy({}, at, APP, {})).toEqual({});
+  });
+
+  it("says which ones stay stopped, with and without a change", async () => {
+    const ended = { request: "r", at: 1, by: [], people: 2, ended: { at: 2, why: "end" } } as const;
+    const kept = {
+      ...view(
+        "s-ci",
+        "m-me",
+        spec("ci", { where: { subject: "app-card" }, recipe: { source: "o/app", name: "ci" } }),
+      ),
+      approval: ended,
+    };
+    const said = async (run: string) => {
+      const ci = { ...spec("ci", { where: {} }), handler: { kind: "command", run }, recipe: undefined };
+      const { recipe: _recipe, ...recipeSpec } = ci;
+      const app = { app: { subscriptions: { ci: recipeSpec } } } as unknown as Apps;
+      const { client, calls } = fake([kept], { ok: true, data: { changed: 1, stopped: ["ci"] } });
+      const log = io();
+      expect(await syncSubscriptions(client, log.io, app, { app: "app-card" }, APP, null)).toBe("ok");
+      return { err: log.lines.err, replaced: calls.some(([name]) => name === "subscriptions.replace") };
+    };
+    const same = kept.spec.handler.kind === "command" ? kept.spec.handler.run : "";
+    const line =
+      'kitshn: ci does not run by itself, because its approvals ended. To start it again, delete it and deploy once more: kitshn op subscriptions.delete \'{"subscriptionId":"s-ci"}\'';
+    expect(await said(same)).toEqual({ err: [line], replaced: false });
+    expect(await said("other")).toEqual({ err: [line], replaced: true });
+  });
+
   it("stays green with a request for one more machine, and prints its link", async () => {
     const log = io();
     const { client } = fake([], { ok: true, data: { changed: 2, askId: "ask-2" } });
@@ -274,9 +314,9 @@ describe("syncSubscriptions", () => {
     ).toBe("failed");
     const github = ["Tick Push."];
     const done = io();
-    const { client } = fake([], { ok: true, data: { changed: 2, github } });
+    const { client } = fake([], { ok: true, data: { changed: 2, github, warning: "club gets no files." } });
     expect(await syncSubscriptions(client, done.io, apps, { app: "app-card" }, APP, null)).toBe("ok");
-    expect(done.lines.err).toEqual(["kitshn: Tick Push."]);
+    expect(done.lines.err).toEqual(["kitshn: warning: club gets no files.", "kitshn: Tick Push."]);
   });
 
   it("marks a local apply with its machine card, and refuses a function, which needs GitHub", async () => {

@@ -136,6 +136,24 @@ export class GrantTable {
     };
   }
 
+  /** Until when approvals give this person this op on the card, such as a port for one IP address (`doorOp`), or null. */
+  approvedUntil(cardId: CardId, externalId: string, op: string): number | null {
+    const clients = this.#clients.get(cardId);
+    const now = this.policyTime();
+    if (!clients || clients.paused || !(now < this.validUntil)) return null;
+    const ends = clients.grants.flatMap((each) =>
+      each.source === "wire" &&
+      each.cardId === cardId &&
+      each.externalId === externalId &&
+      each.op === op &&
+      each.endsAt !== null &&
+      now < each.endsAt
+        ? [each.endsAt]
+        : [],
+    );
+    return ends.length > 0 ? Math.max(...ends) : null;
+  }
+
   /**
    * Whether one of `externalIds` may spend `op` (`accounts.use.<slotId>`) on the `accounts` card `cardId` that `plugin`
    * manages, from the lease alone. Fails closed during a Pause, after the lease ran out, and without a current Wire
@@ -269,6 +287,17 @@ function preservesAccess(before: CardAccess["audiences"], after: CardAccess["aud
   );
 }
 
+const sameLogins = (before: CardAccess | null | undefined, after: CardAccess | undefined) =>
+  !!before &&
+  !!after &&
+  JSON.stringify(before.paths) === JSON.stringify(after.paths) &&
+  preservesAccess(before.audiences, after.audiences);
+
+export interface AccessRules {
+  readonly teamDomain: string | null;
+  readonly card: CardAccess | null;
+}
+
 /** The Access settings of this machine's cards, as the Worker pushes them. */
 export class AccessTable {
   teamDomain: string | null = null;
@@ -318,17 +347,9 @@ export class AccessTable {
       );
     const changed = changedCards(this.#cards, next, () => teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
-    const removed = changed.filter((id) => {
-      const before = this.#cards.get(id);
-      const after = next.get(id);
-      return (
-        teamDomain !== this.teamDomain ||
-        !before ||
-        !after ||
-        JSON.stringify(before.paths) !== JSON.stringify(after.paths) ||
-        !preservesAccess(before.audiences, after.audiences)
-      );
-    });
+    const removed = changed.filter(
+      (id) => teamDomain !== this.teamDomain || !sameLogins(this.#cards.get(id), next.get(id)),
+    );
     this.teamDomain = teamDomain;
     this.#cards = next;
     this.#wake?.();
@@ -337,6 +358,18 @@ export class AccessTable {
 
   audiences(cardId: CardId): CardAccess["audiences"] {
     return this.#cards.get(cardId)?.audiences ?? [];
+  }
+
+  /** What the logins of a card depend on, for a stream that goes on in the next version of the daemon. */
+  rulesOf(cardId: CardId): AccessRules {
+    return { teamDomain: this.teamDomain, card: this.#cards.get(cardId) ?? null };
+  }
+
+  /** Whether a login that counted under `rules` still does. */
+  keeps(cardId: CardId, { teamDomain, card }: AccessRules): boolean {
+    const now = this.#cards.get(cardId);
+    // A card without a login of its own had none to lose.
+    return teamDomain === this.teamDomain && ((card === null && now === undefined) || sameLogins(card, now));
   }
 
   /** K-414: the client id of the hook token that kitshn's Sites use to call the card, or null. */
@@ -400,6 +433,33 @@ function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, 
   );
 }
 
+/** Who a verified token names under the current logins of the card. Null: nobody, or they signed out since. */
+function visitorOf(access: AccessTable, cardId: CardId, payload: JWTPayload) {
+  const audiences = access.audiences(cardId);
+  const { email, common_name: clientId } = payload;
+  if (typeof email === "string" && email !== "") {
+    if (audiences.some(({ signedOutAt = 0 }) => (payload.iat ?? 0) < signedOutAt)) return null;
+    return {
+      verifier: "person" as const,
+      externalId: email.toLowerCase(),
+      passkey: provesPasskey(audiences, payload, email),
+    };
+  }
+  if (typeof clientId === "string" && clientId !== "")
+    return { verifier: "token" as const, externalId: clientId, passkey: false };
+  return null;
+}
+
+/** The visitor of a token that `verifyVisitor` took before, now that the logins of the card changed. */
+export function visitorAgain(access: AccessTable, cardId: CardId, payload: JWTPayload): Visitor | null {
+  const tags = [payload.aud].flat();
+  const counts =
+    payload.iss === `https://${access.teamDomain}` &&
+    (payload.exp ?? Infinity) > Date.now() / 1000 &&
+    access.audiences(cardId).some(({ aud }) => tags.includes(aud));
+  return counts ? visitorOf(access, cardId, payload) : null;
+}
+
 /**
  * Verifies the Access token of a request to a card. A person token has an `email`; a service token has the client
  * id as `common_name` and no email. Returns null for a missing or invalid token.
@@ -426,8 +486,8 @@ export async function verifyVisitor(
   const stillValid = () => access.teamDomain === team && preservesAccess(audiences, access.audiences(cardId));
   if (!stillValid()) return null;
   const email = payload["email"];
+  if (visitorOf(access, cardId, payload) === null) return null;
   if (typeof email === "string" && email !== "") {
-    if (audiences.some(({ signedOutAt = 0 }) => (payload.iat ?? 0) < signedOutAt)) return null;
     const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
     const observed = () =>
       tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
@@ -455,14 +515,6 @@ export async function verifyVisitor(
         before = latest;
       }
     }
-    return {
-      verifier: "person",
-      externalId: email.toLowerCase(),
-      passkey: provesPasskey(access.audiences(cardId), payload, email),
-    };
   }
-  const clientId = payload["common_name"];
-  if (typeof clientId === "string" && clientId !== "")
-    return { verifier: "token", externalId: clientId, passkey: false };
-  return null;
+  return visitorOf(access, cardId, payload);
 }

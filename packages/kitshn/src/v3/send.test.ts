@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import {
   ask,
@@ -278,7 +278,13 @@ describe("regular-file copy checkpoints", () => {
 
   async function attempt(
     cut: number | null,
-    options: { source?: Buffer; binding?: string; corrupt?: boolean; change?: () => void } = {},
+    options: {
+      source?: Buffer;
+      binding?: string;
+      corrupt?: boolean;
+      change?: () => void;
+      quietMs?: number;
+    } = {},
   ) {
     const source = options.source ?? bytes;
     let offset = -1;
@@ -323,6 +329,7 @@ describe("regular-file copy checkpoints", () => {
         );
       },
       () => {},
+      options.quietMs,
     );
     return { offset, start, sent };
   }
@@ -379,6 +386,73 @@ describe("regular-file copy checkpoints", () => {
     expect((await attempt(null)).offset).toBe(0);
     expect(readdirSync(stage())).toEqual(["notes"]);
   });
+  /** A receiver whose sender gave `sent` bytes and then neither goes on nor closes. `more` sends again. */
+  function held(sent: number) {
+    const frames: Uint8Array[] = [message({ start: 0 }), bytes.subarray(0, sent)];
+    let wake = () => {};
+    let over = false;
+    async function* input() {
+      yield meta(bytes);
+      while (!over || frames.length > 0) {
+        const next = frames.shift();
+        if (next) yield next;
+        else await new Promise<void>((done) => (wake = done));
+      }
+    }
+    const ended = copyEndpoint(
+      [COPY_COMMAND, "write", "out", "file", binding],
+      dir,
+      input(),
+      async () => {},
+      () => {},
+    ).then(
+      () => "done",
+      (error: Error) => error.message,
+    );
+    return {
+      ended,
+      more: (next: Uint8Array | null) => {
+        if (next) frames.push(next);
+        else over = true;
+        wake();
+      },
+    };
+  }
+  const sizeOfParts = (size: number) =>
+    vi.waitFor(() =>
+      expect(readdirSync(stage()).some((name) => statSync(join(stage(), name)).size === size)).toBe(true),
+    );
+
+  it("takes over the partial file of a copy whose sender went silent", async () => {
+    const silent = held(81_002);
+    await sizeOfParts(81_002);
+    expect(await attempt(null, { quietMs: 100 })).toEqual({
+      offset: 81_002,
+      start: 81_002,
+      sent: bytes.length - 81_002,
+    });
+    expect(await silent.ended).toBe("A newer copy of the same file took over.");
+    expect(hash(readFileSync(destination()))).toBe(hash(bytes));
+    expect(readdirSync(stage())).toEqual([]);
+  });
+
+  it("never touches a copy that still moves: each of the two writes its own file", async () => {
+    const other = held(50_000);
+    await sizeOfParts(50_000);
+    const feed = setInterval(() => other.more(bytes.subarray(0, 1)), 10);
+    const mine = attempt(97, { quietMs: 400 });
+    await expect(mine).rejects.toThrow("interrupted");
+    clearInterval(feed);
+    const sizes = readdirSync(stage()).map((name) => statSync(join(stage(), name)).size);
+    expect(sizes).toHaveLength(2);
+    expect(Math.min(...sizes)).toBe(97);
+    expect(Math.max(...sizes)).toBeGreaterThan(50_000);
+    other.more(null);
+    // Its extra bytes make it a wrong file, so it fails its own check and replaces nothing.
+    expect(await other.ended).toContain("mismatch");
+    expect(readFileSync(destination(), "utf8")).toBe("old");
+  });
+
   it("stops a changed source before sending any suffix", async () => {
     const frames: Uint8Array[] = [];
     async function* reply() {

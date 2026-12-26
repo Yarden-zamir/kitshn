@@ -2,10 +2,10 @@
 // an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
 // The delete dialog of an app card warns that `card.delete` alone leaves the app running.
 import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { pluginData, resultNotice } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -55,6 +55,8 @@ export interface CardOpsProps {
   readonly card: Card;
   readonly source: AppOpsSource;
   readonly jobs: JobsSource;
+  /** The reads that the line of the card asks for (`LookInside`). They wait, and show nothing of their own. */
+  readonly shut?: ReadonlySet<string>;
   readonly runAction: RunAction;
   /** `actions.schedules`: the next and last run of each scheduled Action. */
   readonly actionSchedules: ActionSchedulesSource;
@@ -73,15 +75,27 @@ export interface CardOpsProps {
 /** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
 export function CardOps(props: CardOpsProps) {
   const { card, source, jobs: jobsSource, refreshKey, onRemoved, linked = null } = props;
-  const problems = useLoad((call) => source.diagnostics(card.id, call), `${card.id} ${refreshKey}`);
+  const shutProblems = props.shut?.has("diagnostics.read") === true;
+  const shutJobs = props.shut?.has("jobs.list") === true;
+  const problems = useLoad(
+    async (call) => (shutProblems ? null : await source.diagnostics(card.id, call)),
+    `${card.id} ${refreshKey} ${shutProblems}`,
+  );
   const { state, reload } = problems;
+  /** What one approval opened, while the second read still waits for another. */
+  const got = useRef<ExecOpOutput<"jobs.list"> | null>(null);
   const jobs = useLoad(async (call) => {
-    const listed = pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">;
+    if (shutJobs) return null;
+    const listed =
+      got.current ?? (pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">);
+    got.current = null;
     if (linked === null || listed.jobs.some(({ jobId }) => jobId === linked)) return listed;
     // The list holds only the newest Jobs.
+    if (call.interactive) got.current = listed;
     const old = pluginData(await jobsSource.get(card.id, linked, call)) as ExecOpOutput<"jobs.get">;
+    got.current = null;
     return { ...listed, jobs: [...listed.jobs, old] };
-  }, `${card.id} ${refreshKey}`);
+  }, `${card.id} ${refreshKey} ${shutJobs}`);
   /** The Job whose output shows. */
   const [open, setOpen] = useState<JobId | null>(linked);
   const app = appKindOf(card);
@@ -91,10 +105,11 @@ export function CardOps(props: CardOpsProps) {
       {locked && (
         <Locked what="the problems and Jobs of this card" onUnlock={locked.unlock} why={locked.why} />
       )}
-      {state.status === "failed" && !state.locked && (
+      <AskLine load={problems} what="the problems of this card" />
+      {state.status === "failed" && !state.locked && !problems.asks && (
         <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}
-      {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
+      {state.status === "ready" && state.data && <Problems rows={problemsOf(state.data.cloudflare)} />}
       <CardActions
         {...props}
         run={props.runAction}
@@ -104,10 +119,11 @@ export function CardOps(props: CardOpsProps) {
           jobs.reload();
         }}
       />
-      {jobs.state.status === "failed" && !jobs.locked && (
+      <AskLine load={jobs} what="the Jobs of this card" />
+      {jobs.state.status === "failed" && !jobs.locked && !jobs.asks && (
         <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
       )}
-      {jobs.state.status === "ready" && app !== null && (
+      {jobs.state.status === "ready" && jobs.state.data && app !== null && (
         <CardDeployments
           {...props}
           jobs={jobs.state.data.jobs}
@@ -116,7 +132,7 @@ export function CardOps(props: CardOpsProps) {
           onChanged={jobs.reload}
         />
       )}
-      {jobs.state.status === "ready" && (
+      {jobs.state.status === "ready" && jobs.state.data && (
         <CardJobs
           {...props}
           jobs={jobs.state.data.jobs}
@@ -255,7 +271,8 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
 
 export interface AppDeleteDialogProps {
   readonly card: Card;
-  readonly app: AppKind;
+  /** Null: a later version of kitshn put something here that this one does not know. */
+  readonly app: AppKind | null;
   readonly onOpenCard: () => void;
   readonly onDelete: () => void;
   readonly onClose: () => void;
@@ -284,8 +301,14 @@ export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: Ap
     >
       <div className="panel-note" role="alert">
         <p>
-          Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
-          first, unless you already did.
+          {app === null ? (
+            "kitshn does not know what runs here, so it cannot stop it."
+          ) : (
+            <>
+              Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
+              first, unless you already did.
+            </>
+          )}
         </p>
       </div>
     </Dialog>

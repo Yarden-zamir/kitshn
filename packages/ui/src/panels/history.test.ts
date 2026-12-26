@@ -175,6 +175,8 @@ describe("CHANGE_WORDS", () => {
       "card.set_data": "card.set_data riffle note",
       "card.set_capability": "card.set_capability riffle workload",
       "card.remove_capability": "card.remove_capability riffle workload",
+      "card.look": "card.look riffle 1798200000000",
+      "card.look_end": "card.look_end riffle",
       "card.set_tags": "card.set_tags riffle tools",
       "site.configure": "site.configure riffle",
       "site.block_visitor": `site.block_visitor riffle visitor-${"0".repeat(40)}`,
@@ -196,6 +198,7 @@ describe("CHANGE_WORDS", () => {
       "member.attest": "member.attest Project Atlas · T3 on Studio",
       "place.set_ingress": "place.set_ingress studio lan",
       "place.set_mesh": "place.set_mesh studio off",
+      "place.set_local_network": "place.set_local_network studio off",
       "routes.configure": "routes.configure app studio",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
@@ -219,6 +222,7 @@ describe("CHANGE_WORDS", () => {
       "subscriptions.create": "subscriptions.create s1 job.ended card:riffle",
       "subscriptions.update": "subscriptions.update s1 job.ended card:riffle",
       "subscriptions.delete": "subscriptions.delete s1 job.ended room:games",
+      "subscriptions.end": "subscriptions.end s1 job.ended room:games",
     };
     expect(Object.keys(samples).sort()).toEqual(Object.keys(CHANGE_WORDS).sort());
     for (const [op, summary] of Object.entries(samples)) {

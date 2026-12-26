@@ -456,7 +456,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         name: "wait-for-approval",
         value: "s",
         completes: { like: ["120", "600"] },
-        about: "wait up to this many seconds for the approval of a local Worker deploy (maximum 86400)",
+        about: "wait up to this many seconds for each approval of a local deploy (maximum 86400)",
       },
     ],
     notes: [
@@ -613,7 +613,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     args: ["card"],
     usage: [
       "access <card> [--json]",
-      "access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]",
+      "access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]",
       "access edit <wire-id> [flags]",
       "access revoke <wire-id> [--preview] [--json]",
     ],
@@ -623,7 +623,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         // A card and up to `SHARE_MAX` people.
         arity: [2, 21],
         args: ["card", "member"],
-        about: "share a Card with people by email address, or with a Member by ID",
+        about: "share a Card with people by email address, a machine as machine:<name>, or a Member by ID",
       },
       { name: "edit", arity: 1, args: ["wire"], about: "change at least one condition on an existing Wire" },
       { name: "revoke", arity: 1, args: ["wire"], about: "remove one Wire by its exact ID" },
@@ -713,6 +713,32 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "address",
+    scope: "app",
+    group: "Publish & access",
+    summary: "give a page another address",
+    server: true,
+    arity: 2,
+    usage: ["address <page|address> <hostname> [--wait-for-approval <s>] [--json]"],
+    args: [{ look: ["site", "file"] }, { text: "the whole new address, such as report.example.com" }],
+    flags: [
+      {
+        name: "wait-for-approval",
+        value: "s",
+        completes: { like: ["120", "600"] },
+        about: "wait for the approval, then continue",
+      },
+      { name: "json", about: "print the page, its address and the one before" },
+    ],
+    examples: ["kitshn address report trip.example.com", "kitshn address old.example.com new.example.com"],
+    notes: [
+      "The old address stops answering at once. Nothing else about the page changes.",
+      "Of several addresses it replaces the main one, which is the first. The others stay.",
+      "Exit 3: the change waits for an approval. Run the same command again after it.",
+      "The address of an app from a recipe changes in its recipe.",
+    ],
+  },
+  {
     name: "share",
     scope: "app",
     group: "Publish & access",
@@ -774,6 +800,18 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "run one quoted line in /bin/sh on Linux or macOS",
       },
       { name: "no-stdin", short: "n", about: "send no stdin", not: ["json"] },
+      {
+        name: "stdin",
+        about: "send stdin also to a command that waits for approvals, which its request then says",
+        not: ["json", "no-stdin"],
+      },
+      {
+        name: "stdin-file",
+        value: "path",
+        completes: "file",
+        about: "send this file as the whole stdin; the machine starts nothing if other bytes arrive",
+        not: ["json", "stdin", "no-stdin"],
+      },
       { name: "cwd", value: "dir", completes: "text", about: "the folder on the machine" },
       { name: "env", value: "K=V", completes: "text", multiple: true, about: "an env value (repeat)" },
       SECRETS,
@@ -833,6 +871,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       SECRETS,
       { name: "stdin", about: "send stdin to the Action", not: ["json"] },
+      {
+        name: "stdin-file",
+        value: "path",
+        completes: "file",
+        about: "send this file as the whole stdin; the machine starts nothing if other bytes arrive",
+        not: ["json", "stdin"],
+      },
       DETACH,
       NOTIFY,
       JSON_FLAG,
@@ -1048,7 +1093,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 0,
     passthrough: true,
     usage: [
-      "ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
+      "ssh-agent --target <machine> [--for login|sign] [--key <fingerprint>] [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
       "ssh-agent init [--data <dir>] [--comment <label>] [--force]",
       "ssh-agent list [--target <machine> | --data <dir>] [--json]",
     ],
@@ -1070,7 +1115,22 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         only: [""],
         value: "s",
         completes: { like: ["120", "600"] },
-        about: "how long a signature waits for its Ask (default 120)",
+        about:
+          "how long a signature waits for its Ask (default 120), and the start for several approvals (default 900)",
+      },
+      {
+        name: "for",
+        only: [""],
+        value: "login|sign",
+        completes: { like: ["login", "sign"] },
+        about: "with several approvals: what the key is for, if the command does not show it",
+      },
+      {
+        name: "key",
+        only: [""],
+        value: "fingerprint",
+        completes: { like: ["SHA256:"] },
+        about: "with several approvals: which key, if the machine offers several",
       },
       { name: "env", only: [""], about: "print SSH_AUTH_SOCK for a shell", not: ["--"] },
       {

@@ -2,10 +2,18 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { siteEntries } from "./site-standing.ts";
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
-import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
+import {
+  isDeploy,
+  isLocalCall,
+  isMapOperation,
+  operationReference,
+  type LocalCall,
+} from "./operation-references.ts";
 import {
   OtherMap,
   gateSeveral,
@@ -17,7 +25,13 @@ import {
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
-import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
+import {
+  SERVICE_STARTS,
+  teardownProblem,
+  moveProblem,
+  checkSiteMoves,
+  type CheckSiteFiles,
+} from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -60,6 +74,8 @@ import {
   externalPluginOf,
   type JsonObject,
   isJsonObject,
+  addressChange,
+  hostnamesElsewhere,
   capabilityConfig,
   ownWorkloadIngress,
   workloadIngress,
@@ -77,10 +93,14 @@ import {
   callerLeaves,
   canUsePasskey,
   cardTarget,
+  machineLeaf,
   checkK105,
   covers,
   parseWireRequirements,
+  decodeExecOpInput,
   decodeOpInput,
+  decodeStatsOpInput,
+  isExecOpName,
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
@@ -95,6 +115,15 @@ import {
   kernelOps,
   kernelAskContext,
   kernelRequirements,
+  lookOps,
+  lookLevel,
+  isLook,
+  isTerminal,
+  lookMs,
+  type Level,
+  looksIntoData,
+  type LookOp,
+  isRestrictedVerifier,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -131,6 +160,7 @@ import {
   askBinding,
   askText,
   askTextOf,
+  said,
   labeledLines,
   renderAsk,
   type AskSpot,
@@ -163,6 +193,8 @@ import {
   type Refusal,
   type WireRequirement,
   type AskNames,
+  machinePlace,
+  type Said,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -176,7 +208,9 @@ import {
   type OpContext,
   type PluginOff,
   type PluginOp,
+  type Found,
   type Start,
+  Unchanged,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -207,7 +241,7 @@ import {
   ownRequest,
   encodeSpec,
   markUsed,
-  bindPeople,
+  bindStarted,
   pendingAsks,
   keepRepoLine,
   recordAnswer,
@@ -243,8 +277,15 @@ import {
 } from "./ask-state.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
+import { keyUse } from "./terminal-page.ts";
+import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
+import { lookEnds, openLooks } from "./looks.ts";
+import { endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
+import type { Page } from "./service-page.ts";
+import { provedLately } from "../identity/proof.ts";
+import { methods } from "../requests/evidence.ts";
 import {
   allSee,
   askNames,
@@ -254,9 +295,11 @@ import {
   type Asked,
   type Inputs,
 } from "./ask-names.ts";
+import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
+import { deployCovers } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -270,6 +313,7 @@ import {
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
+import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
   combinedRequirements,
@@ -288,6 +332,8 @@ import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "./parity.ts";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
@@ -297,7 +343,10 @@ import {
   removeCapability,
   setCapability,
 } from "./capability-hooks.ts";
-import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
+import { actionRunNeeds } from "./action-needs.ts";
+import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
@@ -360,6 +409,8 @@ export interface Caller {
    * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
    */
   readonly current?: () => boolean;
+  /** kitshn itself sends the call of this request. It runs on exactly that request, and never on another share. */
+  readonly onlyOn?: string;
   /**
    * The client id with which a machine, or an agent that it attests, signed in this request. A Pass of the request
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
@@ -368,6 +419,8 @@ export interface Caller {
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
+  /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
+  readonly lately?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
   readonly passkeyUnchecked?: true;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -392,6 +445,8 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  /** What several people approved for that button, and whether they stand by it now. null: kitshn cannot tell. */
+  readonly buttonApproved?: () => Approved | null;
   readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
@@ -427,6 +482,16 @@ export function siteButtonRefusal(
   if (requirements === null || requirements.length === 0) return refuse;
   if (requirements.some((need) => need.targetKind !== "card" || need.targetId !== scope.cardId))
     return refuse;
+  const approved = caller.buttonApproved?.();
+  if (approved === null)
+    return new OpFailure("offline", "kitshn cannot check this button now. Try again in a moment.");
+  if (approved) {
+    const own = (need: Requirement) => holdsNeed(graph, scope.grantedBy, need, approved.needs, now);
+    // A visitor reads this, so it names nothing.
+    return approved.stands && requirements.every(own)
+      ? null
+      : new OpFailure("refused", "This button does not work any more. Ask somebody who runs this app.");
+  }
   // No passkey and no Ask for the configurer: no session of theirs proves one now (as `grantUses` for hooks).
   const grantor = evaluateRule(graph, { caller: scope.grantedBy, passkey: false, requirements }, now);
   return grantor.verdict === "run"
@@ -594,10 +659,15 @@ export interface AskHint {
    * the real call, so a background read (Tab completion) can neither page an approver nor spend an approval.
    */
   readonly noAsk: boolean;
+  /** `REPEAT_HEADER` of the core: use the approvals that are there, and ask nobody anew. */
+  readonly repeats?: boolean;
 }
 
 /** The refusal of a call with `NO_ASK_HEADER` that would make an Ask. */
-export const NO_ASK_MESSAGE = "Skipped because X-Kitshn-No-Ask is set.";
+export const NO_ASK_MESSAGE = "This needs an approval, and nobody was asked.";
+/** The refusal of a call with `REPEAT_HEADER` whose approvals are gone. */
+export const GONE_MESSAGE =
+  "Another window used this approval, or something changed since. Nobody was asked again.";
 
 export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
 
@@ -614,10 +684,16 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** The last approval starts the call, so nobody has to send it again. */
+        readonly startsItself?: true;
+        /** The client offered input only because it always does, and the command will get none. */
+        readonly withoutInput?: true;
         readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };
   readonly events: readonly Broadcast[];
+  /** `OpFailure.verify`, for `verifyFirst` alone. */
+  readonly verify?: Verifying;
 }
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
@@ -637,8 +713,8 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for an op with `starts`. null while they are off, or no share of this kitshn needs them. */
-  readonly combined?: () => DeployRequests | null;
+  /** Combined approvals for a call without a login. null while they are off, or no share needs them (`any`: also then). */
+  readonly combined?: (any?: "any") => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -682,16 +758,24 @@ export class AskPendingSignal {
 }
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
-type AnyCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }[OpName];
+type DecodedCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }[OpName];
+type AnyCall =
+  Exclude<DecodedCall, { readonly op: "wire.share" }> | { readonly op: "wire.share"; readonly input: Share };
 
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
   readonly code: OpError["code"];
-  constructor(code: OpError["code"], message: string) {
+  /** `verify`: what a passkey would open, or that only a person on the spot may do it. */
+  constructor(
+    code: OpError["code"],
+    message: string,
+    readonly verify?: Verifying,
+  ) {
     super(message);
     this.code = code;
   }
 }
+type Verifying = SeveralCall | readonly Requirement[] | "in person";
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
@@ -702,7 +786,7 @@ const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 const RESUME_HINT =
   "Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.";
 export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
-const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
+export const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
 /**
  * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
@@ -721,7 +805,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
-function toOpError(error: unknown): OpError {
+export function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
@@ -775,11 +859,18 @@ export async function runOp(
         caller.plugin ||
         caller.siteButton ||
         caller.cause ||
-        caller.preview ||
-        plugins.body ||
-        (name !== "command.status" && !supportsOperation(name))
+        caller.preview
       )
         throw new OpFailure("refused", "This operation or caller does not support identity requests.");
+    }
+    const look = await lookFirst(storage, caller, name, rawInput, now, plugins);
+    if (look && !look.result.ok) return look;
+    if (look) {
+      // Its approvals are used up. They let this call run now, as any later one within the hour.
+      const { parentId: _used, ...login } = identity ?? {};
+      const next = { ...plugins, ...(identity && { identityRequest: login as OperationRequest }) };
+      const outcome = await runOp(storage, caller, name, rawInput, now, next);
+      return { ...outcome, events: [...look.events, ...outcome.events] };
     }
     const command = await prepareCommand(
       storage.sql,
@@ -790,22 +881,271 @@ export async function runOp(
       plugins,
       plugins.requestId,
     );
-    const replay = command?.replay();
-    if (replay) return replay;
-    if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
-    if (identity) caller = { ...caller, passkey: false };
-    const outcome = await dispatch(
-      storage,
-      command ? { ...caller, commandId: command.id } : caller,
-      name,
-      rawInput,
-      now,
-      command ? { ...plugins, command } : plugins,
+    const deploys = plugins.registry.ops.get(name)?.op.starts && isRecord(rawInput) && rawInput["cardId"];
+    const start = { card_id: deploys as CardId, op: name, caller: caller.memberId };
+    const replay = command?.replay(
+      typeof deploys === "string" ? findStart(storage.sql, start, now)?.job : undefined,
     );
+    if (replay) return replay;
+    // `verifyFirst` checks a verification of the caller itself.
+    if (identity?.parentId !== undefined && !operationReference(storage.sql, identity.parentId)?.window)
+      command?.goesOnWith(identity.parentId);
+    const run = (as: Caller) =>
+      dispatch(
+        storage,
+        command ? { ...as, commandId: command.id } : as,
+        name,
+        rawInput,
+        now,
+        command ? { ...plugins, command } : plugins,
+      );
+    // The call that a verification was for uses it itself, also when it comes with its own ID alone.
+    if (identity)
+      caller = {
+        ...caller,
+        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+      };
+    let outcome = await run(caller);
+    const { result } = outcome;
+    if (identity?.login && !result.ok && "error" in result && result.error.code === "passkey") {
+      command?.finish(outcome);
+      outcome = await verifyFirst(storage, caller, name, rawInput, plugins, identity, command, outcome, run);
+    }
     return command ? command.finish(outcome) : outcome;
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
+}
+
+/**
+ * Whether this caller can ask for a look. A connected client and a proxy token have what their owner gave, and a run
+ * of a repository asks for each read by itself, so that no other run reads on its approvals.
+ */
+const mayLook = (graph: Graph, id: MemberId) => {
+  const leaf = graph.members.get(id);
+  return (
+    id !== EVERYONE_MEMBER_ID &&
+    leaf?.kind === "leaf" &&
+    leaf.verifier !== "repo" &&
+    !isRestrictedVerifier(leaf.verifier) &&
+    !oauthMember(graph, id)
+  );
+};
+
+/** Whether only several people can give this caller what `need` asks for. */
+function onlyApproved(
+  graph: Graph,
+  caller: Caller,
+  need: Requirement,
+  now: number,
+  combined: DeployRequests,
+) {
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: [need] }, now);
+  return (
+    rule.verdict === "refuse" &&
+    rule.reason === "missing" &&
+    combined.readers(caller.memberId, [need]) !== null
+  );
+}
+/** The highest level above `view` at which this caller sees the data of a Site only with several approvals. */
+const dataLevel = (graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) =>
+  (["control", "use"] as const).find((level) =>
+    onlyApproved(graph, caller, { ...cardTarget(card.id), level, op: null }, now, combined),
+  );
+
+/** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
+function lookNeeds(
+  graph: Graph,
+  caller: Caller,
+  card: Card,
+  data: { readonly level?: Level | undefined } | null,
+  now: number,
+  combined: DeployRequests,
+): readonly LookOp[] {
+  const open = combined.looks(caller, card.id).flatMap(({ ops }) => ops);
+  const more = data?.level !== undefined && data.level !== "view";
+  return lookOps(card, data !== null).filter((op) => {
+    if (open.includes(op)) return false;
+    const need = { ...cardTarget(card.id), level: lookLevel(op), op };
+    if (onlyApproved(graph, caller, need, now, combined)) return true;
+    // An ordinary share reads a part of the data, and the look shows the rest.
+    const asker = { caller: caller.memberId, passkey: true, requirements: [need] };
+    return more && evaluateRule(graph, asker, now).verdict === "run";
+  });
+}
+
+/** Why this look cannot work. It asks nobody then. */
+function checkLook(
+  graph: Graph,
+  caller: Caller,
+  { cardId, ops, level }: OpInput<"card.look">,
+  now: number,
+  plugins: PluginRun,
+) {
+  const card = getCard(graph, cardId);
+  const data = ops.some(looksIntoData);
+  if (data && !ops.every(looksIntoData))
+    throw invalid("The data of a Site has a look of its own. Ask for it by itself.");
+  if (!data && level !== undefined) throw invalid("Only a look into the data of a Site has a level.");
+  const none = ops.find((op) => !lookOps(card, data).includes(op));
+  if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
+  const combined = plugins.combined?.();
+  if (!combined || !mayLook(graph, caller.memberId))
+    throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
+  // An open look never lengthens itself.
+  const needs = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  const reads = ops.filter((op) => !needs.includes(op));
+  if (reads.length > 0)
+    throw invalid(`You read this without a look inside: ${reads.join(", ")}. Leave it out.`);
+}
+
+/**
+ * Whoever may read the logs, Jobs or status of a Card only with several approvals asks once for all of it, for an hour
+ * (`card.look`). null: this call needs no look, or nobody could approve one.
+ */
+async function lookFirst(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome | null> {
+  const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
+  if (!isLook(name) || typeof cardId !== "string") return null;
+  if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
+  const combined = plugins.combined?.();
+  if (!combined) return null;
+  // Until this ran, a share that needs a verification counts as not there.
+  await combined.prepare();
+  const graph = loadGraph(storage.sql);
+  const card = graph.cards.get(cardId as CardId);
+  if (!card || !mayLook(graph, caller.memberId)) return null;
+  // Whoever started a Job follows it without any share.
+  const { jobId } = rawInput as { readonly jobId?: unknown };
+  if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
+  const data = looksIntoData(name);
+  if (data) {
+    // An ordinary share reads the data as its rules allow, and asks nobody for that.
+    const requirements = [{ ...cardTarget(card.id), level: lookLevel(name), op: name }];
+    const asker = { caller: caller.memberId, passkey: true, requirements };
+    if (evaluateRule(graph, asker, now).verdict !== "refuse") return null;
+  }
+  const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
+  const ops = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  if (!ops.includes(name)) return null;
+  // Nobody is asked for a read that its own input stops.
+  if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
+  else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else plugins.registry.prepare(name, rawInput);
+  // The request ID belongs to the call that somebody sent.
+  const { requestId: _id, ...rest } = plugins;
+  return runOp(storage, caller, "card.look", { cardId, ops, ...(level ? { level } : {}) }, now, {
+    ...rest,
+    body: null,
+  });
+}
+
+const recordLook = (
+  sql: SqlStorage,
+  by: MemberId,
+  summary: string,
+  now: number,
+  stays = "Nothing takes back what somebody read.",
+) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
+const looked = (data: object, changeId: ChangeId): OpOutcome => ({
+  result: { ok: true, data: { ...data, changeId } },
+  events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
+});
+const lookOf = (sql: SqlStorage, { cardId, request }: OpInput<"card.look_end">, now: number) =>
+  openLooks(sql, now).find((look) => look.id === request && look.cardId === cardId);
+/** What this End is about, an Action or a hook or webhook of a Site, if it runs on the approvals of that request. */
+const standingOf = (sql: SqlStorage, { cardId, request, action = "" }: OpInput<"card.look_end">) => {
+  const card = store.getCard(sql, cardId);
+  if (card === null) return undefined;
+  const found = siteEntries(activeConfigOf(card)).get(action)?.config ?? actionsOf(card)[action];
+  return found?.approval === request ? found : undefined;
+};
+function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">, now: number) {
+  const { cardId, request, action } = input;
+  if (action !== undefined) {
+    if (!standingOf(sql, input) || !endStanding(sql, request, action, { at: now, why: "end", by }))
+      throw new OpFailure("not-found", "This does not run by itself on these approvals any more.");
+    const stays = "It runs by itself again only on purpose, with Ask again on its card.";
+    return looked({}, recordLook(sql, by, `card.look_end ${cardId} ${action}`, now, stays));
+  }
+  if (!lookOf(sql, input, now)) throw new OpFailure("not-found", "This look inside is over already.");
+  lookEnds(sql, input.request, now);
+  return looked({}, recordLook(sql, by, `card.look_end ${input.cardId}`, now));
+}
+
+/** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
+const decides = (name: string) => name === "ask.answer" || name.startsWith("client.");
+
+/** What the last verification of this login opens, as if it had signed in with a passkey then. */
+function byPasskey({ sessions, login }: OperationRequest, name: string) {
+  const proof = login && !decides(name) ? provedLately(sessions, login.sessionRef) : null;
+  if (!proof) return { passkey: false };
+  const graph = loadGraph(sessions.sql);
+  const { member } = sessions.current(login!.sessionRef);
+  // A share can take the passkey of Cloudflare and no other proof.
+  const refuses = ([id, wire]: [string, { readonly who: MemberId }]) =>
+    leavesOf(graph, wire.who).has(member as MemberId) &&
+    combinedRequirements(graph, id)?.some(
+      (row) => row.kind === "verification" && !row.methods.includes(methods[proof.method]),
+    );
+  if ([...reviewGraph(graph).wires].some(refuses)) return { passkey: false };
+  return { passkey: true, passkeyAt: proof.at, lately: true as const };
+}
+
+/**
+ * A call of a person that needs a passkey, from a program that has none. The person verifies on a device of theirs, and
+ * the same call then runs as if it had come with a passkey login.
+ */
+async function verifyFirst(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  plugins: PluginRun,
+  login: OperationRequest,
+  command: Command | undefined,
+  failed: OpOutcome,
+  run: (as: Caller) => Promise<OpOutcome>,
+): Promise<OpOutcome> {
+  const inMap = `${name} needs you in person, with your passkey. Do it in the map.`;
+  const refusal = { result: { ok: false, error: { code: "refused", message: inMap } }, events: [] } as const;
+  const { op } = plugins.registry.ops.get(name) ?? {};
+  const cardId = isRecord(rawInput) ? rawInput["cardId"] : undefined;
+  const onCard =
+    op && typeof cardId === "string"
+      ? [{ ...cardTarget(cardId as CardId), level: op.level, op: gateOf(name) }]
+      : null;
+  const needs = failed.verify ?? onCard;
+  if (!needs || needs === "in person" || decides(name)) return refusal;
+  const describe = async (requirements: readonly Requirement[]): Promise<SeveralCall> => {
+    const text = op
+      ? pluginAskText(loadGraph(storage.sql), { name, op, requirements }, rawInput).text
+      : requirementsText(name, requirements);
+    const hash = await askBinding(plugins.askKey, text, rawInput);
+    return { op: name, text, hash, requirements, after: UNSTATED };
+  };
+  const call = "op" in needs ? needs : await describe(needs);
+  const now = Date.now();
+  const proved = { caller: caller.memberId, passkey: true };
+  // Somebody else would have to approve it after that, and the map asks both at once.
+  if (
+    askableVerdict(loadGraph(storage.sql), proved, call.requirements, call.askable ?? [], now, call.share)
+      .verdict !== "run"
+  )
+    return refusal;
+  const gated = gateSeveral(login, caller, { ...call, window: true }, command);
+  if (gated?.kind === "ask") return gated.outcome;
+  if (!gated?.id) return refusal;
+  storage.transactionSync(() => gated.use(now));
+  command?.startAnew();
+  const at = login.login && provedLately(login.sessions, login.login.sessionRef)?.at;
+  return run({ ...caller, passkey: true, passkeyAt: at ?? now, lately: true });
 }
 
 async function dispatch(
@@ -847,18 +1187,40 @@ async function dispatch(
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
     if (error instanceof AskPendingSignal) return error.outcome;
-    return { result: { ok: false, error: toOpError(error) }, events: [] };
+    const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
+    return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
 }
 
-function decode(name: string, rawInput: unknown): AnyCall {
+function decode(name: string, rawInput: unknown): DecodedCall {
   if (!isOpName(name)) throw new OpFailure("not-found", `No op ${name}.`);
   try {
     // The cast pairs `op` with the input type of the same name, which TypeScript cannot follow.
-    return { op: name, input: decodeOpInput(name, rawInput) } as AnyCall;
+    return { op: name, input: decodeOpInput(name, rawInput) } as DecodedCall;
   } catch (error) {
     throw new OpFailure("invalid", error instanceof Error ? error.message : String(error));
   }
+}
+
+/**
+ * The Member of the machine itself, for a caller whose map shows its card. One that it does not show answers as one that
+ * does not exist.
+ */
+export function machineMember(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  cardId: CardId,
+  now: number,
+): MemberId {
+  const card = graph.cards.get(cardId);
+  // Also one that they see only through a share with several approvals.
+  const shown = policyMap(identitySnapshot(sql), caller, now).visible.cards;
+  if (card === undefined || !shown.some(({ id }) => id === cardId))
+    throw new OpFailure("not-found", `No card ${cardId}.`);
+  const member = machineLeaf(graph, card);
+  if (member === null) throw invalid(`${cardTitle(card)} is no machine.`);
+  return member;
 }
 
 async function run(
@@ -877,12 +1239,25 @@ async function run(
       ? rawInput
       : null;
   const decoded = decode(name, reviewed ? reviewed["input"] : rawInput);
-  const call = decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input) } : decoded;
+  // Before the text and the binding of an Ask, so an approval is for this machine and not for whatever has its card later.
+  const machine = (cardId: CardId) =>
+    machineMember(storage.sql, loadGraph(storage.sql), caller.memberId, cardId, now);
+  const call =
+    decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input, machine) } : decoded;
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
+  if (call.op === "card.look_end") {
+    const standing = call.input.action !== undefined && standingOf(storage.sql, call.input);
+    const own = standing
+      ? standing.grantedBy === caller.memberId ||
+        standingBy(storage.sql, call.input.request)?.by.includes(caller.memberId) === true
+      : lookOf(storage.sql, call.input, now)?.caller === caller.memberId;
+    if (own && caller.memberId !== EVERYONE_MEMBER_ID && !caller.plugin && !caller.siteButton)
+      return storage.transactionSync(() => endLook(storage.sql, caller.memberId, call.input, now));
+  }
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
@@ -927,8 +1302,11 @@ async function run(
     (call.input.paused || call.input.lockdown || caller.plugin !== null)
   )
     throw invalid("Restart public pages separately from Pause.");
+  const moved = call.op === "card.set_capability" ? movedAddress(loadGraph(storage.sql), call.input) : null;
   const render = (input: typeof call.input) =>
-    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
+    moved
+      ? renderText({ text: moved.text }, input, { hosts: moved.hosts })
+      : renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
   const ownText = restart
     ? "Restart public pages"
     : draft
@@ -1179,6 +1557,7 @@ async function run(
     requirements,
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     inputs,
+    ...(moved ? { headline: moved.headline } : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
@@ -1238,7 +1617,8 @@ async function run(
           },
         }
       : {}),
-    ...(requestedWire ? { requestedWire, oneUse: true } : {}),
+    ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
+    ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
           share,
@@ -1258,6 +1638,7 @@ async function run(
   };
   /** What no approval can grant. Before the write, and before several people are asked. */
   const check = (approved: boolean) => {
+    if (call.op === "card.look") checkLook(graph, caller, call.input, now, plugins);
     const moveError = verifyMoves?.();
     if (moveError) throw invalid(moveError);
     if (call.op === "wire.set") {
@@ -1298,13 +1679,21 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null): OpOutcome => {
+  const write = (used: store.Ask | null, request: string | null = null): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
       const data = stageIcon(sql, call.input, image, now);
       if (!data) throw invalid("Icon storage is full. Images in use or in History stay available.");
       return { result: { ok: true, data }, events: [] };
+    }
+    if (call.op === "card.look_end") return endLook(sql, caller.memberId, call.input, now);
+    if (call.op === "card.look") {
+      // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
+      if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
+      const endsAt = plugins.combined!("any")!.openLook(request);
+      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const data = execute(
       sql,
@@ -1358,7 +1747,7 @@ async function run(
           paused,
           now,
           plugins.command,
-          asks ? severalOf(call.op, graph, caller, plugins) : null,
+          asks ? severalOf(sql, call.op, graph, caller, plugins) : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   check(gated.id !== null);
@@ -1425,7 +1814,7 @@ async function run(
   try {
     return storage.transactionSync(() => {
       gated.use(now);
-      const outcome = write(used);
+      const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
@@ -1456,6 +1845,43 @@ const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
     return [call.input.capability];
   return [];
 };
+
+/**
+ * What a request says when a new config gives a card another address, in place of "set the capability to (hidden)": the
+ * address decides, and nobody reads it in the name of a setting. null: the addresses stay.
+ */
+function movedAddress(graph: Graph, { cardId, capability, config }: OpInput<"card.set_capability">) {
+  const card = graph.cards.get(cardId);
+  const { added, gone, first } = addressChange(
+    card && capabilityConfig(card, capability),
+    config,
+    card ? hostnamesElsewhere(card, capability) : [],
+  );
+  const says = (hosts: readonly string[], text: string, headline: (card: Said) => Said) => ({
+    text,
+    hosts: hosts.map(showValue).join(", "),
+    headline: (names: AskNames) => headline(names.card(cardId)).text,
+  });
+  if (added.length > 0)
+    return says(
+      added,
+      "give the card {cardId} the address {hosts}",
+      (name) => said`Give ${name} the address ${added}`,
+    );
+  if (gone.length > 0)
+    return says(
+      gone,
+      "take the address {hosts} away from the card {cardId}",
+      (name) => said`Take the address ${gone} away from ${name}`,
+    );
+  return first === null
+    ? null
+    : says(
+        [first],
+        "make {hosts} the first address of the card {cardId}",
+        (name) => said`Make ${first} the first address of ${name}`,
+      );
+}
 
 /** A new hostname in a capability config needs `use` on the card of its zone, for the op that writes it (zones.ts). */
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
@@ -1605,6 +2031,7 @@ const personNeeded = (op: string) =>
   new OpFailure(
     "passkey",
     `This needs a person with a passkey: call it on /op/passkey/${op}, or through a share that asks a person for approval.`,
+    "in person",
   );
 
 /**
@@ -1636,7 +2063,7 @@ const allowed = (
   use(at) {
     if (approval === null) return;
     markUsed(sql, approval.id as AskId, at);
-    if (bindsOf(approval.shape).untilStart) bindPeople(sql, graph, approval.id as AskId, at);
+    if (isDeploy(approval.shape)) bindStarted(sql, graph, approval.id as AskId, at);
   },
   again,
 });
@@ -1660,25 +2087,135 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
   );
 }
 
+/** Something that acts for a member, such as a button or an event. Approvals that the member opened are not for it. */
+const notInPerson = (caller: Caller) =>
+  Boolean(caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause);
+
+/** The page of `exec.ssh_key` names these two. `ssh-keygen -Y sign -n` takes any word. */
+const SIGNS_FOR: ReadonlySet<string> = new Set(["git", "file"]);
+/**
+ * A signature on the approvals of `exec.ssh_key`: with the key and for the purpose of their page. The machine refuses
+ * data that is something else. Nobody is asked for a single signature, because the other side does not wait that long.
+ */
+function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): Gated | null {
+  const { cardId, purpose, fingerprint, data } = isRecord(input) ? input : {};
+  const requests = notInPerson(caller) ? null : combined?.();
+  if (!requests || typeof cardId !== "string") return null;
+  const use = keyUse(String(purpose), String(fingerprint));
+  const [open] = requests.looks(
+    caller,
+    cardId,
+    ({ terminal, from }) => terminal === "exec.ssh_key" && from === use,
+  );
+  if (open && purpose === "sshsig" && !SIGNS_FOR.has(sshsigNamespace(String(data)) ?? ""))
+    throw new OpFailure(
+      "refused",
+      "These approvals are for signatures of git and of files. Some services take another one as a login.",
+    );
+  if (open) return { kind: "run", id: open.id, approval: null, page: null, use: () => {}, again: () => null };
+  const need: Requirement = { ...cardTarget(cardId as CardId), level: "control", op: SSH_SIGN_OP };
+  if (requests.readers(caller.memberId, [need]) === null) return null;
+  throw new OpFailure(
+    "refused",
+    "Nobody approved this key for this now. Start kitshn ssh-agent again: it asks first.",
+  );
+}
+
 type Rule = ReturnType<typeof askableVerdict>;
+/** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
+export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
+  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
+type Several = NonNullable<ReturnType<typeof severalOf>>;
+/** `events.run on the machine studio`. A label can bring a machine that the caller does not see, so nothing names it. */
+export function needText(
+  graph: Graph,
+  caller: Pick<Caller, "memberId">,
+  { op, targetId }: Requirement,
+  combined: Pick<DeployRequests, "sees"> | null | undefined,
+): string {
+  const card = graph.cards.get(targetId as CardId);
+  if (!card || machinePlace(card) !== card.id) return `${op} on ${targetId}`;
+  const seen = combined?.sees(caller.memberId, card.id) === true;
+  return `${op} on ${seen ? `the machine ${card.id}` : "a machine that you do not see"}`;
+}
+/** Whoever may ask one person keeps the ordinary request, with its own lines. */
+export const withPage = (
+  several: Several | null,
+  page: Page | null | undefined,
+  graph: Graph,
+  caller: Caller,
+  combined: PluginRun["combined"],
+): Several | null =>
+  several &&
+  ((call, rule) => {
+    if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    /** Whether the people whom the caller can ask can give all of this. */
+    const give = (all: readonly Requirement[]) => combined?.("any")?.readers(caller.memberId, all) != null;
+    const { check, needs, adds, ...own } = page;
+    const said = call.inputs;
+    const shown = adds
+      ? { ...own, inputs: ((...by) => [...(said?.(...by) ?? []), ...adds(...by)]) satisfies Inputs }
+      : own;
+    if (!needs) {
+      const beforeAsk = (asks: boolean) => {
+        call.beforeAsk?.(asks);
+        check?.();
+      };
+      return several({ ...call, ...shown, beforeAsk }, rule);
+    }
+    const requirements = [...call.requirements, ...needs];
+    try {
+      const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
+      if (asked || !give(call.requirements)) return asked;
+      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
+      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
+      // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
+      const missing = needs.find((need) => !give([...call.requirements, need]));
+      throw new OpFailure(
+        "refused",
+        missing
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.("any"))}.`
+          : "Nobody was asked, because nobody can give all that this needs.",
+      );
+    } catch (error) {
+      if (!(error instanceof Unchanged)) throw error;
+      return { kind: "ask", outcome: { result: { ok: true, data: error.data }, events: [] } };
+    }
+  });
+
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
-function severalOf(
+export function severalOf(
+  sql: SqlStorage,
   op: string,
   graph: Graph,
   caller: Caller,
-  { identityRequest: login, combined, command }: PluginRun,
+  { identityRequest: login, combined, command }: Pick<PluginRun, "identityRequest" | "combined" | "command">,
 ) {
-  if (command?.legacyAsk() || notAsked(op)) return null;
+  if (command?.legacyAsk()) return null;
+  if (isLook(op) && caller.oidcRunId === undefined) {
+    if (notInPerson(caller)) return null;
+    return (call: SeveralCall, rule: Rule): Gated | null => {
+      const id = rule.verdict === "refuse" ? combined?.()?.look(caller, call.requirements) : null;
+      return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
+    };
+  }
+  if (asksNobody(op, caller)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
+  // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
+  // exists, and a passkey that only a login of the page could renew.
+  const oneAsks = (call: SeveralCall, rule: Rule) => {
+    if (rule.verdict !== "ask" || !call.command || ordinaryWaits(sql, caller, call)) return null;
+    const asker = { caller: caller.memberId, passkey: false, requirements: call.requirements };
+    return login || evaluateRule(graph, asker, Date.now()).verdict === "ask" ? combined?.("any") : null;
+  };
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login) {
-    const { sql } = login.sessions;
     const verifies = () =>
       hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
     // A request that exists is answered where it was made. Only a new one chooses.
     const keeps = (call: SeveralCall, rule: Rule) => {
-      if (isMissing(rule) || command?.asked) return true;
-      if (verifies()) return !ordinaryWaits(sql, caller, call);
+      if (isMissing(rule) || command?.asked || oneAsks(call, rule)) return true;
+      if (isMapOperation(op) && verifies()) return !ordinaryWaits(sql, caller, call);
       return severalWaits(login, caller, call);
     };
     return (call: SeveralCall, rule: Rule) =>
@@ -1690,7 +2227,7 @@ function severalOf(
   return (call: SeveralCall, rule: Rule) =>
     isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
       ? (combined?.()?.gate(caller, call, command) ?? null)
-      : null;
+      : (oneAsks(call, rule)?.gate(caller, call, command) ?? null);
 }
 
 /**
@@ -1724,6 +2261,7 @@ export function gate(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
+    reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -1733,15 +2271,17 @@ export function gate(
     personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
-    headline?: string;
+    headline?: string | ((names: AskNames) => string);
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
-    share?: OpInput<"wire.share">;
+    share?: Share;
     wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
+    command?: Describing["command"];
+    found?: Found | undefined;
   },
   paused: boolean,
   now: number,
@@ -1803,12 +2343,22 @@ export function gate(
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
-  const gated = rule.verdict === "run" ? null : several?.({ ...call, personPasskey: false }, rule);
+  // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
+  const verifies =
+    rule.verdict === "refuse" &&
+    rule.reason === "missing" &&
+    rule.passkeyHelps &&
+    askableVerdict(graph, { ...asker, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
+      .verdict === "run";
+  const gated =
+    rule.verdict === "run" || verifies ? null : several?.({ ...call, personPasskey: false }, rule);
   if (gated) return gated;
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
-    throw refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    const refused = refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
+    throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1826,7 +2376,8 @@ export function gate(
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
   const lines = call.oneTimeReview?.();
-  const needsPerson = !!call.personPasskey && !(caller.passkey && isPerson(graph, caller.memberId));
+  const needsPerson =
+    !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
   const personAsks =
     call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
   const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
@@ -1863,7 +2414,8 @@ export function gate(
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
-  if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
+  if (caller.ask.repeats) throw new OpFailure("approval", GONE_MESSAGE);
   return askOne(
     storage,
     graph,
@@ -1897,6 +2449,7 @@ function askOne(
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
   const hash = anonymous && retry ? fingerprint(call.hash, retry) : call.hash;
+  const sources = call.reads?.().sources;
   const approval =
     anonymous && !retry
       ? null
@@ -1909,6 +2462,7 @@ function askOne(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
+    decodeSpec(approval.spec).sources === sources &&
     // The run compares all of such a page with what really happens (`OtherMap`).
     ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
       saysTheSame(
@@ -1985,6 +2539,7 @@ function askOne(
         personAsks,
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
+        ...(sources === undefined ? {} : { sources }),
       },
       now,
       command,
@@ -2022,22 +2577,55 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
-  const own = caller.subscriber ? forOwnRepo(call) : null;
-  const repoId = own === null ? null : ownRepoId(loadGraph(storage.sql), caller.memberId, own);
+  const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
   if (repoId !== null) {
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
-  const { cardId } = call.input as { readonly cardId: CardId };
-  return inTurn(plugins.turns, cardId, async () => {
+  /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
+  const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    // The ordinary rule leaves out a share that needs several approvals.
     const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
+    // Until this ran, a share that needs a verification counts as not there.
     await combined?.prepare();
+    return { rule, combined };
+  };
+  const several =
+    op.asksFor && !call.requirements.length && !asksNobody(name, caller) ? plugins.combined?.() : null;
+  if (several) {
+    await several.prepare();
+    const requirements = op.asksFor!(call.input, pluginCaller(caller)).map((need) => ({
+      ...need,
+      op: need.op ?? name,
+    }));
+    const { cards } = loadGraph(storage.sql);
+    if (
+      requirements.length > 0 &&
+      requirements.every(({ targetId }) => cards.has(targetId as CardId)) &&
+      several.readers(caller.memberId, requirements)
+    )
+      call = { ...call, requirements };
+  }
+  // A workflow run asks for each read by itself, so it reads the data at the level of its share as well.
+  if (isLook(name) && looksIntoData(name) && caller.oidcRunId !== undefined) {
+    const combined = plugins.combined?.();
+    await combined?.prepare();
+    const graph = loadGraph(storage.sql);
+    const [need] = call.requirements;
+    const card = need && graph.cards.get(need.targetId as CardId);
+    const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
+    if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
+  }
+  if (!op.starts) {
+    if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
+    return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
+  }
+  const { cardId } = call.input as { readonly cardId: CardId };
+  return inTurn(plugins.turns, cardId, async () => {
+    const { rule, combined } = await ruled();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, live, version, content, values, running } = await op.starts!(
@@ -2060,7 +2648,7 @@ async function runPlugin(
     const goes = findStart(storage.sql, { card_id: cardId, op: name, caller: caller.memberId }, now);
     // Once this deploy itself went live, the version from before is gone, and its record says what the page said.
     const same = before ? before.values === hidden.values : goes?.plan === planOf(true);
-    const deploy = { plan: planOf(same), live, before, hidden, combined };
+    const deploy = { plan: planOf(same), live, before, hidden };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -2085,14 +2673,16 @@ async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: strin
   }
 }
 
-const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] => ({
-  ...(approvalId ? { approvalId } : {}),
+const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["caller"] => ({
+  basis,
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+  ...(caller.lately ? { lately: caller.lately } : {}),
   ...(caller.ask.noAsk ? { noAsk: true } : {}),
+  ...(caller.ask.repeats ? { repeats: true } : {}),
   ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
   ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
   ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
@@ -2105,6 +2695,11 @@ const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] =
 });
 
 /** What a subscription may do with its own repository without a share (`events/own-repo`). */
+/** The number of the repository that calls this about its own card, or null. */
+export function ownRepoOf(sql: SqlStorage, memberId: MemberId, call: PreparedCall): string | null {
+  const own = forOwnRepo(call);
+  return own === null ? null : ownRepoId(loadGraph(sql), memberId, own);
+}
 const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
   isRecord(input) &&
   (name === "github.set_check_run" ||
@@ -2112,6 +2707,9 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
     (name === "github.mint_token" && input["permission"] !== "write"))
     ? String(input["cardId"])
     : null;
+
+const NOT_OF_COPY =
+  "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
 
 async function runPrepared(
   storage: Storage,
@@ -2126,20 +2724,40 @@ async function runPrepared(
     live?: string | null;
     before?: Says | null | undefined;
     hidden?: Omit<Says, "lines">;
-    combined?: DeployRequests | null | undefined;
   } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
-  const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  const { text, spots, named } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
+  const { several: more } = call.op;
+  const reached = (requirements: readonly Requirement[]) =>
+    !!requirements.length &&
+    requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
+    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+  /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
+  const asksSeveral = () => {
+    // Such as the own clipboard of the caller, which needs no share.
+    if (!call.requirements.length) return false;
+    const graph = loadGraph(storage.sql);
+    if (!severalOf(storage.sql, name, graph, caller, plugins)) return false;
+    const { memberId, passkey } = caller;
+    const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
+    // A query shows the same page to one approver as to several.
+    return rule.verdict === "refuse"
+      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.("any") != null;
+  };
+  const combined = more !== undefined && asksSeveral() ? more : null;
   const hash = await askBinding(
     plugins.askKey,
     text,
-    deploy?.plan ? { plan: deploy.plan, live: deploy.live } : withoutFields(rawInput, call.op.unbound ?? []),
+    deploy?.plan
+      ? { plan: deploy.plan, live: deploy.live }
+      : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
@@ -2160,8 +2778,39 @@ async function runPrepared(
       };
     }
   }
+  let unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
+    () => null,
+    (error: unknown) => ({ error }),
+  );
+  const parts = combined?.partsBy
+    ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
+    : false;
+  const ofCopy = more?.fromCopy?.(call.input);
+  const copy = combined && ofCopy;
+  const ticketOf = (id: string, of: string) =>
+    askBinding(plugins.askKey, "copy.ticket", [id, caller.memberId, of]);
+  /** The request whose approvals cover this call, because it belongs to a copy that ran on them. */
+  let copied: string | null = null;
+  let facts: Found = {};
+  if (copy) {
+    const [id = ""] = copy.ticket.split(".");
+    const of = await copy.of();
+    if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
+  } else if (combined)
+    await combined.find(call.input, parts).then(
+      (found) => (facts = found),
+      (error: unknown) => (unready ??= { error }),
+    );
   const graph = loadGraph(sql);
-  const replay = plugins.command?.replay();
+  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
+  const same = deploy && {
+    card_id: (call.input as { readonly cardId: CardId }).cardId,
+    op: call.op.continues ?? name,
+    caller: caller.memberId,
+  };
+  // The plan took its time, and a start lives for a day.
+  const found = same && findStart(sql, { ...same, ...deploy }, Date.now());
+  const replay = plugins.command?.replay(found?.job);
   if (replay) return replay;
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
@@ -2182,13 +2831,6 @@ async function runPrepared(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
-  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
-  const same = deploy && {
-    card_id: (call.input as { readonly cardId: CardId }).cardId,
-    op: call.op.continues ?? name,
-    caller: caller.memberId,
-  };
-  const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
   const spent = caller.siteAction || caller.preview ? null : found?.approval;
   const holds = (start: StartRow, current: Graph, at: number) =>
@@ -2225,9 +2867,23 @@ async function runPrepared(
     : inputsOf(contract, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
-    beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
+    beginStart(
+      sql,
+      { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
+      now,
+    );
+  if (copy) {
+    if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
+    const [need] = call.requirements;
+    if (!copied || !need || !plugins.combined?.("any")?.copied(caller, copied, copy.op, need))
+      throw new OpFailure("refused", NOT_OF_COPY);
+  }
+  const covered =
+    copied !== null ||
+    (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
+  const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
-    unchecked || started
+    unchecked || started || covered
       ? allowed(sql, graph)
       : gate(
           storage,
@@ -2237,11 +2893,22 @@ async function runPrepared(
             op: name,
             text: reviewText,
             ...(spots.length > 0 ? { spots } : {}),
+            ...(reviewText === text ? { named } : {}),
             hash,
             requirements: call.requirements,
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
+            ...(facts.version !== undefined
+              ? { reads: () => ({ revision: facts.version!, sources: fingerprint(name, facts.version) }) }
+              : call.op.readsValues
+                ? {
+                    reads: () => ({
+                      revision: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                      sources: fingerprint(name, call.op.readsValues!(call.input, pluginCaller(caller))),
+                    }),
+                  }
+                : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
@@ -2249,14 +2916,30 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(call.op.beforeAsk
-              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-              : {}),
+            ...(combined ? { found: facts } : {}),
+            ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
+            ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
+            beforeAsk(asks) {
+              call.op.beforeAsk?.(call.input, caller.memberId, asks);
+              // A copy can name many files, so a ticket never turns into a request for each of them.
+              if (asks && ofCopy) throw new OpFailure("refused", NOT_OF_COPY);
+              if (asks && unready) throw unready.error;
+            },
           },
           paused,
           now,
           plugins.command,
-          !call.op.starts || deploy?.plan ? severalOf(name, graph, caller, plugins) : null,
+          name === SSH_SIGN_OP
+            ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
+            : !call.op.starts || deploy?.plan
+              ? withPage(
+                  severalOf(sql, name, graph, caller, plugins),
+                  combined?.page ?? forCaller,
+                  graph,
+                  caller,
+                  plugins.combined,
+                )
+              : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   // The caller could not deploy when this call came.
@@ -2265,23 +2948,23 @@ async function runPrepared(
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
-  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
+  if (gated.id === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
   const chosen =
-    used === null || target?.targetKind !== "card"
+    (used === null && gated.id === null) || target?.targetKind !== "card"
       ? {}
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
   // Whoever needs no approval any more goes on by their own right.
   if (used === null && found) started ??= { ...found, approval: null };
-  if (!siteConfig && (used !== null || plugins.command || deploy))
+  if (!siteConfig && (gated.id !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       gated.use(now);
       if (deploy?.plan) started ??= begin(gated.id);
-      plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
+      plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
   const authorized = () => {
@@ -2289,6 +2972,8 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
+    if (gated.id !== null && !used)
+      return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -2305,8 +2990,19 @@ async function runPrepared(
       reusable(current, used, call.requirements, at, { accepted: true })
     );
   };
+  const request = combined && parts && !gated.approval ? gated.id : null;
+  /** The request that a read of the data of a Site runs on, also where an ordinary share would show a part of it. */
+  const reads =
+    !used && isLook(name) && looksIntoData(name)
+      ? (gated.id ?? plugins.combined?.()?.look(caller, call.requirements))
+      : null;
+  const level = reads
+    ? (operationReference(sql, reads)?.review.spec.requirements.find(({ op }) => op === null)?.level ??
+      "view")
+    : null;
   const context: OpContext = {
     authorized,
+    ...(request && { ticket: async (of: string) => `${request}.${await ticketOf(request, of)}` }),
     ...(siteConfig
       ? {
           authorizeSiteCommit: (commit: () => string) => {
@@ -2315,33 +3011,46 @@ async function runPrepared(
               return replay.data["changeId"];
             if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
             const at = Date.now();
-            const fresh = gate(
-              storage,
-              loadGraph(sql),
-              caller,
-              {
-                op: name,
-                text: reviewText,
-                hash,
-                requirements: call.requirements,
-                after,
-                inputs,
-                recheckOnly: true,
-              },
-              false,
-              at,
-            );
+            // `use` checks the approvals of several people again.
+            const fresh =
+              gated.id !== null && !used
+                ? gated
+                : gate(
+                    storage,
+                    loadGraph(sql),
+                    caller,
+                    {
+                      op: name,
+                      text: reviewText,
+                      hash,
+                      requirements: call.requirements,
+                      after,
+                      inputs,
+                      recheckOnly: true,
+                    },
+                    false,
+                    at,
+                  );
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
             gated.use(at);
             const changeId = commit();
-            plugins.command?.confirm({ changeId }, used?.id);
+            plugins.command?.confirm({ changeId }, gated.id ?? undefined);
             return changeId;
           },
         }
       : {}),
     chosenRelease: chosen,
-    caller: pluginCaller(caller, used?.id as AskId | undefined),
+    caller: pluginCaller(
+      caller,
+      used
+        ? { kind: "ask", id: used.id as AskId }
+        : reads && level
+          ? { kind: "request", id: reads, level }
+          : gated.id !== null
+            ? { kind: "request", id: gated.id }
+            : OWN_SHARES,
+    ),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
@@ -2385,8 +3094,11 @@ export function startGoesOn(
   const ask = store.getAsk(sql, start.approval);
   return ask
     ? !approvalLapsed(graph, ask, decodeSpec(ask.spec), now, true)
-    : combined()?.holds(start.approval) === true;
+    : combined()?.holds(allOf(start.approval)) === true;
 }
+
+/** Each step of a release needs what its start needed. */
+const gateOf = (name: string) => (name.startsWith("release.") ? "release.deploy" : name);
 
 /** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
 function selfCheckedRefusal(
@@ -2401,8 +3113,7 @@ function selfCheckedRefusal(
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
   if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
-  // Each step of a release needs what its start needed.
-  const op = call.name.startsWith("release.") ? "release.deploy" : call.name;
+  const op = gateOf(call.name);
   const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op };
   const verdict = evaluateRule(
     graph,
@@ -2576,14 +3287,18 @@ export function refusal(
   verdict: Refuse,
   name: string,
   now: number,
-  share?: OpInput<"wire.share">,
+  share?: Share,
 ): OpFailure {
   if (verdict.reason !== "missing")
     return refused({
       reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
     });
   if (verdict.passkeyHelps)
-    return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
+    return new OpFailure(
+      "passkey",
+      `This op needs a passkey: retry on /op/passkey/${name}.`,
+      verdict.missing.map(({ requirement }) => requirement),
+    );
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
@@ -2607,7 +3322,7 @@ function checkApprover(graph: Graph, asks: MemberId | null) {
   if (problem !== null) throw invalid(problem);
 }
 
-export function checkShare(graph: Graph, share: OpInput<"wire.share">, now: number) {
+export function checkShare(graph: Graph, share: Share, now: number) {
   const problem = shareProblem(graph, share, now);
   if (problem !== null) throw invalid(problem);
 }
@@ -2683,8 +3398,12 @@ export interface Describing {
   again?: boolean;
   release?: AskSpec["release"];
   sameCall?: string;
+  /** A read of values: where they come from (`OpBase.readsValues`), as a digest. */
+  sources?: string;
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
+  /** A release of a page: what the request binds and says, with the names of this map (page.ts). */
+  page?: ((graph: Graph) => ReturnType<typeof pageAsk>) | undefined;
   oneUse?: boolean;
   lasting?: true;
   personPasskey?: boolean;
@@ -2694,17 +3413,21 @@ export interface Describing {
   lines?: readonly AskLine[];
   /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
   inputs?: Inputs;
+  /** A command, apart from the words around it. */
+  command?: ((names: AskNames) => ShownCommand) | undefined;
+  /** What it found out for several approvers (`OpBase.several`). */
+  found?: Found | undefined;
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
-  headline?: string;
+  headline?: string | ((names: AskNames) => string);
   /** The access that the caller of this function computed. null: it cannot tell. */
   gained?: Proposal["gained"] | null;
   wire?: string;
   requestedWire?: OpInput<"wire.set">;
-  share?: OpInput<"wire.share">;
+  share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
@@ -2714,15 +3437,20 @@ export function describeAsk(
   sql: SqlStorage,
   graph: Graph,
   caller: Caller,
-  ask: Describing,
+  call: Describing,
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
   finished?: Graph,
 ): AskSpec & Classified {
-  const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
+  // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
+  const plain =
+    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
+  const known = plain ? namedGraph(graph, plain) : graph;
+  const ask = call.page ? { ...call, ...call.page(known) } : call;
+  const { op } = ask;
   const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
@@ -2756,6 +3484,7 @@ export function describeAsk(
     ...(release ? { release } : {}),
     ...(ask.fields ? { fields: ask.fields } : {}),
     ...(ask.sameCall ? { sameCall: ask.sameCall } : {}),
+    ...(ask.sources ? { sources: ask.sources } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
@@ -2768,6 +3497,9 @@ export function describeAsk(
     text: named ? named(names) : (ask.text as string),
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
+    // An ordinary Ask shows its text. What this reads of the map would only end it earlier.
+    ...(approver === null && ask.found?.now ? { passing: ask.found.now.map(({ text }) => text) } : {}),
+    ...(ask.command === undefined || approver !== null ? {} : { command: ask.command(names) }),
     requirements: ask.requirements,
     pending: [],
     usedAt: null,
@@ -2782,10 +3514,6 @@ export function describeAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
-  const plain =
-    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
-  const known = plain ? namedGraph(graph, plain) : graph;
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
     member ??
@@ -2797,6 +3525,8 @@ export function describeAsk(
           now,
           ask.wireChange,
           next && plain ? namedGraph(next, plain, graph) : next,
+          allSee(graph, readers, now),
+          approver === null,
         ));
   const lines = [
     ...(ask.lead ?? []),
@@ -2804,14 +3534,18 @@ export function describeAsk(
     ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
+    // An ordinary Ask shows its text, as before.
+    ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
-  const { undo, access } = ask.after;
+  const { access } = ask.after;
+  const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
-  const headline = ask.headline ?? proposal.headline;
+  const headline =
+    (typeof ask.headline === "function" ? ask.headline(names) : ask.headline) ?? proposal.headline;
   const said = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
@@ -3154,7 +3888,7 @@ export async function gateDeployEnsure(
     readonly sameCall?: string;
     onAsk?: (id: string) => void;
     /** The release of a page: what the Ask binds and shows (page.ts). */
-    readonly page?: ReturnType<typeof pageAsk>;
+    readonly page?: Describing["page"];
     readonly deferUse?: boolean;
     readonly now: number;
   },
@@ -3196,11 +3930,11 @@ export async function gateDeployEnsure(
     newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
   if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
-  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("approval", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
     : null;
-  if (options.noAsk && changed) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (options.noAsk && changed) throw new OpFailure("approval", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&
@@ -3263,7 +3997,7 @@ export async function gateDeployEnsure(
       ...(options.release ? { release: options.release } : {}),
       ...(options.sameCall ? { sameCall: options.sameCall } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
-      ...options.page,
+      ...(options.page ? { page: options.page } : {}),
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
       ...(options.deploy === undefined ? {} : { deploy: options.deploy }),
@@ -3276,13 +4010,15 @@ export async function gateDeployEnsure(
 /** Spends an approval that `gateDeployEnsure` left unused (`deferUse`), inside the caller's write transaction. */
 export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): void {
   const ask = store.getAsk(sql, approvalId);
+  const graph = loadGraph(sql);
   if (
     ask === null ||
     ask.state !== "approved" ||
-    !reusable(loadGraph(sql), ask, decodeSpec(ask.spec).requirements, now, { accepted: true })
+    !reusable(graph, ask, decodeSpec(ask.spec).requirements, now, { accepted: true })
   )
     throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
   markUsed(sql, approvalId, now);
+  bindStarted(sql, graph, approvalId, now);
 }
 
 /**
@@ -4824,7 +5560,10 @@ function execute(
       writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });
       // Private safety (section 2.1): a card that enters Private loses its direct Wires; Undo brings them back.
       if (toRoomId === PRIVATE_ROOM_ID) writer.dropWires("cards", cardId);
-      return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
+      const changeId = done(`card.move ${cardId} to ${toRoomId}`);
+      // The move is right for the card, so it goes on. Its page and Health say the same.
+      const warning = missedIn(sql, graph, { ...getCard(graph, cardId), roomId: toRoomId });
+      return { changeId, ...(warning && { warning }) };
     }
     case "routes.configure": {
       const placeId = routeSource(graph, call.input);
@@ -4937,14 +5676,19 @@ function execute(
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
+    case "card.look":
+    case "card.look_end":
+      throw new Error("A look changes no map.");
     case "card.set_data":
     case "card.set_tags":
     case "room.rename":
       return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
-      const { cardId, capability } = call.input;
+      const { cardId, capability, version } = call.input;
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
+      if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))
+        throw refused({ reason: "settings-changed" });
       const config =
         capability === "values_meta" && card !== undefined
           ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
@@ -5010,18 +5754,19 @@ function execute(
       });
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
-    case "place.set_mesh": {
-      const { placeId, mesh } = call.input;
+    case "place.set_mesh":
+    case "place.set_local_network": {
+      const { placeId, ...setting } = call.input;
       if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh.");
+        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh and no local network.");
       const card = found(store.getCard(sql, placeId), "card", placeId);
       const place = card.capabilities.place;
       if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
       writer.capability(placeId, "place", {
-        config: { ...place.config, mesh },
+        config: { ...place.config, ...setting },
         grantedBy: place.grantedBy,
       });
-      return { changeId: done(`place.set_mesh ${placeId} ${mesh}`) };
+      return { changeId: done(`${call.op} ${placeId} ${Object.values(setting)[0]}`) };
     }
     case "room.delete": {
       const { roomId } = call.input;
@@ -5129,6 +5874,8 @@ function execute(
       if (callerSession.passkeyUnchecked && !lockdown && pauseModeOf(sql) === "lockdown")
         throw new OpFailure("refused", "kitshn went into lockdown meanwhile. Nothing changed.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
+      // After it, everybody verifies again.
+      if (paused && store.identityEnabled(sql)) sql.exec("DELETE FROM verification_proofs");
       if (lockdown) endDayApprovals(sql);
       if (!paused) {
         endReturn(sql, now);

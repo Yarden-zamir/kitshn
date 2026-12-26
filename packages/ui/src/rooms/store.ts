@@ -19,6 +19,7 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -578,10 +579,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
             const lastResult = results.at(-1);
-            setNotice(
-              reloaded.failure ??
-                (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
-            );
+            // The page that follows a request says whom it waits for, and stops saying so with the wait.
+            const followed =
+              lastResult && "identityRequest" in lastResult && mapRequestWatcher() !== undefined;
+            if (reloaded.failure !== null || !followed)
+              setNotice(
+                reloaded.failure ??
+                  (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
+              );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );

@@ -36,7 +36,7 @@ import { Database } from "bun:sqlite";
 import type { ServerWebSocket } from "bun";
 import { Schema } from "effect";
 import { decodeJwt, type JWTVerifyGetKey } from "jose";
-import { mkdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   type AccessTable,
@@ -105,6 +105,17 @@ export interface SiteEvents {
   publish(event: SiteSubmission): Promise<SubmissionReply>;
 }
 const NO_EVENTS: SiteEvents = { takes: () => false, publish: async () => "ack" };
+
+/** Waits until the disk holds a file, or the names in a folder. Windows cannot do the second. */
+export function toDisk(path: string): void {
+  if (process.platform === "win32") return;
+  const file = openSync(path, "r");
+  try {
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
 
 /** The data of one Active Site on this machine: `site.db`, its upload folder and its live sockets. */
 export class MachineSiteBackend extends DiskSiteBackend {
@@ -214,6 +225,12 @@ export class MachineSiteBackend extends DiskSiteBackend {
   /** Writes the WAL into `site.db`, so a copy of the folder holds every committed write. */
   checkpoint(): void {
     this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
+  /** Writes the whole database into one new file, which no connection has open. */
+  saveTo(path: string): void {
+    this.#db.prepare("VACUUM INTO ?").run(path);
+    toDisk(path);
   }
 
   close(): void {

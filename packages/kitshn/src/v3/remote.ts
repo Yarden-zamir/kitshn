@@ -3,7 +3,7 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
-import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
+import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -12,19 +12,41 @@ import {
   SESSION_CLOSE,
   askResubmits,
   sessionHostname,
+  storageText,
+  LOCAL_ROUTE_STATES,
+  type LocalRouteState,
 } from "@kitshn/core/client";
 import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
-import { CliError, RefusedError, SignedOutError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
+  CliError,
+  NotApproved,
+  RefusedError,
+  SignedOutError,
+  UsageError,
+  errorText,
+  fail,
+} from "../cli-error.ts";
+import {
+  type OpAnswer,
   HttpAnswerError,
   askLink,
+  withoutStdin,
   credentials,
   hasOidc,
   opClient,
@@ -40,6 +62,7 @@ import {
   askStaysOpen,
   callData,
   couldNotRead,
+  NO_INPUT,
   dataOf,
   isRecord,
   cardsAndMachines,
@@ -50,8 +73,10 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
+import { runApproved, stoppedText } from "./approval.ts";
 import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
+import { onOwnNetwork } from "./local-network.ts";
 import {
   ACCESS_TOKEN_HEADER,
   configDir,
@@ -155,6 +180,8 @@ export function githubMasked(client: OpClient, io: CliIo): OpClient {
 export interface Place {
   readonly connection?: import("@kitshn/core/client").MachineConnection;
   readonly checkAllowed?: boolean;
+  /** Whether a Session from here goes straight to the machine, or why not. An older kitshn sends none. */
+  readonly localRoute?: LocalRouteState;
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
@@ -176,8 +203,12 @@ export interface CardRef {
   readonly empty?: "publish" | "view";
   /** The live version of a Site on the edge. */
   readonly release?: string;
+  /** kitshn still connects its addresses. `failed`: the last try did not work. */
+  readonly connecting?: "waiting" | "failed";
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
+  /** Which settings those are, for a change that replaces only them. */
+  readonly versions: Readonly<Record<string, number | undefined>>;
 }
 
 /** The config of one capability of a card, or an empty object when it has none. */
@@ -204,6 +235,15 @@ interface AskRef {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+/** One field of each capability of a card in `state.read`. */
+const capabilitiesOf = <T>(card: Record<string, unknown>, field: (each: Record<string, unknown>) => T) =>
+  Object.fromEntries(
+    Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
+      key,
+      isRecord(each) ? field(each) : undefined,
+    ]),
+  );
 
 /** The parts of `state.read` that the CLI reads. The Worker owns its schema, so this reads loosely. */
 export async function readState(
@@ -262,6 +302,9 @@ export async function readState(
             checkAllowed: place["checkAllowed"] === true,
           }
         : {}),
+      ...LOCAL_ROUTE_STATES.filter((state) => state === place["localRoute"]).map((localRoute) => ({
+        localRoute,
+      }))[0],
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
     })),
@@ -282,12 +325,11 @@ export async function readState(
       ...(card["empty"] === "publish" || card["empty"] === "view" ? { empty: card["empty"] } : {}),
       ...(typeof card["release"] === "string" ? { release: card["release"] } : {}),
       ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
-      configs: Object.fromEntries(
-        Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
-          key,
-          isRecord(each) ? each["config"] : undefined,
-        ]),
-      ),
+      ...(card["connecting"] === "waiting" || card["connecting"] === "failed"
+        ? { connecting: card["connecting"] }
+        : {}),
+      configs: capabilitiesOf(card, (each) => each["config"]),
+      versions: capabilitiesOf(card, ({ version }) => (typeof version === "number" ? version : undefined)),
     })),
     myAsks: asks(state["myAsks"]),
     asksToAnswer: asks(state["asksToAnswer"]),
@@ -471,14 +513,63 @@ export function grantOf(name: string, data: unknown): SessionGrant {
   return fail(`${name} answered no Pass for a Session.`);
 }
 
+export const clockTime = (at: number) =>
+  new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** The Sessions that ended because their time was over, which is no failure to explain. */
+const endedInTime = new WeakSet<Session>();
+/** A terminal closes without a warning otherwise, and takes the work in it along. */
+const WARN_MS = 5 * 60_000;
+/**
+ * Opens a connection that several people may have approved for a time. It says a little before the end that kitshn
+ * closes it, and afterwards why it closed. `what`: `terminal` or `connection`. `again`: the words that ask anew, without
+ * a command of the caller, which can hold a secret.
+ */
+async function openTimed(
+  remote: Remote,
+  name: string,
+  data: unknown,
+  [key, route]: readonly [SessionKey, SessionRoute],
+  what: string,
+  again: readonly string[],
+): Promise<Session> {
+  const grant = grantOf(name, data);
+  const session = await openSession(remote, grant, key, route);
+  const { endsAt } = grant;
+  if (endsAt === undefined) return session;
+  const { io } = remote;
+  const at = clockTime(endsAt);
+  const left = endsAt - Date.now();
+  const closes = `kitshn closes this ${what} at ${at}, as approved.`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (left <= WARN_MS) io.err(closes);
+  else
+    timer = setTimeout(
+      () =>
+        io.err(`\n${closes} Work that takes longer goes on with: kitshn run <machine> --detach -- <command>`),
+      left - WARN_MS,
+    );
+  void session.ended.then(({ code }) => {
+    clearTimeout(timer);
+    // The machine closes it by its own clock. Anything else ended by itself.
+    if (code !== SESSION_CLOSE.revoked || Date.now() < endsAt - 5000) return;
+    endedInTime.add(session);
+    io.err(`\nkitshn closed this ${what} at ${at}, as approved. Ask again with: kitshn ${shellLine(again)}`);
+  });
+  return session;
+}
+
 export function openSession(
   remote: Remote,
   grant: SessionGrant,
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
+  const { local, ...tunnel } = grant;
+  const addresses =
+    local?.addresses.filter((address) => onOwnNetwork(address, remote.io.interfaces?.())) ?? [];
   return Session.open(
-    grant,
+    local && addresses.length > 0 ? { ...tunnel, local: { ...local, addresses } } : tunnel,
     key,
     route,
     remote.io.openSocket ?? webSocket,
@@ -549,9 +640,16 @@ export async function runJobSession(
   stdin: boolean | AsyncIterable<Uint8Array>,
   timeoutMs: number | null = null,
   shellHint?: string,
+  /** The Job that this Session started, which the machine stops when the Session ends. */
+  job?: { readonly cardId: string; readonly jobId: string },
 ): Promise<number> {
+  const check =
+    job === undefined
+      ? "Check the Job before retrying."
+      : `See how it ended before you run it again: kitshn jobs ${shellLine([job.cardId, job.jobId])}\nLong work goes on without this Session if you start it with --detach (not with --sync).`;
   let interrupts = 0;
   let timedOut = false;
+  let arrived = 0;
   const timer =
     timeoutMs === null
       ? undefined
@@ -568,18 +666,27 @@ export async function runJobSession(
     }) ?? (() => {});
   try {
     const exit = await pumpJob(session, {
-      stdout: io.write,
+      stdout: (bytes) => {
+        arrived += bytes.byteLength;
+        return io.write(bytes);
+      },
       stderr: stderrOf(io),
       stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
     return jobCode(io, exit, shellHint);
   } catch (error) {
-    if (timedOut && error instanceof SessionError)
+    if (!(error instanceof SessionError)) throw error;
+    if (timedOut)
       return fail(
-        `Command timed out after ${timeoutMs! / 1000} s. Closed the Session. Check the Job before retrying.`,
+        `Command timed out after ${timeoutMs! / 1000} s. ${job ? `This told the machine to stop Job ${job.jobId}.` : "Closed the Session."} ${check}`,
       );
-    if (interrupts > 1 && error instanceof SessionError) return INTERRUPTED;
-    throw error;
+    if (interrupts > 1) return INTERRUPTED;
+    const cut = `${error.message} Its output is not complete: ${arrived} bytes arrived.`;
+    if (job === undefined) throw new SessionError(cut, error.passing);
+    throw new SessionError(
+      `${cut} The machine stops Job ${job.jobId} once it notices, but nobody confirmed that here. ${check}`,
+      error.passing,
+    );
   } finally {
     clearTimeout(timer);
     stop();
@@ -594,6 +701,10 @@ export interface RunFlags {
   readonly secrets: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
+  /** Nobody named it, so a command that waits for approvals runs without it, or not at all if it holds a file. */
+  readonly stdinByDefault?: "drop" | "refuse";
+  /** A file as the whole input, which the machine checks before it starts the command. */
+  readonly stdinFile?: string;
   readonly detach: boolean;
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
@@ -615,21 +726,55 @@ export function runArgv(machine: Place, argv: readonly string[], sh: string | un
   return ["/bin/sh", "-c", "--", sh];
 }
 
+/** All of a file, read before anybody is asked, so a later change of it changes nothing. */
+function inputFile(path: string): Uint8Array {
+  // One byte more shows that a file is too large, whatever its size is.
+  const bytes = new Uint8Array(EXACT_INPUT_MAX_BYTES + 1);
+  let size = 0;
+  try {
+    const file = openSync(path, "r");
+    try {
+      for (let read = -1; read !== 0 && size < bytes.length; size += read)
+        read = readSync(file, bytes, size, bytes.length - size, null);
+    } finally {
+      closeSync(file);
+    }
+  } catch (error) {
+    return usage(`--stdin-file cannot read ${safeText(path)}: ${errorText(error)}`);
+  }
+  if (size <= EXACT_INPUT_MAX_BYTES) return bytes.slice(0, size);
+  return usage(
+    `--stdin-file takes at most ${EXACT_INPUT_MAX_BYTES / 1024 / 1024} MB. Copy a larger file with kitshn cp first.`,
+  );
+}
+async function* only(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  yield bytes;
+}
+
 /** The input fields of `exec.run` and `action.<name>` besides the target, and the Session key when one opens. */
 async function runInput(flags: RunFlags) {
   const session = !flags.json && !flags.detach;
+  const file = flags.stdinFile === undefined ? null : inputFile(flags.stdinFile);
+  if (file && !session)
+    return usage("--stdin-file needs the output here: it goes with neither --json nor --detach.");
   const key = session ? await sessionKey() : null;
   const input = {
     ...(flags.cwd === null ? {} : { cwd: flags.cwd }),
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
-    stdin: session && flags.stdin,
+    stdin: session && (flags.stdin || file !== null),
+    ...(file
+      ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }
+      : {}),
+    ...(session && flags.stdin && flags.stdinByDefault && !file
+      ? { stdinByDefault: flags.stdinByDefault }
+      : {}),
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
     ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
     ...(key === null ? {} : { key: key.thumbprint }),
   };
-  return { input, key };
+  return { input, key, file };
 }
 
 /** What `exec.run` and `action.<name>` answered: a Session, the end of the Job (`wait`), or the started Job. */
@@ -641,6 +786,7 @@ async function finishRun(
   key: SessionKey | null,
   route: SessionRoute | null,
   flags: RunFlags,
+  file: Uint8Array | null,
   shellHint?: string,
 ): Promise<number> {
   const { io } = remote;
@@ -668,13 +814,72 @@ async function finishRun(
   const grant = grantOf(name, data);
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
+  const without = data["stdin"] === false;
+  if (file && data["checksInput"] !== true)
+    return fail(
+      "This kitshn cannot check a file before the command starts, so nothing was sent and nothing ran. Update kitshn, or copy the file with kitshn cp first.",
+    );
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
-    flags.stdin,
+    file ? only(file) : flags.stdin && !without,
     flags.timeoutMs,
     shellHint,
+    { cardId, jobId: grant.jobId },
   );
+}
+
+/** How long a command waits for its approvals, for an agent as for a person. */
+const APPROVALS_MS = 15 * 60_000;
+
+/** The data of a read that may need the approvals of several people first, for an agent as for a person. */
+export const readApproved = async (remote: Remote, name: string, input: object, options?: CallOptions) =>
+  dataOf(remote.client, name, await callApproved(remote, name, input, options));
+
+/** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
+export async function callApproved(
+  remote: Remote,
+  name: string,
+  input: object,
+  options?: CallOptions,
+): Promise<OpAnswer> {
+  const { io, client } = remote;
+  const answer = await client.call(name, input, options);
+  if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
+  const send = (repeats: boolean) =>
+    client.call(name, answer.withoutInput ? withoutStdin(input) : input, { ...options, repeats });
+  const { data } = await pollAsk(remote, answer.askId, 0);
+  const asked = isRecord(data) ? data : {};
+  const who = text(asked["approverName"]);
+  io.err(
+    safeText(
+      who
+        ? `Waiting for ${who} to approve: ${text(asked["text"]) || name}`
+        : `Waiting for the approvals of ${name}.`,
+    ),
+  );
+  const result = await runApproved(remote, name, answer, {
+    ms: options?.requestWait?.timeoutMs ?? APPROVALS_MS,
+    combined: true,
+    send,
+    waiting: (askId) => {
+      io.err(`${askLink(client.server, askId)}?request=1`);
+      if (answer.withoutInput) io.err(NO_INPUT);
+    },
+  });
+  if (result.stopped === null) return result.answer;
+  if (result.stopped === "verify")
+    throw new NotApproved(
+      `The approval of ${name} was used already. Look at the Jobs before you run it again.`,
+    );
+  if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
+    throw new NotApproved(stoppedText(name, result.stopped));
+  if (result.unreadable)
+    return fail(
+      `Cannot wait for the approvals of ${name}: ${result.problem} Nothing ran. This is the request: ${askLink(client.server, result.askId)}?request=1`,
+    );
+  // Nobody answered in time. The request stays open, and the same command goes on with it.
+  return { ok: false, askId: result.askId, identityRequest: true };
 }
 
 /** `kitshn run <word>` of a caller that kitshn tells no machines: the word may be the machine or the command. */
@@ -702,7 +907,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   const cardId = machine.placeId;
   const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
+  const { input, key, file } = await runInput(flags);
   // A single word may be a valid executable path. Suggest a shell only after the actual spawn failed.
   const line = command.length === 1 ? command[0] : undefined;
   const hint =
@@ -713,11 +918,11 @@ export async function run(remote: Remote, target: string, argv: readonly string[
     safeText(target) === target
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
-  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
+  const answer = await callApproved(remote, "exec.run", { cardId, argv: command, ...input });
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
-  return finishRun(remote, "exec.run", cardId, data, key, route, flags, hint);
+  return finishRun(remote, "exec.run", cardId, data, key, route, flags, file, hint);
 }
 
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
@@ -740,9 +945,9 @@ export async function doAction(
   }
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, name, { cardId, params, ...input });
-  return finishRun(remote, name, cardId, data, key, route, flags);
+  const { input, key, file } = await runInput(flags);
+  const data = dataOf(remote.client, name, await callApproved(remote, name, { cardId, params, ...input }));
+  return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
 
 // ── ssh ─────────────────────────────────────────────────────────────────────
@@ -918,7 +1123,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
     const data = await step(
-      callData(remote.client, "exec.ssh", {
+      readApproved(remote, "exec.ssh", {
         cardId: placeId,
         ...(login === null ? {} : { user: login }),
         sshPublicKey,
@@ -930,7 +1135,8 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const answered = isRecord(data) ? data["user"] : undefined;
     if (typeof answered !== "string" || answered === "") return fail("exec.ssh answered no user.");
     writeFileSync(join(dir, "id-cert.pub"), `${cert.trim()}\n`, { mode: 0o600 });
-    opening = openSession(remote, grantOf("exec.ssh", data), key, route);
+    const again = ["ssh", ...(user === null ? [] : ["--user", user]), target];
+    opening = openTimed(remote, "exec.ssh", data, [key, route], "terminal", again);
     dials = dialServer(await step(opening), SSH_PORT, remote.io.err);
     const socket =
       process.platform === "win32" ? `\\\\.\\pipe\\kitshn-ssh-${randomUUID()}` : join(dir, "proxy.sock");
@@ -1007,7 +1213,7 @@ async function serveDials(io: CliIo, session: Session, port: number, local: numb
     );
     const end = await Promise.race([signal, session.ended]);
     if (end === "signal") return EXIT.ok;
-    io.err(`kitshn: ${closeText(end.code, end.reason)}`);
+    if (!endedInTime.has(session)) io.err(`kitshn: ${closeText(end.code, end.reason)}`);
     return EXIT.failed;
   } finally {
     stop();
@@ -1029,8 +1235,9 @@ export async function forward(remote: Remote, target: string, ports: string) {
   const cardId = await placeOf(remote.client, target);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, "exec.forward", { cardId, port, key: key.thumbprint });
-  const session = await openSession(remote, grantOf("exec.forward", data), key, route);
+  const data = await readApproved(remote, "exec.forward", { cardId, port, key: key.thumbprint });
+  const again = ["forward", target, ports];
+  const session = await openTimed(remote, "exec.forward", data, [key, route], "connection", again);
   return serveDials(remote.io, session, port, local, localPort === undefined);
 }
 
@@ -1048,8 +1255,12 @@ export async function connect(remote: Remote, target: string, local: number | nu
     typeof body["port"] === "number" ? body["port"] : fail(`the port card ${label} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
-  const session = await openSession(remote, grantOf("ports.connect", data), key, route);
+  const data = await readApproved(remote, "ports.connect", { cardId, key: key.thumbprint });
+  const session = await openTimed(remote, "ports.connect", data, [key, route], "connection", [
+    "connect",
+    target,
+    ...(local === null ? [] : ["--port", String(local)]),
+  ]);
   return serveDials(remote.io, session, port, local ?? port, local === null);
 }
 
@@ -1125,6 +1336,7 @@ function channel() {
     readonly dropped: (error: Error) => void;
   };
   const items: Item[] = [];
+  let size = 0;
   let ended = false;
   let stopped = false;
   let failure: unknown;
@@ -1134,12 +1346,17 @@ function channel() {
     push: (bytes: Uint8Array) =>
       new Promise<void>((taken, drop) => {
         if (stopped) return drop(dropped());
+        size += bytes.byteLength;
         items.push({ bytes, taken, dropped: drop });
         wake?.();
       }),
     end: () => {
       ended = true;
       wake?.();
+    },
+    /** The bytes that went in. */
+    get size() {
+      return size;
     },
     /** Ends the channel from the side that takes the bytes. True when the side that pushes had not ended yet. */
     get finished() {
@@ -1200,9 +1417,24 @@ function valueOf<T>(result: PromiseSettledResult<T>): T {
 
 // The source identifies folders before a receiver starts. Each regular-file endpoint runs once,
 // under its own fresh Pass. Only a successful source exit becomes EOF at the receiver.
-async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute) {
+async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute, file: FileCopy) {
   const { COPY_COMMAND, copyEndpoint } = await import("./send.ts");
-  const sourcePlace = source.kind === "remote" ? await machineOf(remote.client, source.target) : null;
+  /** After a break, kitshn or the machine can be away for a moment too. */
+  const passing = async <T>(call: Promise<T>) => {
+    try {
+      return await call;
+    } catch (error) {
+      const { problem, again } = readProblem(remote.io, error);
+      throw file.again && again ? new SessionError(problem, true) : error;
+    }
+  };
+  const placeOf = async (end: CpEnd) => {
+    if (end.kind === "local") return null;
+    const place = file.places.get(end.target) ?? (await machineOf(remote.client, end.target));
+    file.places.set(end.target, place);
+    return place;
+  };
+  const sourcePlace = await placeOf(source);
   const paths = (sourcePlace ? onWindows(sourcePlace, source.path) : process.platform === "win32")
     ? win32
     : posix;
@@ -1222,20 +1454,23 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
   ) => {
     if (!place) return copyEndpoint(argv, remote.io.cwd, stdin, stdout, () => abort.signal.throwIfAborted());
     const key = await sessionKey();
-    const grant = grantOf(
-      "exec.run",
-      await callData(remote.client, "exec.run", {
-        cardId: place.placeId,
-        argv,
-        stdin: true,
-        key: key.thumbprint,
-      }),
-    );
+    const input = { cardId: place.placeId, argv, stdin: true, key: key.thumbprint };
+    // Nobody waits for an approval in the middle of a copy, so a new try never asks for one.
+    const call = callData(remote.client, "exec.run", input, file.again ? { noAsk: true } : {});
+    const grant = grantOf("exec.run", await passing(call));
     abort.signal.throwIfAborted();
-    const session = await openSession(remote, grant, key, route);
+    const { local: _local, ...tunnel } = grant;
+    const session = await openSession(remote, file.tunnelOnly ? tunnel : grant, key, route);
     sessions.push(session);
+    session.watchClosely();
+    file.ways.add(wayOf(session, route));
+    if (sessions.length === (source.kind === sink.kind ? 2 : 1)) file.started = true;
     abort.signal.throwIfAborted();
-    const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) });
+    const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) }).catch((error) => {
+      // Not when this side closed it, because the other Session of the copy broke.
+      if (session.local && !abort.signal.aborted) file.tunnelOnly = true;
+      throw error;
+    });
     if (exit.code !== 0 || exit.error !== undefined)
       throw new CliError(
         exit.error ?? "The file copy failed. Check that the machine runs a current kitshn daemon.",
@@ -1250,12 +1485,14 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
       const folder = Buffer.from(bytes).toString() === "null";
       first.resolve(!folder);
       if (folder) return;
+      const about: unknown = JSON.parse(Buffer.from(bytes).toString());
+      if (isRecord(about) && typeof about["size"] === "number") file.size = about["size"];
     } else if (awaitingOffset) {
       const answer: unknown = JSON.parse(Buffer.from(bytes).toString());
-      if (isRecord(answer) && typeof answer["start"] === "number" && answer["start"] > 0)
-        remote.io.err(`kitshn: verified ${answer["start"]} bytes. Resuming the copy.`);
+      file.verified = isRecord(answer) && typeof answer["start"] === "number" ? answer["start"] : 0;
+      if (file.verified > 0) remote.io.err(`kitshn: verified ${file.verified} bytes. Resuming the copy.`);
       awaitingOffset = false;
-    }
+    } else file.sent += bytes.byteLength;
     await data.push(bytes);
   }).then(() => {
     if (!identified) throw new CliError("The source closed without identifying the file.");
@@ -1275,7 +1512,7 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
       await read;
       return false;
     }
-    const sinkPlace = sink.kind === "remote" ? await machineOf(remote.client, sink.target) : null;
+    const sinkPlace = await placeOf(sink);
     abort.signal.throwIfAborted();
     write = run(sinkPlace, [COPY_COMMAND, "write", sink.path, name, binding], data, async (bytes) => {
       awaitingOffset = true;
@@ -1296,6 +1533,69 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
   }
 }
 
+/** What the tries of one copy know of each other. */
+class FileCopy {
+  readonly places = new Map<string, Place>();
+  /** The routes that carried a part of it. */
+  readonly ways = new Set<string>();
+  size = 0;
+  /** The bytes that this copy sent, over all its tries. */
+  sent = 0;
+  /** Where the last try went on. */
+  verified = 0;
+  /** Every Session of a try was open, so the caller may do this and a later failure is a break. */
+  started = false;
+  /** This is not the first try. */
+  again = false;
+  /** A direct Session of this copy broke, so the rest goes through the tunnel. */
+  tunnelOnly = false;
+}
+
+/** The waits before a copy tries again after a break. A try that found more bytes at the target starts them anew. */
+const COPY_WAITS_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
+
+/** Copies one file, and goes on after a break. Null when the source is no regular file. */
+async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd): Promise<FileCopy | null> {
+  const { io } = remote;
+  const file = new FileCopy();
+  for (let best = 0, tries = 0; ; tries += 1) {
+    try {
+      // A login can end during a long copy, so each try reads it again.
+      return (await copyOnce(remote, source, sink, await sessionRoute(remote), file)) ? file : null;
+    } catch (error) {
+      if (!file.started || !(error instanceof SessionError) || !error.passing) throw error;
+      if (file.verified > best) tries = 0;
+      best = Math.max(best, file.verified);
+      const ms = COPY_WAITS_MS[tries];
+      if (ms === undefined)
+        throw new CliError(
+          `${error.message} The copy stopped after ${tries} tries that brought nothing new. Run the same command again to go on from the last verified byte.`,
+        );
+      io.err(`kitshn: ${error.message} Trying again in ${ms / 1000} s.`);
+      await (io.sleep ?? wait)(ms);
+      file.again = true;
+    }
+  }
+}
+
+/** What the last line of `kitshn cp` says about the bytes. */
+function copiedText(size: number, sent: number, ms: number, ways: ReadonlySet<string>) {
+  const seconds = Math.max(ms, 1) / 1000;
+  return [
+    `${storageText(size)} in ${seconds < 100 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds / 60)} min`}`,
+    ...(sent < size ? [`${storageText(size - sent)} of it was there already`] : []),
+    ...(sent > 0 ? [`${storageText(Math.round(sent / seconds))}/s`] : []),
+    [...ways].join(" and "),
+  ].join(", ");
+}
+
+const wayOf = (session: Session, route: SessionRoute) =>
+  session.local
+    ? "directly on your local network"
+    : route.kind === "relay"
+      ? "through the relay of kitshn"
+      : "through the tunnel";
+
 /**
  * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
  * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
@@ -1307,8 +1607,15 @@ export async function cp(remote: Remote, from: string, to: string) {
   const sink = cpEnd(to, remote.io.cwd);
   if (source.kind === "local" && sink.kind === "local")
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
+  const began = performance.now();
   const route = await sessionRoute(remote);
-  if (await copyRegular(remote, source, sink, route)) return EXIT.ok;
+  const done = (size: number, sent: number, ways: ReadonlySet<string>) => {
+    const facts = copiedText(size, sent, performance.now() - began, ways);
+    remote.io.out(`Copied ${safeText(from)} -> ${safeText(to)} (${facts})`);
+    return EXIT.ok;
+  };
+  const file = await copyRegular(remote, source, sink);
+  if (file !== null) return done(file.size, file.sent, file.ways);
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
   const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
     const place = await machineOf(remote.client, end.target);
@@ -1385,8 +1692,9 @@ export async function cp(remote: Remote, from: string, to: string) {
     ]);
     // The side that packs stopped because the side that unpacks ended first, so only the side that unpacks counts.
     if (cut) return valueOf(written);
-    const code = valueOf(read);
-    return code !== 0 ? code : valueOf(written);
+    const code = valueOf(read) || valueOf(written);
+    const ways = new Set(sessions.map((session) => wayOf(session, route)));
+    return code === EXIT.ok ? done(bytes.size, bytes.size, ways) : code;
   } finally {
     for (const session of sessions) session.close();
   }
@@ -1478,11 +1786,11 @@ export async function jobs(
   args: readonly string[],
   flags: { readonly json: boolean; readonly follow: boolean; readonly stdin: boolean },
 ) {
-  const { client, io } = remote;
+  const { io } = remote;
   const [cardId, jobId] = args;
   if (cardId === undefined) return usage("jobs needs a machine or a card.");
   if (command === null && jobId === undefined) {
-    const data = await callData(client, "jobs.list", { cardId });
+    const data = await readApproved(remote, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];
     if (flags.json) io.out(JSON.stringify(rows));
     else
@@ -1507,21 +1815,25 @@ export async function jobs(
   if (jobId === undefined) return usage(`jobs ${command} needs a Job id.`);
   switch (command) {
     case null:
-      io.out(JSON.stringify(await callData(client, "jobs.get", { cardId, jobId }), null, 2));
+      io.out(JSON.stringify(await readApproved(remote, "jobs.get", { cardId, jobId }), null, 2));
       return EXIT.ok;
     case "stop":
-      await callData(client, "jobs.stop", { cardId, jobId });
+      await readApproved(remote, "jobs.stop", { cardId, jobId });
       io.err(`kitshn: stopped ${jobId}.`);
       return EXIT.ok;
     case "attach": {
       const route = await sessionRoute(remote);
       const key = await sessionKey();
-      const data = await callData(client, "jobs.attach", { cardId, jobId, key: key.thumbprint });
-      return runJobSession(
-        io,
-        await openSession(remote, grantOf("jobs.attach", data), key, route),
-        flags.stdin,
-      );
+      const data = await readApproved(remote, "jobs.attach", { cardId, jobId, key: key.thumbprint });
+      const again = ["jobs", "attach", cardId, jobId, ...(flags.stdin ? ["--stdin"] : [])];
+      const session = await openTimed(remote, "jobs.attach", data, [key, route], "connection", again);
+      try {
+        return await runJobSession(io, session, flags.stdin);
+      } catch (error) {
+        await session.ended;
+        if (endedInTime.has(session)) return EXIT.failed;
+        throw error;
+      }
     }
     case "logs": {
       const encoder = new TextEncoder();
@@ -1529,12 +1841,18 @@ export async function jobs(
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
       const read = (name: string, input: object) =>
-        callData(client, name, input, flags.follow ? { signal: AbortSignal.timeout(READ_MS) } : {});
+        readApproved(remote, name, input, flags.follow ? { limitMs: READ_MS } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
         if (!isRecord(job)) return fail("jobs.get answered no Job.");
         return job["state"] === "queued" || job["state"] === "running" ? null : job;
+      };
+      /** Nobody approves this read. That is the answer, whatever became of the Job. */
+      const notApproved = (error: unknown) => error instanceof NotApproved || error instanceof AskedError;
+      const unlessDenied = (error: unknown) => {
+        if (error instanceof NotApproved) throw error;
+        return null;
       };
       let over = null as Record<string, unknown> | null;
       let quiet = 0;
@@ -1559,14 +1877,14 @@ export async function jobs(
         try {
           data = await read("jobs.output", { cardId, jobId, from });
         } catch (error) {
-          if (!flags.follow) throw error;
+          if (!flags.follow || notApproved(error)) throw error;
           if (over !== null) {
             // A Job that never started has none.
             const { problem, again } = readProblem(io, error);
             if (again) io.err(`kitshn: ${couldNotRead(`the last output of Job ${jobId}`, problem)}`);
             return jobEnd(io, jobId, over);
           }
-          if (failures % QUIET_READS === 0) over = await ended().catch(() => null);
+          if (failures % QUIET_READS === 0) over = await ended().catch(unlessDenied);
           // Its machine can be back since the read failed, with the last output.
           if (over === null) await again(error);
           continue;
@@ -1598,7 +1916,7 @@ export async function jobs(
         else {
           await sleep(POLL_MS);
           // The caller of an older kitshn may read the output and not the Job, so a refusal here ends nothing.
-          if (++quiet % QUIET_READS === 0) over = await ended().catch(() => null);
+          if (++quiet % QUIET_READS === 0) over = await ended().catch(unlessDenied);
         }
       }
     }
@@ -1720,6 +2038,7 @@ export async function pollAsk(
   readonly state: string;
   readonly data: unknown;
   readonly problem?: string;
+  readonly unreadable?: boolean;
   readonly waited: boolean;
 }> {
   const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
@@ -1741,7 +2060,8 @@ export async function pollAsk(
       if (state !== "pending" || over) return { state, data: last, waited };
       waited = true;
     } else {
-      if (over || !read.again) return { state: "pending", data: last, problem: read.problem, waited };
+      if (over || !read.again)
+        return { state: "pending", data: last, problem: read.problem, waited, unreadable: !read.again };
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
@@ -2007,7 +2327,7 @@ export async function logsLive(
   // fails before the op mints a Pass or makes an Ask. Like `logsInput`, the CLI knows only the built-in kinds.
   const route = kind === "cf-app" ? null : await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
+  const data = await readApproved(remote, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
     const session = await openSession(
       remote,

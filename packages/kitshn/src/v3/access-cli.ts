@@ -8,9 +8,11 @@ import {
   normalizeWireRequirements,
   type PolicyWire,
   parseWireRequirements,
-  UNSEEN_APPROVER,
   UNSEEN_RECIPIENT,
   type BuiltinOutput,
+  UNSEEN_APPROVER,
+  UNSEEN_PERSON,
+  isUnseenApprover,
   type OpOutput,
   type CardId,
   type Wire,
@@ -102,7 +104,10 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
       ? parseWireRequirements(w.requirements).map((row) => {
           switch (row.kind) {
             case "approval":
-              return "approval by " + approverText(row.memberId, row.self);
+              return (
+                "approval by " +
+                approverText(isUnseenApprover(row.memberId) ? UNSEEN_PERSON : row.memberId, row.self)
+              );
             case "signed-check":
               return `signed check ${row.predicate} for ${row.subject} by ${row.issuers.join(" or ")} ${canonicalJson(row.parameters)}`;
             case "verification": {

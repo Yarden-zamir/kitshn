@@ -1,14 +1,15 @@
-import { deployOperations, identityMapOperations, isJsonObject, mapOperations } from "@kitshn/core";
+import type { Part } from "../requests/authority.ts";
+import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
-import { getMember } from "../db/store.ts";
+import { getMember, identityEnabled } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
+import type { StandingEnd } from "./standing.ts";
 
 type LocalName = (typeof mapOperations)[number];
 export type DeployName = (typeof deployOperations)[number];
-export const supportsOperation = (name: string) => identityMapOperations.some((op) => op === name);
 export const isMapOperation = (name: string) => mapOperations.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   isMapOperation(call.op);
@@ -28,10 +29,53 @@ export interface Described {
   place?: CardId;
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
-export type Projection = { identity: Identity; review: Described; run?: Omit<Run, "attempt"> };
-/** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
+export type Projection = {
+  identity: Identity;
+  review: Described;
+  run?: Omit<Run, "attempt">;
+  /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */
+  window?: true;
+  /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
+  values?: string;
+  /** Why the caller asks, in its own words. */
+  intent?: string;
+  /** The command that the last approval starts. Without it, the caller sends its call again. */
+  start?: { op: string; input: unknown; provenBy: string };
+  /** The Job that the request started. */
+  job?: string;
+  /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
+  provenBy?: string;
+  /** The login that used the approvals. Where they took a verification, no other login goes on with them. */
+  usedBy?: string;
+  /** When a look inside is over (looks.ts). */
+  until?: number;
+  /** `ports.open_door`: the IP address that the port is open for. */
+  from?: string;
+  /** kitshn closed what ran on that look. */
+  ended?: true;
+  /** The Actions and subscriptions that run by themselves on its approvals, and how one of them ended (standing.ts). */
+  stands?: readonly {
+    readonly name: string;
+    /** What people approved for this one. What the request holds for another one does not count for it. */
+    readonly needs: readonly string[];
+    /** The shares and people that this one rests on. Missing: nobody looked since it began, so all of them count. */
+    readonly part?: Part;
+    readonly ended?: StandingEnd;
+    readonly dropped?: number;
+  }[];
+  /** The recipe that the request changes. A newer one of the same caller takes its place. */
+  recipe?: RecipePart;
+  /** How all of them ended. */
+  standsUntil?: StandingEnd;
+};
+/** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
+export interface RecipePart {
+  readonly key: string;
+  readonly names: readonly string[];
+}
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-export const keepsRequest = (name: string) => isMapOperation(name) || isDeploy(name);
+/** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
+export const isSharing = (name: string) => ["wire.set", "wire.delete", "identity.trust"].includes(name);
 
 export type Asker = Pick<
   Caller,
@@ -63,6 +107,9 @@ export function currentIdentity(sql: SqlStorage, identity: Identity) {
   return identity;
 }
 
+/** Whether several people approve it. An ordinary request has no row here. */
+export const isSeveral = (sql: SqlStorage, id: string) =>
+  identityEnabled(sql) && operationReference(sql, id) !== null;
 export function operationReference(sql: SqlStorage, id: string) {
   const row = sql
     .exec<{ projection: string }>("SELECT projection FROM request_operation_refs WHERE parent=?", id)

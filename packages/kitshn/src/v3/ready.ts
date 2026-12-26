@@ -7,7 +7,7 @@ import {
   type Readiness,
   type ReadinessCall,
 } from "@kitshn/core/client";
-import { grantInput, parseAccess, repositoryId, type AccessFlags } from "./access.ts";
+import { grantInput, machineOf, parseAccess, repositoryId, type AccessFlags } from "./access.ts";
 import { fail, usage } from "../cli-error.ts";
 import type { OpClient } from "./client.ts";
 import { EXIT, pickNamed, safeText, type CliIo } from "./common.ts";
@@ -20,20 +20,19 @@ function proposal(op: string, cardId: string, flags: AccessFlags, value?: string
   switch (op) {
     case "wire.set": {
       if (!value) return usage("Choose a Member ID for the proposed Wire.");
-      const grant = parseAccess(["grant", cardId, value], flags);
+      const machine = machineOf(value);
+      const grant = parseAccess(["grant", cardId, machine ?? value], flags);
       if (grant.kind === "share")
         return usage(
           "Name a Member ID. To check a share by address, use kitshn access grant with --preview.",
         );
       if (grant.kind !== "grant") return usage("Choose the proposed grant conditions.");
-      return {
-        op,
-        input: grantInput(
-          grant,
-          (id) => id,
-          (id) => id,
-        ),
-      };
+      const input = grantInput(
+        grant,
+        (id) => id,
+        (id) => id,
+      );
+      return { op, input: machine === null ? input : { ...input, who: { machine } } };
     }
     case "exec.forward":
       if (value !== undefined && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535))
@@ -104,6 +103,10 @@ export async function ready(
     const state =
       unknown && op !== "wire.delete" ? await passiveState(client, catalog).catch(() => null) : null;
     if (state !== null) {
+      const machine = (word: string) => {
+        const name = machineOf(word);
+        return name === null ? null : `machine:${findCard(state, name)?.id ?? name}`;
+      };
       const member = (word: string) =>
         repositoryId(word) ??
         pickNamed(state.members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ??
@@ -112,7 +115,7 @@ export async function ready(
         op,
         findCard(state, id)?.id ?? id,
         flags.approver === undefined ? flags : { ...flags, approver: member(flags.approver) },
-        op === "wire.set" && value !== undefined ? member(value) : value,
+        op === "wire.set" && value !== undefined ? (machine(value) ?? member(value)) : value,
       );
       if (JSON.stringify(named) !== JSON.stringify(call)) {
         call = named;

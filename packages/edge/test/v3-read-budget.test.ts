@@ -17,6 +17,7 @@ import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
 import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/parity.ts";
 import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
 import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { KV_FATES } from "../src/v3/db/moves.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
@@ -29,7 +30,8 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
-import { V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import { AccessTable } from "../../daemon/src/v3/grants.ts";
+import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { publishSeed } from "./kernel.ts";
@@ -38,6 +40,8 @@ import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
 const machines = 5;
+/** `connect.ts` of the daemon, which does not load here. */
+const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
 const namespace = (env as unknown as TestEnv).KITSHN_V3;
 const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
   id,
@@ -485,9 +489,9 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
           policy.fresh();
           if (message.type === "policy-lease") {
             if (policy.extend(message.revision, message.expiresAt))
-              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - ASK_BEFORE_MS);
           } else if (message.type === "grants" && message.policy && message.places) {
-            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - KEEPALIVE_MS);
+            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - ASK_BEFORE_MS);
             const applied = await policy.apply(message.policy, {
               tables: message.tables,
               places: message.places,
@@ -761,6 +765,366 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
   });
 });
 
+/** A machine with one card that needs a passkey. `start` is a cold start of the kernel, and `push` returns its policies. */
+async function passkeyMachine(
+  run: (made: {
+    sql: SqlStorage;
+    apps: { updated_at: string }[];
+    start: (redeem?: () => void, kind?: "run" | "attach") => ConnectBridge;
+    push: (kernel: ConnectBridge) => Promise<Policy[]>;
+    pass: (ms: number) => void;
+    now: () => number;
+    reads: () => number;
+    /** How the next listings of Cloudflare come. */
+    answers: (how: () => Promise<unknown>) => void;
+    messages: () => ReturnType<typeof decodeWorkerMessage>[];
+    socket: WebSocket;
+    settle: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const domain = "local.example.com";
+    const body = {};
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body,
+    });
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+    store.putCard(
+      sql,
+      card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+    );
+    store.putWire(
+      sql,
+      wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+    );
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+      error: null,
+      retryAt: null,
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const mfa_config = { mfa_disabled: false, allowed_authenticators: ["security_key"] };
+    const policy = {
+      id: "policy",
+      name: "kitshn local people-passkey",
+      updated_at,
+      decision: "allow",
+      mfa_config,
+    };
+    const host = {
+      type: "self_hosted",
+      id: "host",
+      name: "kitshn " + domain,
+      domain,
+      aud: "aud",
+      updated_at,
+    };
+    const apps = [{ ...host, policies: [policy] }];
+    let reads = 0;
+    const { socket, sent } = socketFixture("m0");
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      storage: { sql },
+      getWebSockets: () => [socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const settle = async () => {
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    };
+    let answer: () => Promise<unknown> = async () => {};
+    const listAccessApps = async () => {
+      reads++;
+      await answer();
+      return structuredClone(apps);
+    };
+    const settings = {
+      hosts: ["kit.example.com"],
+      release: "test",
+      teamDomain: "example.com",
+      listAccessApps,
+    };
+    try {
+      await run({
+        sql,
+        apps,
+        start: (redeem = () => {}, kind = "run") =>
+          new ConnectBridge(ctx, settings, () => {}, undefined, undefined, {
+            redeem: async () => (redeem(), { ok: true, job: { jobId: "new", spec: { kind } } as never }),
+            sshCaPublicKey: async () => null,
+          }),
+        push: async (kernel) => {
+          sent.length = 0;
+          await kernel.pushGrants(loadGraph(sql), now);
+          await settle();
+          return sent
+            .map((item) => decodeWorkerMessage(item))
+            .flatMap((m) => (m.type === "grants" && m.policy) || []);
+        },
+        pass: (ms) => void (now += ms),
+        now: () => now,
+        reads: () => reads,
+        answers: (how) => void (answer = how),
+        messages: () => sent.map((item) => decodeWorkerMessage(item)),
+        socket,
+        settle,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+const proofOf = (policy: Policy | undefined) => policy?.cards[0]?.audiences[0]?.passkeyAfter;
+
+it("sends one policy with the proof of passkeys after a cold start, so no open request ends", () =>
+  passkeyMachine(async ({ start, push, pass, reads }) => {
+    const logins = new AccessTable();
+    // An installation that never looked has nothing to wait for.
+    expect((await push(start())).map((policy) => proofOf(policy) !== undefined)).toEqual([false, true]);
+    for (const policy of await push(start())) logins.replace(policy.teamDomain, policy.cards);
+    const changed = vi.fn();
+    logins.onChange(changed);
+    pass(10 * 60_000);
+    const before = reads();
+    const policies = await push(start());
+    for (const policy of policies) logins.replace(policy.teamDomain, policy.cards);
+    expect(policies.map((policy) => proofOf(policy) !== undefined)).toEqual([true]);
+    expect(policies[0]!.expiresAt - policies[0]!.issuedAt).toBeGreaterThan(LEASE_MS - 1001);
+    expect(changed).not.toHaveBeenCalled();
+    expect(reads()).toBe(before + 1);
+  }));
+
+it("waits two seconds for the listing, then sends the policy without the proof, and the proof when it comes", () =>
+  passkeyMachine(async ({ start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    const began = performance.now();
+    const done = push(start());
+    await vi.waitFor(() => expect(messages()).toHaveLength(1), { timeout: 3000 });
+    expect(performance.now() - began).toBeGreaterThan(1900);
+    listing.resolve();
+    expect((await done).map((policy) => proofOf(policy) !== undefined)).toEqual([false, true]);
+    // No answer at all: as before.
+    answers(() => Promise.reject(new Error("no answer")));
+    expect((await push(start())).map(proofOf)[0]).toBeUndefined();
+  }));
+
+it("sends what is true after the wait, and nothing on a connection that ended in it", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages, socket }) => {
+    await push(start());
+    let listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    let done = push(start());
+    await scheduler.wait(50);
+    expect(messages()).toEqual([]);
+    store.deleteWire(sql, "passkey");
+    listing.resolve();
+    await done;
+    const sent = messages().flatMap((m) =>
+      m.type === "grants" ? [m.tables.find((t) => t.cardId === "local")?.rows] : [],
+    );
+    expect(sent.length).toBeGreaterThan(0);
+    for (const rows of sent) expect(rows).toEqual([]);
+
+    listing = Promise.withResolvers<void>();
+    done = push(start());
+    await scheduler.wait(50);
+    vi.spyOn(socket, "readyState", "get").mockReturnValue(WebSocket.CLOSED);
+    listing.resolve();
+    await done;
+    expect(messages()).toEqual([]);
+  }));
+
+it("sends one policy with the proof to a machine that connects again, and to one whose renewal wakes the kernel", () =>
+  passkeyMachine(async ({ sql, start, push, pass, messages, socket, settle }) => {
+    await push(start());
+    const key = await newMachineKey();
+    const machine = {
+      clientId: "m0.access",
+      key: { kind: "public" as const, publicKey: key.x, fingerprint: await fingerprintOf(key.x) },
+    };
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine", machine } } }));
+    const proofs = async (kernel: ConnectBridge, message: object) => {
+      const before = messages().length;
+      await kernel.message(socket, JSON.stringify(message), () => loadGraph(sql));
+      await settle();
+      return messages()
+        .slice(before)
+        .flatMap((m) => (m.type === "grants" ? [proofOf(m.policy) !== undefined] : []));
+    };
+    // After a release: a new kernel, and a new connection.
+    pass(10 * 60_000);
+    const challenge = "c".repeat(43);
+    socket.serializeAttachment({
+      ...(socket.deserializeAttachment() as object),
+      phase: "challenged",
+      challenge,
+    });
+    const signature = await signText(key, connectText("kit.example.com", "m0", challenge));
+    expect(await proofs(start(), { type: "answer", signature, protocol: V3_PROTOCOL })).toEqual([true]);
+    // The kernel slept, and the connection stayed.
+    pass(60_000);
+    expect(await proofs(start(), { type: "policy-refresh" })).toEqual([true]);
+  }));
+
+/** A listing of 100 ms, one of a second, and none. */
+const LISTINGS = [100, 1000, Infinity];
+
+it.each(LISTINGS)(
+  "starts a Session at once on a machine that has its policy, with a listing of %s ms",
+  (ms) =>
+    redeemed(ms, true, ({ sent, waited, allowed }) => {
+      if (ms > 100) expect(waited).toBeLessThan(500);
+      // The machine starts it with the policy that it has. The new one ends it in time when the connection breaks.
+      expect(allowed).toBe(true);
+      expect(sent[0]).toEqual(["session-redeemed", false]);
+      expect(sent[1]).toEqual(["grants", ms !== Infinity]);
+    }),
+);
+
+it.each(LISTINGS)("waits 300 ms at most for a machine without a policy, with a listing of %s ms", (ms) =>
+  redeemed(ms, false, ({ sent, waited }) => {
+    expect(waited).toBeGreaterThan(Math.min(ms, 300) - 10);
+    if (ms > 100) expect(waited).toBeLessThan(900);
+    // It would refuse a Session before its first policy.
+    expect(sent.slice(0, 2)).toEqual([
+      ["grants", ms === 100],
+      ["session-redeemed", false],
+    ]);
+  }),
+);
+
+it.each([
+  ["a change waits, such as the end of a lockdown", { changed: true }],
+  ["somebody joins a Job, which the policy of the machine can name as ended", { kind: "attach" as const }],
+  ["the lease of the machine ended", { later: LEASE_MS }],
+])("sends the policy before the answer when %s", (_, how) =>
+  redeemed(Infinity, true, ({ sent }) => expect(sent[0]?.[0]).toBe("grants"), how),
+);
+
+/** A redeem that wakes the kernel: what the machine got and whether with the proof, and how long the answer took. */
+function redeemed(
+  ms: number,
+  known: boolean,
+  check: (seen: { sent: [type: string, proof: boolean][]; waited: number; allowed: boolean }) => void,
+  { changed = false, kind = "run" as "run" | "attach", later = 0 } = {},
+) {
+  return passkeyMachine(async ({ sql, start, push, answers, socket, settle, messages, pass: wait }) => {
+    const policy = new MachinePolicy({
+      grants: { validUntil: 0, authority: () => false, policyTime: Date.now, replace: () => [] },
+      reach: { authority: () => false, replace: () => {} },
+      access: { replace: () => {} },
+      close: () => {},
+      sync: async () => {},
+      log: () => {},
+    });
+    const kernel = start();
+    await push(kernel);
+    const last = messages().findLast((m) => m.type === "grants")!;
+    if (last.type !== "grants") throw new Error("no policy");
+    if (known) {
+      await policy.apply(last.policy, { ...last, peers: [], revoked: last.policy.revoked });
+      const applied = { type: "policy-applied", revision: last.policy.revision, supportsLeaseExtend: true };
+      await kernel.message(socket, JSON.stringify(applied), () => loadGraph(sql));
+    }
+    const listing = Promise.withResolvers<void>();
+    answers(() => (ms === Infinity ? listing.promise : scheduler.wait(ms)));
+    wait(later);
+    const send = vi.spyOn(socket, "send");
+    const began = performance.now();
+    let waited = 0;
+    send.mockImplementation((text) => {
+      if ((text as string).includes("session-redeemed")) waited = performance.now() - began;
+    });
+    const cold = start(undefined, kind);
+    const waits = changed ? cold.pushGrants(loadGraph(sql), Date.now()) : undefined;
+    const pass = { type: "session-redeem", requestId: "r", passId: "p", nonce: "n" };
+    const proof = { signature: "s", jwk: {} };
+    await cold.message(socket, JSON.stringify({ ...pass, proof }), () => loadGraph(sql));
+    const sent = send.mock.calls.map(([text]): [string, boolean] => {
+      const said = JSON.parse(text as string) as { type: string; policy?: Policy };
+      return [said.type, proofOf(said.policy) !== undefined];
+    });
+    const allowed = policy.allowsSession("new" as never);
+    policy.clear();
+    listing.resolve();
+    await waits;
+    await settle();
+    check({ sent, waited, allowed });
+  });
+}
+
+it("lets no lockdown wait", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    store.putMeta(sql, "pause_mode", "lockdown");
+    const done = push(start());
+    await Promise.resolve();
+    expect(messages().find((m) => m.type === "grants")?.policy?.revoked).toBeNull();
+    listing.resolve();
+    await done;
+  }));
+
+it("lets a lockdown overtake a policy that waits", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    const kernel = start();
+    const waits = push(kernel);
+    await scheduler.wait(50);
+    expect(messages()).toEqual([]);
+    store.putMeta(sql, "pause_mode", "lockdown");
+    void kernel.pushGrants(loadGraph(sql), Date.now());
+    await Promise.resolve();
+    expect(messages().find((m) => m.type === "grants")?.policy?.revoked).toBeNull();
+    listing.resolve();
+    await waits;
+  }));
+
+it.each(["signout", "removed", "changed", "share", "pause", "lockdown"])(
+  "decides the same in a cold kernel as in a warm one after: %s",
+  (action) =>
+    passkeyMachine(async ({ start, push, sql, pass, now, messages }) => {
+      const warm = start();
+      await push(warm);
+      pass(20_000);
+      if (action === "signout") store.putMeta(sql, "signed_out_at", String(now()));
+      if (action === "removed") store.deleteCfObject(sql, "access_app", "local:local.example.com");
+      if (action === "changed")
+        sql.exec("UPDATE cf_objects SET applied=json_set(applied,'$.id','different')");
+      if (action === "share") store.deleteWire(sql, "passkey");
+      if (action === "pause" || action === "lockdown") store.putMeta(sql, "pause_mode", action);
+      const decided = async (kernel: ConnectBridge) => {
+        const policy = (await push(kernel)).at(-1)!;
+        const grants = messages().findLast((m) => m.type === "grants");
+        const audience = policy.cards[0]?.audiences[0];
+        return {
+          after: audience?.passkeyAfter,
+          out: audience?.signedOutAt,
+          rows: grants?.tables.find((table) => table.cardId === "local")?.rows,
+          revoked: policy.revoked,
+        };
+      };
+      const known = await decided(warm);
+      expect(await decided(start())).toEqual(known);
+      if (action === "signout") expect(known.after).toBe(Math.floor(now() / 1000));
+      if (["removed", "changed", "share"].includes(action)) expect(known.after).toBeUndefined();
+    }),
+);
+
 class AlarmInstallation extends Installation {
   override offlineZones = true;
   backup = false;
@@ -1017,6 +1381,91 @@ it("serves a deadline that passed together with a usage tick", () =>
     await app.alarm();
     expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
   }));
+
+it("comes at once for what came due after its run began", () =>
+  alarmTest(async ({ wake, advance, sql, armed }) => {
+    const app = await wake();
+    await app.alarm();
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','app','page',0,'draining',?)",
+      Date.now() + 3,
+    );
+    // The run began 3 ms too early for the page, and goes on after it came due.
+    vi.spyOn(app, "pushOfflineMachines").mockImplementationOnce(async () => advance(2000));
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "draining" });
+    expect(armed()).toBe(Date.now());
+    advance(0);
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
+    expect(armed()).toBeGreaterThanOrEqual(Date.now() + 60_000);
+  }));
+
+it("sets no alarm at once for pages that the object itself writes now", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    const app = await wake();
+    store.putMeta(sql, "pages_dirty", "1");
+    advance(0);
+    await (app as unknown as { scheduleAlarm(due: null): Promise<void> }).scheduleAlarm(null);
+    expect(armed()).toBe(Date.now() + 60_000);
+  }));
+
+/** Work that is due, and a step of the alarm that always fails for it. */
+const failing: Record<
+  string,
+  readonly [step: string, add: (app: AlarmInstallation, sql: SqlStorage) => void]
+> = {
+  "with a fixed time": [
+    "pushOfflineMachines",
+    (_, sql) => noteMachineOffline(sql, "m0" as CardId, Date.now() - MACHINE_OFFLINE_GRACE_MS - 1),
+  ],
+  "that is always due now": [
+    "sweepDrops",
+    (app, sql) => {
+      app.reserve(Date.now());
+      sql.exec("UPDATE offline_drops SET place_id='app'");
+    },
+  ],
+};
+it.each(Object.entries(failing))("tries work %s once a minute when it always fails", (_, [step, add]) =>
+  alarmTest(async ({ wake, advance, sql, armed, drain, set }) => {
+    const app = await wake();
+    await app.alarm();
+    const fails = async () => {
+      advance(1500);
+      throw new Error("always fails");
+    };
+    const tries = vi
+      .spyOn(app as unknown as Record<string, () => Promise<void>>, step)
+      .mockImplementation(fails);
+    add(app, sql);
+    await drain();
+    const inner = app as unknown as { scheduleAlarm(due: null): Promise<void> };
+    await inner.scheduleAlarm(null);
+    const end = Date.now() + 10 * 60_000;
+    while (tries.mock.calls.length < 50 && armed() !== null && armed()! < end) {
+      advance(Math.max(0, armed()! - Date.now()));
+      await app.alarm();
+      // A request in between does not bring the next try forward.
+      const [next, writes] = [armed(), set.mock.calls.length];
+      await inner.scheduleAlarm(null);
+      expect([armed(), set.mock.calls.length]).toEqual([next, writes]);
+    }
+    expect(tries.mock.calls.length).toBeGreaterThanOrEqual(9);
+    expect(tries.mock.calls.length).toBeLessThanOrEqual(11);
+
+    // Nobody knows the last run after a restart. An alarm that is set stays, and a lost one comes once at once.
+    const writes = set.mock.calls.length;
+    await wake();
+    expect(set.mock.calls.length).toBe(writes);
+    advance(0);
+    const cold = await wake();
+    vi.spyOn(cold as unknown as Record<string, () => Promise<void>>, step).mockImplementation(fails);
+    expect(armed()).toBeLessThanOrEqual(Date.now() + 60_000);
+    await cold.alarm();
+    expect(armed()).toBeGreaterThanOrEqual(Date.now() + 60_000);
+  }),
+);
 
 it("ends a Wire that expired just before a usage tick, also while a later run is owed", () =>
   alarmTest(async ({ wake, advance, sql }) => {

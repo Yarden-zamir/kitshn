@@ -38,7 +38,7 @@ export const op = async (object: string, who: Identity, name: string, input: unk
     askId?: string;
     error?: { message: string };
   };
-const sha256 = async (text: string) =>
+export const sha256 = async (text: string) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");

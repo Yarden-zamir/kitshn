@@ -40,7 +40,7 @@ import type { DeviceInvite, DevicesSource } from "./devices.ts";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import { cardFace } from "./face.ts";
 import { parseGithubRepo } from "./github-repo.ts";
-import { kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
+import { gateOptionsOf, kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { canJoin, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
@@ -433,7 +433,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       next = applyCall(next, call, `wizard-${index}`);
     }
     const after = buildGraph(next.graph);
-    const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+    const options = gateOptionsOf(snapshot);
     const gates: Gate[] = calls.map((call, index) =>
       kernelGate(
         index === 0 && member !== null ? graph : after,

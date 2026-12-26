@@ -107,6 +107,14 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       const wires = who.map((recipient, index): Wire => {
         const id = `${newId}-${index}` as WireId;
         if ("memberId" in recipient) return { ...fields, id, who: recipient.memberId };
+        // Only a command names a machine by its card. The map names the Member.
+        if ("machine" in recipient) {
+          const machine = graph.members.find(
+            (each) =>
+              each.kind === "leaf" && each.verifier === "place" && each.externalId === recipient.machine,
+          );
+          return { ...fields, id, who: machine?.id ?? (recipient.machine as string as MemberId) };
+        }
         const externalId = normalAddress(recipient.create.externalId);
         const known = personAt(graph.members, externalId);
         if (known !== null) return { ...fields, id, who: known };
@@ -260,13 +268,14 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
         }),
       });
     }
-    case "place.set_mesh": {
-      const { placeId, mesh } = call.input;
+    case "place.set_mesh":
+    case "place.set_local_network": {
+      const { placeId, ...setting } = call.input;
       return withGraph({
         cards: graph.cards.map((card) => {
           const place = card.capabilities.place;
           if (card.id !== placeId || place === undefined) return card;
-          const config: JsonObject = { ...place.config, mesh };
+          const config: JsonObject = { ...place.config, ...setting };
           return {
             ...card,
             capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
@@ -287,6 +296,8 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
     case "client.revoke":
     case "routes.configure": // Only the gateway can confirm route availability.
 
+    case "card.look":
+    case "card.look_end":
     case "command.status":
     case "ask.read":
     case "change.undo":

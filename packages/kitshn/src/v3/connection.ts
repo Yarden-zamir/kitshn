@@ -3,12 +3,14 @@ import {
   DEPLOY_SESSION_PATH,
   SESSION_PATH,
   fresh,
+  largeText,
   localConnection,
   probeRelay,
   probeSession,
   routeText,
   sessionHostname,
   tunnelText,
+  type LocalRouteState,
   type RouteScope,
   type RouteResult,
 } from "@kitshn/core/client";
@@ -67,6 +69,16 @@ async function check(remote: Remote, route: SessionRoute, scope: RouteScope): Pr
     scope.generation,
   );
 }
+
+const localText: Readonly<Record<LocalRouteState, string>> = {
+  // The WebSocket of Node takes no certificate (session.ts).
+  ready: process.versions.bun
+    ? "used if this computer is in the same Wi-Fi or Ethernet as the machine. kitshn cp says at its end which way it took"
+    : "possible, but only the installed kitshn goes straight to a machine, not the one from npm",
+  off: "switched off for this machine",
+  old: "not used until this machine has its update",
+  none: "not used, because this machine names no local address or switched it off itself",
+};
 
 export async function connection(remote: Remote, name: string, json: boolean) {
   const state = await readState(remote.client, { _passive: true });
@@ -136,6 +148,7 @@ export async function connection(remote: Remote, name: string, json: boolean) {
           agent,
           lastSeen: info?.lastSeen ?? null,
           tunnel,
+          localRoute: machine.localRoute ?? null,
           route: kind,
           operation: "session",
           attemptedAt,
@@ -153,12 +166,14 @@ export async function connection(remote: Remote, name: string, json: boolean) {
               at(tunnel.observedAt) +
               (fresh(tunnel.observedAt, Date.now()) ? "" : " · Stale")
             : "Tunnel not checked",
+          ...(tunnel?.large ? [largeText(tunnel.large, at)] : []),
           "Session" +
             (kind ? " via " + kind : "") +
             " · " +
             label +
             (result.http ? " · HTTP " + result.http : "") +
             (attemptedAt ? " · " + at(attemptedAt) : ""),
+          ...(machine.localRoute ? ["Local network " + localText[machine.localRoute]] : []),
           ...(hint ? [hint] : []),
         ].join("\n"),
   );

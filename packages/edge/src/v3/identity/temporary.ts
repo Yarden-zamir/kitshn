@@ -1,14 +1,15 @@
 import {
   canonicalJson,
   describeOperations,
+  isUnseenApprover,
   normalizeWireRequirements,
   opPatternCovers,
   targetKey,
   type PolicyWire,
 } from "@kitshn/core";
-import { identitySnapshot } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { graphEntities } from "../kernel/graph.ts";
-import { supportsOperation } from "../kernel/operation-references.ts";
+import { isMapOperation } from "../kernel/operation-references.ts";
 import type { FrozenAsk } from "../requests/authority.ts";
 import { index, rowId } from "../requests/planning.ts";
 import type { sharingAdapter } from "../sharing/adapter.ts";
@@ -40,9 +41,12 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
   if (history.length < 2) return [];
   const rows = identitySnapshot(s.sql);
   steady(rows.revision === snapshot.revision);
+  // The real rows: the page has a placeholder for each approver whom the person does not see.
+  const shown = new Map(snapshot.wires.map((wire) => [wire.id, wire]));
+  const wires = rows.wires.map(toPolicyWire).filter(({ id }) => shown.has(id));
   const source = index(
     {
-      input: { ...graphEntities(rows), wires: snapshot.wires },
+      input: { ...graphEntities(rows), wires },
       settings: { defaultAgeMs: snapshot.trust.defaultAgeMs, methods: () => [] },
       providers: () => [],
     },
@@ -56,13 +60,13 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
     if (
       seen.has(ask.id) ||
       paths.length !== 1 ||
-      !supportsOperation(op) ||
+      !isMapOperation(op) ||
       origin.installation !== s.auth.installation
     )
       continue;
     // A Room Wire also reaches descendants. A set may gain new leaves.
     // Require a direct Card path so neither can enlarge the reviewed exception.
-    const wire = snapshot.wires.find((w) => w.id === paths[0]);
+    const wire = wires.find((w) => w.id === paths[0]);
     if (
       !wire ||
       wire.targetKind !== "card" ||
@@ -91,6 +95,13 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
   }
   return [...groups].flatMap(([id, { wire, op, count, approval }]) => {
     if (count < 2) return [];
+    // Nobody can save a share with an approver whom they do not see.
+    if (
+      normalizeWireRequirements(shown.get(wire.id)!).some(
+        (r) => r.kind === "approval" && isUnseenApprover(r.memberId),
+      )
+    )
+      return [];
     const scope = {
       who: wire.who,
       targetKind: wire.targetKind,
@@ -100,7 +111,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
       requirements: normalizeWireRequirements(wire).filter((r) => rowId(r) !== approval),
     };
     if (
-      snapshot.wires.some(
+      wires.some(
         (w) =>
           w.who === wire.who &&
           targetKey(w) === targetKey(wire) &&

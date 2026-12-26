@@ -1,5 +1,6 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, UsageError, usage } from "../cli-error.ts";
+import type { networkInterfaces } from "node:os";
 import { shellQuote } from "./help.ts";
 import { ASK_RECOVERY_LIMIT, isRecord, type OpError, type SignalName } from "@kitshn/core/client";
 import { named } from "@kitshn/core/discovery";
@@ -94,6 +95,10 @@ export const askStaysOpen = (reason: string) =>
 export { isRecord };
 
 /** The answer's data, or a `CliError` that names the Ask link or the error. */
+/** Before the wait, so nobody approves a command that then empties a file. */
+export const NO_INPUT =
+  "This command gets no input. Stop here and add --stdin or --stdin-file if it needs some.";
+
 export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
   if (answer.ok) return answer.data;
   if ("askId" in answer) {
@@ -107,12 +112,16 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
               (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
             : name === "deploy.ensure_card" && answer.identityRequest
               ? "It only makes the app. The deploy can ask again, for the files.\n"
-              : "";
+              : name === "release.deploy" && !answer.identityRequest
+                ? "To wait here instead, add --wait-for-approval 120.\n"
+                : "";
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
-        `Check the decision before repeating the call. Approval can start a Job.`,
+        (answer.startsItself
+          ? "It starts by itself after the last approval. Do not send it again."
+          : "Check the decision before repeating the call. Approval can start a Job."),
       answer.askId,
     );
   }
@@ -153,6 +162,8 @@ export interface CliIo {
   readonly stdoutTTY?: boolean;
   /** Whether stdin is a terminal, so `vault set` refuses to wait for a value that nobody pipes. */
   readonly stdinTTY?: boolean;
+  /** Whether stdin is a file with something in it (`< dump.sql`). A pipe says nothing: agents often have an empty one. */
+  readonly stdinFile?: boolean;
   /** The bytes of stdin, for the stdin of a remote command. */
   readonly input?: () => AsyncIterable<Uint8Array>;
   /** Calls `handler` on each local signal until the returned function runs; the process does not exit on them then. */
@@ -171,6 +182,8 @@ export interface CliIo {
   readonly accessLogin?: (url: string) => Promise<string>;
   /** Opens a page in the browser, best effort; `openBrowser` by default. */
   readonly openUrl?: (url: string) => void;
+  /** The network interfaces of this computer; those of the system by default. */
+  readonly interfaces?: typeof networkInterfaces;
   /** Opens the socket of a Session; the global WebSocket by default. */
   readonly openSocket?: OpenSocket;
   /** The command that runs `kitshn-ssh`, for the ProxyCommand of `kitshn ssh`; `kitshn-ssh` on the PATH by default. */

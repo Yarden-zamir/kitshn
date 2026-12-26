@@ -575,7 +575,13 @@ it("retries a ready map operation once with the exact parent, body and command i
     state: "ready",
     expiresAt: Date.now() + 60000,
   } as import("@kitshn/core/client").RequestView;
-  watcher.update([{ ...ready, state: "pending" }]);
+  const row = { id: "a", kind: "approval", label: "Robin", answered: false } as (typeof ready.rows)[number];
+  const pending = { ...ready, state: "pending" as const, rows: [row, { ...row, id: "b", label: "Dana" }] };
+  watcher.update([pending]);
+  watcher.update([pending]);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    "Waiting for Robin and Dana to approve. It happens by itself after that, while this tab stays open.",
+  );
   expect(fetch).toHaveBeenCalledOnce();
   fetch.mockImplementationOnce(async () => Response.json({ ok: true, data: {} }));
   watcher.update([ready]);
@@ -608,8 +614,62 @@ it("sends another ready change of the map again as it was", async () => {
     ...init,
     headers: [...new Headers(init.headers)],
   }));
-  expect(last).toEqual(first);
+  expect(last).toEqual({
+    ...first,
+    headers: [...first!.headers, ["x-kitshn-repeat", "1"]].toSorted(([a], [b]) => (a! < b! ? -1 : 1)),
+  });
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
+});
+
+it("says that another window used the approvals, and asks nobody again", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "used" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  await callOp("card.move", { cardId: "app" as CardId, toRoomId: "shed" as RoomId });
+  const message = "Another window used this approval.";
+  fetch.mockImplementationOnce(async () =>
+    Response.json({ ok: false, error: { code: "approval", message } }, { status: 403 }),
+  );
+  const view = { id: "used", op: "card.move", caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledWith(message));
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("tells the same person, and nobody else, that a change does not go out any more", async () => {
+  const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
+  for (const [next, told] of [
+    ["ana", 1],
+    ["sam", 0],
+  ] as const) {
+    const finish = vi.fn();
+    const first = watchMapRequests("ana", vi.fn(), finish);
+    mapRequestWatcher()!("one", { op: "card.move", retry: vi.fn() });
+    first.close();
+    const second = watchMapRequests(next, vi.fn(), finish);
+    expect(finish).toHaveBeenCalledTimes(told);
+    second.close();
+  }
+});
+
+it("leaves a call to its sender when its answer shows only once", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "three" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  const op = "proxy.issue_token";
+  await callPluginOp(op, { cardId: "weather", name: "laptop" });
+  const view = { id: "three", op, caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  expect(finish).toHaveBeenCalledWith(expect.stringContaining("the answer shows only once"));
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 it("drops pending map edits after an account switch or mismatched request", async () => {
@@ -638,4 +698,20 @@ it("drops pending map edits after an account switch or mismatched request", asyn
   second.update([ready]);
   expect(finish).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
+});
+
+it("asks nobody when the page itself reads, and only then", async () => {
+  const { callPluginOp, ASK, BACKGROUND, UNLOCK } = await import("./plugin-op.ts");
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: null }));
+  vi.stubGlobal("fetch", fetch);
+  for (const call of [BACKGROUND, { ...BACKGROUND, passkey: true }, ASK, UNLOCK, {}])
+    await callPluginOp("jobs.list", { cardId: "app" }, null, call);
+  expect(fetch.mock.calls.map(([, { headers }]) => new Headers(headers).get("x-kitshn-no-ask"))).toEqual([
+    "1",
+    "1",
+    null,
+    null,
+    null,
+  ]);
+  vi.unstubAllGlobals();
 });

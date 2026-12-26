@@ -1,8 +1,9 @@
 import { MapSharing } from "./MapSharing.tsx";
 import { RecoveryUnavailable } from "./sharing-client.ts";
 import { canonicalJson } from "@kitshn/core/client";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
@@ -11,13 +12,19 @@ type Stage =
   | { kind: "editing" }
   | { kind: "checking" }
   | { kind: "failed"; message: string }
-  | { kind: "review"; review: IdentityReview }
+  /** `seen`: the lines that the person read before. `added`: those that are new. `changed`: also when only one went. */
+  | {
+      kind: "review";
+      review: IdentityReview;
+      seen: readonly string[];
+      added: readonly string[];
+      changed: boolean;
+    }
   | { kind: "saving" | "pending" | "checking receipt"; proposal: Proposal };
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
   onCommitted: (proposal: Proposal) => void,
-  summary: (proposal: Proposal) => ReactNode,
   canConfirm: (proposal: Proposal) => boolean = () => true,
 ) {
   const runtime = useContext(MapSharing);
@@ -39,17 +46,18 @@ export function useIdentityReview(
     identity.viewer === proposal.viewer &&
     identity.revision === proposal.revision &&
     (!("trust" in proposal) || identity.manageTrust);
-  const start = async (edit: IdentityEdit) => {
-    if (!identity || lock.current || active) return;
-    const proposal = {
-      ...edit,
+  /** Reads what the change does now. `seen`: the lines that the person read before somebody else changed access. */
+  const check = async (edit: IdentityEdit, seen: readonly string[] | null, atOnce = false) => {
+    if (!identity || lock.current) return;
+    const proposal: Proposal = {
+      ...("trust" in edit ? { trust: edit.trust } : { wires: edit.wires }),
       revision: identity.revision,
       viewer: identity.viewer,
       requestId: crypto.randomUUID(),
     };
-    if (!allowed(proposal)) return failed("Changes are unavailable. Reload access.");
+    if (!allowed(proposal)) return failed("You cannot make this change now. Look at who has access.");
     lock.current = true;
-    setStage({ kind: "checking" });
+    if (seen === null) setStage({ kind: "checking" });
     try {
       const expected = canonicalJson(proposal);
       const review = await identity.review(proposal);
@@ -58,13 +66,22 @@ export function useIdentityReview(
         canonicalJson(review.proposal) !== expected ||
         !review.effects.some((effect) => effect.trim())
       )
-        return failed("The review did not match this change. Check access again.");
-      setStage({ kind: "review", review });
+        return failed("The review did not match this change. Try it again.");
+      if (atOnce && review.blocked === undefined) {
+        lock.current = false;
+        return await finish(review.proposal, review);
+      }
+      const added = seen === null ? [] : review.effects.filter((effect) => !seen.includes(effect));
+      const changed = seen !== null && (added.length > 0 || review.effects.length !== seen.length);
+      setStage({ kind: "review", review, seen: seen ?? review.effects, added, changed });
     } catch (error) {
       failed(reasonFor(error, "Could not review this change. Check your connection and try again."));
     } finally {
       lock.current = false;
     }
+  };
+  const start = async (edit: IdentityEdit, atOnce = false) => {
+    if (!active) await check(edit, null, atOnce);
   };
   const finish = async (proposal: Proposal, review?: IdentityReview) => {
     if (!identity || lock.current || identity.viewer !== proposal.viewer) return;
@@ -76,8 +93,10 @@ export function useIdentityReview(
       if (result === "committed") {
         setStage({ kind: "editing" });
         onCommitted(proposal);
-      } else if (result === "stale") failed("Access changed. Review the current settings again.");
-      else setStage({ kind: "pending", proposal });
+      } else if (result === "stale") {
+        lock.current = false;
+        await check(proposal, review?.effects ?? null);
+      } else setStage({ kind: "pending", proposal });
     } catch (error) {
       if (error instanceof RecoveryUnavailable)
         failed("Nothing sent. Allow browser storage to recover this change.");
@@ -88,7 +107,23 @@ export function useIdentityReview(
     }
   };
   const review = stage.kind === "review" ? stage.review : null;
-  const stale = review && !allowed(review.proposal);
+  const stale = review !== null && !allowed(review.proposal);
+  // New lines came in under the finger, so the button rests for a moment.
+  const news = stage.kind === "review" && stage.changed ? stage.review.reviewKey : null;
+  const [read, setRead] = useState<string | null>(null);
+  useEffect(() => {
+    if (news === null) return;
+    const timer = setTimeout(() => setRead(news), 1000);
+    return () => clearTimeout(timer);
+  }, [news]);
+  // Somebody else changed access meanwhile. The same change is read again by itself, so nobody has to start over.
+  // It also runs after each review, because the map can move on while one is read.
+  const moved = review !== null && identity !== undefined && identity.revision !== review.proposal.revision;
+  useEffect(() => {
+    if (!moved || stage.kind !== "review") return;
+    // New lines count as read once the button was ready. Until then their marks stay.
+    void check(review.proposal, news !== null && read !== news ? stage.seen : review.effects);
+  }, [moved, identity?.revision, review]);
   const controls = active && (
     <div className="identity-stack" aria-live="polite">
       {busy && (
@@ -120,22 +155,27 @@ export function useIdentityReview(
       {review && (
         <>
           <h3>Review changes</h3>
-          {!stale && summary(review.proposal)}
+          {news !== null && <p role="status">Somebody changed access meanwhile. This is what happens now.</p>}
           {review.effects.map((effect, i) => (
             <p className="share-note" key={i}>
+              {stage.kind === "review" && stage.added.includes(effect) && <Tag tone="accent">New</Tag>}{" "}
               {effect}
             </p>
           ))}
-          {stale || review.blocked !== undefined ? (
-            <p role="alert">{stale ? "Access changed. Check access again." : review.blocked}</p>
+          {review.blocked !== undefined ? (
+            <p role="alert">{review.blocked}</p>
           ) : (
-            <Button variant="primary" onClick={() => void finish(review.proposal, review)}>
-              Confirm changes
+            <Button
+              variant="primary"
+              disabled={stale || (news !== null && read !== news)}
+              onClick={() => void finish(review.proposal, review)}
+            >
+              {stale ? "Checking again…" : "Confirm changes"}
             </Button>
           )}
         </>
       )}
-      {!busy && !uncertain && <Button onClick={back}>Edit draft</Button>}
+      {!busy && !uncertain && <Button onClick={back}>Back</Button>}
     </div>
   );
   return { active, busy, uncertain, controls, back, start };

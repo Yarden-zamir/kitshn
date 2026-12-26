@@ -110,6 +110,8 @@ export function statusTag(item: HistoryItem): { readonly text: string; readonly 
       };
     case "job": {
       const { job } = item;
+      // The machine gave no answer, so nobody knows whether it runs.
+      if (job.execution.state === "unconfirmed") return { text: "NOT CONFIRMED", tone: "warning" };
       if (job.state === "queued" || job.state === "running")
         return { text: job.state.toUpperCase(), tone: "info" };
       if (job.state === "lost") return { text: "LOST", tone: "warning" };

@@ -121,47 +121,10 @@ export function IdentitySettings({
   const [baseline] = useState(() => ({ revision: identity.revision, viewer: identity.viewer }));
   const [trust, setTrust] = useState(identity.trust);
   const [saved, setSaved] = useState(false);
-  const review = useIdentityReview(
-    identity,
-    () => {
-      setSaved(true);
-      onCommitted?.();
-    },
-    (proposal) => {
-      if (!("trust" in proposal)) return null;
-      const next = proposal.trust;
-      const old = identity.trust;
-      return (
-        <>
-          <p>
-            Default · {ageLabel(old.defaultAgeMs)} → {ageLabel(next.defaultAgeMs)}
-          </p>
-          {old.providers
-            .filter((p) => !next.providers.some((n) => n.id === p.id))
-            .map((p) => (
-              <p key={p.id}>
-                Stop trusting {p.id} · {p.issuer}
-              </p>
-            ))}
-          {next.providers
-            .filter((p) => !old.providers.some((o) => canonicalJson(o) === canonicalJson(p)))
-            .map((p) => (
-              <div className="identity-row" key={p.id}>
-                <strong>
-                  Trust {p.id} · {p.issuer}
-                </strong>
-                <p>
-                  {p.predicate} · {p.subject} · {ageLabel(p.maxLifetimeMs)}
-                </p>
-                <p className="mono">
-                  {p.algorithm} · {canonicalJson(p.publicKey)}
-                </p>
-              </div>
-            ))}
-        </>
-      );
-    },
-  );
+  const review = useIdentityReview(identity, () => {
+    setSaved(true);
+    onCommitted?.();
+  });
   useDraftHold(trust, saved || review.uncertain ? trust : undefined);
   if (!identity.manageTrust || baseline.viewer !== identity.viewer) return null;
   if (saved)

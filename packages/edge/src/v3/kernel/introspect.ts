@@ -2,6 +2,7 @@ import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
+  cardHostnames,
   EVERYONE_MEMBER_ID,
   canCheckRoute,
   visibleConnection,
@@ -110,6 +111,8 @@ export interface IntrospectSource {
   /** Why the update of a machine waits, as a viewer may know it. */
   readonly update?: (graph: Graph, viewer: MemberId, placeId: CardId, now: number) => UpdateWait | undefined;
   readonly deployment: () => Deployment | null;
+  /** The map with the shares that need several approvals, while combined approvals are on. */
+  readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
   readonly flags: () => {
     readonly reconcileEnabled: boolean;
     readonly daemonUpgradeEnabled: boolean;
@@ -245,6 +248,8 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 interface Scope {
   readonly map?: PolicyMap;
   readonly heads?: ReturnType<typeof siteHeads>;
+  /** The Cards whose workload waits for its reconciler. */
+  readonly unapplied?: ReadonlyMap<string, "waiting" | "failed">;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -297,6 +302,7 @@ function cardView(
   const audience = effectiveAudience(scope.map?.display ?? scope.graph, target, scope.now);
   const all = controls(scope, target);
   const head = scope.heads?.get(card.id);
+  const connecting = scope.unapplied?.get(card.id);
   return {
     id: card.id,
     name: cardTitle(card),
@@ -307,6 +313,7 @@ function cardView(
     placeId: card.placeId,
     // The name of a version starts with its time. `detached` (`changes.ts`) is none.
     ...(head && /^\d/.test(head) && card.placeId === PLACE_EDGE_ID ? { release: head } : {}),
+    ...(connecting && cardHostnames(card).length > 0 ? { connecting } : {}),
     ...(head === ""
       ? {
           empty: mayPublish(scope.graph, scope.viewer, card.id, scope.now)
@@ -390,18 +397,32 @@ export function readStateSummary(
   viewer: MemberId,
   now: number,
   map?: PolicyMap,
+  /** What the old requests go by, which know no share with several approvals. */
+  asking = graph,
 ): StateSummary {
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
   const pauseMode = pauseModeOf(source.sql);
   const heads = siteHeads(source.sql);
+  // Only what waits is in this index, so the cards that are connected cost nothing.
+  const unapplied = new Map(
+    store
+      .pendingCapabilitySync(source.sql)
+      .filter(({ capability }) => capability === "workload")
+      .map(({ cardId, error }) => {
+        const card = graph.cards.get(cardId as CardId);
+        // One object that fails keeps every card waiting, so the error of the row does not say whose it is.
+        const failed = error !== null && card && store.cfObjectFails(source.sql, cardId, cardHostnames(card));
+        return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
+      }),
+  );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads }, card, pauseMode)),
+    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads, unapplied }, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {
@@ -424,10 +445,10 @@ export function readStateSummary(
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
+    asksToAnswer: answerableAsks(source.sql, asking, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),
     ),
-    myAsks: callerAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+    myAsks: callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
   };
 }
 
@@ -907,7 +928,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           passive: true,
           requires: () => [],
-          run: async (context, input) => readAccess(sql, context, input),
+          // The look at a change of a share stays with the ordinary rules.
+          run: async (context, input) =>
+            readAccess(
+              sql,
+              context,
+              input,
+              "call" in input ? undefined : source.map?.(context.caller.memberId, context.now),
+            ),
         }),
         read: callOp({
           description:
@@ -919,14 +947,19 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           passive: true,
           requires: () => [],
           run: async (context) =>
-            sampleSql(sql, "state.read", (measured) =>
-              readStateSummary(
+            sampleSql(sql, "state.read", (measured) => {
+              const { memberId } = context.caller;
+              const graph = wholeGraph(sql);
+              const map = source.map?.(memberId, context.now);
+              return readStateSummary(
                 { ...source, sql: measured },
-                wholeGraph(sql),
-                context.caller.memberId,
+                map?.authority ?? graph,
+                memberId,
                 context.now,
-              ),
-            ),
+                map,
+                graph,
+              );
+            }),
         }),
       },
     },

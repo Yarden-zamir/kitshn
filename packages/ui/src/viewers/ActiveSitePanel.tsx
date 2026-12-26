@@ -18,6 +18,7 @@ import { Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardOpGate, type Gate, type GateOptions } from "../rooms/impact.ts";
+import { dataOf, LookInside, openLookInto } from "../rooms/LookInside.tsx";
 import {
   LEVEL_WORDS,
   accessSummary,
@@ -55,6 +56,8 @@ export interface SiteGates {
   readonly control: Gate;
   readonly use: Gate;
   readonly view: Gate;
+  /** What only `control` reads: the visitors and the calls of the hooks. */
+  readonly reads: Gate;
 }
 
 export function ActiveSitePanel(props: ActiveSitePanelProps) {
@@ -76,7 +79,11 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
     control: gate("control", "site.configure"),
     use: gate("use", "site.kv_set"),
     view: gate("view", "site.kv_get"),
+    reads: gate("control", "site.deliveries"),
   };
+  const look = dataOf(graph, viewer, card, now, gateOptions);
+  /** What a look showed goes with it, and the page loads what the viewer sees without it. */
+  const seen = openLookInto(card, viewer, now, gateOptions)?.id ?? "own";
 
   /** Saves the whole config; updates local base immediately so consecutive saves never clobber each other. */
   const save: Save = async (next) => {
@@ -132,6 +139,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
           Saving…
         </p>
       )}
+      {look && <LookInside key={viewer} card={card} look={look} />}
       {shown === "overview" && (
         <Overview
           card={card}
@@ -148,6 +156,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
       )}
       {shown === "data" && (
         <ActiveSiteData
+          seen={seen}
           card={card}
           config={config}
           editable={editable}
@@ -159,6 +168,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
       )}
       {shown === "visitors" && (
         <ActiveSiteVisitors
+          key={`visitors-${seen}`}
           card={card}
           config={config}
           now={now}
@@ -170,10 +180,24 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         />
       )}
       {shown === "deliveries" && (
-        <ActiveSiteDeliveries card={card} now={now} sites={sites} gates={gates} onNotice={onNotice} />
+        <ActiveSiteDeliveries
+          key={`deliveries-${seen}`}
+          card={card}
+          now={now}
+          sites={sites}
+          gates={gates}
+          onNotice={onNotice}
+        />
       )}
       {shown === "automation" && (
-        <ActiveSiteAutomation card={card} graph={graph} config={config} editable={editable} save={save} />
+        <ActiveSiteAutomation
+          card={card}
+          graph={graph}
+          config={config}
+          editable={editable}
+          save={save}
+          sites={sites}
+        />
       )}
     </div>
   );
@@ -227,8 +251,8 @@ export function AccessBox({
       {summary.limited > 0 && (
         <p className="muted">
           {summary.limited === 1
-            ? "1 more grant holds only some ops or waits for an approval."
-            : `${summary.limited} more grants hold only some ops or wait for an approval.`}
+            ? "1 more share opens parts of it, or needs an approval first."
+            : `${summary.limited} more shares open parts of it, or need an approval first.`}
         </p>
       )}
     </section>

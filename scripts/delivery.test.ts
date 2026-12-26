@@ -291,7 +291,7 @@ test("the combined revision gets the same offline checks and only publication ca
 test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
-  expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "plan"]);
+  expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
   const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
   const run = (mac: boolean) =>
     shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results), ON_A_MAC: String(mac) })
@@ -390,7 +390,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of ["linux", "packaging", "plan", "daemon", "windows-actions", "build-release"]) {
+  for (const job of ["linux", "packaging", "updates", "plan", "daemon", "windows-actions", "build-release"]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }

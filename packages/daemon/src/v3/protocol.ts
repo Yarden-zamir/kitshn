@@ -16,6 +16,7 @@ import {
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
   LEVELS,
+  LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
   RELEASE_TAG,
   STANDARD_VERIFIERS,
@@ -79,8 +80,23 @@ import { Schema } from "effect";
  *
  * Minor 4.18 builds a commit with a function of the recipe as it does with a command. A run waits for a daemon that can
  * do this too (`speaksEventJobs`).
+ *
+ * Minor 4.19 takes the data of a live Site from kitshn (`site.take`). No Site moves to an older daemon (`speaksSiteMoves`).
+ *
+ * Minor 4.20 adds the direct route of a Session on the local network. A daemon tells its local addresses only after a
+ * policy with `localNetwork: "direct"`, so it says nothing to an older Worker.
+ *
+ * Minor 4.21 checks the size and digest of an input before it starts the command (`input` of a job spec). An older daemon
+ * would start it with whatever arrives, so it gets no such command (`speaksExactInput`).
+ *
+ * Minor 4.22 opens a port for one IP address on approvals, and closes it at their end (`doorOp`).
+ *
+ * Minor 4.23 keeps the approvals of a local port with it (`Exposure.approved`), so kitshn knows a port that comes back.
  */
-export const V3_PROTOCOL = "4.18.0";
+export const V3_PROTOCOL = "4.23.0";
+
+/** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
+export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -109,8 +125,14 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
 
+/** Whether a daemon that named `protocol` can take a Session on its local network. */
+export const speaksLocalNetwork = (protocol: string) => atLeast(protocol, 4, 20);
+
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);
+
+/** Whether a daemon that named `protocol` takes a live Site with its data (4.19). */
+export const speaksSiteMoves = (protocol: string) => atLeast(protocol, 4, 19);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);
@@ -120,6 +142,19 @@ export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
 
 /** Whether a daemon compares the files and the variable names of a bundle with its request (4.13 or later). */
 export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
+
+/** Whether a daemon checks an input with its size and digest before it starts the command (4.21 or later). */
+export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
+
+/** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
+export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
+/** Whether a daemon keeps the approvals of a local port, and drops it at their end (4.23 or later). */
+export const speaksApprovedPorts = (protocol: string) => atLeast(protocol, 4, 23);
+/** The `op` of a client grant that opens exactly this port of its card for this IP address. */
+export const doorOp = (
+  { port, protocol }: { readonly port: number; readonly protocol: string },
+  ip: string,
+) => `ports.open_door:${protocol}/${port}:${ip}`;
 
 /** How a machine refuses an op of an app while another one works on it. An older daemon says the same words. */
 export const CARD_BUSY = "is in progress; try again when it ends.";
@@ -403,6 +438,8 @@ export const Exposure = Schema.Union([
     siteSocket: Schema.optionalKey(Text),
     /** K-1105: a dev server gets the Host header `localhost`. */
     httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+    /** The request whose approvals opened it. kitshn takes the address away when they end. */
+    approved: Schema.optionalKey(Text),
   }),
   Schema.Struct({ kind: Schema.Literal("dns"), cardId: CardId, records: Schema.Array(DnsRecord) }),
 ]);
@@ -529,6 +566,8 @@ const ProcessSpec = {
   secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   tty: Schema.Literal(false),
   stdin: Schema.Boolean,
+  /** With `stdin`: the whole input. Nothing starts before exactly these bytes arrived. */
+  input: Schema.optionalKey(Schema.Struct({ bytes: Schema.Int, sha256: Schema.String })),
 };
 /**
  * What a Job does, as the Worker stored it with its Pass (`jobSpecHash` of `session.ts` of `@kitshn/core` names it):
@@ -707,6 +746,16 @@ export const SESSION_EXPOSURE_PLUGIN = "exec";
 
 const Unknown = Schema.Unknown;
 
+const LocalDoorAt = Schema.Struct({
+  addresses: Schema.Array(Schema.String.check(Schema.isPattern(/^\d{1,3}(\.\d{1,3}){3}$/))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(3),
+  ),
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+  certificate: Schema.String.check(Schema.isMaxLength(1024)),
+});
+export type LocalDoorAt = typeof LocalDoorAt.Type;
+
 /** Messages from the Worker to the daemon. */
 const PolicyView = Schema.Struct({
   tables: Schema.Array(CardGrants),
@@ -714,6 +763,7 @@ const PolicyView = Schema.Struct({
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
+  localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
 });
 export type PolicyView = typeof PolicyView.Type;
 
@@ -727,6 +777,7 @@ const Policy = Schema.Struct({
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
+  localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
   transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
 });
 export type Policy = typeof Policy.Type;
@@ -734,6 +785,8 @@ export type Policy = typeof Policy.Type;
 export const WorkerMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("policy-lease"), revision: Schema.Int, expiresAt: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("job-ack"), jobId: JobId }),
+  /** Somebody on the network of this machine got a Pass for it and comes with this server name, within `PASS_TTL_MS`. */
+  Schema.Struct({ type: Schema.Literal("local-expect"), name: Text }),
   Schema.Struct({ type: Schema.Literal("result-ack"), id: Schema.Int }),
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
@@ -1055,6 +1108,10 @@ export const DaemonV3Message = Schema.Union([
     sample: TunnelSample,
     /** How long the tunnel has had one connection to Cloudflare instead of four. */
     singleMs: Schema.optionalKey(Elapsed),
+    /** Large answers get lost in the tunnel: for how long, and how long ago the daemon changed its protocol for it. */
+    large: Schema.optionalKey(
+      Schema.Struct({ lostMs: Schema.optionalKey(Elapsed), changedMs: Schema.optionalKey(Elapsed) }),
+    ),
     /** null: no update waits. An older daemon leaves it out. */
     update: Schema.optionalKey(Schema.NullOr(WaitingUpdate)),
     /**
@@ -1212,6 +1269,8 @@ export const DaemonV3Message = Schema.Union([
     revision: Schema.Int,
     supportsLeaseExtend: Schema.optionalKey(Schema.Boolean),
   }),
+  /** Where this machine takes direct Sessions (`LocalRoute`); null: nowhere. */
+  Schema.Struct({ type: Schema.Literal("local-network"), at: Schema.NullOr(LocalDoorAt) }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;
@@ -1417,6 +1476,8 @@ export interface LocalStatus {
     readonly uidCheck?: UidCheckMode;
     readonly routes: readonly MeshRoute[];
   };
+  /** This daemon passes `LOCAL_ROUTE_HEADER` of an attested call on. */
+  readonly localRoute?: true;
   /** Whether this daemon enforces the Compose containment guard (`K-818`). */
   readonly composeGuard?: boolean;
   /** The LAN doors of a `lan` place (lan-doors.ts): each card that `everyone` reaches on the LAN, its port and problem. */

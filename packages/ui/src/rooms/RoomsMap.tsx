@@ -16,6 +16,7 @@ import {
   type RoomId,
   type Target,
   isMachineCard,
+  workloadDriver,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -105,7 +106,7 @@ import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
-import { folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
+import { gateOptionsOf, folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
 import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
@@ -759,6 +760,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const [left] = useState(readMapPlace);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(props.passiveLink ? null : left.folder);
   /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
+  /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
+  const [shareTurn, setShareTurn] = useState(0);
   const [matrix, setMatrix] = useState<Target | null>(props.passiveLink ? null : left.matrix);
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
@@ -1569,7 +1572,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, []);
 
   // --- ops -------------------------------------------------------------------------------------------------
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
 
   const land = (target: Target) => {
     const key = targetKey(target);
@@ -3128,7 +3131,10 @@ export function RoomsMap(props: RoomsMapProps) {
   const shareItem = (target: Target): MenuItem => ({
     id: "access",
     label: store.access ? "Share" : "Access Matrix",
-    onSelect: () => setMatrix(target),
+    onSelect: () => {
+      setMatrix(target);
+      setShareTurn((turn) => turn + 1);
+    },
   });
   const cardItems = (card: Card): MenuItem[] => {
     const address = snapshot.siteReleases[card.id]?.state === "routing" ? null : cardFace(card).address;
@@ -3160,7 +3166,8 @@ export function RoomsMap(props: RoomsMapProps) {
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
           // `card.delete` alone leaves an app running, so an app card asks first.
-          if (appKindOf(card) !== null && !removedApps.has(card.id)) setDeleting(card.id);
+          const known = appKindOf(card) !== null && !removedApps.has(card.id);
+          if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
           else void deleteCard(card);
         },
       },
@@ -3915,7 +3922,7 @@ export function RoomsMap(props: RoomsMapProps) {
           <AccessMatrix
             ref={bindMatrix}
             reviewDrop={reviewDrop}
-            key={targetKey(matrix)}
+            key={targetKey(matrix) + shareTurn}
             graph={graph}
             snapshot={snapshot}
             target={matrix}
@@ -4165,7 +4172,7 @@ export function RoomsMap(props: RoomsMapProps) {
             />
           </Dialog>
         )}
-        {deletingCard && deletingApp !== null && (
+        {deletingCard && (
           <AppDeleteDialog
             card={deletingCard}
             app={deletingApp}

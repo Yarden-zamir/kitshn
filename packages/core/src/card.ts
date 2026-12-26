@@ -153,13 +153,14 @@ export const capabilityKeys = (card: HasCapabilities): CapabilityKey[] =>
 const isWorkloadDriver = (value: unknown): value is WorkloadDriver =>
   typeof value === "string" && (WORKLOAD_DRIVERS as readonly string[]).includes(value);
 
-/** The driver of the card's `workload`, or null for a card with no workload. A bad stored driver throws. */
-export function workloadDriver(card: HasCapabilities): WorkloadDriver | null {
+/**
+ * The driver of the card's `workload`, or null for a card with no workload. `unknown`: a row of a later version. It never
+ * throws, because whoever reads all cards must not stop at one. It is not null, because something may run there.
+ */
+export function workloadDriver(card: HasCapabilities): WorkloadDriver | "unknown" | null {
   const config = capabilityConfig(card, "workload");
   if (config === null) return null;
-  if (!isWorkloadDriver(config["driver"]))
-    throw new Error(`A workload has the unknown driver ${JSON.stringify(config["driver"])}.`);
-  return config["driver"];
+  return isWorkloadDriver(config["driver"]) ? config["driver"] : "unknown";
 }
 
 /**
@@ -227,6 +228,13 @@ export function placeMesh(place: HasCapabilities): PlaceMeshMode {
   const mesh = capabilityConfig(place, "place")?.["mesh"];
   return mesh === "off" ? "off" : "loopback";
 }
+
+/** Whether a Session may go straight to the machine on its local network (`direct`), or always through the tunnel (`off`). */
+export const LOCAL_NETWORK_MODES = ["direct", "off"] as const;
+export type LocalNetworkMode = (typeof LOCAL_NETWORK_MODES)[number];
+export const localNetworkOf = (place: HasCapabilities): LocalNetworkMode =>
+  capabilityConfig(place, "place")?.["localNetwork"] === "off" ? "off" : "direct";
+
 export const isZoneCard = (card: HasCapabilities) => hasCapability(card, "zone");
 
 /** The external plugins whose capability the card holds. */

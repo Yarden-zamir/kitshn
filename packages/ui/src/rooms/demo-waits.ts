@@ -23,6 +23,9 @@ export const WAIT_STATES = [
   /** `studio`: one connection of four, for ten minutes and for two hours. */
   "tunnel",
   "tunnel-long",
+  /** `studio`: large answers get lost, and what kitshn did about it helped. */
+  "tunnel-lost",
+  "tunnel-changed",
   /** `pi` and `trek-site`. */
   "runs",
   /** `trek-site`, while the data comes back, and when it does not open. */
@@ -31,6 +34,8 @@ export const WAIT_STATES = [
   /** `trek-site`: its address at `workers.dev` can ask for a login, or has no room. */
   "address-login",
   "address-full",
+  /** `trek-site`: its new files start nothing. */
+  "files",
 ] as const;
 export type WaitState = (typeof WAIT_STATES)[number];
 
@@ -68,6 +73,12 @@ export function demoWaits(state: WaitState | null = stateOf()) {
   };
   const update = state === null ? undefined : updates[state];
   const single = state === "tunnel" ? 10 * MINUTE : state === "tunnel-long" ? 2 * HOUR : null;
+  const large =
+    state === "tunnel-lost"
+      ? { lostSince: now - 4 * MINUTE }
+      : state === "tunnel-changed"
+        ? { changedAt: now - 2 * HOUR }
+        : null;
   const stuck = state === "closed-stuck";
   const addresses: Partial<Record<WaitState, AddressWait>> = {
     "address-login": {
@@ -94,6 +105,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
             ...(single === null
               ? {}
               : { tunnel: { state: "ready", observedAt: now, singleSince: now - single } }),
+            ...(large === null ? {} : { tunnel: { state: "ready", observedAt: now, large } }),
           },
         },
         waits: {
@@ -120,6 +132,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
                 }
               : {},
           ...(address && { address: { "trek-site": address } }),
+          ...(state === "files" && { files: ["trek-site" as CardId] }),
         },
       };
     },

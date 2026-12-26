@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { POLICY_REFRESH_MS, KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
+import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, LocalDoorAt, Redeemed } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable } from "./grants.ts";
@@ -194,6 +194,11 @@ export class LinkClosedError extends Error {
 const REDEEM_ANSWER_MS = 30_000;
 /** During a Worker deploy `/connect` drops for a moment: a redeem waits this long for the next connection. */
 export const REDEEM_WAIT_MS = 30_000;
+/**
+ * How long before its lease ends a machine asks for the next one. It only asks at a keepalive, so the next one and the
+ * answer have to fit in here. A lease is shorter than usual when it holds an older proof of passkey logins.
+ */
+export const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
 /** The close code of a socket that the daemon dropped because kitshn answered no ping, or no handshake in time. */
 export const DEAD_LINK = 4008;
 /**
@@ -262,6 +267,8 @@ export interface ConnectionDeps {
   readonly events?: (message: EventsMessage) => void;
   /** Claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
   readonly deliveries?: { wake(): void; accepted(): void };
+  /** A caller comes over the local network with this server name (local-door.ts). */
+  readonly expectLocal?: (name: string) => void;
   /** `/connect` was refused with this status (`refusedUpgrade`): kitshn or Access refuses this machine itself. */
   readonly refused?: (status: number) => void;
   readonly limited?: (resetAt: number) => void;
@@ -429,6 +436,8 @@ export class Connection {
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   readonly #sentExposures = new Map<string, string>();
+  /** The cards of this machine, as kitshn last said. */
+  #cards = "";
   readonly #redeems = new Map<string, { resolve: (job: Redeemed) => void; reject: (error: Error) => void }>();
   readonly #pongWaiters = new Set<(answered: boolean) => void>();
   #refreshAt = 0;
@@ -614,9 +623,12 @@ export class Connection {
       case "result-ack":
         this.#jobHub.acknowledge(message.id);
         return;
+      case "local-expect":
+        deps.expectLocal?.(message.name);
+        return;
       case "policy-lease":
         if (deps.policy.extend(message.revision, message.expiresAt))
-          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - ASK_BEFORE_MS);
         else {
           const current = deps.policy.appliedRevision();
           if (current === undefined || current === message.revision) this.#send({ type: "policy-refresh" });
@@ -625,12 +637,16 @@ export class Connection {
       case "grants": {
         const { policy, tables, places } = message;
         deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
-        this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
+        this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - ASK_BEFORE_MS);
         void deps.policy
           .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
           .then((applied) => {
-            if (applied)
-              this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
+            if (!applied) return;
+            this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
+            // kitshn drops an address whose card is not here yet, as for a Site that moves to this machine.
+            const cards = tables.map(({ cardId }) => cardId).join();
+            if (cards !== this.#cards) this.#sendExposures(false);
+            this.#cards = cards;
           })
           .catch(() => this.#refuse("Machine policy did not apply."));
         return;
@@ -652,7 +668,8 @@ export class Connection {
         return;
       case "exposure-result":
         // The Worker checks a list only when it gets it. So a bucket with a dropped hostname goes out again with the
-        // next exposure change of any plugin, and on each `expose` of its plugin (`PluginHost.recheckExposures`).
+        // next exposure change of any plugin, when a card comes here, and on each `expose` of its plugin
+        // (`PluginHost.recheckExposures`).
         // Known limit: a hostname that another machine frees stays dropped until then or until the next connection;
         // revisit when the Worker stores dropped exposures and checks them again itself.
         if (message.dropped.length > 0) this.#sentExposures.delete(message.plugin);
@@ -781,6 +798,13 @@ export class Connection {
       });
       this.#send({ type: "session-redeem", requestId, ...request });
     });
+  }
+
+  /** Tells kitshn where this machine takes direct Sessions. False when this connection is not accepted. */
+  localNetwork(at: LocalDoorAt | null): boolean {
+    if (this.#phase !== "accepted") return false;
+    this.#send({ type: "local-network", at });
+    return true;
   }
 
   /** Sends a `job-report`. False when this connection is not accepted, so the report waits for the next one. */

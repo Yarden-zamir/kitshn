@@ -184,12 +184,16 @@
   min-width: 0;
   font-size: 1rem;
 }
+.panel-body[hidden] {
+  display: none !important;
+}
 .panel-body {
   padding: 12px;
   overflow: auto;
 }
 .panel-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 12px;
