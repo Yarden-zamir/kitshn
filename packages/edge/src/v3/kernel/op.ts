@@ -1432,6 +1432,7 @@ async function run(
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
+      if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
       if (taken !== null && taken !== true) throw takeBackRefused(taken, askId);
       const outcome: OpOutcome =
         taken === true

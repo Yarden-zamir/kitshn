@@ -353,6 +353,33 @@ export function severalWaits(hooks: OperationRequest, caller: Asking, call: Seve
   });
 }
 
+/** The one thing that a call or its request is about: the app of a deploy, else its first target. */
+const targetOf = (
+  { requirements }: { readonly requirements: readonly Requirement[] },
+  app: { readonly cardId: CardId } | undefined,
+) => app?.cardId ?? requirements[0]!.targetId;
+
+/**
+ * Whether kitshn started this attempt of a workflow run on approvals for the same thing that somebody took back since.
+ * A person who starts the run again makes another attempt, and that one asks as usual.
+ */
+const startedOnTakenBack = (sql: SqlStorage, { repoId, runId, attempt }: Run, op: string, target: string) =>
+  attempt !== undefined &&
+  sql
+    .exec<{ projection: string }>(
+      `SELECT projection FROM run_restarts JOIN request_operation_refs ON parent=request
+        WHERE json_extract(run,'$.repoId')=? AND json_extract(run,'$.runId')=?
+          AND json_extract(restart,'$.attempt')=? AND json_extract(projection,'$.takenBackBy') IS NOT NULL`,
+      repoId,
+      runId,
+      attempt,
+    )
+    .toArray()
+    .some(({ projection }) => {
+      const { review } = JSON.parse(projection) as Projection;
+      return review.op === op && targetOf(review.spec, review.app) === target;
+    });
+
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
   hooks: OperationRequest,
@@ -363,8 +390,8 @@ export function gateSeveral(
   const { sessions: s } = hooks;
   const { sql } = s;
   // kitshn was about to start it. Without this, the same call would ask everybody anew.
-  if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy)
-    throw refused({ reason: "request-closed", state: "cancelled" });
+  const cancelled = () => refused({ reason: "request-closed", state: "cancelled" });
+  if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy) throw cancelled();
   const graph = loadGraph(sql);
   const { op, deploys } = call;
   const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
@@ -478,6 +505,8 @@ export function gateSeveral(
         caller.repeats || caller.ask?.repeats,
       );
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
+      if (started.state === "pending" && asks && startedOnTakenBack(sql, asks, op, targetOf(call, app)))
+        throw cancelled();
       if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         // Whoever only has to verify needs nobody else.
@@ -743,17 +772,15 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     },
     /**
      * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
-     * transaction of its call. null: kitshn knows no such request here.
+     * transaction of its call. null: kitshn knows no such request here. `passkey`: it would do it after the passkey.
      */
     takeBack(
       caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
       id: string,
-    ): true | Refusal | null {
+    ): true | Refusal | "passkey" | null {
       const { sql } = sessions;
       const asked = hooks.enabled() ? operationReference(sql, id) : null;
       if (!asked) return null;
-      // A pull request and a plugin act with less than their Member.
-      if (caller.plugin !== null || caller.preview) return { reason: "not-yours-to-take-back" };
       const { memberId, passkey } = caller;
       const now = sessions.now();
       const graph = loadGraph(sql);
@@ -762,13 +789,23 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
       const target = { targetKind, targetId } as Target;
       // All of the control, alone. A share that needs an approval is not in this map.
-      const owns = () => runs(graph, memberId, passkey, { ...target, level: "control", op: null }, now);
+      const owns = (proved: boolean) =>
+        runs(graph, memberId, proved, { ...target, level: "control", op: null }, now);
+      // A pull request and a plugin act with less than their Member.
+      const whole = caller.plugin === null && !caller.preview;
       const identity = { memberId, plugin: null, preview: false };
       const result = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).takeBack(
         id,
-        owns,
+        (mine): Refusal | null =>
+          whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
       );
-      if (result !== true) return result;
+      if (result !== true) {
+        if (result.reason === "request-closed") return result;
+        // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
+        const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
+        const sees = [...cards, ...rooms].some((each) => each.id === targetId);
+        return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+      }
       endRestart(sql, id);
       sql.exec(
         "UPDATE request_operation_refs SET projection=json_set(projection,'$.takenBackBy',?) WHERE parent=?",

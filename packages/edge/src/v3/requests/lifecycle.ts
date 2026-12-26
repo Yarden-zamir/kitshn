@@ -562,20 +562,25 @@ export class Requests {
   }
 
   /**
-   * Closes an open request for the one who asked, or for whom `owns` accepts. Every approval so far ends with it. One
-   * that ran already stays as it is. Whoever may not see the request hears that there is none.
+   * Closes an open request, unless `refuse` says why not. `mine`: this person asked. Every approval so far ends with it.
+   * One that ran already stays as it is. Whoever may not see the request hears that there is none.
+   *
+   * It closes the request as it is stored. `refresh` would first close one that does not count right now, such as during a
+   * Pause. The caller would hear a refusal, that close would go with its transaction, and the request would count again.
    */
-  takeBack(id: string, actor: Actor, now: number, owns: () => boolean): true | Refusal {
-    return this.storage.transactionSync(() => {
+  takeBack<No>(id: string, actor: Actor, now: number, refuse: (mine: boolean) => No | null) {
+    return this.storage.transactionSync((): true | No | Refusal => {
       const found = this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length > 0;
       if (!found || actor.leaf === EVERYONE_MEMBER_ID) return GONE.refusal;
-      const { review, closed } = this.refresh(this.load(id, now));
+      const { review, closed } = this.load(id, now);
       const { caller, principal } = review.origin;
-      if (!(actor.leaf === caller && actor.principal === principal) && !owns())
-        return this.authority.visible(review, actor) === true
-          ? { reason: "not-yours-to-take-back" }
-          : GONE.refusal;
+      const no = refuse(actor.leaf === caller && actor.principal === principal);
+      if (no !== null) {
+        const current = this.refresh(this.load(id, now)).review;
+        return this.authority.visible(current, actor) === true ? no : GONE.refusal;
+      }
       if (closed) return { reason: "request-closed", state: closed };
+      if (now >= review.expiresAt) return { reason: "request-closed", state: "expired" };
       this.close(review, "cancelled");
       return true;
     });

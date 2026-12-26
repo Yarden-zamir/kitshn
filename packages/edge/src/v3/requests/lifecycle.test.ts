@@ -343,7 +343,7 @@ it("bounds open requests, takes one back only for who asked and sweeps a bounded
       0,
     );
   expect(() => f.requests.create(ask, [approval], null, 0)).toThrow();
-  const no = () => false;
+  const no = (mine: boolean) => (mine ? null : ({ reason: "not-yours-to-take-back" } as const));
   expect(f.requests.takeBack("0", { leaf: "other", principal: "other" }, 2, no)).toMatchObject({
     reason: expect.stringMatching(/request-gone|not-yours/),
   });
