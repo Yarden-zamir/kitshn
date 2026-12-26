@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { opClient } from "kitshn/v3";
+import { opClient, runCli } from "kitshn/v3";
 import { daemonFetch } from "./daemon-fetch.ts";
 import {
   ExposureOutcomes,
@@ -1520,12 +1520,29 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     expect(s.calls).toEqual([]);
   });
 
-  it("forwards /mcp", async () => {
-    const s = await setup(null);
+  it("forwards /mcp with each header that the CLI sends there", async () => {
+    const answer = {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { tools: [{ name: "state_read", description: "Reads." }] },
+    };
+    const s = await setup(null, { respond: () => Response.json(answer) });
     const attest = (await signAttestation(s.key!, claim, NOW)).token;
-    const received = await forward(s.path, { attest, path: "/mcp" });
-    expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["tool", "list"], {
+      env: { KITSHN_SERVER: "https://kit.example" },
+      cwd: tempFolder(),
+      write: () => {},
+      fetch: daemonFetch(s.path, "https://kit.example", () => attest),
+      credentials: async () => ({}),
+      out: (text) => void out.push(text),
+      err: (text) => void err.push(text),
+    });
+    expect({ code, err }).toEqual({ code: 0, err: [] });
+    expect(out.join("\n")).toContain("state_read");
     expect(s.calls[0]!.url).toBe("https://kit.example/mcp");
+    expect(s.calls[0]!.headers.get("accept")).toBe("application/json, text/event-stream");
   });
 });
 
