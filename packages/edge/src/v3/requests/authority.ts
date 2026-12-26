@@ -40,6 +40,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly audience?: string;
     /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
+    /** A Pause ended it before it ran. */
+    readonly endedByPause?: true;
     readonly completion: "retry" | "job" | "client" | "oauth";
   };
 
@@ -81,6 +83,8 @@ export type Change = {
 export interface RequestAuthority {
   /** Include Pause, caller and verifier, selected paths, effects and current trust. */
   current(review: Review): boolean;
+  /** Whether kitshn is paused. Then nothing that is open counts, and the page says why it ended. */
+  paused?(): boolean;
   /** The `scopeDigest` of this review now. */
   digest(review: Review): string;
   /** What these needs of a request that ran rest on now, as `digest` and only for them. null: on nothing any more. */

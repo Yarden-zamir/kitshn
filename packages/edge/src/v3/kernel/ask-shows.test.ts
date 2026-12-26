@@ -667,6 +667,7 @@ it.each([
   expect(pauseHeadline(input)).toBe(title);
   const first = pauseLines(input).filter(({ kind }) => kind !== "detail");
   expect(first.map(({ text }) => text)).toEqual([
+    "Open requests and unused approvals end.",
     expect.stringMatching(/^What rests on approvals ends: /),
     "Changes and new requests wait.",
     sites,

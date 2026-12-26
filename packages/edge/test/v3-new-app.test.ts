@@ -1,7 +1,7 @@
 // A new app of a trusted repository asks once (`deploys/new-app`, #769): who gets the question, what a yes and a no do,
 // and what the repository learns. `v3-new-app-callers.test.ts` checks who may ask, with signed tokens.
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core";
+import { PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -13,6 +13,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { spendApproval } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { inDb, stub, wire } from "./kernel.ts";
@@ -664,5 +665,101 @@ describe("what the repository learns", () => {
     expect(closed).not.toMatch(hidden);
     // The owner reads all of it.
     expect(JSON.stringify(await view(object, askId))).toMatch(/The ana.*Deployments/);
+  });
+});
+
+const pauseAndResume = async (object: string) => {
+  for (const paused of [true, false])
+    expect(await op(object, ana, "pause.set", { paused })).toMatchObject({ ok: true });
+};
+describe("a Pause", () => {
+  it("an older no of the owner does not come back when a Pause ends a later yes", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1"));
+    await deny(object, await asked(object, run(1)));
+    // Somebody starts the run by hand, and the owner says yes this time. Nobody used that yet.
+    expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
+    await pauseAndResume(object);
+    // The next push asks.
+    await asked(object, run(2));
+  });
+  it("the same without a Pause: the later yes counts", async () => {
+    const object = await seed();
+    await onGitHub(object, (github) => github.running.add("1"));
+    await deny(object, await asked(object, run(1)));
+    expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
+    expect(await deploy(object, run(2))).toMatchObject({ ok: true });
+  });
+  for (const duration of ["once", "24h"])
+    it(`a first deploy approved ${duration} and not used opens nothing to everyone after a Pause`, async () => {
+      const object = await seed();
+      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+      await onGitHub(object, (github) => github.running.add("1"));
+      const suggest = {
+        ...release("a"),
+        suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      };
+      const first = await deploy(object, run(1), suggest);
+      expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
+      const answer = await respond(object, first.askId!, { duration });
+      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+      await pauseAndResume(object);
+      const after = await deploy(object, run(1, 2), suggest);
+      // The share that a longer approval gave may still deploy, but nobody approved that the app opens to everyone.
+      const opened = await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM wires WHERE who='everyone'").toArray(),
+      );
+      expect(opened).toEqual([]);
+      if (duration === "once") expect(after).toMatchObject({ ok: false, askId: expect.any(String) });
+    });
+  for (const pause of [false, true])
+    it(`the page of the next request says what the approver took away, ${pause ? "also after" : "without"} a Pause`, async () => {
+      const object = await seed();
+      await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+      await onGitHub(object, (github) => github.running.add("1"));
+      const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
+      const first = await asked(object, run(1), { ...release("a"), ...suggest });
+      expect(await respond(object, first, { wires: [] })).toMatchObject({ ok: true });
+      if (pause) await pauseAndResume(object);
+      const next = await asked(object, run(2), { ...release("b"), ...suggest });
+      expect((await view(object, next))!.effects.join()).toContain("An earlier approval");
+    });
+});
+
+describe("a share for a time, and a Pause", () => {
+  it("the share of an approval for a time goes on, and its approver can still take it back", async () => {
+    const object = await seed();
+    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+    await onGitHub(object, (github) => github.running.add("1"));
+    const suggest = { suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] } };
+    const first = await asked(object, run(1), { ...release("a"), ...suggest });
+    expect(await respond(object, first, { duration: "24h" })).toMatchObject({ ok: true });
+    const given = () =>
+      inDb(object, (sql) =>
+        sql.exec<{ id: string }>("SELECT id FROM wires WHERE ends_at IS NOT NULL").toArray(),
+      );
+    expect(await given()).toHaveLength(1);
+    const before = await wiresOfRepo(object);
+    await pauseAndResume(object);
+    expect(await wiresOfRepo(object)).toEqual(before);
+    const after = await deploy(object, run(1, 2), { ...release("a"), ...suggest });
+    expect(after).toMatchObject({ ok: true });
+    expect(await op(object, ana, "ask.answer", { askId: first, answer: "revoke" })).toMatchObject({
+      ok: true,
+    });
+    // The share of the approval goes. The one from before it stays, and so does the one of the new app.
+    expect(await given()).toEqual([]);
+  });
+  // A first deploy finds its approval, and uses it in a later transaction.
+  it.each([false, true])("uses its approval only if no Pause came in between: %s", async (pause) => {
+    const object = await seed();
+    await wireRepo(object, "w-shop", { targetId: "deployments", asks: "ana" });
+    await onGitHub(object, (github) => github.running.add("1"));
+    const askId = (await asked(object, run(1))) as AskId;
+    expect(await respond(object, askId, { duration: "24h" })).toMatchObject({ ok: true });
+    if (pause) await pauseAndResume(object);
+    const spend = () => inDb(object, (sql) => spendApproval(sql, askId, Date.now()));
+    if (pause) await expect(spend()).rejects.toThrow("Run it again");
+    else await spend();
   });
 });

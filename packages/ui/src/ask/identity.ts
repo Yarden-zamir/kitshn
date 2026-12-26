@@ -68,6 +68,7 @@ function request(value: unknown, installation: string): value is RequestView {
                 (port.until === null ? port.ip === undefined : string(port.ip) && time(port.until)),
             ))))) &&
     (value.disowned === undefined || value.disowned === true) &&
+    (value.endedByPause === undefined || value.endedByPause === true) &&
     string(value.op) &&
     typeof value.target === "string" &&
     (value.names === undefined ||

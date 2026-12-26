@@ -133,8 +133,8 @@ describe("codes", () => {
           await event(f, kind, askId);
           f.changed();
           const next = await joins(f);
-          // As for every other call: an approval that nobody used yet waits through these two.
-          expect(next.ok).toBe(["Pause and Resume", "the share goes and comes back"].includes(why));
+          // As for every other call: an approval that nobody used yet waits only through this one.
+          expect(next.ok).toBe(why === "the share goes and comes back");
         });
     }
 
@@ -260,21 +260,23 @@ describe("one approver, as several", () => {
     await f.op("owner", "pause.set", { paused: false });
     expect([second.ok, (await trade(f, token)).status]).toEqual([false, 404]);
   });
-  scenario("a cut off during a Pause gives no code, and says when to ask for one", async (f) => {
-    setUp(f, "one, off");
-    const input = { placeId: "box", cutOff: true };
-    const { askId } = await joins(f, input);
-    await approve(f, "one, off", askId);
-    await f.op("owner", "pause.set", { paused: true });
-    expect(await joins(f, input)).toMatchObject({
-      ok: true,
-      data: { token: null, noCode: "The old computer is cut off. Ask for a join code after Resume." },
-    });
-    expect(clientOf(f)).toBeUndefined();
-    // Whoever needs nobody gets a code, and it waits.
-    const own = await f.op("owner", "machine.join", input);
-    expect((await trade(f, own.data.token)).status).toBe(423);
-    await f.op("owner", "pause.set", { paused: false });
-    expect((await trade(f, own.data.token)).status).toBe(200);
-  });
+  scenario(
+    "an approval from before a Pause cuts nothing off, and whoever needs nobody still does",
+    async (f) => {
+      setUp(f, "one, off");
+      const input = { placeId: "box", cutOff: true };
+      const { askId } = await joins(f, input);
+      await approve(f, "one, off", askId);
+      await f.op("owner", "pause.set", { paused: true });
+      const old = clientOf(f);
+      expect(await joins(f, input)).toMatchObject({ ok: false, error: { code: "paused" } });
+      expect([old, clientOf(f)]).toEqual([expect.any(String), old]);
+      // Whoever needs nobody gets a code, and it waits.
+      const own = await f.op("owner", "machine.join", input);
+      expect(clientOf(f)).toBeUndefined();
+      expect((await trade(f, own.data.token)).status).toBe(423);
+      await f.op("owner", "pause.set", { paused: false });
+      expect((await trade(f, own.data.token)).status).toBe(200);
+    },
+  );
 });

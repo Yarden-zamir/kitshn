@@ -175,6 +175,10 @@ describe.each([
     expect(projected).toEqual(identity ? ["ana@example.com"] : undefined);
     expect((await resume(object)).ok).toBe(true);
     expect(await inside(object, (sql) => rights(sql))).toEqual(copy.rights);
+    // A copy holds no request, so its Resume brings none back.
+    const requests = identity ? ["asks", "request_parents"] : ["asks"];
+    for (const table of requests)
+      expect(await inside(object, (sql) => sql.exec(`SELECT 1 FROM ${table}`).toArray())).toEqual([]);
     expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("off");
     await vi.waitFor(async () => expect(await fileIsThere(file)).toBe(false));
   });

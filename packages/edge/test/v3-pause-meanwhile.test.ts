@@ -47,19 +47,6 @@ for (const [way, setUp] of [
     const answer = await f.op("bot", "pause.set", LOCK);
     expect([mode(f), answer.ok]).toEqual(["pause", false]);
   });
-  scenario(
-    `${way}: an unused approval still pauses once after a Pause and a Resume of the owner`,
-    async (f) => {
-      setUp(f);
-      await approved(f, PAUSE);
-      await f.op("jo", "pause.set", PAUSE);
-      await f.op("jo", "pause.set", { paused: false });
-      expect(await f.op("bot", "pause.set", PAUSE)).toMatchObject({ ok: true });
-      await f.op("jo", "pause.set", { paused: false });
-      expect(await f.op("bot", "pause.set", PAUSE)).toMatchObject({ ok: false, askId: expect.any(String) });
-      expect(mode(f)).toBe("off");
-    },
-  );
   scenario(`${way}: a share for pause.set alone`, async (f) => {
     setUp(f, { ops: ["pause.set"] });
     await approved(f, PAUSE);
@@ -109,20 +96,6 @@ for (const [way, setUp] of [
   });
 }
 
-scenario(
-  "an open request ends when somebody reads it during a Pause, as the page says, and can be sent again",
-  async (f) => {
-    several(f);
-    const { askId } = await f.op("bot", "room.rename", { roomId: "garden", name: "Yard" });
-    expect((await f.view("jo", askId!))?.state).toBe("pending");
-    await f.op("jo", "pause.set", PAUSE);
-    await f.view("jo", askId!);
-    await f.op("jo", "pause.set", { paused: false });
-    expect((await f.view("jo", askId!))?.state).toBe("stale");
-    const again = await f.op("bot", "room.rename", { roomId: "garden", name: "Yard" });
-    expect((await f.view("jo", again.askId!))?.state).toBe("pending");
-  },
-);
 scenario("an owner with a login of kitshn resumes", async (f) => {
   f.grant("kitshn", "jo");
   f.changed();
@@ -206,7 +179,7 @@ scenario(
       return (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
     };
     const day = "Each approval of new versions of a page for a day ends.";
-    const open = "An open request to several people can end too. Then somebody has to ask again.";
+    const open = "Open requests and unused approvals end.";
     expect(await said(LOCK)).toEqual(expect.arrayContaining([day, open]));
     const pause = await said(PAUSE);
     expect(pause).toContain(open);

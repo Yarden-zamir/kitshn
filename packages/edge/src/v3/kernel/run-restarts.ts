@@ -100,6 +100,7 @@ export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
   ask.expiresAt > now &&
   spec.usedAt === null &&
   spec.superseded !== true &&
+  spec.endedByPause !== true &&
   spec.revoked !== true;
 
 /** A refusal is certain. After any other fault GitHub may have started the run all the same. */

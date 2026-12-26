@@ -21,13 +21,23 @@ import {
 } from "./asks.ts";
 import { heardNow } from "./ask-names.ts";
 import { loginsOf } from "./person-gate.ts";
-import { OpFailure, approvalLapsed, checkShare, requesterStillAsks, validateRequestedWire } from "./op.ts";
+import {
+  OpFailure,
+  approvalLapsed,
+  checkShare,
+  pauseModeOf,
+  requesterStillAsks,
+  validateRequestedWire,
+} from "./op.ts";
 import { clientStands } from "./client-grants.ts";
 import { fittingPlaces } from "./placement.ts";
 import { activeSiteRevision } from "./release-store.ts";
 
-/** `changed`: what it decides on is another one, so the same call makes a new request. `time`: it waited too long. */
-export type Ended = "changed" | "time";
+/**
+ * `changed`: what it decides on is another one, so the same call makes a new request. `paused`: a Pause ended it.
+ * `time`: it waited too long.
+ */
+export type Ended = "changed" | "paused" | "time";
 
 /** What a check throws when the map no longer holds a part of the call. */
 export const isGone = (error: unknown) =>
@@ -64,9 +74,18 @@ export function endOf(
 ): Ended | null {
   // Work that started wins, whatever changed since.
   if (ask.state === "approved" && started(spec)) return null;
+  // Approved: only its first call is over, and the share that it gave goes on.
+  if (spec.endedByPause && ask.state !== "approved") return "paused";
   if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
+  // Resume writes it down (`endOpen`). Until then the Pause itself says it.
+  if (
+    ask.expiresAt > now &&
+    (ask.state === "pending" || usable(ask, spec, now)) &&
+    pauseModeOf(sql) !== "off"
+  )
+    return "paused";
   const another = () => versionChanged(sql, spec) || (lines && !saysTheSame(sql, graph, ask, spec, now));
   try {
     if (ask.state === "approved")
@@ -166,7 +185,10 @@ export function replacedBy(sql: SqlStorage, from: string, to: string): boolean {
   for (let id: string | undefined = from; id !== undefined;) {
     const ask = store.getAsk(sql, id as AskId);
     if (ask?.state !== "expired") return false;
-    id = decodeSpec(ask.spec).newer;
+    const { endedByPause, newer } = decodeSpec(ask.spec);
+    // Nothing ran, so the same call may ask anew.
+    if (endedByPause) return true;
+    id = newer;
     if (id === to) return true;
   }
   return false;
