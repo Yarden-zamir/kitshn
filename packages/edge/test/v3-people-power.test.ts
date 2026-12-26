@@ -1,7 +1,7 @@
 // Who gets power by a change of people: everybody has a name on the page, and nobody approves it for themselves.
 import { describe, expect } from "vitest";
 import { addMemberEdge, getMember, putMember, putRoom } from "../src/v3/db/store.ts";
-import { type Fixture, TWO, approval, both, scenario } from "./two-approvals.ts";
+import { type Fixture, TWO, approval, both, plainScenario as scenario } from "./two-approvals.ts";
 
 const person = (f: Fixture, id: string, name: string, verifier = "person") =>
   putMember(f.sql, {

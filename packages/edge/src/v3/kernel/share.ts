@@ -145,29 +145,38 @@ export interface RecipientView {
   readonly address: string | null;
   /** The name of the Member, never the address of a new guest. */
   readonly name: string | null;
-  readonly state: "new-guest" | "guest" | "member";
+  /** `unknown`: this reader may not see who has the address, or whether anybody does. */
+  readonly state: "new-guest" | "guest" | "member" | "unknown";
   readonly notes: readonly AddressNote[];
 }
 
-/** Who gets the share, for readers who may see every Member: an approver, or the holder of the whole map. */
-export const recipientViews = (graph: Graph, share: Share): RecipientView[] =>
-  share.who.map((who) => {
+/** `shownGraph` took the addresses out of this map. */
+const addressesHidden = (graph: Graph) =>
+  [...graph.members.values()].some(
+    (member) => member.kind === "leaf" && member.verifier === "person" && member.externalId === "",
+  );
+
+/** Who gets the share, for an approver or the holder of the whole map. */
+export const recipientViews = (graph: Graph, share: Share): RecipientView[] => {
+  const hidden = addressesHidden(graph);
+  return share.who.map((who) => {
     const id = holderOf(graph, who);
     const member = id === null ? undefined : graph.members.get(id);
     const address =
       "create" in who
         ? normalAddress(who.create.externalId)
-        : member?.kind === "leaf" && member.verifier === "person"
+        : member?.kind === "leaf" && member.verifier === "person" && member.externalId !== ""
           ? member.externalId
           : null;
     return {
       address,
       name: member?.name ?? id,
-      state: id === null ? "new-guest" : isGuest(member) ? "guest" : "member",
+      state: id === null ? (hidden ? "unknown" : "new-guest") : isGuest(member) ? "guest" : "member",
       notes:
         id === null && address !== null ? addressNotes(address, addressesOf(graph.members.values())) : [],
     };
   });
+};
 
 const targetName = (graph: Graph, share: Share) =>
   share.targetKind === "room"
@@ -188,7 +197,13 @@ export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: bo
   const lines: AskLine[] = [line.change(headline)];
   for (const [index, view] of views.entries()) {
     const label = labels[index]!;
-    if (view.state === "new-guest")
+    if (view.state === "unknown")
+      lines.push(
+        line.change(
+          `${label} gets this access. Whoever is not here yet becomes a guest, who gets only what is shared with them.`,
+        ),
+      );
+    else if (view.state === "new-guest")
       lines.push(
         line.change(
           `${label} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
@@ -336,6 +351,8 @@ export function writeShare(
   graph: Graph,
   share: Share,
   { host, key }: { readonly host: string | null; readonly key: Uint8Array },
+  /** Whether the caller may read the address of this Member. An address that the call named is theirs already. */
+  readsAddress: (id: MemberId) => boolean,
 ): Omit<Shared, "changeId"> {
   const recipient = recipientWriter(sql, writer, graph, key);
   // One person can be in a share twice, by address and by Member.
@@ -357,7 +374,7 @@ export function writeShare(
     const address =
       "create" in who
         ? normalAddress(who.create.externalId)
-        : member?.kind === "leaf" && member.verifier === "person"
+        : member?.kind === "leaf" && member.verifier === "person" && readsAddress(memberId)
           ? member.externalId
           : null;
     const invitation =

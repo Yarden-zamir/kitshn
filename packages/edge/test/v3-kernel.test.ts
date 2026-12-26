@@ -5188,7 +5188,7 @@ describe("member.delete", () => {
     expect(remade.body.ok).toBe(true);
     expect(await undoCode(taken, bob.body.data?.changeId)).toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("bob@example.com"),
+      message: expect.stringContaining("Somebody else has the address of bob now"),
     });
 
     // A member of the deleted set is gone.
@@ -5569,6 +5569,7 @@ describe("parity routes", () => {
           now: Date.now(),
           includeChanges: true,
           reader: { viewer: "ana" as MemberId, cards: null },
+          shown: graph,
         });
         expect(await response.json(), query).toEqual({
           items: [],
@@ -11450,6 +11451,15 @@ describe("external app consent", () => {
             .one().state,
       ),
     ).toBe("denied");
+  });
+  it("names who has to approve a connection without the address in their name", async () => {
+    const { object, propose, grant } = await setup("bob");
+    await inDb(object, (sql) => {
+      const ana = getMember(sql, "ana")!;
+      putMember(sql, { ...ana, body: { name: "ana@example.com" } });
+    });
+    await propose();
+    expect((await grant({ preview: true })).body.data).toMatchObject({ decision: "ask", approver: "ana" });
   });
   it("routes one Ask and commits an independent connection without a retry", async () => {
     const { object, propose, grant, review, table } = await setup("bob");

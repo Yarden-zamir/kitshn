@@ -38,7 +38,7 @@ import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
-import { authorOf, loadGraph, nameOf } from "./kernel/graph.ts";
+import { authorOf, loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
@@ -522,7 +522,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             brought: (caller, events) => this.brought(caller, events),
             noteBrought: (request, events) => this.noteBrought(request, events),
             landStart: (job) => this.landWorker(job),
-            nameOf: (member) => nameOf(loadGraph(sql), member),
+            nameOf: this.publicName,
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET

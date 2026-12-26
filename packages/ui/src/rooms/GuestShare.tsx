@@ -208,6 +208,9 @@ export function useGuestShare(props: {
           A guest gets only what is shared with them, and leaves the map with their last share.
           {waits && !askId && " Somebody who controls the whole map must approve this first."}
         </p>
+        {waits && !askId && (
+          <p>If this person is here already, go back and choose their name. That needs no new person.</p>
+        )}
         {passkey && <p>Your passkey is required.</p>}
         {askId && !lost && (
           <p role="status">

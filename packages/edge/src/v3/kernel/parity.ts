@@ -35,7 +35,7 @@ import * as store from "../db/store.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
+import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
@@ -44,6 +44,7 @@ import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
+import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
@@ -123,6 +124,7 @@ export async function parityRoute(request: Request, path: string, context: Parit
       ...context,
       requests: context.requests?.() ?? null,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
+      shown: shownGraph(context.graph, context.viewer, context.now),
       reader: jobReader(context.graph, context.viewer, context.now),
     });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
@@ -164,7 +166,13 @@ function changes(request: Request, context: ParityContext): Response {
     .exec<{ id: number }>("SELECT id FROM changes ORDER BY id DESC LIMIT 1")
     .toArray();
   const after = cardId === null ? 0 : Math.min(before ?? Infinity, (newest?.id ?? 0) + 1) - HISTORY_LOOKS;
-  const rows = changeRows(context.sql, context.graph, { before, after, cardId, limit });
+  const rows = changeRows(context.sql, shownGraph(context.graph, context.viewer, context.now), {
+    before,
+    after,
+    cardId,
+    limit,
+    text: (text) => shownText(context.graph, text, context.viewer, context.now),
+  });
   const last = rows.at(-1);
   const older =
     after > 0 && context.sql.exec("SELECT 1 FROM changes WHERE id < ? LIMIT 1", after).toArray().length > 0;
@@ -188,6 +196,7 @@ export function changeRows(
     readonly after?: number;
     readonly cardId: string | null;
     readonly limit: number;
+    readonly text: (text: string) => string;
   },
 ) {
   const { before, after = 0, cardId, limit } = filter;
@@ -226,7 +235,7 @@ export function changeRows(
     at: row.at,
     member: row.member,
     memberName: nameOf(graph, row.member),
-    summary: row.summary,
+    summary: filter.text(row.summary),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy: row.undone_by === null ? null : String(row.undone_by),
   }));
@@ -250,10 +259,11 @@ function jobs(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
+  const shown = shownGraph(context.graph, context.viewer, context.now);
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(context.graph, job.caller) }];
+      return job === null ? [] : [{ ...job, callerName: nameOf(shown, job.caller) }];
     }),
   });
 }
@@ -397,6 +407,7 @@ function notifications(context: ParityContext): Response {
   const mutes = activeMutes(readMutes(sql, viewer), now);
   const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
   const reach = reachableCards(context);
+  const shown = shownGraph(graph, viewer, now);
   const failed = sql
     .exec<{ id: string }>(
       `SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? AND ${SHOWN_JOB}
@@ -422,7 +433,7 @@ function notifications(context: ParityContext): Response {
       kind: "ask",
       id: `ask:${ask.id}`,
       at: ask.createdAt,
-      title: askTitle(graph, ask, askTargetName(graph, ask, viewer, now)),
+      title: askTitle(shown, ask, askTargetName(graph, ask, viewer, now)),
       askId: ask.id,
       muted: muted("ask"),
     })),
@@ -634,23 +645,25 @@ const PUSH_INTENT_MAX = 80;
  * the call.
  */
 export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
-  const { intent, text, app } = decodeSpec(ask.spec);
-  const call = clip(text, PUSH_CALL_MAX);
+  const spec = decodeSpec(ask.spec);
   const id = `ask:${ask.id}`;
-  const byName = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
-    askTargetName(graph, ask, viewer, now),
+  const said = (viewer: MemberId) => {
+    const told = typedFor(graph, ask, spec, viewer, now)({ text: spec.text, intent: spec.intent });
+    const call = clip(told.text, PUSH_CALL_MAX);
+    const title = askTitle(shownGraph(graph, viewer, now), ask, askTargetName(graph, ask, viewer, now));
+    const body = told.intent === null ? call : `${call}\nThey say: ${clip(told.intent, PUSH_INTENT_MAX)}`;
+    return { title: clip(title, PUSH_TITLE_MAX), body: clip(body, PUSH_BODY_MAX) };
+  };
+  const alike = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
+    JSON.stringify(said(viewer)),
   );
-  return [...byName].map(([name, targets]) => ({
+  return [...alike.values()].map((targets) => ({
     targets,
     message: {
       id,
       // A newer request for the same app takes the place of the older one, also on a phone.
-      tag: app === undefined ? id : `ask:${app}`,
-      title: clip(askTitle(graph, ask, name), PUSH_TITLE_MAX),
-      body: clip(
-        intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,
-        PUSH_BODY_MAX,
-      ),
+      tag: spec.app === undefined ? id : `ask:${spec.app}`,
+      ...said(targets[0]!.viewer),
       path: `/ask/${encodeURIComponent(ask.id)}`,
     },
   }));

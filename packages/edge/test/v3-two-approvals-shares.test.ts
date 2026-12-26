@@ -1,7 +1,43 @@
-// A share when several people decide, and when one of them approves.
+// A share, and the names in a request, when several people decide.
 import { expect } from "vitest";
-import { putWire } from "../src/v3/db/store.ts";
-import { scenario } from "./two-approvals.ts";
+import { inputs } from "./op-inputs.ts";
+import { addMemberEdge, deleteWire, putMember, putWire } from "../src/v3/db/store.ts";
+import { DAY, TWO, approval, asks, scenario } from "./two-approvals.ts";
+
+const named = (f: { sql: SqlStorage }, id: string) =>
+  putMember(f.sql, {
+    kind: "leaf",
+    id,
+    verifier: "person",
+    externalId: id + "@example.com",
+    body: { name: id + "@example.com" },
+  });
+
+scenario("a request of several people names nobody by address to who manages no Members", async (f) => {
+  // A guest who became a full Member keeps the address as a name.
+  named(f, "zoe");
+  named(f, "kim");
+  putWire(f.sql, {
+    id: "kims",
+    targetKind: "room",
+    targetId: "garden",
+    who: "kim",
+    level: "control",
+    ops: null,
+    asks: null,
+    needsPasskey: false,
+    endsAt: null,
+  });
+  f.share([...TWO, approval("kim")], { who: "zoe" });
+  const asked = await f.op("zoe", "card.set_tags", { cardId: "app", tags: ["archived"] });
+  const view = await f.view("jo", asked.askId!);
+  const read = await f.op("zoe", "ask.read", { askId: asked.askId });
+  expect(read).toMatchObject({ ok: true });
+  expect(JSON.stringify(read)).not.toMatch(/kim@example\.com/);
+  const state = await f.op("jo", "state.read", {});
+  expect(JSON.stringify(state)).not.toMatch(/(zoe|kim)@example\.com/);
+  expect(JSON.stringify(view)).not.toMatch(/(zoe|kim)@example\.com/);
+});
 
 scenario("what a share by several people needs", async (f) => {
   const share = {
@@ -90,4 +126,102 @@ scenario("decides at the approval whether it makes the share, and says it when i
   expect(
     await f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "wire.share", share),
   ).toMatchObject({ ok: true });
+});
+
+scenario("every page of several people hides the address in the name of the caller", async (f) => {
+  named(f, "zoe");
+  f.share(TWO, { who: "zoe" });
+  putWire(f.sql, {
+    id: "m-shed",
+    targetKind: "room",
+    targetId: "shed",
+    who: "jo",
+    level: "control",
+    ops: null,
+    asks: null,
+    needsPasskey: false,
+    endsAt: null,
+  });
+  const found: Record<string, string> = {};
+  let asked = 0;
+  for (const [name, input] of Object.entries(inputs)) {
+    for (const cardId of ["app", "site", "api", "box"]) {
+      const body = JSON.parse(
+        JSON.stringify(input).replaceAll('"c1"', `"${cardId}"`).replaceAll('"m1"', '"box"'),
+      ) as object;
+      const answer = await f.op("zoe", name, "cardId" in body ? { ...body, cardId } : body).catch(() => null);
+      if (!answer?.askId) continue;
+      asked++;
+      const view = JSON.stringify(await f.view("jo", answer.askId)) ?? "";
+      const at = view.indexOf("zoe@example.com");
+      if (at >= 0) found[name] = view.slice(Math.max(0, at - 90), at + 40);
+    }
+  }
+  expect(asked).toBeGreaterThan(5);
+  expect(found).toEqual({});
+});
+
+const intranet = { kind: "email", email: "dana@intranet" };
+const newApp = { key: "shop", cardId: "shop", driver: "cf-worker", hostnames: [], envSummary: [] };
+for (const [name, input] of [
+  [
+    "deploy.ensure_card",
+    { ...newApp, suggest: { room: "garden", wires: [{ who: intranet, level: "view" }] } },
+  ],
+  [
+    "member.set",
+    { memberId: null, kind: "leaf", name: "Dana", verifier: "person", externalId: "dana@intranet" },
+  ],
+] as const)
+  scenario(`an address without a dot hides for all the days after ${name}`, async (f) => {
+    f.shareAll([
+      { id: "share", targetId: "garden", requirements: TWO },
+      { id: "top", targetId: "kitshn", ops: ["member.set"], requirements: TWO },
+    ]);
+    f.grant("kitshn", "jo", { id: "jos", ops: ["member.set"] });
+    const asked = await f.op("bot", name, input);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const reads = async () =>
+      JSON.stringify([
+        await f.view("jo", asked.askId!),
+        (await f.op("jo", "ask.read", { askId: asked.askId })).data ?? null,
+      ]);
+    expect(await reads()).toContain("dana@intranet");
+    // Whoever answered still reads the lines, also when they manage no Members any more.
+    await f.approve("jo", asked.askId);
+    await f.op("bot", "ask.cancel", { askId: asked.askId });
+    deleteWire(f.sql, "jos");
+    for (const days of [0, 8]) {
+      f.sql.exec("UPDATE request_parents SET closed_at=closed_at-?", days * DAY);
+      if (days > 0) await f.site().alarm();
+      expect(f.sql.exec("SELECT id FROM past_requests").toArray().length).toBe(days > 0 ? 1 : 0);
+      expect(await reads()).toContain("somebody");
+      expect(await reads()).not.toContain("intranet");
+    }
+  });
+
+scenario("whoever may only delete Members reads no address where an account ends", async (f) => {
+  putMember(f.sql, { kind: "identity", id: "both", body: { name: "Both" } });
+  for (const id of ["owner", "jo"]) addMemberEdge(f.sql, "both", id);
+  f.grant("kitshn", "kim", { id: "kims", ops: ["member.delete"] });
+  f.grant("kitshn", "bot", { id: "bots", ops: ["member.delete"], asks: "kim" });
+  const asked = await f.op("bot", "member.delete", { memberId: "both" });
+  expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
+  const page = await (await f.page("kim", asked.askId!)).text();
+  expect(page).toContain("then count as two people");
+  expect(page).not.toContain("@");
+});
+
+scenario("a typed address hides from the approver once the request is over", async (f) => {
+  f.share([approval("jo"), approval("owner")], { who: "bot" });
+  const asked = await f.op("bot", "card.set_data", { cardId: "app", notes: "Call dana@example.com" });
+  const waits = JSON.stringify(await f.view("jo", asked.askId!));
+  const read = async () => JSON.stringify(await f.op("jo", "ask.read", { askId: asked.askId }));
+  expect(await read()).toContain("dana@example.com");
+  await f.op("bot", "ask.cancel", { askId: asked.askId });
+  const over = JSON.stringify(await f.view("jo", asked.askId!));
+  expect(await read()).toContain('"ok":true');
+  expect(await read()).not.toContain("dana@example.com");
+  expect(waits).toContain("dana@example.com");
+  expect(over ?? "").not.toContain("dana@example.com");
 });

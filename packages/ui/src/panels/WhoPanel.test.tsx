@@ -13,6 +13,17 @@ const NOW = Date.UTC(2026, 11, 1, 12);
 const M = (id: string) => id as MemberId;
 const ok = (data: object): OpResult<OpName> => ({ ok: true, data }) as OpResult<OpName>;
 
+it("says who sees the address of a person that this viewer does not", async () => {
+  const demo = demoGraph(NOW);
+  const members = demo.members.map((member) =>
+    member.id === "sam" && member.kind === "leaf" ? { ...member, externalId: "" } : member,
+  );
+  const { inspector, open } = setup({}, { ...demo, members });
+  await open("sam");
+  expect(inspector.textContent).toContain("Only they and whoever manages all Members see the address.");
+  expect(within(inspector).queryByRole("button", { name: /^Copy / })).toBeNull();
+});
+
 function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph(NOW)) {
   const snapshot: RoomsSnapshot = {
     graph: input,

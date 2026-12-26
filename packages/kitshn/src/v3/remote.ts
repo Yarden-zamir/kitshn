@@ -320,8 +320,8 @@ export async function readState(
       name: text(member["name"]),
       /** `person`, or what else it is. null: a group. */
       kind: text(member["verifier"]) || null,
-      /** The email address of a person. */
-      address: member["verifier"] === "person" ? text(member["externalId"]) : null,
+      /** The email address of a person. Only that person and whoever manages all Members read it. */
+      address: member["verifier"] === "person" ? text(member["externalId"]) || null : null,
     })),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
