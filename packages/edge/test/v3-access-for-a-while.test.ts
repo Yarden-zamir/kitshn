@@ -1,7 +1,8 @@
 // The third time that somebody asks for the same thing, the request offers a small share that ends by itself.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { getAsk } from "../src/v3/db/store.ts";
-import { type Fixture, HOUR, TWO, both, scenario } from "./two-approvals.ts";
+import { type Fixture, HOUR, TWO, both, machineOf, scenario } from "./two-approvals.ts";
 
 type Offer = {
   revision: string;
@@ -108,5 +109,43 @@ describe("the offer", () => {
     expect((await review({})).binding).toBeTruthy();
     for (const more of [{ endsAt: Date.now() + 25 * HOUR }, { id: "x" }, { request: crypto.randomUUID() }])
       expect((await review(more)).binding, JSON.stringify(more)).toBeUndefined();
+  });
+  scenario("covers commands on one machine, and the open request ends or goes on", async (f) => {
+    setUp(f);
+    machineOf(f);
+    f.changed();
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    const send = (name: string) =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["echo", name], detach: true });
+    for (const name of ["one", "two"]) {
+      await both(f, (await send(name)).askId);
+      await f.done();
+    }
+    const { askId } = await send("three");
+    const { revision, offer } = await offerOf(f, "jo", askId);
+    expect(offer).toMatchObject({ count: 3 });
+    const change = {
+      request: askId,
+      requestId: crypto.randomUUID(),
+      id: offer!.id,
+      revision,
+      endsAt: Date.now() + HOUR / 4,
+    };
+    const { binding } = await temporary<{ binding: string }>(f, "jo", "review", change);
+    expect(await temporary(f, "jo", "commit", { ...change, binding })).toEqual({ state: "committed" });
+    f.changed();
+    // Another command asks the owner only, for a quarter of an hour.
+    const other = await send("four");
+    expect(other).toMatchObject({ ok: false, askId: expect.any(String) });
+    const asked = await f.view("owner", other.askId!);
+    expect(asked?.rows.map(({ label }) => label) ?? [getAsk(f.sql, other.askId as never)?.approver]).toEqual([
+      "owner",
+    ]);
+    f.advance(HOUR / 4 + 1000);
+    f.changed();
+    const later = await send("five");
+    expect(later, JSON.stringify(later)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(getAsk(f.sql, later.askId as never)).toBeNull();
   });
 });

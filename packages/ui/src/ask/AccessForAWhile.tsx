@@ -159,8 +159,10 @@ function Give(props: {
       const answer = await call("commit", { ...review.change, binding: review.binding });
       const refused = refusalIn(answer);
       if (refused) return setNotice(refused);
+      const { state } = answer;
+      if (state !== "committed" && state !== "pending") throw new Error("Unknown answer");
       onDone(
-        answer["state"] === "committed"
+        state === "committed"
           ? `Shared until ${until}. ${who} can send it again now.`
           : "This share needs an approval too. It waits in the Inbox.",
       );
