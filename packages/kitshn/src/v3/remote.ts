@@ -593,8 +593,11 @@ async function openTimed(
   return session;
 }
 
-/** The longest wait for the way to a connected machine, and the time between two tries. */
+/** The longest wait for an address that kitshn still makes. */
 const OPENING_MS = 30_000;
+/** The same where kitshn does not say so. A tunnel that is down looks alike, and there no wait helps. */
+const UNREACHED_MS = 10_000;
+/** The time between two tries. */
 const OPENING_PAUSE_MS = 2000;
 /** How a caller ends the wait of `openSession` sooner. */
 export interface OpeningLimit {
@@ -618,7 +621,8 @@ export async function openSession(
   const { io } = remote;
   const { placeId } = grant;
   const started = Date.now();
-  const limit = Math.min(OPENING_MS, timeoutMs ?? OPENING_MS);
+  const longest = grant.opening ? OPENING_MS : UNREACHED_MS;
+  const limit = Math.min(longest, timeoutMs ?? longest);
   let paused = 0;
   let name: string = placeId;
   let said = false;
@@ -634,7 +638,7 @@ export async function openSession(
     if (Math.max(Date.now() - started, paused) + OPENING_PAUSE_MS > limit) return false;
     if (!said)
       io.err(
-        `kitshn: ${name} is connected, but its address at Cloudflare is not ready yet. Waiting up to ${Math.round(limit / 1000)} s for it.`,
+        `kitshn: ${name} is connected, but its address at Cloudflare ${grant.opening ? "is not ready yet" : "does not answer"}. Waiting up to ${Math.round(limit / 1000)} s for it.`,
       );
     said = true;
     await (io.sleep ?? wait)(OPENING_PAUSE_MS);

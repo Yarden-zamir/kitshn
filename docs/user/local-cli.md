@@ -417,7 +417,7 @@ On Linux and macOS a command, an Action on the machine itself, a service and an 
 
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds, and the machine stops the command then. It does the same when the Session gets lost. The message names the Job, so you can see how it ended. This also works with `--sync` and `kitshn do`.
 
-Right after a join, a machine is connected some seconds before Cloudflare has its address. `run`, `ssh`, `cp` and every other command that opens a Session then wait up to 30 seconds and say so once on stderr. This wait counts for `--timeout`. Nothing starts twice: kitshn repeats only a connection that no machine answered.
+Right after a join, a machine is connected some seconds before Cloudflare has its address. `run`, `ssh`, `cp` and every other command that opens a Session then wait up to 30 seconds and say so once on stderr. When a connected machine does not answer for another reason, they wait up to 10 seconds. This wait counts for `--timeout`. Nothing starts twice: kitshn repeats only a connection that no machine answered.
 
 With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 

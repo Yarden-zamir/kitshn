@@ -1,7 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
 import { getCfObject, putCfObject } from "../src/v3/db/store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -38,6 +40,21 @@ const reconciles = (client: FakeCloudflare | null) =>
         reservedHosts: new Set(),
       };
     inner.cloudflareOnce = undefined;
+  });
+
+/** What the object keeps in memory goes when it sleeps. */
+const wakes = () =>
+  runInDurableObject(kernel(), (instance) =>
+    (instance as unknown as { sessionReady: Map<string, number> }).sessionReady.clear(),
+  );
+/** The rows that the waits of all machines cost on one read of the map. */
+const rows = () =>
+  runInDurableObject(kernel(), (instance, { storage: { sql } }) => {
+    const map = instance as unknown as { sessionWaits(graph: ReturnType<typeof loadGraph>): unknown };
+    const graph = loadGraph(sql);
+    const scope: SqlScope = { cursors: [] };
+    sqlScope.run(scope, () => map.sessionWaits(graph));
+    return scope.cursors.reduce((sum, { rowsRead }) => sum + rowsRead, 0);
   });
 
 it("says from the first moment of a new machine until its DNS record is there that no Session gets through", async () => {
@@ -79,10 +96,19 @@ it("says from the first moment of a new machine until its DNS record is there th
   await vi.waitFor(async () => expect((await record())?.applied).toBeTruthy());
   expect(await says()).toEqual({ grant: false, place: false, card: false });
 
+  // A machine that is ready costs one row for its connection, and none once it has been there for some minutes.
+  await wakes();
+  expect([await rows(), await rows()]).toEqual([1, 0]);
+  await wakes();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  expect(await rows()).toBe(0);
+  vi.restoreAllMocks();
+
   // What Cloudflare refused is no wait, and neither is a kitshn that writes nothing there.
   await runInDurableObject(kernel(), (_, { storage }) =>
     putCfObject(storage.sql, { ...getCfObject(storage.sql, "dns", host)!, applied: null, error: "refused" }),
   );
+  await wakes();
   expect(await says()).toEqual({ grant: false, place: false, card: false });
   await runInDurableObject(kernel(), (_, { storage }) =>
     putCfObject(storage.sql, { ...getCfObject(storage.sql, "dns", host)!, error: null }),

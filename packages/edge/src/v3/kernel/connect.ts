@@ -1233,6 +1233,16 @@ export class ConnectBridge {
     return null;
   }
 
+  /** When kitshn accepted the connection of a machine that is open now, or null. It reads no row. */
+  connectedSince(placeId: CardId): number | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN)
+        return attachment.acceptedAt ?? null;
+    }
+    return null;
+  }
+
   /**
    * Whether a connected machine told kitshn where its Sessions come in. It does so right after kitshn accepted it, so
    * one that connected just now counts too.

@@ -835,6 +835,8 @@ function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: str
     );
 }
 
+/** So long after its connection a card may say that the address of its machine is on its way. */
+const SESSION_OPENING_MS = 10 * 60_000;
 const SESSION_OPENING: AddressWait = {
   text: "kitshn makes its address at Cloudflare now. Commands, terminals and copies wait for that.",
 };
@@ -6793,18 +6795,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
+  /** The connections, by their time, whose machine had its session host. A new connection or plan looks again. */
+  private readonly sessionReady = new Map<CardId, number>();
   /**
-   * Whether the session host of a connected machine is still on its way to Cloudflare. kitshn writes its DNS record last,
-   * after the Access application and the tunnel route, and only once the machine reported the host. A record that
-   * Cloudflare refused is no such wait.
+   * Whether the session host of a machine is still on its way to Cloudflare. kitshn writes its DNS record last, after the
+   * Access application and the tunnel route, and only once the machine reported the host. A record that Cloudflare
+   * refused is no such wait. A machine that has been connected for some minutes costs no row, also after this object
+   * slept, and any other one costs none once its record was there.
    */
   private sessionOpening(placeId: CardId): boolean {
     const config = this.cloudflare();
     const bridge = this.bridge();
     const host = config?.zone ? sessionHostname(placeId, config.zone) : null;
-    if (!bridge?.connected(placeId) || host === null || config?.tunnelOf(placeId) === null) return false;
+    if (!config || !bridge || host === null) return false;
+    const since = bridge.connectedSince(placeId);
+    if (since === null || Date.now() - since > SESSION_OPENING_MS) return false;
+    if (this.sessionReady.get(placeId) === since) return false;
     const row = store.getCfObject(this.ctx.storage.sql, "dns", host);
-    return row?.applied == null && row?.error == null && bridge.takesSessions(placeId);
+    if (row?.applied != null) this.sessionReady.set(placeId, since);
+    if (row?.applied != null || row?.error != null) return false;
+    return config.tunnelOf(placeId) !== null && bridge.takesSessions(placeId);
   }
 
   /** What a card says while its session host is on its way. */
@@ -7704,6 +7714,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
+    // This plan may have taken a record away.
+    this.sessionReady.clear();
     // A card says why its address does not open, so every open map hears of it.
     if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {

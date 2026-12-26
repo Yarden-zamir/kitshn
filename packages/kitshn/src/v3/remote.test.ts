@@ -3510,7 +3510,7 @@ describe("a Session right after a join", () => {
       // One Pass for all of them.
       expect(new Set(run.dials).size).toBe(1);
       expect(run.waits).toEqual([
-        "kitshn: box (place-1) is connected, but its address at Cloudflare is not ready yet. Waiting up to 30 s for it.",
+        "kitshn: box (place-1) is connected, but its address at Cloudflare does not answer. Waiting up to 10 s for it.",
       ]);
     },
   );
@@ -3548,9 +3548,9 @@ describe("a Session right after a join", () => {
     expect(run.dials).toHaveLength(1);
   });
 
-  it("gives up after 30 seconds with the reason and the exit code of today", async () => {
+  it("gives up with the reason and the exit code of today, sooner where kitshn makes no address", async () => {
     const run = await start(["run", "box", "--", "ls"], { misses: Infinity });
-    expect(run).toMatchObject({ code: EXIT.remote, pauses: 15 });
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 5 });
     expect(run.waits).toHaveLength(1);
     expect(lines.at(-1)).toContain("The machine has no session host yet, or this network cannot reach it.");
     await server?.close();
@@ -3558,7 +3558,15 @@ describe("a Session right after a join", () => {
     state = box({ opening: true });
     const never = await start(["run", "box", "--", "ls"], { opening: true });
     expect(never).toMatchObject({ code: EXIT.remote, pauses: 15, dials: [] });
+    expect(never.waits[0]).toContain("is not ready yet. Waiting up to 30 s");
     expect(lines.at(-1)).toContain("Nothing started on box (place-1). Try again in a minute.");
+  });
+
+  it("keeps the 30 seconds once the address is there, because it takes a moment to be known everywhere", async () => {
+    const run = await start(["run", "box", "--", "ls"], { misses: Infinity, opening: true });
+    expect(run).toMatchObject({ code: EXIT.remote, pauses: 15 });
+    expect(run.waits).toHaveLength(1);
+    expect(run.dials).toHaveLength(15);
   });
 
   it("ends the wait with --timeout, which counts from the start", async () => {
