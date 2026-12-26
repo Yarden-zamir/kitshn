@@ -279,7 +279,7 @@ describe("device invites (K-1601)", () => {
     it("says which device a removal takes away", async () => {
       const object = await asking();
       const { effects } = await ask(object, "device.revoke", { memberId: "agent" });
-      expect(effects).toContain("Claude loses its access.");
+      expect(effects).toContainEqual(expect.stringMatching(/^Claude loses: /));
     });
   });
 

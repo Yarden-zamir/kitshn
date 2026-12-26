@@ -89,18 +89,25 @@ describe("pages", () => {
   const EXPECTED: Record<string, readonly string[]> = {
     "a new person": ["Add Kim", "change: Signs in as kim2@example.com", "change: Kim gets nothing yet."],
     "joins a group": ["Add Sam to Family", "change: Sam gets: Garden (control), Yard (view)"],
-    "joins the approvers": ["Add Sam to Judges", "power: Sam can then approve requests for: Yard"],
-    "joins the owners": ["Add Sam to Owners", "power: Sam can then do everything here."],
-    "a group in a group": ["Add Family to Owners", "power: Family can then do everything here."],
+    "joins the approvers": [
+      "Add Sam to Judges",
+      "power: Sam (sam@example.com) can then approve requests for: Yard",
+    ],
+    "joins the owners": ["Add Sam to Owners", "power: Sam (sam@example.com) can then do everything here."],
+    "a group in a group": [
+      "Add Family to Owners",
+      "power: Family can then do everything here.",
+      "power: In Family now: Ada (ada@example.com)",
+    ],
     "a new group": ["Create the group Crew with Sam, Ada", "change: Sam, Ada get nothing yet."],
     "a login for an account": [
       "Add Tablet to Robin",
-      "power: Tablet then acts as Robin.",
+      "power: Tablet (an agent or a device) then acts as Robin.",
       "change: Tablet gets: Yard (control)",
     ],
     "another address": [
       "Change the sign-in of Sam",
-      "power: Whoever signs in as new@example.com then acts as Sam.",
+      "power: Whoever signs in as new@example.com then acts as Sam, and sam@example.com no longer does.",
       "change: Sam gets: Yard (control, with approvals)",
     ],
     "a new name": ["Rename Sam to Samuel"],
@@ -203,9 +210,11 @@ describe("who counts as an approver", () => {
     f.changed();
     expect(await page(f, ...CASES["joins the approvers"]!)).toEqual([
       "Add Sam to Judges",
-      "power: Sam can then approve requests, also those of bot, for: Garden, Yard",
+      "power: Sam (sam@example.com) can then approve requests, also those of bot, for: Garden, Yard",
     ]);
-    expect(await page(f, ...CASES["a login for an account"]!)).toContain("power: Tablet then acts as Robin.");
+    expect(await page(f, ...CASES["a login for an account"]!)).toContain(
+      "power: Tablet (an agent or a device) then acts as Robin.",
+    );
     expect(await page(f, ...CASES["a login for an account"]!)).toContain(
       "power: Tablet can then approve requests, also those of bot, for: Garden",
     );
@@ -368,15 +377,12 @@ describe("a login that came in because the same caller asked", () => {
   };
   const kim = (f: Fixture) =>
     f.sql.exec<{ id: string }>("SELECT id FROM members WHERE external_id='kim2@example.com'").one().id;
-  const approves = "power: Kim can then approve requests for: Yard";
+  const approves = "power: Kim (kim2@example.com) can then approve requests for: Yard";
 
   scenario("the page says so, with the address", async (f) => {
     people(f);
     await add(f, "bot", {});
-    expect(await toJudges(f, kim(f))).toEqual([
-      "power: Kim (kim2@example.com) came here on a request of bot.",
-      approves,
-    ]);
+    expect(await toJudges(f, kim(f))).toEqual([approves, "power: Kim came here on a request of bot."]);
   });
   scenario("nothing when somebody else asked then", async (f) => {
     people(f);
@@ -406,16 +412,17 @@ describe("a login that came in because the same caller asked", () => {
     addMemberEdge(f.sql, "crew", kim(f));
     f.changed();
     expect(await toJudges(f, "crew", "max-web")).toEqual([
-      "power: Kim (kim2@example.com) came here on a request of bot.",
       "power: Crew can then approve requests for: Yard",
+      "power: In Crew now: Kim (kim2@example.com)",
+      "power: Kim came here on a request of bot.",
     ]);
   });
   scenario("a sign-in that the caller changed", async (f) => {
     people(f);
     await add(f, "bot", { memberId: "sam", name: "Sam", externalId: "new@example.com" });
     expect(await toJudges(f, "sam")).toEqual([
-      "power: The sign-in of Sam (new@example.com) changed on a request of bot.",
-      "power: Sam can then approve requests for: Yard",
+      "power: Sam (new@example.com) can then approve requests for: Yard",
+      "power: The sign-in of Sam changed on a request of bot.",
     ]);
   });
   for (const asker of ["one approver", "several"])

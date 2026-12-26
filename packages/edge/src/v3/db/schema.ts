@@ -835,6 +835,9 @@ export const WAITING_APPROVALS =
 export const APPROVED_UNTIL = "json_extract(spec,'$.answer.until')";
 export const VERSION_APPROVALS = `${APPROVED_UNTIL} IS NOT NULL`;
 
+/** A change that touched a Member. */
+export const CHANGES_MEMBERS = `patch GLOB '*"table":"members"*'`;
+
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
@@ -843,6 +846,8 @@ const BUDGET_INDEXES = [
   "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
   `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
   `jobs_placement ON jobs(card_id,COALESCE(ended_at,created_at)) WHERE ${PLACEMENT_JOBS}`,
+  // Who came here on whose request (kernel/member-page.ts). Only a change of people writes to it.
+  `changes_members ON changes(member) WHERE ${CHANGES_MEMBERS}`,
   "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
   "passes_job ON passes(job_id)",
   // Asks stay for good. A publish finds its approval among the few of its own page (kernel/page.ts).

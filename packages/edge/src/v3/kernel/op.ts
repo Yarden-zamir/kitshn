@@ -24,7 +24,7 @@ import {
   tryOut,
   type OperationRequest,
   type SeveralCall,
-  CODE,
+  codeText,
   GIVES_CODE,
   ONLY_GAINERS,
   requestedAt,
@@ -3097,6 +3097,7 @@ async function runPrepared(
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
               : {}),
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
+            ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
@@ -3835,7 +3836,25 @@ export function createAsk(
   const spec: AskSpec = {
     ...base,
     // A sign-in of anybody has no such list.
-    ...(logins.has(EVERYONE_MEMBER_ID) ? {} : { counts: [...logins] }),
+    ...(logins.has(EVERYONE_MEMBER_ID)
+      ? {}
+      : {
+          // Another login of the caller is in the group too, but may not approve it now, so also not later.
+          counts: [...logins].filter((id) =>
+            mayApprove(
+              graph,
+              id,
+              {
+                caller: caller.memberId,
+                passkey: caller.passkey,
+                approverId: approver,
+                requirements: base.requirements,
+                gains: base.gains as readonly MemberId[] | undefined,
+              },
+              now,
+            ),
+          ),
+        }),
     ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
       ? { answerable: true }
       : {}),
@@ -5142,7 +5161,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         });
       }
       if (spec.usedAt !== null && GIVES_CODE.has(spec.op))
-        return step(CODE[codeOf(sql, ask.id, now)], { kind: "verify", reason: "consumed" });
+        return step(codeText(spec.op, codeOf(sql, ask.id, now)), { kind: "verify", reason: "consumed" });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",

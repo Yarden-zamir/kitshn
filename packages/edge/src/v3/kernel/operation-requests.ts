@@ -1072,7 +1072,7 @@ export async function requestStatus(
                 STATUS.cancelled[2],
               ]
             : code
-              ? [STATUS.consumed[0], CODE[code], STATUS.consumed[2]]
+              ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
               : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
@@ -1101,11 +1101,14 @@ type Status = OpOutput<"ask.read">;
 /** The operations that give a code, which rests on its approval until somebody uses it. */
 export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
 /** What became of the code that a request gave. */
-export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
-  open: "It gave a code for a machine. No computer has used the code yet.",
-  used: "It gave a code for a machine, and a computer used it.",
-  ended: "No computer joined with it, and it gives no way in any more. The next call asks again.",
-};
+export function codeText(op: string, code: NonNullable<RequestView["code"]>): string {
+  const [what, who] = op === "device.invite" ? ["device", "device"] : ["machine", "computer"];
+  return {
+    open: `It gave a code for a ${what}. No ${who} has used the code yet.`,
+    used: `It gave a code for a ${what}, and a ${who} used it.`,
+    ended: `No ${who} joined with it, and it gives no way in any more. The next call asks again.`,
+  }[code];
+}
 const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. The one who asked has not started it yet.",
   starts: "Everybody approved. kitshn starts it now.",

@@ -23,12 +23,19 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 
 **A new machine, or another computer for one.** **Add machine** and **Connect again** ask once. All of this is the same for a share that asks one person. After the approvals, press the same button again: the code shows once, and lets one computer in within an hour. The request says who gets the code and whether that is an agent, who can run commands on the machine, and what every machine can reach. Until a computer uses the code, it ends when a share or an approver that it rests on goes away or changes, with a Pause, when somebody takes the request back, and when somebody asks again for the same machine. The old computer then keeps its access. The page of the request says whether a computer used the code, and `ask.read` says it for one approver too. **Sign out everywhere** ends every unused code, also yours. Cutting off a lost or stolen computer asks nobody, if you may do it alone. On a share that asks one person, a cut off during a Pause gives no code. Ask for one after Resume. **Update now** also asks once. It closes only what the request counted, and kitshn asks nobody before an update waits.
 
-**People, groups and devices.** Adding, changing or deleting a person or a group asks once, and so does pairing a phone or a desktop app and removing it. The request says who gets which place, and with what access. Three things stand apart under **More than it seems**: somebody can then do everything, somebody can then approve requests, also yours, or a login then acts as a person who is there already. The request then also says if you, or another login of yours, asked to bring that person in, for as long as History keeps it. All of this is the same for a share that asks one person.
+**People, groups and devices.** Adding, changing or deleting a person or a group asks once, and so does pairing a phone or a desktop app and removing it. The request says who gets which place, and with what access. What gives somebody power stands apart under **More than it seems**:
 
-- **Nobody approves what gives them more.** If everybody who could approve it would get more by it, kitshn says so and asks nobody. Whoever controls all of kitshn alone gets nothing more, so they can approve.
+- somebody can then do everything, or add owners,
+- somebody can then approve requests, also yours,
+- a login or an Access token then acts as somebody who is there already,
+- a login leaves its account and counts as somebody else, who can then approve what the others in the account ask.
+
+There, everybody has a name and an address, also the people in a group. Only for more than ten, the request says how many, and its details name each one. It also says if you, or another login of yours, asked to bring that person in, for as long as History keeps it. All of this is the same for a share that asks one person.
+
+- **Nobody approves what gives them more,** also not for another login of theirs. If everybody who could approve it would get more by it, kitshn says so and asks nobody. Whoever controls all of kitshn alone gets nothing more, so they can approve.
 - **Whoever becomes an approver counts for new requests only.**
 - **The link to pair a device** follows the rules of the code for a machine: it works once, and it ends with its approval.
-- **Deleting somebody** says what they lose, what they set up that stops, and which other logins of the same person go on. If a share needs them as its approver, kitshn refuses, and says which one.
+- **Deleting somebody** says what they lose, what they set up that stops, how many open requests and connected apps of theirs end, and which other logins of the same person go on. Removing a device says the same. If a share needs them as its approver, kitshn refuses, and says which one.
 
 **What events start.** `subscriptions.list` and `deliveries.list` with a `cardId` belong to that hour. They show which events start something on the card, and how those runs went. A command stays hidden from whoever may not run commands on its machine. What starts on a card that you do not see shows only as something outside of this. Whoever approved that something runs by itself finds it in the list as long as they can end it. Ending or deleting it, or cancelling one of its runs, asks once if somebody else set it up.
 

@@ -435,6 +435,8 @@ interface OpBase<I extends Schema.Top> {
    * request and an unused approval no longer count. `memberId` is the caller.
    */
   joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
+  /** Who gets more by the call. They cannot approve it themselves. */
+  gains?(input: I["Type"], memberId: MemberId): readonly MemberId[];
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.

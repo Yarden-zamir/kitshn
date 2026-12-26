@@ -579,6 +579,23 @@ async function provision(
 
 /** The codes that a trade uses now. In memory: after a restart no trade runs, and each code still works. */
 const trading = new Set<string>();
+/**
+ * One trade of a code at a time. The code stays in the database meanwhile, so whatever ends codes finds it there. The
+ * trade reads it again in the transaction that uses it up.
+ */
+export async function tradeOnce(
+  hash: string,
+  busy: string,
+  trade: () => Promise<JoinAnswer>,
+): Promise<JoinAnswer> {
+  if (trading.has(hash)) return answer(refuse(409, busy));
+  trading.add(hash);
+  try {
+    return await trade();
+  } finally {
+    trading.delete(hash);
+  }
+}
 
 /**
  * Public route (K-602, K-1703): trades a join code, once and before it ends, for the sealed machine secrets. The trade
@@ -604,9 +621,28 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   if (record instanceof Response) return answer(record);
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
-  if (trading.has(hash))
-    return answer(refuse(409, "Another computer uses this join code now. Each code connects one computer."));
-  trading.add(hash);
+  return tradeOnce(hash, "Another computer uses this join code now. Each code connects one computer.", () =>
+    connect(request, context, account, { code, hash, publicKey, record }),
+  );
+}
+
+async function connect(
+  request: Request,
+  { storage, holds }: JoinContext,
+  account: AccountApi,
+  {
+    code,
+    hash,
+    publicKey,
+    record,
+  }: {
+    readonly code: string;
+    readonly hash: string;
+    readonly publicKey: NonNullable<ReturnType<typeof parsePublicKey>>;
+    readonly record: typeof JoinRecord.Type;
+  },
+): Promise<JoinAnswer> {
+  const sql = storage.sql;
   const made = new Map<string, Retired["kind"]>();
   try {
     // A code from before `machine.join` named its place, or with no pre-made token, makes them here.
@@ -632,7 +668,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     // The time of the commit: a timed Wire of the maker, or the code, can end while Cloudflare answers.
     const now = Date.now();
     const done = storage.transactionSync(() => {
-      const current = readCode(sql, hash, now, context.holds);
+      const current = readCode(sql, hash, now, holds);
       if (current instanceof Response)
         return current.status === 404
           ? refuse(
@@ -658,7 +694,6 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     made.clear();
     return answer(Response.json(box), done, record.again ? placeId : null);
   } finally {
-    trading.delete(hash);
     // The alarm ends what a failed trade made, and tries again while Cloudflare refuses.
     for (const [id, kind] of made) retire(sql, id, kind, Date.now());
   }

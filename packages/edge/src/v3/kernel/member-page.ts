@@ -8,7 +8,9 @@ import {
   roomTarget,
   childrenOf,
   isActive,
+  opPatternCovers,
   line,
+  Said,
   said,
   type AskLine,
   type Graph,
@@ -17,19 +19,22 @@ import {
   type OpInput,
   type CardId,
   type RoomId,
-  type Said,
   type Target,
+  type Verifier,
   type Wire,
 } from "@kitshn/core";
-import { automaticMemberships } from "../db/schema.ts";
+import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
+import * as store from "../db/store.ts";
 import { approvalsOf, permission } from "./asks.ts";
-import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, nameOf, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 
 type Members = ReadonlyMap<MemberId, Member>;
 export type MemberChange = OpInput<"member.set"> | OpInput<"member.delete">;
 /** Stands for a Member that has no ID yet. */
 const NEW = "(new)" as MemberId;
 const SHOWN = 4;
+/** Who gets power has a name in the open. Above this many, the page says how many, and the details name each one. */
+const NAMED = 10;
 
 /**
  * Some names, and how many more there are. What not everybody who reads this may see only counts (`shows`). `after` says
@@ -41,10 +46,11 @@ export function named(
   [one, many]: readonly [string, string],
   shows: (id: string) => boolean = () => true,
   after: (id: string) => Said = () => said``,
+  most = SHOWN,
 ): Said | null {
   const all = [...new Set(ids)];
   const known = all.filter(shows);
-  const shown = known.slice(0, SHOWN).map((id) => said`${name(id)}${after(id)}`);
+  const shown = known.slice(0, most).map((id) => said`${name(id)}${after(id)}`);
   const more = all.length - shown.length;
   if (more === 0) return shown.length === 0 ? null : said`${shown}`;
   return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
@@ -112,7 +118,11 @@ const NOBODY = { kind: "set", id: NEW, name: "", memberIds: [] } as const satisf
 /** Somebody who joins or leaves, and where. `acts`: they count as this account or person from then on. */
 interface Move {
   readonly who: readonly MemberId[];
-  readonly acts?: { readonly as: MemberId; readonly login: string };
+  readonly acts?: { readonly as: MemberId } & (
+    | { readonly login?: undefined }
+    /** Whoever signs in with this counts from then on, `instead` of the login from before. */
+    | { readonly login: Said; readonly instead: Said }
+  );
 }
 interface Plan {
   readonly graph: Graph;
@@ -121,6 +131,7 @@ interface Plan {
   readonly joins: Move | null;
   readonly leaves: readonly MemberId[];
   readonly deletes: MemberId | null;
+  readonly changed: MemberId;
   /** The guest who becomes a full Member. */
   readonly full: MemberId | null;
 }
@@ -133,7 +144,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
   const after = new Map(before);
   if (!("kind" in input)) {
     after.delete(id);
-    return { graph, before, after, joins: null, leaves: [id], deletes: id, full: null };
+    return { graph, before, after, joins: null, leaves: [id], deletes: id, changed: id, full: null };
   }
   const previous = old ? childrenOf(old) : [];
   const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
@@ -146,7 +157,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
         ? { kind: "set", id, name: input.name, memberIds: children }
         : { kind: "identity", id, name: input.name, leafIds: children },
     );
-    const acts = input.kind === "identity" ? { acts: { as: id, login: "" } } : {};
+    const acts = input.kind === "identity" ? { acts: { as: id } } : {};
     return {
       graph,
       before,
@@ -154,6 +165,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
       joins: added.length > 0 ? { who: added, ...acts } : null,
       leaves,
       deletes: null,
+      changed: id,
       full: null,
     };
   }
@@ -183,19 +195,46 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
     joins:
       old && !moved && !(guest && !stays)
         ? null
-        : { who: [id], ...(moved ? { acts: { as: id, login: input.externalId } } : {}) },
+        : {
+            who: [id],
+            ...(moved
+              ? {
+                  acts: {
+                    as: id,
+                    login: loginText(input),
+                    instead: old.externalId === "" ? said`` : said`, and ${loginText(old)} no longer does`,
+                  },
+                }
+              : {}),
+          },
     leaves: [],
     deletes: null,
+    changed: id,
     full: guest && !stays ? id : null,
   };
 }
+
+/** How somebody signs in, and what the login is where it is no person. */
+const loginText = ({
+  verifier,
+  externalId,
+}: {
+  readonly verifier: Verifier;
+  readonly externalId: string;
+}): Said => {
+  const kind = kindOf(verifier);
+  return kind === null ? said`${externalId}` : said`${externalId} (${kind})`;
+};
 
 /** These Members in place of the ones with their IDs. */
 export const withMembers = (members: Members, changed: readonly Member[]): Members =>
   new Map([...members, ...changed.map((member) => [member.id, member] as const)]);
 
+/** Whoever may change all Members can give themselves the rest. */
 const controlsAll = (wire: Wire) =>
-  wire.targetId === KITSHN_ROOM_ID && wire.level === "control" && wire.ops === null;
+  wire.targetId === KITSHN_ROOM_ID &&
+  wire.level === "control" &&
+  (wire.ops === null || wire.ops.some((ops) => opPatternCovers(ops, "member.set")));
 const wiresOf = (graph: Graph, ids: ReadonlySet<MemberId>, now: number) =>
   [...graph.wires.values()].filter((wire) => isActive(wire, now) && ids.has(wire.who));
 /** The shares for whose requests these Members give an approval. */
@@ -213,7 +252,8 @@ function newFor(plan: Pick<Plan, "graph" | "before" | "after">, who: MemberId, a
   return {
     wires: wiresOf(plan.graph, has, now).filter(isNew),
     duties: dutiesOf(plan.graph, has, now).filter(
-      (wire) => !approvalsOf(plan.graph, wire).some(({ memberId }) => had.has(memberId)),
+      // Whoever gives one approval of a share already can get another one of it.
+      (wire) => approvalsOf(plan.graph, wire).some(({ memberId }) => has.has(memberId) && !had.has(memberId)),
     ),
   };
 }
@@ -224,52 +264,157 @@ function newFor(plan: Pick<Plan, "graph" | "before" | "after">, who: MemberId, a
  */
 export function memberGains(sql: SqlStorage, ordinary: Graph, input: MemberChange, now: number): MemberId[] {
   const plan = planOf(sql, ordinary, input);
-  return plan.joins === null ? [] : gainersOf(plan, plan.joins.who, now);
+  return [
+    ...(plan.joins === null ? [] : gainersOf(plan, plan.joins.who, now)),
+    ...partsOf(plan, now).flatMap(({ approver }) => (ownsAll(plan, approver, now) ? [] : [approver])),
+  ];
 }
+/** The other logins of this person count too, and one login alone where there is no account. */
+const personOf = ({ graph, before }: Pick<Plan, "graph" | "before">, login: MemberId) =>
+  loginsOf(before, graph.identityOf.get(login) ?? login);
+const heldBy = (plan: Pick<Plan, "graph" | "before">, login: MemberId, now: number) =>
+  personOf(plan, login)
+    .flatMap((id) => wiresOf(plan.graph, holdersOf(plan.before, id), now))
+    .filter((wire) => free(plan.graph, wire) && wire.ops === null);
+const isRoot = (wire: Wire) => wire.targetId === KITSHN_ROOM_ID && wire.level === "control";
+const ownsAll = (plan: Pick<Plan, "graph" | "before">, login: MemberId, now: number) =>
+  heldBy(plan, login, now).some((wire) => isRoot(wire) && wire.endsAt === null);
 export function gainersOf(
   plan: Pick<Plan, "graph" | "before" | "after">,
   joins: readonly MemberId[],
   now: number,
 ): MemberId[] {
   return [...new Set(joins.flatMap((id) => loginsOf(plan.after, id)))].filter((login) => {
-    if (!plan.before.has(login)) return false;
-    const held = wiresOf(plan.graph, holdersOf(plan.before, login), now).filter((wire) =>
-      free(plan.graph, wire),
-    );
-    if (held.some(controlsAll)) return false;
+    if (!plan.before.has(login) || ownsAll(plan, login, now)) return false;
+    const held = heldBy(plan, login, now);
     const { wires, duties } = newFor(plan, login, false, now);
     const covered = (wire: Wire) =>
       held.some(
-        (own) => own.targetId === wire.targetId && own.ops === null && atLeast(own.level, wire.level),
+        (own) =>
+          (isRoot(own) ||
+            (own.targetId === wire.targetId &&
+              atLeast(own.level, wire.level) &&
+              (!own.needsPasskey || wire.needsPasskey))) &&
+          // For an hour is less than for good.
+          (own.endsAt === null || (wire.endsAt !== null && wire.endsAt <= own.endsAt)),
       );
     return duties.length > 0 || wires.some((wire) => !covered(wire));
   });
 }
 
 /**
- * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. Two of
- * one name show their ID too.
+ * The logins that count as two people from then on, where one of them then approves what the other one asks. One person
+ * never could.
+ */
+function partsOf({ graph, before, leaves, deletes, changed }: Plan, now: number) {
+  const account = before.get(changed);
+  if (account?.kind !== "identity") return [];
+  const apart = deletes === account.id ? account.leafIds : leaves;
+  return account.leafIds.flatMap((approver) => {
+    // What they are in through the account ends for whoever leaves it.
+    const mine = [...holdersOf(before, approver)].filter((id) => id !== account.id);
+    return account.leafIds.flatMap((asker) => {
+      if (asker === approver || !(apart.includes(asker) || apart.includes(approver))) return [];
+      const duties = wiresOf(graph, holdersOf(before, asker), now).filter((wire) =>
+        approvalsOf(graph, wire).some(({ memberId }) => mine.includes(memberId)),
+      );
+      return duties.length === 0 ? [] : [{ approver, asker, duties }];
+    });
+  });
+}
+
+/** Two of one name, or a name that reads like another person, says nothing about who it is. */
+const unclear = (members: Members, id: string, name: string) =>
+  name === "you" ||
+  name.includes("@") ||
+  [...members.values()].some((each) => each.id !== id && each.name === name);
+/**
+ * The name of a Member, also of one that is not there yet. Whoever approves this manages all Members and sees them. One
+ * that is not clear alone shows its ID too, or how a new one signs in.
  */
 const nameIn =
   (graph: Graph, members: Members) =>
   (id: string): Said => {
-    if (!graph.members.has(id as MemberId)) return said`${members.get(id as MemberId)?.name ?? ""}`;
-    const name = nameOf(graph, id);
-    const twice = [...graph.members.keys()].some((each) => each !== id && nameOf(graph, each) === name);
-    return twice ? said`${name} (${id})` : said`${name}`;
+    const member = members.get(id as MemberId);
+    if (graph.members.has(id as MemberId)) {
+      const name = nameOf(graph, id);
+      return unclear(graph.members, id, name) ? said`${name} (${id})` : said`${name}`;
+    }
+    const name = member?.name ?? "";
+    return member?.kind === "leaf" && id === NEW && unclear(graph.members, id, name)
+      ? said`${name} (${member.externalId})`
+      : said`${name}`;
   };
+
+const KINDS: Partial<Record<Verifier, string>> = {
+  token: "an agent or a device",
+  repo: "a repository",
+  place: "a machine",
+  oauth: "a connected app",
+  proxy_token: "a proxy token",
+};
+/** What a login is, for one that is no person. */
+const kindOf = (verifier: Verifier): Said | null => {
+  const kind = KINDS[verifier];
+  return kind === undefined ? null : oneOf(kind);
+};
+/** Words of kitshn, which `said` would mark as a value. */
+const oneOf = (words: string): Said => Said.of([words], []);
+/** Who somebody is, for a page that gives them power: the address of a person, and what any other login is. */
+const whoIs =
+  (graph: Graph, members: Members) =>
+  (id: string): Said => {
+    const member = members.get(id as MemberId);
+    const name = nameIn(graph, members)(id);
+    if (member?.kind !== "leaf" || !graph.members.has(member.id) || member.verifier === "everyone")
+      return name;
+    const kind = kindOf(member.verifier);
+    if (kind !== null) return said`${name} (${kind})`;
+    return member.externalId === "" ? name : said`${member.name} (${member.externalId})`;
+  };
+
+/** Everybody by name after these words, or how many they are. Then the details name each one (`eachOf`). */
+const allOf = (ids: readonly MemberId[], name: (id: string) => Said, words: Said): string =>
+  ids.length > NAMED
+    ? said`${words}. The details name each one.`.text
+    : said`${words}: ${ids.map(name)}`.text;
+const eachOf = (ids: readonly MemberId[], most: number, name: (id: string) => Said): readonly AskLine[] =>
+  ids.length > most ? ids.map((id) => line.detail(said`Joins: ${name(id)}`.text)) : [];
+/** Who gets the power, for each group that gets it too. Nobody approves it for somebody whom the page only counts. */
+function insideOf({ graph, after }: Pick<Plan, "graph" | "after">, ids: readonly MemberId[]) {
+  const who = whoIs(graph, after);
+  return ids.flatMap((id) => {
+    if (after.get(id)?.kind === "leaf") return [];
+    const inside = loginsOf(after, id);
+    return [
+      line.power(
+        inside.length === 0
+          ? said`Nobody is in ${who(id)} now. Whoever joins it later gets the same.`.text
+          : allOf(
+              inside,
+              who,
+              inside.length > NAMED
+                ? said`In ${who(id)} now are ${inside.length} people`
+                : said`In ${who(id)} now`,
+            ),
+      ),
+      ...eachOf(inside, NAMED, who),
+    ];
+  });
+}
 
 /** The rows of somebody who joins: the ones that always show first, then what they get. */
 export function joinRows(
   plan: Pick<Plan, "graph" | "before" | "after">,
   joins: Move,
-  who: Said,
   caller: MemberId,
   sees: Sees,
   now: number,
+  /** Lines about the same people, after the ones that say what they can do. */
+  more: () => readonly AskLine[] = () => [],
 ): readonly AskLine[] {
-  const all = joins.acts?.login ? true : false;
-  const news = joins.who.map((id) => newFor(plan, id, all, now));
+  const { who, acts } = joins;
+  const news = who.map((id) => newFor(plan, id, acts?.login !== undefined, now));
   const wires = [...new Set(news.flatMap((each) => each.wires))];
   const duties = [...new Set(news.flatMap((each) => each.duties))];
   const whole = wires.filter(controlsAll);
@@ -278,62 +423,80 @@ export function joinRows(
     wires.filter((wire) => !controlsAll(wire)),
     sees,
   );
-  const waits = named(
-    duties.map(({ targetId }) => targetId),
-    placeName(plan.graph),
-    ["place", "places"],
-    (id) => sees(targetOf(plan.graph, id)),
-  );
-  const asker = nameIn(plan.graph, plan.before)(caller);
+  const waits = placesOf(plan.graph, duties, sees);
+  const name = nameIn(plan.graph, plan.after);
+  const full = whoIs(plan.graph, plan.after);
+  const [one] = who;
+  const single = who.length === 1;
+  const list = named(who, name, ["person", "people"])!;
   /** Whether an approval of theirs counts for what the caller asks. The caller may know them well. */
-  const answersCaller = (wires: readonly Wire[]) =>
-    wires.some((wire) => loginsOf(plan.before, wire.who).includes(caller));
+  const answersCaller = duties.some((wire) => loginsOf(plan.before, wire.who).includes(caller));
   // Whoever did not sign in gets it too.
-  const open = joins.who.some((id) => loginsOf(plan.after, id).includes(EVERYONE_MEMBER_ID));
-  return [
+  const open = who.some((id) => loginsOf(plan.after, id).includes(EVERYONE_MEMBER_ID));
+  const as = acts && name(acts.as);
+  const can = [
     ...(whole.length === 0
       ? []
       : [
-          line.power(
-            whole.some((wire) => free(plan.graph, wire))
-              ? said`${who} can then do everything here.`.text
-              : said`${who} can then ask to do everything here.`.text,
-          ),
+          whole.some((wire) => free(plan.graph, wire))
+            ? said`can then do everything here.`
+            : said`can then ask to do everything here.`,
         ]),
-    ...(joins.acts === undefined
+    ...(acts === undefined || acts.login !== undefined
       ? []
-      : [
-          line.power(
-            said`${joins.acts.login === "" ? who : said`Whoever signs in as ${joins.acts.login}`} then acts as ${nameIn(plan.graph, plan.after)(joins.acts.as)}.`
-              .text,
-          ),
-        ]),
+      : [single ? said`then acts as ${as!}.` : said`then act as ${as!}.`]),
     ...(waits === null
       ? []
       : [
-          line.power(
-            said`${who} can then approve requests${answersCaller(duties) ? said`, also those of ${asker},` : said``} for: ${waits}`
-              .text,
-          ),
+          said`can then approve requests${answersCaller ? said`, also those of ${nameIn(plan.graph, plan.before)(caller)},` : said``} for: ${waits}`,
         ]),
+  ];
+  const power = can.length > 0 || acts !== undefined;
+  // One person has a name in each line, and the address in the first one.
+  const says = (text: Said, at: number) =>
+    line.power(said`${single ? (at === 0 && !acts?.login ? full : name)(one!) : oneOf("They")} ${text}`.text);
+  return [
+    ...(acts?.login === undefined
+      ? []
+      : [line.power(said`Whoever signs in as ${acts.login} then acts as ${as!}${acts.instead}.`.text)]),
+    ...(power && !single ? [line.power(allOf(who, full, oneOf(`${who.length} get more by it`)))] : []),
+    ...can.map(says),
+    ...(power ? insideOf(plan, who) : []),
+    ...(power ? more() : []),
     // The lines above say the rest.
     ...(gets !== null
-      ? [
-          line[open ? "open" : "change"](
-            said`${who} ${joins.who.length === 1 ? "gets" : "get"}: ${gets}`.text,
-          ),
-        ]
-      : whole.length > 0 || waits !== null || joins.acts !== undefined
+      ? [line[open ? "open" : "change"](said`${list} ${single ? "gets" : "get"}: ${gets}`.text)]
+      : power
         ? []
-        : [line.change(said`${who} ${joins.who.length === 1 ? "gets" : "get"} nothing yet.`.text)]),
+        : [line.change(said`${list} ${single ? "gets" : "get"} nothing yet.`.text)]),
+    ...eachOf(who, power ? NAMED : SHOWN, full),
     ...termsOf(plan.graph, wires, sees),
+    ...dutyLines(plan.graph, duties, sees),
   ];
 }
+/** All the places of these duties, by name. */
+const placesOf = (graph: Graph, duties: readonly Wire[], sees: Sees) =>
+  named(
+    duties.map(({ targetId }) => targetId),
+    placeName(graph),
+    ["place", "places"],
+    (id) => sees(targetOf(graph, id)),
+    undefined,
+    NAMED,
+  );
+const dutyLines = (graph: Graph, duties: readonly Wire[], sees: Sees): readonly AskLine[] =>
+  duties
+    .filter((wire) => sees(targetOf(graph, wire.targetId)))
+    .map((wire) =>
+      line.detail(
+        said`Approves for ${placeName(graph)(wire.targetId)}: requests of ${nameOf(graph, wire.who)}`.text,
+      ),
+    );
 
 /**
  * Who of them came here, or signs in with something else, because the caller or another login of the same person asked
  * for it. The caller may have the login itself, so whoever approves should know. History tells it, for as long as it
- * keeps changes. Whoever approves this manages all Members, so the page gives the address too.
+ * keeps changes. What an Undo brought back came from somebody else before.
  */
 function broughtLines(
   sql: SqlStorage,
@@ -342,38 +505,26 @@ function broughtLines(
   caller: MemberId,
 ): readonly AskLine[] {
   const logins = [...new Set(who.flatMap((id) => loginsOf(before, id)))];
-  const askers = loginsOf(before, graph.identityOf.get(caller) ?? caller);
+  const askers = personOf({ graph, before }, caller);
   const rows = sql
     .exec<{ asker: MemberId; id: MemberId; was: string | null }>(
       `SELECT c.member AS asker, row.value->>'$.id' AS id, row.value->>'$.before.member.externalId' AS was
        FROM changes c, json_each(c.patch) row
-       WHERE c.member IN (SELECT value FROM json_each(?)) AND row.value->>'$.table'='members'
+       WHERE c.member IN (SELECT value FROM json_each(?)) AND ${CHANGES_MEMBERS} AND c.undoes IS NULL AND row.value->>'$.table'='members'
          AND row.value->>'$.id' IN (SELECT value FROM json_each(?)) ORDER BY c.id`,
       JSON.stringify(askers),
       JSON.stringify(logins),
     )
     .toArray();
   const name = nameIn(graph, before);
-  const address = (id: string) => {
-    const member = before.get(id as MemberId);
-    return member?.kind === "leaf" && member.verifier === "person" && member.externalId !== ""
-      ? said` (${member.externalId})`
-      : said``;
-  };
   const says = (asker: MemberId, came: boolean) => {
     const ids = rows.filter((row) => {
       const member = before.get(row.id);
       const moved = member?.kind === "leaf" && row.was !== member.externalId;
       return row.asker === asker && (came ? row.was === null : row.was !== null && moved);
     });
-    const list = named(
-      ids.map(({ id }) => id),
-      name,
-      ["login", "logins"],
-      () => true,
-      address,
-    );
-    if (list === null) return [];
+    if (ids.length === 0) return [];
+    const list = said`${[...new Set(ids.map(({ id }) => id))].map(name)}`;
     return [
       line.power(
         (came
@@ -402,9 +553,7 @@ export function memberReview(sql: SqlStorage, graph: Graph, input: MemberChange,
     gained:
       joins === null
         ? []
-        : joins.who.flatMap(
-            (id) => newFor(plan, id, joins.acts !== undefined && joins.acts.login !== "", now).wires,
-          ),
+        : joins.who.flatMap((id) => newFor(plan, id, joins.acts?.login !== undefined, now).wires),
   };
 }
 
@@ -415,7 +564,7 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
   const list = (ids: readonly MemberId[]) => named(ids, name, ["person", "people"]) ?? said`nobody`;
   if (!("kind" in input)) return said`Delete ${name(input.memberId)}`.text;
   if (input.memberId === null) {
-    if (input.kind === "leaf") return said`Add ${input.name}`.text;
+    if (input.kind === "leaf") return said`Add ${nameIn(plan.graph, plan.after)(NEW)}`.text;
     const who = plan.joins === null ? said`` : said` with ${list(plan.joins.who)}`;
     return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name}${who}`.text;
   }
@@ -436,6 +585,18 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
     : said`Rename ${what} to ${input.name}`.text;
 }
 
+function apartLines(plan: Plan, sees: Sees, now: number): readonly AskLine[] {
+  const name = nameIn(plan.graph, plan.before);
+  const full = whoIs(plan.graph, plan.before);
+  return partsOf(plan, now).flatMap(({ approver, asker, duties }) => [
+    line.power(
+      said`${full(approver)} then counts as somebody else than ${name(asker)}, and can approve requests of ${name(asker)} for: ${placesOf(plan.graph, duties, sees)!}`
+        .text,
+    ),
+    ...dutyLines(plan.graph, duties, sees),
+  ]);
+}
+
 const losesText = (who: Said, people: number, gone: Said | null) =>
   (gone === null
     ? said`${who} ${people === 1 ? "loses" : "lose"} nothing.`
@@ -443,7 +604,7 @@ const losesText = (who: Said, people: number, gone: Said | null) =>
   ).text;
 const count = (sql: SqlStorage, query: string, ...values: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...values).one().n;
-const many = (n: number, one: string, more = one + "s") => said`${n} ${n === 1 ? one : more}`;
+const many = (n: number, one: string, more = one + "s") => said`${n} ${oneOf(n === 1 ? one : more)}`;
 
 export function memberLines(
   sql: SqlStorage,
@@ -460,13 +621,22 @@ export function memberLines(
   if (plan.joins !== null) {
     const { who } = plan.joins;
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
-      lines.push(line.change(said`Signs in as ${input.externalId}`.text));
-    const rows = joinRows(plan, plan.joins, named(who, name, ["person", "people"])!, caller, sees, now);
+      lines.push(line.change(said`Signs in as ${loginText(input)}`.text));
     // Another sign-in for somebody says the new one itself.
-    if (rows.some(({ kind }) => kind === "power") && !who.includes(plan.joins.acts?.as ?? NEW))
-      lines.push(...broughtLines(sql, plan, who, caller));
-    lines.push(...rows);
+    const brought = () => (plan.joins?.acts?.login === undefined ? broughtLines(sql, plan, who, caller) : []);
+    lines.push(...joinRows(plan, plan.joins, caller, sees, now, brought));
   }
+  if ("kind" in input && input.kind === "leaf" && input.serviceTokenId !== undefined) {
+    const stored = input.memberId === null ? null : store.getMember(sql, input.memberId);
+    if ((stored === null ? null : serviceTokenIdOf(stored.body)) !== input.serviceTokenId)
+      lines.push(
+        line.power(
+          said`Whoever holds the Access token ${input.serviceTokenId} then opens what ${name(input.memberId ?? NEW)} opens.`
+            .text,
+        ),
+      );
+  }
+  lines.push(...apartLines(plan, sees, now));
   if (plan.full !== null)
     lines.unshift(
       line.power(
@@ -510,16 +680,34 @@ export function memberLines(
     "SELECT count(*) AS n FROM asks WHERE state='pending' AND (caller=?1 OR approver=?1)",
     id,
   );
+  // The ones that several people decide, by them or for them to read.
+  const several = store.identityEnabled(sql)
+    ? count(
+        sql,
+        `SELECT count(*) AS n FROM request_parents p WHERE p.closed IS NULL AND p.expires_at>?2 AND (p.caller=?1 OR EXISTS
+          (SELECT 1 FROM request_operation_refs r, json_each(r.projection,'$.review.readers') e WHERE r.parent=p.id AND e.value=?1))`,
+        id,
+        now,
+      )
+    : 0;
+  const apps = count(
+    sql,
+    "SELECT count(*) AS n FROM oauth_connections WHERE granted_by=? AND state='connected' AND expires_at>?",
+    id,
+    now,
+  );
   // The logins of one account go on without each other.
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
   return [
+    ...lines,
     line.change(
       member?.kind === "set" && inside.length === 0
         ? said`Nobody is in it. Its shares end: ${gone ?? said`none`}`.text
         : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
     ),
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
+    ...(apps > 0 ? [line.final(said`Ends for good: ${many(apps, "connected app")} of theirs.`.text)] : []),
     ...(others.length > 0
       ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
       : []),
@@ -531,8 +719,12 @@ export function memberLines(
           ),
         ]
       : []),
-    ...(asks > 0
-      ? [line.final(said`${many(asks, "open request")} of theirs end. Undo does not bring them back.`.text)]
+    ...(asks + several > 0
+      ? [
+          line.final(
+            said`${many(asks + several, "open request")} of theirs end. Undo does not bring them back.`.text,
+          ),
+        ]
       : []),
     ...termsOf(plan.graph, lost, sees),
   ];
