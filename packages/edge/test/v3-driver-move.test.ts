@@ -2260,20 +2260,57 @@ describe("a live version whose deployer never comes back", () => {
     return state.waits.address?.[cardId]?.text;
   };
 
-  it("stays unconfirmed when somebody else may open it since the switch, and its card says so", async () => {
+  const SHARES = [
+    [
+      "somebody shared it",
+      (sql: SqlStorage) =>
+        putWire(
+          sql,
+          wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" }),
+        ),
+    ],
+    [
+      "somebody moved it to another Room",
+      (sql: SqlStorage) => putCard(sql, { ...getCard(sql, "notes")!, roomId: "elsewhere" }),
+    ],
+  ] as const;
+  it.each(SHARES)("gets its data and its address although %s since the switch", async (_, change) => {
     const { object, input } = await site();
     const data = await breakData(object);
     const { revision } = await cutOff(object, input("only"));
     expect(await says(object)).toContain("could not set up its data yet");
-    await inDb(object, (sql) =>
-      putWire(sql, wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" })),
-    );
+    await inDb(object, change);
+    data.works();
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await live(object)).toMatchObject({ revision, data_ready: 1 });
+    expect(data.applied).toHaveLength(1);
+    expect(await says(object)).toBeUndefined();
+  });
+
+  it("stays unconfirmed when somebody changed its settings since the switch, and its card says so", async () => {
+    const { object, input } = await site();
+    const data = await breakData(object);
+    const { revision } = await cutOff(object, input("only"));
+    await inDb(object, (sql) => {
+      const notes = getCard(sql, "notes")!;
+      const config = { kv: true, submit: { enabled: true } };
+      const version = notes.capabilities.data!.version + 1;
+      putCard(sql, {
+        ...notes,
+        capabilities: { ...notes.capabilities, data: { ...notes.capabilities.data!, config, version } },
+      });
+    });
     data.works();
     await alarm(object);
     await alarm(object);
     expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 0 });
     expect(data.applied).toEqual([]);
-    expect(await says(object)).toContain("Deploy it again.");
+    expect(await says(object)).toMatch(/Somebody changed the app before .* Deploy it again\./);
+    // Its deployer hears the same.
+    expect((await op(object, ana, "release.inspect", { cardId: "notes" })).body.data).toMatchObject([
+      { state: "changed" },
+    ]);
     // That way out works.
     await publish(object, ana, input("again"));
     await until(async () => (await live(object)).state === "confirmed");
@@ -2302,25 +2339,41 @@ describe("a live version whose deployer never comes back", () => {
     await heal();
     expect(await live(object)).toMatchObject({ state: "confirmed" });
   });
-  it.each([
-    [
-      "somebody else may open it",
-      (sql: SqlStorage) =>
-        putWire(
-          sql,
-          wire("reader", { targetKind: "card", targetId: "notes", who: "everyone", level: "view" }),
-        ),
-    ],
-    [
-      "it is in another Room",
-      (sql: SqlStorage) => putCard(sql, { ...getCard(sql, "notes")!, roomId: "elsewhere" }),
-    ],
-  ])("stays unconfirmed when %s once Cloudflare has its address", async (_, change) => {
+  it.each(SHARES)("is confirmed once Cloudflare has its address, although %s", async (_, change) => {
     const { object, heal } = await refusedAtCloudflare();
     await inDb(object, change);
-    await heal();
+    await alarm(object);
     expect(await live(object)).toMatchObject({ state: "routing", data_ready: 1 });
-    expect(await says(object)).toContain("Deploy it again.");
+    await heal();
+    expect(await live(object)).toMatchObject({ state: "confirmed" });
+  });
+
+  it("is confirmed with the new people, and not before Cloudflare lets them in", async () => {
+    // Its address works already, for ana alone. Only the share is new to Cloudflare.
+    const { object, input } = await site({ first: true });
+    const data = await breakData(object);
+    const { revision } = await cutOff(object, input("second"));
+    const { cf } = await instance(object);
+    cf.fail((each) => each.op === "put", 500);
+    await inDb(object, SHARES[0][1]);
+    data.works();
+    for (let times = 0; times < 3; times++) await alarm(object);
+    expect(await live(object)).toEqual({ revision, state: "routing", data_ready: 1 });
+    expect(await says(object)).toContain("Cloudflare does not take all of its address yet");
+    const open = () =>
+      inDb(object, (sql) =>
+        sql
+          .exec<{ bypass: number }>(
+            "SELECT json_extract(activated,'$.access.bypass') AS bypass FROM site_releases WHERE card_id='notes' AND current=1",
+          )
+          .one(),
+      );
+    expect(await open()).toEqual({ bypass: 0 });
+    cf.heal();
+    await inDb(object, (sql) => sql.exec("UPDATE cf_objects SET retry_at=NULL"));
+    await alarm(object);
+    await until(async () => (await live(object)).state === "confirmed");
+    expect(await open()).toEqual({ bypass: 1 });
   });
 
   it("stays unconfirmed during a Pause, also without an address", async () => {

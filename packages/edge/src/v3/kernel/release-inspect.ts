@@ -14,7 +14,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
-import { routeEvidence, activeSiteRevision, startEnds, type ReleaseRow } from "./release-store.ts";
+import { activeSiteRevision, keepsRoute, startEnds, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
@@ -81,7 +81,6 @@ export function inspectReleases(
       ? (JSON.parse(row.plan) as {
           retire?: unknown;
           finishes?: boolean;
-          managesData?: boolean;
           principal?: string;
           preview: boolean;
           repoId: string | null;
@@ -150,13 +149,7 @@ export function inspectReleases(
     if (plan?.cancelled) state = "changed";
     else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
       state = "superseded";
-    else if (
-      row?.current &&
-      card &&
-      (plan?.retire || plan?.finishes || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
-      row.state !== "confirmed" &&
-      routeEvidence(graph, card.id, Date.now()) !== row.activated
-    )
+    else if (row?.current && card && row.state !== "confirmed" && !keepsRoute(sql, graph, row, Date.now()))
       state = "changed";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
