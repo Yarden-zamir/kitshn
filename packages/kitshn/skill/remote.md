@@ -104,7 +104,7 @@ It refuses these before anybody is asked:
 - **An address that another Card has,** or one outside the domains of your kitshn.
 - **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
 - **A page whose last version still connects.** Try again in a minute.
-- **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `external:kitshn2`, then run the command again.
+- **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.
 - **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
 
 ## Run a build on another machine: `kitshn run --sync`

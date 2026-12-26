@@ -58,8 +58,8 @@ async function problem(remote: Remote, page: CardRef, host: string, cards: reado
     ([key, config]) => key.startsWith("external:") && configHostnames(config).length > 0,
   );
   if (kept) {
-    const [key, config] = kept;
-    const from = key === `external:${KITSHN2_PLUGIN}` ? "its import from kitshn 2" : `the capability ${key}`;
+    const [key, config] = [kept[0].slice("external:".length), kept[1]];
+    const from = key === KITSHN2_PLUGIN ? "its import from kitshn 2" : `the capability ${key}`;
     return `${name} holds ${configHostnames(config).join(" and ")} also through ${from}, so that address would not stop. Open its Card on the map, remove the capability ${key} there, then run the same command again.`;
   }
   // A version whose address fails to connect waits for ever, and another address can help it.

@@ -258,7 +258,7 @@ describe("kitshn address", () => {
       "a page from kitshn 2 that holds its address twice",
       ["report", "new.example.com"],
       () => (page().imported = { type: "site.static", address: "old.example.com" }),
-      "remove the capability external:kitshn2",
+      "remove the capability kitshn2",
     ],
     [
       "an address of another page",
