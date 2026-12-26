@@ -1240,6 +1240,19 @@ describe("kitshn deploy", () => {
     });
   });
 
+  it("says which recipe the approvals of this run do not cover", async () => {
+    files(repo);
+    await cli(["deploy", "--app", "web"], (call) =>
+      call.path === "/op/deploy.recipe_save"
+        ? run({ repoId: "1", replaced: false, kept: ["web"] })
+        : answer(call),
+    );
+    expect(op("deploy.recipe_save")).toBeDefined();
+    expect(err.join("\n")).toContain(
+      "kitshn: the approvals of this run do not cover the stored recipe of web. The map goes on with the one from before, if there is one.",
+    );
+  });
+
   it("names every env key that is not ready, after the KITSHN_<KEY> fallback", async () => {
     files(repo);
     const code = await cli(["deploy", "--app", "web"], (call) =>

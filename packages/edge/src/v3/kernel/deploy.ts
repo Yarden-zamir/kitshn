@@ -2355,15 +2355,27 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: Schema.Struct({
           repoId: Schema.String,
           replaced: Schema.Boolean,
-          /** The apps that nobody approved in this run. Their recipe stays the one of the last approved deploy. */
+          /** The apps that the approvals of this run do not cover. Their recipe from before stays, if they had one. */
           kept: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         level: "control",
-        withDeploy(input, approved) {
+        withDeploy(input, approved, repoId) {
           const all = Object.entries(input.cards);
           const cards = Object.fromEntries(all.filter(([, id]) => approved(id)));
           const kept = all.flatMap(([key]) => (Object.hasOwn(cards, key) ? [] : [key]));
-          return { input: Object.keys(cards).length === 0 ? null : { ...input, cards }, kept };
+          if (Object.keys(cards).length === 0) return { input: null, kept };
+          // `saveRecipe` keeps the recipe from before. An app that has none is not stored at all.
+          const before = recipeByRepoId(sql, repoId)?.current;
+          const had = (key: string) => {
+            const card = before?.cards[key];
+            return (
+              card !== undefined &&
+              Object.hasOwn(before!.apps, key) &&
+              recipeByCard(sql, card as CardId)?.repoId === repoId
+            );
+          };
+          const apps = Object.entries(input.apps).filter(([key]) => !kept.includes(key) || had(key));
+          return { input: { ...input, cards, apps: Object.fromEntries(apps) }, kept };
         },
         beforeAsk(_input, memberId) {
           if (callerRepo(loadGraph(sql), memberId) === null) throw new PluginError("invalid", ONLY_A_RUN);

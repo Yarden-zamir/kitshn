@@ -1725,7 +1725,7 @@ async function saveRecipe(
     );
   else if (isRecord(answer.data) && Array.isArray(answer.data["kept"]))
     io.err(
-      `kitshn: nobody approved ${answer.data["kept"].join(", ")} in this run, so the stored recipe of it stays the one before.`,
+      `kitshn: the approvals of this run do not cover the stored recipe of ${answer.data["kept"].join(", ")}. The map goes on with the one from before, if there is one.`,
     );
 }
 

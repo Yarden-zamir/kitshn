@@ -2954,12 +2954,25 @@ async function runPrepared(
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    const several = () => limitedShare(sql, graph, caller.memberId, call.requirements, now, name) !== null;
+    const rule = evaluateRule(graph, asker, now);
+    // What the caller holds alone says nothing about the share for the rest.
+    const missing = rule.verdict === "refuse" && rule.reason === "missing" ? rule.missing : [];
+    const several = () =>
+      limitedShare(
+        sql,
+        graph,
+        caller.memberId,
+        missing.map(({ requirement }) => requirement),
+        now,
+        name,
+      ) !== null;
     // One person can still be asked for it alone.
-    if (evaluateRule(graph, asker, now).verdict === "refuse" && several()) {
+    if (missing.length > 0 && several()) {
       const mine = (need: Requirement) => deployCovers(sql, graph, caller, [need], name, now);
-      const { input: part, kept } = call.op.withDeploy(call.input, (cardId) =>
-        call.requirements.every((need) => need.targetId !== cardId || mine(need)),
+      const { input: part, kept } = call.op.withDeploy(
+        call.input,
+        (cardId) => call.requirements.every((need) => need.targetId !== cardId || mine(need)),
+        caller.oidcRepoId!,
       );
       const says = (data: object) => ({ ...data, kept });
       if (part === null)
