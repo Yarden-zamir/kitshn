@@ -7072,13 +7072,17 @@ for (const looked of [false, true])
         200,
       );
       f.pause(false);
+      const state = looked ? "stale" : "cancelled";
+      const page = await f.view("owner", askId!);
+      expect(page).toMatchObject({ state, disowned: true });
+      expect(page).not.toHaveProperty("ran");
       f.sites.offline = false;
       for (const later of [60_000, 5 * 60_000]) {
         f.advance(later);
         await f.settle();
       }
       expect(sent).not.toHaveBeenCalled();
-      expect(f.requests()).toEqual(["cancelled"]);
+      expect(f.requests()).toEqual([state]);
       expect(restartOf(f.sql, askId!)?.due).toBeUndefined();
     },
   );
