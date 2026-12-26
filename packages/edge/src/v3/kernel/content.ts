@@ -85,9 +85,17 @@ export type ContentAnswer =
   /**
    * A card owns the address, but nobody may read it without a login. `passkeyLogin`: the caller's passkey login on the
    * Site's passkey path would open it (K-415). `unprovenLogin`: the caller has that login, but no observation
-   * of its Access app covers it. Another redirect would return the same login.
+   * of its Access app covers it. Another redirect would return the same login. `moves`: the Site goes to a machine, so
+   * its passkey login is gone here and not there yet. Only a caller whom a passkey lets in hears of it. `closed`: a
+   * Pause or a Lockdown closes it for everybody.
    */
-  | { readonly kind: "private"; readonly passkeyLogin?: boolean; readonly unprovenLogin?: boolean }
+  | {
+      readonly kind: "private";
+      readonly passkeyLogin?: boolean;
+      readonly unprovenLogin?: boolean;
+      readonly moves?: boolean;
+      readonly closed?: boolean;
+    }
   /** A card owns the address, and no file arrived yet. `how`: for a viewer who may publish to it. */
   | { readonly kind: "empty"; readonly public: boolean; readonly how: string | null }
   /** No card owns the address. */
@@ -218,14 +226,18 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): numbe
     : false;
 }
 
+const passkeyReads = (sql: SqlStorage, card: Card, viewer: ContentViewer): boolean =>
+  viewer.login !== null &&
+  !viewer.login.passkey &&
+  workloadDriver(card) === "site" &&
+  readable(sql, card.id, { ...viewer, login: { ...viewer.login, passkey: true } }) !== false;
+
 /**
  * Whether a signed-in caller without a passkey would read a private Site after a passkey login, through the
  * site's passkey login app (`siteLogins`).
  */
 function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): boolean {
-  const { login } = viewer;
-  if (login === null || login.passkey || workloadDriver(card) !== "site") return false;
-  if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
+  if (!passkeyReads(sql, card, viewer)) return false;
   const projection = currentProjection(sql);
   const graph = projection?.facts ?? loadGraph(sql);
   return siteLoginApps(graph, projection, card.id as CardId, viewer.now, pauseModeOf(sql)).passkey;
@@ -364,10 +376,11 @@ function hostContent(
   viewer = observedViewer(sql, card, hostname, viewer);
   const access = readable(sql, card.id, viewer);
   if (access === false) {
+    if (pauseModeOf(sql) !== "off") return { kind: "private", closed: true };
     const opens = passkeyLoginOpens(sql, card, viewer);
-    return signedIn && opens
-      ? { kind: "private", unprovenLogin: true }
-      : { kind: "private", passkeyLogin: opens };
+    if (signedIn && opens) return { kind: "private", unprovenLogin: true };
+    const moves = !opens && leftVersion(sql, card) !== null && passkeyReads(sql, card, viewer);
+    return { kind: "private", passkeyLogin: opens, ...(moves ? { moves } : {}) };
   }
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
   if (data === null)
@@ -531,7 +544,7 @@ function libraryContent(
   )
     viewer = { ...viewer, login: { ...login, passkey: false } };
   const access = readable(sql, row.id, viewer);
-  if (access === false) return { kind: "private" };
+  if (access === false) return { kind: "private", ...(pauseModeOf(sql) === "off" ? {} : { closed: true }) };
   // An imported page keeps its address after its first version on the release path.
   const [live] = sql
     .exec<{ revision: string; only: string | null }>(
