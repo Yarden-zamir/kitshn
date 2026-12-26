@@ -174,8 +174,14 @@ const targetName = (graph: Graph, share: Share) =>
     ? (graph.rooms.get(share.targetId)?.name ?? share.targetId)
     : cardTitle(graph.cards.get(share.targetId) ?? { id: share.targetId, name: "" });
 
-/** What the approver reads. The addresses stand whole, and the warnings come from the full map. */
-export function shareEffects(graph: Graph, share: Share, sees: Sees) {
+export const STARTS_WITH_CALL =
+  "This access does not start with your approval. It starts when the caller sends the call again, once.";
+
+/**
+ * What the approver reads. The addresses stand whole, and the warnings come from the full map. `applies`: the approval
+ * makes the Wires itself.
+ */
+export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: boolean) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
   const headline = `${labels.join(", ")} ${canText(graph, shareGrant(share))}.`;
@@ -206,7 +212,7 @@ export function shareEffects(graph: Graph, share: Share, sees: Sees) {
     const machine = machineLine(graph, id, sees);
     if (machine !== null) lines.push(machine);
   }
-  lines.push(line.change("Approval permits this share once."));
+  if (!applies) lines.push(line.change(STARTS_WITH_CALL));
   return { headline, lines, gained: share.who.map(() => ({ endsAt: share.endsAt })) };
 }
 

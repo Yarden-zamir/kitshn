@@ -523,7 +523,8 @@ describe("recovering a command", () => {
       outcome: "confirmed",
     });
     await preview("app");
-    expect((await read("app")).body.data?.wires).toEqual([]);
+    // The approval made the Wire, and the lost calls learn its ID.
+    expect((await read("app")).body.data?.wires).toHaveLength(1);
     const [a, b] = await Promise.all([write("app"), write("app")]);
     expect(a.ok).toBe(true);
     expect(b).toEqual(a);
@@ -1824,11 +1825,17 @@ describe("wire.set grant cap", () => {
     const asked = await request();
     expect(asked.status).toBe(202);
     const askId = asked.body.askId!;
-    return { object, request, askId };
+    /** A request from before an approved share took effect by itself: its caller sends the call again. */
+    const fromBefore = (id: string) =>
+      inDb(object, (sql) => {
+        sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", id);
+      });
+    return { object, request, askId, fromBefore };
   };
 
   it("cancels only the caller's unused one-time Wire approval", async () => {
-    const { object, request, askId } = await requestAccess();
+    const { object, request, askId, fromBefore } = await requestAccess();
+    await fromBefore(askId);
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
     expect((await op(object, "bob", "ask.cancel", { askId })).body.ok).toBe(false);
     expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(true);
@@ -1847,13 +1854,16 @@ describe("wire.set grant cap", () => {
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
       oneUse: true,
       requestedDuration: "once",
-      effects: ["bob can use app.txt, with no end.", "Approval permits one creation of this Wire."],
+      effects: ["bob can use app.txt, with no end."],
     });
     expect((await request()).body.askId).toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId, ...once, duration: "1h" })).body.error?.code).toBe(
       "invalid",
     );
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    const wiresOfBob = () =>
+      inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((w) => w.targetId === "app"));
+    expect(await wiresOfBob()).toHaveLength(1);
     for (const change of [{ who: "agent" }, { targetId: "worker" }, { level: "control" }]) {
       const other = await op(object, "agent", "wire.set", { ...proposal, ...change });
       expect(other.status).toBe(202);
@@ -1870,9 +1880,17 @@ describe("wire.set grant cap", () => {
       ops: null,
       asks: null,
     });
-    expect((await request()).status).toBe(202);
+    // The same call again names that Wire and makes no second one.
+    expect((await request()).body.data).toEqual(granted.body.data);
+    expect(await wiresOfBob()).toHaveLength(1);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
+      changeId: granted.body.data?.changeId,
+      nextAction: { kind: "done" },
+    });
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
     expect(await inDb(object, (sql) => getWire(sql, id))).toBeNull();
+    // Without the Wire the same call is a new request.
+    expect((await request()).status).toBe(202);
   });
 
   it("shows public membership through nested sets and requires new consent after the set changes", async () => {
@@ -1962,6 +1980,10 @@ describe("wire.set grant cap", () => {
     const asked = await invoke("agent", "wire.set", input, now);
     if (!("askId" in asked.result)) throw Error("Expected a Wire request");
     const { askId } = asked.result;
+    const fromBefore = (id: string) =>
+      inDb(object, (sql) => {
+        sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", id);
+      });
     expect((await invoke("ana", "ask.answer", { askId, ...once }, input.endsAt)).result).toMatchObject({
       ok: false,
       error: { code: "invalid" },
@@ -1973,6 +1995,7 @@ describe("wire.set grant cap", () => {
     const second = { ...input, who: "stranger", endsAt: now + 2000 };
     const fresh = await invoke("bob", "wire.set", second, now + 1001);
     if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
+    await fromBefore(fresh.result.askId);
     expect(
       (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
     ).toBe(true);
@@ -2009,6 +2032,10 @@ describe("wire.set grant cap", () => {
       putWire(sql, wire("w-extra", { who: "bob", level: "use", needsPasskey: true })),
     );
     const fresh = (await request()).body.askId!;
+    // The caller sends this one again, so that its approval can lapse before.
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", fresh);
+    });
     expect(await viewGrant(object, "bob", fresh)).toMatchObject({ needsPasskey: true });
     expect((await op(object, "bob", "ask.answer", { askId: fresh, ...once })).body.error?.code).toBe(
       "passkey",

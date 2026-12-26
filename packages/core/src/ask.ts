@@ -470,6 +470,9 @@ export function askResubmits(data: unknown): { readonly askId: string | null } |
 export function approvalDecision(data: unknown, askId: string, op: string, now = Date.now()) {
   if (!record(data) || data["askId"] !== askId || data["op"] !== op) return "verify";
   if (data["state"] === "pending") return "pending";
+  // The approval made the change. The same call again only reads what it made.
+  if (data["state"] === "approved" && record(data["nextAction"]) && data["nextAction"]["kind"] === "done")
+    return "done";
   if (data["job"] !== null || data["used"] !== false) return "verify";
   if (askResubmits(data)) return "resubmit";
   if (data["state"] === "denied" || data["state"] === "expired") return data["state"];

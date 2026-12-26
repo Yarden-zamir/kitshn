@@ -379,6 +379,8 @@ const AskStatus = Schema.Struct({
   job: Schema.NullOr(Schema.String),
   /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
+  /** The change that the approval made. Missing where the caller sends its call itself, or nothing was left to change. */
+  changeId: Schema.optionalKey(ChangeId),
   /** What the caller does next, in plain words. */
   next: Schema.String,
   /** Only the requester can receive retryExact or resubmit. Older replies without guidance are observational. */
@@ -386,8 +388,11 @@ const AskStatus = Schema.Struct({
     Schema.Union([
       Schema.Struct({
         kind: Schema.Literal("wait"),
-        onApproval: Schema.Literals(["startJob", "returnToClient"]),
+        /** `takesEffect`: the approval makes the change itself. */
+        onApproval: Schema.Literals(["startJob", "takesEffect", "returnToClient"]),
       }),
+      /** The approval made the change (`changeId`). The same call again answers what it made and changes nothing. */
+      Schema.Struct({ kind: Schema.Literal("done") }),
       Schema.Struct({ kind: Schema.Literal("followJob"), cardId: CardId, jobId: Id }),
       Schema.Struct({ kind: Schema.Literal("returnToClient") }),
       Schema.Struct({ kind: Schema.Literal("retryExact") }),
@@ -853,7 +858,7 @@ export const kernelOps = {
       link: Schema.String,
     }),
     description:
-      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
+      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. An approved share takes effect with its approval: read the Ask, and the same call again only answers what it made. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },
@@ -1047,7 +1052,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({

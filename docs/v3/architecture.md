@@ -120,7 +120,7 @@ A connection Ask expires with the ten-minute proposal. Other Asks expire after 2
 
 Anonymous requests, Room organization, Site releases and [new Wires that require the approver’s authority](../internals/agent-rights.md#consent-and-revocation) allow one use only. Other approvals can create timed or permanent Wires. A one-time answer can still authorize a lasting change, such as a first deploy that grants the repo control. The original approver can [revoke unchanged grants together](../internals/agent-rights.md#consent-and-revocation).
 
-Normally the caller repeats the approved request. For an [eligible detached Job](../internals/agent-rights.md#calls-and-approvals), approval starts the work. If the start remains unconfirmed, check Jobs before another attempt.
+Normally the caller repeats the approved request. The approval of a share [makes the Wires itself](../internals/agent-rights.md#consent-and-revocation). For an [eligible detached Job](../internals/agent-rights.md#calls-and-approvals), approval starts the work. If the start remains unconfirmed, check Jobs before another attempt.
 
 ### 2.4 Preview gating & secrets
 

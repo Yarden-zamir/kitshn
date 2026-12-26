@@ -144,7 +144,7 @@ export function useGuestShare(props: {
       setStage({ ...request, error: answer.error.message });
     }
   };
-  /** Sends the same share again once it is approved. Sending it after a refusal would ask the approver again. */
+  /** Sends the same share again once it is approved, for the link and the text. After a refusal it would ask again. */
   const finish = async (now: Stage, askId: AskId) => {
     const ended = { askId: null, requestId: crypto.randomUUID() };
     const answer = await runCall({ name: "ask.read", input: { askId } });
@@ -159,7 +159,7 @@ export function useGuestShare(props: {
       return;
     }
     const { state, next, nextAction } = answer.data as OpOutput<"ask.read">;
-    if (nextAction?.kind === "retryExact") return send(now);
+    if (nextAction?.kind === "retryExact" || nextAction?.kind === "done") return send(now);
     const waits = state === "pending" || (nextAction?.kind === "verify" && nextAction.reason === "paused");
     if (!waits) remember(now.requestId);
     setStage({ ...now, ...(!waits && ended), error: next });
@@ -209,7 +209,11 @@ export function useGuestShare(props: {
           {waits && !askId && " Somebody who controls the whole map must approve this first."}
         </p>
         {passkey && <p>Your passkey is required.</p>}
-        {askId && !lost && <p role="status">Waits for approval. Then choose Finish sharing.</p>}
+        {askId && !lost && (
+          <p role="status">
+            The access starts with the approval. Then choose Finish sharing for the text to send.
+          </p>
+        )}
         {error && (
           <p role="alert" className="share-warning">
             {error}

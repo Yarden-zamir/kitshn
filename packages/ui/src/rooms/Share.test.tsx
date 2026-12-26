@@ -1292,7 +1292,7 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
   });
   runCall
     .mockResolvedValueOnce(read("pending", "wait"))
-    .mockResolvedValueOnce(read("approved", "retryExact"))
+    .mockResolvedValueOnce(read("approved", "done"))
     .mockResolvedValueOnce(guestAnswer("Hello"));
   await click("Finish sharing");
   expect(await screen.findByText("It is pending.")).toBeTruthy();

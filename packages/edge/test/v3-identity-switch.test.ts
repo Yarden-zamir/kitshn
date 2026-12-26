@@ -1449,6 +1449,18 @@ scenario("shares with a new person the same way, and never on combined control",
   expect(await bot()).toMatchObject({ ok: false, askId: expect.any(String) });
   expect(dana()).toBeNull();
 
+  // A caller whose right takes a passkey login of the last minutes sends the call again. The page never promises more.
+  f.share(combined(["owner"], { ...all, id: "sam-keyed", who: "sam" as MemberId }, true));
+  const sam = () => f.op("wire.share", share("eli"), { person: "sam" });
+  const keyed = await sam();
+  if (!("askId" in keyed)) throw new Error(JSON.stringify(keyed));
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("ask.answer", { askId: keyed.askId, ...once })).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).toBeNull();
+  expect(await sam()).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).not.toBeNull();
+  f.share({ id: "sam-keyed", delete: true });
+
   const shared = await f.op("wire.share", share("dana"), { passkey: false });
   expect(shared).toMatchObject({ ok: true });
   const guest = dana()!;

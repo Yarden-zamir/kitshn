@@ -121,6 +121,8 @@ function waits(remote: Remote, options: WaitOptions) {
       // The first read of logs, Jobs or status asks for the look inside that covers it.
       const asked = isLook(op) && isRecord(data) && data["op"] === "card.look" ? "card.look" : op;
       const decision = approvalDecision(data, askId, asked);
+      // The approval of a share made it. The same call then answers what it made, such as the text for each person.
+      if (decision === "done") return { stopped: null, askId, again: false };
       if (!startsItself && decision === "retryExact") return { stopped: null, askId, again: false };
       if (!startsItself && gaveShare(data, askId, asked))
         return { stopped: null, askId, again: false, lasting: true };

@@ -123,7 +123,6 @@ export function demoKindAsks(now: number): AskView[] {
         lines: [
           line.change("Everyone can use Journal, with no end."),
           line.open("This Wire includes Everyone. Anyone on the internet receives this access."),
-          line.change("Approval permits one creation of this Wire."),
         ],
         undo: "history",
         access: "forever",
@@ -147,7 +146,6 @@ export function demoKindAsks(now: number): AskView[] {
         lines: [
           line.change(strangersGain),
           SIGNED_IN_LINE,
-          line.change("Approval permits one creation of this Wire."),
           line.open(
             startSaid({ who: "signed-in", handler: SORTS }, () => ({ name: said`studio`, group: false }))
               .text,
@@ -223,7 +221,6 @@ export function demoKindAsks(now: number): AskView[] {
           guestGains,
           `${guest} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
           ...guestNotes.map((note) => `Check the address: ${addressNoteText(guest, note)}`),
-          "Approval permits this share once.",
         ].map(line.change),
         undo: "history",
         access: { until: shareEnd },

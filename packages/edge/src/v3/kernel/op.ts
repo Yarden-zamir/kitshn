@@ -268,6 +268,7 @@ import {
   askAudience,
   askedAudience,
   askUrl,
+  appliedRequest,
   decodeSpec,
   ownRequest,
   encodeSpec,
@@ -1443,6 +1444,26 @@ async function run(
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const sql = storage.sql;
+  if ((call.op === "wire.share" || call.op === "wire.set") && !caller.siteButton && !caller.plugin) {
+    const key = { caller: caller.memberId, op: call.op, argsHash: hash };
+    const graph = loadGraph(sql);
+    const linked = plugins.command?.askId;
+    const made = appliedRequest(sql, graph, key, linked, now);
+    // Without its request ID, only a caller who could ask for it now learns that the access still stands.
+    const asks = () =>
+      askableVerdict(
+        graph,
+        { caller: caller.memberId, passkey: caller.passkey },
+        kernelRequirements(graph, call),
+        [],
+        now,
+        call.op === "wire.share" ? call.input : undefined,
+      ).verdict !== "refuse";
+    if (made && (linked !== undefined || asks())) {
+      plugins.command?.confirm(made.data, made.id);
+      return { result: { ok: true, data: made.data }, events: [] } satisfies OpOutcome;
+    }
+  }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
   if (route && route.revision !== store.getMeta(sql, "graph_revision"))
@@ -3783,6 +3804,36 @@ export interface Describing {
   /** The change that an Undo takes back. */
   undoes?: Made;
 }
+/** The caller of a request, for what its approval does in their name. */
+const askerOf = (ask: store.Ask, spec: AskSpec): Caller => ({
+  memberId: ask.caller as MemberId,
+  passkey: spec.callerPasskey ?? false,
+  preview: false,
+  ask: NO_ASK_HINT,
+  plugin: null,
+});
+
+/**
+ * Whether the approval of a share can make it (`approval/takes-effect`). The call of a button or of a pull request has a
+ * limit that its Member does not show. A right that takes a passkey login of the last minutes can be gone by the time of
+ * the answer. Then only the caller sends the call.
+ */
+function approvalMakesIt(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  { requirements, askable = [], share }: Pick<Describing, "requirements" | "askable" | "share">,
+  now: number,
+): boolean {
+  if (caller.siteButton || caller.preview) return false;
+  const without = { caller: caller.memberId, passkey: false };
+  return (
+    !caller.passkey ||
+    !store.identityEnabled(sql) ||
+    askableVerdict(graph, without, requirements, askable, now, share).verdict === "ask"
+  );
+}
+
 /** Whether everybody whom this Member stands for reads all of History. */
 const readsHistory = (graph: Graph, id: MemberId, now: number) =>
   [...leavesOf(graph, id)].every((leaf) => holdsTopRoom(graph, leaf, "change.read", now));
@@ -3845,6 +3896,9 @@ export function describeAsk(
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.share ? { share: ask.share } : {}),
+    ...(approver !== null && (ask.share || ask.requestedWire) && approvalMakesIt(sql, graph, caller, ask, now)
+      ? { applies: true }
+      : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
@@ -4438,6 +4492,36 @@ export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): 
     throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
   markUsed(sql, approvalId, now);
   bindStarted(sql, graph, approvalId, now);
+}
+
+/**
+ * `approval/takes-effect`: makes the Wires of a share in the transaction of its approval, as if the caller had sent the
+ * call again. null: the caller can no longer ask without a new passkey login, so it sends the call itself.
+ */
+function applyShare(sql: SqlStorage, askId: AskId, now: number, plugins: PluginRun): ChangeId | null {
+  const ask = store.getAsk(sql, askId)!;
+  const spec = decodeSpec(ask.spec);
+  const graph = loadGraph(sql);
+  if (!reusable(graph, ask, spec.requirements, now, { requestedWire: spec.requestedWire })) return null;
+  const caller = askerOf(ask, spec);
+  const call: AnyCall = spec.share
+    ? { op: "wire.share", input: spec.share }
+    : { op: "wire.set", input: spec.requestedWire! };
+  if (call.op === "wire.set") {
+    checkSignedIn(graph, call.input);
+    checkApprover(graph, call.input.asks);
+  }
+  spendApproval(sql, askId, now);
+  const installation = { host: plugins.host ?? null, key: plugins.askKey };
+  const data = execute(sql, graph, caller, call, now, rulesOf, null, installation, askId);
+  const changeId = "changeId" in data && data.changeId !== null ? data.changeId : NO_CHANGE;
+  sql.exec(
+    "UPDATE asks SET spec=json_set(spec,'$.applied',json(?)) WHERE id=?",
+    JSON.stringify({ changeId, data }),
+    askId,
+  );
+  keepApprovals(sql, graph, askId, plugins.askKey, now);
+  return changeId;
 }
 
 /**
@@ -5091,7 +5175,7 @@ async function answer(
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   let presses = false;
-  const { recorded, data } = storage.transactionSync(() => {
+  const { recorded, data, made } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
@@ -5143,15 +5227,22 @@ async function answer(
         spec.client ? "Withdraw this connection from its approval or access page." : null,
       );
     if (origins.length) keepApprovals(sql, graph, askId, plugins.askKey, now);
+    // Turned on since the request, combined approvals can count this caller only when they call again. Then the page and
+    // `ask.read` say so from now on.
+    const applies = spec.applies === true && approvalMakesIt(sql, graph, askerOf(ask, spec), spec, now);
+    if (spec.applies && !applies)
+      sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", askId);
+    const made = applies ? applyShare(sql, askId, now, plugins) : null;
+    const after = made === null ? { ...spec, answer } : decodeSpec(store.getAsk(sql, askId)!.spec);
     const status =
-      origins.length || until !== undefined ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
+      origins.length || until !== undefined || made !== null ? grantStatus(loadGraph(sql), after, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
-    return { recorded: answer, data };
+    return { recorded: answer, data, made };
   });
   if (restarts || presses) plugins.onRestart?.();
   const events: Broadcast[] = [notify("approved")];
-  if (data.grants) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
+  if (data.grants) events.push({ event: { type: "graph.changed", changeId: made }, to: "all" });
   if (run !== undefined) {
     const runCaller: Caller = {
       memberId: askCaller,
@@ -5302,7 +5393,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     case "pending":
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
-        onApproval: spec.run ? "startJob" : "returnToClient",
+        onApproval: spec.run ? "startJob" : spec.applies ? "takesEffect" : "returnToClient",
       });
     case "denied":
       if (spec.newApp?.owner && spec.answer !== null)
@@ -5361,9 +5452,13 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
+      if (spec.applied && !spec.revoked)
+        return step("Approved. The access started with the approval, so do not send the call again.", {
+          kind: "done",
+        });
       if (spec.usedAt !== null && GIVES_CODE.has(spec.op))
         return step(codeText(spec.op, codeOf(sql, ask.id, now)), { kind: "verify", reason: "consumed" });
-      if (spec.usedAt !== null)
+      if (spec.usedAt !== null && !(spec.applied && spec.revoked))
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
           reason: "consumed",
@@ -5463,6 +5558,9 @@ function readAsk(
         ? null
         : { byName: own?.approver ?? nameOf(graph, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
+    ...(spec.applied && spec.applied.changeId !== NO_CHANGE
+      ? { changeId: spec.applied.changeId as ChangeId }
+      : {}),
     ...decision,
     review:
       caller.memberId !== ask.caller || decision.effects.length > 0

@@ -222,12 +222,15 @@ async function sendCalls(
   return results;
 }
 
-/** What an `ask.read` says about a command that waits. Only `retryExact` permits another send. */
+/**
+ * What an `ask.read` says about a command that waits. `retryExact` permits another send. After `done` the same call only
+ * answers what its approval made.
+ */
 function nextOf(result: OpResult<"ask.read">): "wait" | "send" | "closed" {
   // Any other failure says nothing about the Ask.
   if (!result.ok) return "error" in result && result.error.code === "not-found" ? "closed" : "wait";
   const { state, nextAction: next } = result.data;
-  if (next?.kind === "retryExact") return "send";
+  if (next?.kind === "retryExact" || next?.kind === "done") return "send";
   return state === "pending" || (next?.kind === "verify" && next.reason === "paused") ? "wait" : "closed";
 }
 

@@ -107,7 +107,15 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { machineLine, recipientViews, shareEffects, shareGrant, shareHolders, type Sees } from "./share.ts";
+import {
+  STARTS_WITH_CALL,
+  machineLine,
+  recipientViews,
+  shareEffects,
+  shareGrant,
+  shareHolders,
+  type Sees,
+} from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -256,6 +264,10 @@ const AskSpec = Schema.Struct({
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
   /** A `wire.share`: whom to share with, and what each of them gets. */
   share: Schema.optionalKey(NamedShareSchema),
+  /** The approval makes the Wires itself (`approval/takes-effect`). Missing: the caller sends its call again. */
+  applies: Schema.optionalKey(Schema.Literal(true)),
+  /** What the call answered when its approval ran it. The same call again gets this answer. */
+  applied: Schema.optionalKey(Schema.Struct({ changeId: Schema.String, data: Schema.Unknown })),
   /**
    * A page (page.ts): its publisher, its addresses and the logins that could open it. `cardId` is null until the page
    * exists. A day approval (`answer.until`) covers new versions while all of this still holds.
@@ -559,6 +571,38 @@ export const ranOnApproval = (
       key.argsHash,
     )
     .toArray().length > 0;
+
+/**
+ * The request whose approval made exactly this call already, with its answer. `linked`: the request that an earlier try
+ * of the same command made. Any other one counts only while its Wires stand as it made them, because the same call after
+ * somebody took them away is a new request.
+ */
+export function appliedRequest(
+  sql: SqlStorage,
+  graph: Graph,
+  key: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
+  linked: string | undefined,
+  now: number,
+): { readonly id: AskId; readonly data: unknown } | null {
+  const id =
+    linked ??
+    sql
+      .exec<{ id: string }>(
+        `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
+           AND json_extract(spec, '$.applied') IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        key.caller,
+        key.op,
+        key.argsHash,
+      )
+      .toArray()[0]?.id;
+  const ask = id === undefined ? null : store.getAsk(sql, id);
+  if (ask === null || ask.caller !== key.caller) return null;
+  const spec = decodeSpec(ask.spec);
+  if (spec.applied === undefined) return null;
+  const made = linked === undefined ? grantStatus(graph, spec, now) : null;
+  if (linked === undefined && (!made || made.active.length < made.wireIds.length)) return null;
+  return { id: ask.id as AskId, data: spec.applied.data };
+}
 
 /** Keeps what the page said about the repository, in the same transaction as the answer. */
 export function keepRepoLine(sql: SqlStorage, graph: Graph, ask: store.Ask): void {
@@ -1608,7 +1652,7 @@ export function proposedEffects(
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
-  if (spec.share) return shareEffects(graph, spec.share, sees);
+  if (spec.share) return shareEffects(graph, spec.share, sees, spec.applies === true);
   const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees, saidElsewhere);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
@@ -1625,7 +1669,8 @@ export function proposedEffects(
     headline = wire.headline;
     lines.push(...wire.lines);
   }
-  if (spec.requestedWire) add("Approval permits one creation of this Wire.");
+  // An approval makes the access itself. Only what comes again from its caller says that it does not.
+  if (spec.requestedWire && !spec.applies) add(STARTS_WITH_CALL);
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);
     if (wire) {

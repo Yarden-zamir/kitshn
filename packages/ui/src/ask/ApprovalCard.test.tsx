@@ -665,7 +665,6 @@ describe("a share with people", () => {
         lines: [
           line.change(headline),
           line.change("Check the address: dana@example.com already exists, this is dana@examp1e.com."),
-          line.change("Approval permits this share once."),
         ],
         undo: "history",
         access: { until: Date.UTC(2026, 11, 4, 22, 59) },
