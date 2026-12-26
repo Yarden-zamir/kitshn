@@ -1990,7 +1990,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * while kitshn prepares, for half a minute at most, and one more check decides. An error after that counts as no.
    */
   private sessionHolds(on: RunsOn, at: number): boolean {
-    const id = on.request;
+    // Each entry of a request can fail for itself, so a healthy one renews nothing for another one.
+    const id = JSON.stringify([on.request, on.part]);
     try {
       const holds = this.deployRequests("any")?.holds(on, at) === true;
       this.holdsFailed.delete(id);

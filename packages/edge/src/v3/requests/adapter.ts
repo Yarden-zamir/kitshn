@@ -179,8 +179,16 @@ class Authority implements RequestAuthority {
     const locator = locate(review);
     const source = this.source(review);
     const operation = this.kernel.operation({ ...locator, scope: source.scope, started: true, needs });
-    if (!operation || needs.length === 0) return null;
-    const answered = new Set(review.rows.flatMap(({ answer }) => (answer ? [answer.leaf as MemberId] : [])));
+    if (!operation) return null;
+    // Whoever set it up holds all of it alone, so no share of this request can take it away (`Named.covers`).
+    if (needs.length === 0) return { digest: "alone", paths: [] };
+    // Only who answered a question of this part. Another approver of the same request says nothing about it.
+    const answered = (rows: readonly string[]) =>
+      new Set(
+        review.rows.flatMap(({ id, answer }) =>
+          answer && rows.includes(id) ? [answer.leaf as MemberId] : [],
+        ),
+      );
     // The page was one for everybody. Only the shares of this part, and the people who answered for them, count.
     const { readers: _all, lent: _lent, ...own } = operation;
     // One share for each need, in the same order.

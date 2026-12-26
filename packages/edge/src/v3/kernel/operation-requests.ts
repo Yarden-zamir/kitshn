@@ -593,10 +593,10 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
-    const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
-    if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     // Its Actions go on, whatever became of the service that they came with.
     if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
+    const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
+    if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   const looks = (
@@ -715,6 +715,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     parts(id: string, at: number) {
       const used = operationReference(sessions.sql, id);
       const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
+      // A stop before the service is live ends all that its deploy brings.
+      if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
       return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
     },
     confirm: (id: string) => requests().confirm(id),

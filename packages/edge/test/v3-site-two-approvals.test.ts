@@ -11671,7 +11671,7 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(of("decides").join()).toContain("It runs directly on box, not in a container.");
     expect(of("differs")[0]).toBe("Whoever can push to that repository writes the code that runs.");
     expect(of("final").join()).toContain("bot could copy the key of box");
-    expect(of("detail").join()).toContain("A machine that comes later needs approvals of its own.");
+    expect(of("detail").join()).toContain("Any other machine that comes later needs approvals of its own.");
     expect(command).toMatchObject({ argv: ["sh", "-c", "make release"] });
     const any = await subscribe(f, { on: "github.pushed", where: { subject: "shop" } });
     expect((await f.view("jo", any.askId!))!.decision!.lines.map(({ text }) => text).join()).toContain(
@@ -14131,5 +14131,770 @@ describe("the builds of a repository, for several people and for one", () => {
     if (changed.askId) await both(f, changed.askId);
     const done = await send(f, "3", [build("a", ["box"], "make new"), build("b", ["box"])]);
     expect(done).toMatchObject({ ok: true });
+  });
+});
+
+// ── review of #1015 ────────────────────────────────────────────────────────
+describe("each entry of a request ends for itself", () => {
+  const A = "a".repeat(40);
+  const wake = { on: "place.wake", where: { subject: "box" } };
+  const fn = (name: string, more: object = {}) => ({
+    ...wake,
+    runOn: "studio",
+    handler: { kind: "recipe", repo: "shop", export: name, revision: A },
+    recipe: { source: "acme/shop", name },
+    ...more,
+  });
+  const ready = async (f: Fixture, keys: object = {}) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+    machineOf(f);
+    const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+    putCard(f.sql, card("shop", { roomId: "garden", capabilities: { repo } as never }));
+    putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+    putCard(f.sql, card("vault", { roomId: "attic" }));
+    f.awake.add("box");
+    f.restart();
+    await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
+    f.grant("attic", "jo", { id: "jo-attic" });
+    f.shareAll([{ id: "keys", targetKind: "room", targetId: "attic", requirements: TWO, ...keys }]);
+    f.changed();
+  };
+  const replace = async (f: Fixture, specs: readonly object[], who = "bot") =>
+    f.op(who, "subscriptions.replace", {
+      source: "acme/shop",
+      expected: (await f.op(who, "subscriptions.list", {})).data.subscriptions.map(
+        ({ id, version }: any) => ({ id, version }),
+      ),
+      keep: [],
+      specs,
+    });
+  const deployed = async (f: Fixture, specs: readonly object[], who = ["owner", "jo"]) => {
+    const asked = await replace(f, specs);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    for (const each of who) await f.approve(each, asked.askId);
+    const done = await replace(f, specs);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  const TWOOF = [fn("check"), fn("release", { secrets: ["vault"] })];
+  const list = async (f: Fixture) => (await f.op("owner", "subscriptions.list", {})).data.subscriptions;
+  const ended = async (f: Fixture) =>
+    Object.fromEntries(
+      (await list(f)).map((each: any) => [each.spec.recipe.name, each.approval?.ended?.why ?? null]),
+    );
+  const stands = (f: Fixture, request: string) =>
+    JSON.parse(
+      f.sql.exec("SELECT projection FROM request_operation_refs WHERE parent=?", request).one()[
+        "projection"
+      ] as string,
+    ).stands as { name: string; part?: object; ended?: object }[];
+  const partOf = (f: Fixture, name: string) =>
+    "event:" +
+    f
+      .events()
+      .allSubscriptions()
+      .find(({ spec }) => spec.recipe!.name === name)!.id;
+  const holds = (f: Fixture, request: string, name: string) =>
+    f.sessionHolds({ request, part: partOf(f, name) }, Date.now());
+  let n = 0;
+  const claims = async (f: Fixture) => {
+    f.hears({ id: `z-${++n}`, type: "place.wake", subject: "box", data: { placeId: "box" } });
+    const names: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { data } = await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+        pinnedRecipes: true,
+      });
+      if (!data?.delivery) break;
+      names.push(data.delivery.handler.export);
+    }
+    return names.toSorted();
+  };
+  const edit = (f: Fixture, more: object) =>
+    f.shareAll([{ id: "keys", targetKind: "room", targetId: "attic", requirements: TWO, ...more }]);
+
+  const only: Readonly<Record<string, readonly [(f: Fixture) => unknown, ((f: Fixture) => unknown)?]>> = {
+    "the share of the caller goes": [
+      (f) => f.sql.exec("DELETE FROM wires WHERE id='keys'"),
+      (f) => edit(f, {}),
+    ],
+    "the share of an approver goes": [
+      (f) => f.sql.exec("DELETE FROM wires WHERE id='jo-attic'"),
+      (f) => f.grant("attic", "jo", { id: "jo-attic" }),
+    ],
+    "the share of an approver shrinks": [
+      (f) => f.grant("attic", "jo", { id: "jo-attic", level: "view" }),
+      (f) => f.grant("attic", "jo", { id: "jo-attic" }),
+    ],
+    "one approval more": [(f) => edit(f, { requirements: [...TWO, approval("kim")] }), (f) => edit(f, {})],
+    "one approval less": [(f) => edit(f, { requirements: [approval("owner")] }), (f) => edit(f, {})],
+    "no approval any more": [(f) => edit(f, { requirements: [] }), (f) => edit(f, {})],
+    "another share with the same rights": [
+      (f) => {
+        f.sql.exec("DELETE FROM wires WHERE id='keys'");
+        edit(f, { id: "keys2" });
+      },
+    ],
+    "the share shrinks": [(f) => edit(f, { level: "view" }), (f) => edit(f, {})],
+    "the share gets an end": [(f) => edit(f, { endsAt: Date.now() + HOUR }), (f) => edit(f, {})],
+    "the card leaves the Room": [
+      (f) => putCard(f.sql, card("vault", { roomId: "shed" })),
+      (f) => putCard(f.sql, card("vault", { roomId: "attic" })),
+    ],
+  };
+  for (const [what, [change, undo]] of Object.entries(only))
+    scenario(`only what rests on it ends: ${what}`, async (f) => {
+      await ready(f);
+      const request = await deployed(f, TWOOF);
+      expect(stands(f, request).every(({ part }) => part !== undefined)).toBe(true);
+      expect([holds(f, request, "check"), holds(f, request, "release")]).toEqual([true, true]);
+      await change(f);
+      // Before kitshn looks.
+      expect.soft([holds(f, request, "check"), holds(f, request, "release")]).toEqual([true, false]);
+      expect.soft(await claims(f)).toEqual(["check"]);
+      f.changed();
+      expect.soft(await ended(f)).toEqual({ check: null, release: "share" });
+      if (undo) {
+        await undo(f);
+        f.changed();
+        expect.soft(await ended(f)).toEqual({ check: null, release: "share" });
+        expect.soft(await claims(f)).toEqual(["check"]);
+      }
+    });
+
+  const every: Readonly<Record<string, (f: Fixture) => unknown>> = {
+    "an approver leaves": (f) => f.sql.exec("DELETE FROM wires WHERE who='jo'"),
+    "the caller is another login": (f) =>
+      putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-2", body: {} }),
+    "an approver is another login": (f) =>
+      putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "x@example.com", body: {} }),
+    "the share of the machine": (f) => f.unshare(),
+  };
+  for (const [what, change] of Object.entries(every))
+    scenario(`all end: ${what}`, async (f) => {
+      await ready(f);
+      const request = await deployed(f, TWOOF);
+      await change(f);
+      expect.soft([holds(f, request, "check"), holds(f, request, "release")]).toEqual([false, false]);
+      f.changed();
+      const by = f.sql.exec("SELECT projection FROM request_operation_refs WHERE parent=?", request).one()[
+        "projection"
+      ] as string;
+      const all = JSON.parse(by);
+      expect
+        .soft(all.standsUntil !== undefined || all.stands.every(({ ended }: any) => ended?.why === "share"))
+        .toBe(true);
+    });
+
+  scenario("a grant that runs out ends only what rests on it, for the caller", async (f) => {
+    await ready(f, { endsAt: Date.now() + HOUR });
+    const request = await deployed(f, TWOOF);
+    f.advance(2 * HOUR);
+    expect([holds(f, request, "check"), holds(f, request, "release")]).toEqual([true, false]);
+    expect(await claims(f)).toEqual(["check"]);
+    f.changed();
+    expect(await ended(f)).toEqual({ check: null, release: "share" });
+  });
+  scenario("a grant that runs out ends only what rests on it, for an approver", async (f) => {
+    await ready(f);
+    f.grant("attic", "jo", { id: "jo-attic", endsAt: Date.now() + HOUR });
+    f.changed();
+    const request = await deployed(f, TWOOF);
+    f.advance(2 * HOUR);
+    expect([holds(f, request, "check"), holds(f, request, "release")]).toEqual([true, false]);
+    f.changed();
+    expect(await ended(f)).toEqual({ check: null, release: "share" });
+  });
+
+  const team = (f: Fixture, id: string, people: readonly string[]) => {
+    putMember(f.sql, { kind: "set", id, source: "manual", body: { name: id } } as never);
+    for (const each of people) addMemberEdge(f.sql, id, each);
+  };
+  scenario("groups: another member of the group, who approved nothing, leaves", async (f) => {
+    await ready(f);
+    team(f, "keepers", ["jo", "kim"]);
+    f.grant("attic", "kim", { id: "kim-attic" });
+    f.grant("garden", "kim", { id: "kim-garden" });
+    edit(f, { requirements: [approval("owner"), approval("keepers")] });
+    f.share([approval("owner"), approval("keepers")]);
+    f.changed();
+    await deployed(f, TWOOF);
+    f.sql.exec("DELETE FROM member_edges WHERE member_id='kim'");
+    f.changed();
+    expect(await ended(f)).toEqual({ check: null, release: null });
+    f.sql.exec("DELETE FROM member_edges WHERE member_id='jo'");
+    f.changed();
+    expect(await ended(f)).toEqual({ check: "share", release: "share" });
+  });
+  scenario("somebody who approved only the other entry loses what this one needs", async (f) => {
+    await ready(f);
+    // Each entry has an approver of its own, and kim could have approved both.
+    team(f, "keepers", ["jo", "kim"]);
+    f.grant("garden", "kim", { id: "kim-garden" });
+    f.grant("attic", "kim", { id: "kim-attic" });
+    f.share([approval("owner"), approval("keepers")]);
+    edit(f, { requirements: [approval("owner"), approval("kim")] });
+    f.changed();
+    const asked = await replace(f, TWOOF);
+    for (const [who, label] of [
+      ["jo", "keepers"],
+      ["kim", "kim"],
+      ["owner", "owner"],
+    ] as const) {
+      const { rows } = (await f.view(who, asked.askId!))!;
+      const row = rows.find((each) => each.label === label && each.actions.includes("approve"));
+      expect(row, JSON.stringify([who, rows])).toBeDefined();
+      const response = { requestId: asked.askId, rowId: row!.id, nonce: row!.nonce, action: "approve" };
+      await f.identity(who, "respond", { response });
+    }
+    expect(await replace(f, TWOOF)).toMatchObject({ ok: true });
+    // `check` rests on the yes of jo. kim only said yes to the keys.
+    f.sql.exec("DELETE FROM wires WHERE id='kim-garden'");
+    f.changed();
+    expect((await ended(f))["check"]).toBeNull();
+  });
+
+  // ── the note ──
+  const writesOf = (f: Fixture, work: () => void) => {
+    const count = () => f.sql.exec("SELECT total_changes() AS n").one()["n"] as number;
+    const before = count();
+    work();
+    return count() - before;
+  };
+  const forget = (f: Fixture, request: string) =>
+    f.sql.exec(
+      "UPDATE request_operation_refs SET projection=json_remove(projection,'$.stands[0].part','$.stands[1].part') WHERE parent=?",
+      request,
+    );
+  scenario("the first look notes once, and later looks, checks and reads write nothing", async (f) => {
+    await ready(f);
+    const request = await deployed(f, TWOOF);
+    const first = JSON.stringify(stands(f, request));
+    expect(writesOf(f, () => void f.readsToEnd())).toBe(0);
+    expect(writesOf(f, () => void holds(f, request, "check"))).toBe(0);
+    forget(f, request);
+    expect(writesOf(f, () => void holds(f, request, "check"))).toBe(0);
+    await ended(f);
+    expect(stands(f, request).some(({ part }) => part)).toBe(false);
+    expect(writesOf(f, () => void f.readsToEnd())).toBe(1);
+    expect(JSON.stringify(stands(f, request))).toBe(first);
+  });
+  scenario(
+    "from before the update, in good order: noted at the first look, also after a restart",
+    async (f) => {
+      await ready(f);
+      const request = await deployed(f, TWOOF);
+      forget(f, request);
+      f.restart();
+      f.changed();
+      expect(stands(f, request).every(({ part }) => part)).toBe(true);
+      f.sql.exec("DELETE FROM wires WHERE id='keys'");
+      f.changed();
+      expect(await ended(f)).toEqual({ check: null, release: "share" });
+    },
+  );
+  scenario("from before the update, a share changed before the first look: all end, for good", async (f) => {
+    await ready(f);
+    const request = await deployed(f, TWOOF);
+    forget(f, request);
+    f.sql.exec("DELETE FROM wires WHERE id='keys'");
+    expect([holds(f, request, "check"), holds(f, request, "release")]).toEqual([false, false]);
+    expect(await claims(f)).toEqual([]);
+    f.restart();
+    f.changed();
+    expect(await ended(f)).toEqual({ check: "share", release: "share" });
+    edit(f, {});
+    f.changed();
+    expect(await ended(f)).toEqual({ check: "share", release: "share" });
+    expect(await claims(f)).toEqual([]);
+  });
+  scenario("from before the update, one ended by hand, then all of them", async (f) => {
+    await ready(f);
+    const request = await deployed(f, TWOOF);
+    forget(f, request);
+    f.sql.exec(
+      `UPDATE request_operation_refs SET projection=json_set(projection,'$.stands[0].ended',json('{"at":1,"why":"end","by":"jo"}')) WHERE parent=?`,
+      request,
+    );
+    f.changed();
+    const all = stands(f, request);
+    expect(all[0]!.part).toBeUndefined();
+    expect(all[1]!.part).toBeDefined();
+    f.sql.exec(
+      `UPDATE request_operation_refs SET projection=json_set(projection,'$.standsUntil',json('{"at":1,"why":"share"}')) WHERE parent=?`,
+      request,
+    );
+    f.changed();
+    expect(new Set(Object.values(await ended(f)))).toEqual(new Set(["end", "share"]));
+    expect(await claims(f)).toEqual([]);
+  });
+  scenario("a share changes between the last approval and the start", async (f) => {
+    await ready(f);
+    const asked = await replace(f, TWOOF);
+    await both(f, asked.askId);
+    f.sql.exec("DELETE FROM wires WHERE id='keys'");
+    f.changed();
+    expect((await replace(f, TWOOF)).ok).toBe(false);
+    expect(await list(f)).toEqual([]);
+  });
+  scenario("End on one of them, and then the share of the other one goes", async (f) => {
+    await ready(f);
+    await deployed(f, TWOOF);
+    const id = partOf(f, "check").slice("event:".length);
+    expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+    expect(await claims(f)).toEqual(["release"]);
+    f.sql.exec("DELETE FROM wires WHERE id='keys'");
+    f.changed();
+    expect(await ended(f)).toEqual({ check: "end", release: "share" });
+  });
+  scenario("a Pause ends them all, after the note too", async (f) => {
+    await ready(f);
+    const request = await deployed(f, TWOOF);
+    f.pause(true);
+    expect([holds(f, request, "check"), holds(f, request, "release")]).toEqual([false, false]);
+    f.changed();
+    f.pause(false);
+    f.changed();
+    expect(await ended(f)).toEqual({ check: "pause", release: "pause" });
+  });
+  scenario("while the feature is off, nothing runs", async (f) => {
+    await ready(f);
+    const request = await deployed(f, TWOOF);
+    f.flags.enabled = false;
+    expect(holds(f, request, "check")).toBe(false);
+    expect(await claims(f)).toEqual([]);
+  });
+
+  // ── a run that goes on ──
+  scenario("keys that a run reads late: the one that stays gets them, the other does not", async (f) => {
+    await ready(f);
+    putCard(f.sql, card("safe", { roomId: "garden" }));
+    await f.op("owner", "values.set", { cardId: "safe", key: "S", value: "s", preview: false });
+    f.changed();
+    await deployed(f, [
+      fn("check", { secrets: ["safe"], handler: { kind: "command", run: "check" } }),
+      fn("release", { secrets: ["vault"], handler: { kind: "command", run: "release" } }),
+    ]);
+    f.hears({ id: "late", type: "place.wake", subject: "box", data: { placeId: "box" } });
+    const box = { verifier: "place", externalId: "box" };
+    const runs: any[] = [];
+    for (let i = 0; i < 2; i++)
+      runs.push((await f.as(box, "deliveries.claim", { pinnedRecipes: true })).data.delivery);
+    const reads = async () => {
+      const all: Record<string, unknown> = {};
+      for (const { deliveryId, attempt, handler } of runs) {
+        const answer = await f.as(box, "deliveries.credentials", { deliveryId, attempt });
+        all[handler.run] = answer.data?.secrets ?? answer.error?.message;
+      }
+      return all;
+    };
+    expect(await reads()).toMatchObject({ check: { S: "s" }, release: { K: "v" } });
+    f.sql.exec("DELETE FROM wires WHERE id='keys'");
+    const before = await reads();
+    f.changed();
+    const after = await reads();
+    for (const each of [before, after])
+      expect(each).toEqual({ check: { S: "s" }, release: expect.stringContaining("approvals ended") });
+  });
+
+  // ── the grace of a check that fails ──
+  it("a healthy entry cannot renew the grace of a failing one of the same request", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const waits: Promise<unknown>[] = [];
+    const prepare = vi.fn().mockRejectedValue(Error("Cloudflare is away"));
+    const answer = ({ part }: RunsOn) => {
+      if (part === "good") return true;
+      throw Error("not known");
+    };
+    const instance = Object.assign(Object.create(ProductionKitshnV3.prototype), {
+      holdsFailed: new Map(),
+      ctx: { waitUntil: (work: Promise<unknown>) => waits.push(work) },
+      deployRequests: () => ({ holds: answer, prepare }),
+      endLooks: () => {},
+      pushGrants: () => {},
+    }) as { sessionHolds: Holds };
+    const asks1 = (part: string) => instance.sessionHolds({ request: "r", part }, 1);
+    expect(asks1("bad")).toBe(true);
+    const later: boolean[] = [];
+    for (let push = 0; push < 5; push++) {
+      await waits.at(-1);
+      expect(asks1("good")).toBe(true);
+      later.push(asks1("bad"));
+    }
+    expect(later).toEqual([false, false, false, false, false]);
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  scenario("what waits is dropped for the one that ended, and its commit says so", async (f) => {
+    await ready(f);
+    const tagged = { on: "github.tagged", where: { subject: "shop", match: { tag: "v*" } } };
+    await deployed(f, [fn("check", tagged), fn("release", { ...tagged, secrets: ["vault"] })]);
+    const data = { repo: "acme/shop", repoId: "777", tag: "v1", sha: A };
+    f.hears({ id: "t1", type: "github.tagged", subject: "shop", data });
+    f.sql.exec("DELETE FROM wires WHERE id='keys'");
+    f.changed();
+    const rows = f.sql.exec("SELECT id, state FROM deliveries").toArray();
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(({ state }) => state))).toEqual(new Set(["dropped", "pending"]));
+    const view = (state: string) =>
+      checkView(f.sql, rows.find((each) => each["state"] === state)!["id"] as string);
+    expect(view("dropped")).toEqual({ title: "Its approvals ended" });
+    expect(JSON.stringify(view("pending"))).not.toContain("approvals ended");
+  });
+
+  // ── a deploy ──
+  const DEPLOY = { releaseTag: "r-2", previousReleaseTag: null, commit: null, imageDigest: null };
+  const live = {
+    kind: "exit",
+    code: 0,
+    signal: null,
+    deploy: { ...DEPLOY, strategy: "recreate", slot: null, retainedReleases: ["r-2"] },
+  };
+  const backup = { title: "Backup", level: "control", run: ["restic", "backup"], schedule: "0 3 * * *" };
+  /** The app, its machine and the keys, each with a share of its own. */
+  const app = async (f: Fixture) => {
+    await ready(f);
+    vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+    const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+    const workload = { driver: "compose", hostname: "app.example.com" };
+    putCard(
+      f.sql,
+      card("app", { roomId: "garden", placeId: "box", capabilities: { workload, repo } as never }),
+    );
+    f.unshare();
+    f.shareAll(
+      ["app", "box", "shop"].map((id) => ({
+        id: `on-${id}`,
+        targetKind: "card",
+        targetId: id,
+        requirements: TWO,
+      })),
+    );
+    f.restart();
+    f.changed();
+  };
+  const run = (name: string, more: object = {}) =>
+    fn(name, { handler: { kind: "command", run: name }, ...more });
+  const ALL = [run("check"), run("release", { secrets: ["vault"] })];
+  const send = (f: Fixture, specs: readonly object[] = ALL, actions: object = { backup }, digest = "a") =>
+    f.deployApp(digest, {}, { actions, subscriptions: { source: "acme/shop", specs } });
+  const begun = async (f: Fixture, specs?: readonly object[], actions?: object) => {
+    const asked = await send(f, specs, actions);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await send(f, specs, actions);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return { request: asked.askId!, data: done.data };
+  };
+  const finish = async (f: Fixture, jobId: string, end: object = live) => {
+    f.report(jobId, { kind: "start" });
+    f.report(jobId, end as never);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const actionEnd = async (f: Fixture) => {
+    const { data } = await f.op("owner", "actions.schedules", { cardId: "app" });
+    const row = data.schedules.find((each: any) => each.actionName === "backup");
+    return row === undefined ? "not there" : (row.approval?.ended?.why ?? null);
+  };
+  const without = (f: Fixture, id: string) => {
+    f.sql.exec("DELETE FROM wires WHERE id=?", id);
+    f.changed();
+  };
+  const back = (f: Fixture, id: string) => {
+    f.shareAll([{ id: `on-${id}`, targetKind: "card", targetId: id, requirements: TWO }]);
+    f.changed();
+  };
+
+  scenario("an Action needs control of its own card, so it ends with the share of the app", async (f) => {
+    await app(f);
+    const { data } = await begun(f);
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    await finish(f, data.jobId);
+    expect([await ended(f), await actionEnd(f)]).toEqual([{ check: null, release: null }, null]);
+    without(f, "on-app");
+    expect.soft(await ended(f)).toEqual({ check: null, release: null });
+    expect.soft(await actionEnd(f)).toBe("share");
+  });
+  for (const looks of [true, false])
+    scenario(`the share of the app goes before the machine opens it, ${looks ? "" : "un"}seen`, async (f) => {
+      await app(f);
+      const { data } = await begun(f);
+      f.sql.exec("DELETE FROM wires WHERE id='on-app'");
+      if (looks) f.changed();
+      expect(await f.opens(data)).toMatchObject({ ok: false });
+      expect((await send(f)).ok).toBe(false);
+      expect(await list(f)).toEqual([]);
+      expect(await actionEnd(f)).toBe("not there");
+    });
+  scenario("the share of the app goes while the machine works, and the app still goes live", async (f) => {
+    await app(f);
+    const { request, data } = await begun(f);
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    f.report(data.jobId, { kind: "start" });
+    f.changed();
+    expect(stands(f, request).every(({ part }) => part)).toBe(true);
+    f.sql.exec("DELETE FROM wires WHERE id='on-app'");
+    f.changed();
+    // The machine was faster, so the app is live, and only what needs the app is over.
+    f.report(data.jobId, live as never);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await ended(f)).toEqual({ check: null, release: null });
+    expect(await actionEnd(f)).toBe("share");
+    f.hears({ id: "after", type: "place.wake", subject: "box", data: { placeId: "box" } });
+    expect(await on(f, "box")).not.toBeNull();
+  });
+  scenario("a second try: what ended between the two tries stays ended", async (f) => {
+    await app(f);
+    const { request, data } = await begun(f);
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    f.changed();
+    without(f, "keys");
+    edit(f, {});
+    f.changed();
+    await finish(f, data.jobId, { kind: "exit", code: 1, signal: null });
+    f.changed();
+    const again = await send(f);
+    expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+    expect(await f.opens(again.data)).toMatchObject({ ok: true });
+    await finish(f, again.data.jobId);
+    expect(stands(f, request).length).toBe(3);
+    expect(await ended(f)).toEqual({ check: null, release: "share" });
+    expect(await actionEnd(f)).toBeNull();
+  });
+  scenario("a second try without the share of the app starts nothing", async (f) => {
+    await app(f);
+    const { data } = await begun(f);
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    await finish(f, data.jobId, { kind: "exit", code: 1, signal: null });
+    without(f, "on-app");
+    expect((await send(f)).ok).toBe(false);
+    back(f, "app");
+    expect(await list(f)).toEqual([]);
+  });
+  scenario(
+    "kitshn restarts while the machine works, and the first look comes after the app is live",
+    async (f) => {
+      await app(f);
+      const { request, data } = await begun(f);
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      const noted = stands(f, request).filter(({ part }) => part).length;
+      f.restart();
+      f.report(data.jobId, live as never);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect([noted, await ended(f), await actionEnd(f)]).toEqual([
+        expect.any(Number),
+        { check: null, release: null },
+        null,
+      ]);
+      expect(stands(f, request).every(({ part }) => part)).toBe(true);
+    },
+  );
+  scenario(
+    "a function of the recipe of the app reads its code, so it ends with the share of the app",
+    async (f) => {
+      await app(f);
+      const own = fn("own", { handler: { kind: "recipe", repo: "app", export: "own", revision: A } });
+      const { data } = await begun(f, [own, run("check")]);
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      await finish(f, data.jobId);
+      without(f, "on-app");
+      expect(await ended(f)).toEqual({ own: "share", check: null });
+    },
+  );
+  scenario("one entry alone shows no line about the others", async (f) => {
+    await app(f);
+    const asked = await send(f, [], { backup });
+    const said = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    expect(said.join()).not.toContain("Each of them ends for itself");
+  });
+
+  // ── the machines of a group ──
+  const second = (f: Fixture, roomId = "shed") => {
+    const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+    const place = { machine: { clientId: "den.access", key } } as JsonObject;
+    putCard(f.sql, card("den", { roomId, capabilities: { place } }));
+    putMember(f.sql, { kind: "leaf", id: "den", verifier: "place", externalId: "den", body: {} });
+    putMember(f.sql, { kind: "set", id: "farm", source: "manual", body: { name: "Farm" } } as never);
+    for (const each of ["studio", "den"]) addMemberEdge(f.sql, "farm", each);
+    f.awake.add("den");
+    f.changed();
+  };
+  const on = async (f: Fixture, place: string) =>
+    (await f.as({ verifier: "place", externalId: place }, "deliveries.claim", { pinnedRecipes: true })).data
+      ?.delivery ?? null;
+  scenario("neither machine alone: the page names both, and both can run it", async (f) => {
+    await ready(f);
+    second(f, "garden");
+    const spec = [run("check", { runOn: "farm" })];
+    const asked = await replace(f, spec);
+    const said = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+    expect(said).toMatch(/box or den|den or box/);
+  });
+  scenario(
+    "the caller gets the other machine alone later: it runs there too, as the page said",
+    async (f) => {
+      await ready(f);
+      second(f);
+      f.grant("shed", "bot", { id: "bot-shed" });
+      f.changed();
+      const spec = [run("check", { runOn: "farm", secrets: ["vault"] })];
+      const asked = await replace(f, spec);
+      const said = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+      expect(said).toContain("directly on den");
+      expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain(
+        "also runs on another machine of the group once bot holds that one alone.",
+      );
+      expect(said).not.toContain("directly on box");
+      await both(f, asked.askId);
+      expect(await replace(f, spec)).toMatchObject({ ok: true });
+      f.hears({ id: "g1", type: "place.wake", subject: "box", data: { placeId: "box" } });
+      expect(await on(f, "box")).toBeNull();
+      f.grant("box", "bot", { targetKind: "card", id: "bot-box" });
+      f.changed();
+      f.awake.delete("den");
+      f.hears({ id: "g2", type: "place.wake", subject: "box", data: { placeId: "box" } });
+      expect(await on(f, "box")).not.toBeNull();
+    },
+  );
+  scenario("one whose owner holds all of it alone does not end at the first look", async (f) => {
+    await ready(f);
+    const asked = await replace(f, [run("check")]);
+    await both(f, asked.askId);
+    expect(await replace(f, [run("check")])).toMatchObject({ ok: true });
+    // No call makes such a record: each entry has a need that its owner lacked. A later kitshn could.
+    f.sql.exec(
+      "UPDATE request_operation_refs SET projection=json_remove(json_set(projection,'$.stands[0].needs',json('[]')),'$.stands[0].part') WHERE parent=?",
+      asked.askId,
+    );
+    f.grant("garden", "bot", { id: "bot-alone" });
+    f.changed();
+    f.changed();
+    expect((await ended(f))["check"]).toBeNull();
+    f.sql.exec("DELETE FROM wires WHERE id='bot-alone'");
+    f.changed();
+    expect((await ended(f))["check"]).toBe("share");
+  });
+  scenario("a refusal names the function", async (f) => {
+    await ready(f);
+    const site = { on: "site.uploaded", where: { subject: "shop" } };
+    const answer = await replace(f, [fn("check"), fn("resize", site)]);
+    expect(answer.error!.message).toMatch(/^"resize": /);
+  });
+
+  // ── cost ──
+  for (const count of [1, 30])
+    scenario(`cost of ${count}`, async (f) => {
+      await ready(f);
+      const specs = Array.from({ length: count }, (_, i) => run(`f${i}`));
+      const request = await deployed(f, specs);
+      const cost: Record<string, number> = { look: f.readsToEnd() };
+      const each = f.events().allSubscriptions()[0]!;
+      cost["check"] = f.readsOf(() => void holds(f, request, each.spec.recipe!.name));
+      cost["requestHolds"] = f.readsOf(() => void f.holds(request, Date.now()));
+      forget(f, request);
+      cost["firstLook"] = f.readsToEnd();
+      // Measured on `main`: 42 rows for one and 158 for thirty, 20 for a check, and no write at any look.
+      expect(cost["look"]).toBeLessThanOrEqual(count === 1 ? 42 : 280);
+      expect(cost["check"]).toBeLessThanOrEqual(20);
+    });
+  scenario("cost with the feature off, for an ordinary subscription", async (f) => {
+    await ready(f);
+    f.flags.enabled = false;
+    expect(await replace(f, [run("check")], "owner")).toMatchObject({ ok: true });
+    const look = f.readsToEnd();
+    f.hears({ id: "off", type: "place.wake", subject: "box", data: { placeId: "box" } });
+    expect(look).toBeLessThanOrEqual(5);
+    expect(await claims(f)).toContain(undefined as never);
+  });
+
+  // The same class on `main`: a machine that joins the group later, and that the caller holds alone.
+  scenario(
+    "a machine of the caller alone joins the group later: it runs there too, as the page said",
+    async (f) => {
+      await ready(f);
+      second(f);
+      f.sql.exec("DELETE FROM member_edges WHERE member_id='studio'");
+      f.grant("shed", "bot", { id: "bot-shed" });
+      f.grant("box", "bot", { targetKind: "card", id: "bot-box" });
+      f.changed();
+      const spec = [run("check", { runOn: "farm", secrets: ["vault"] })];
+      const asked = await replace(f, spec);
+      expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain("directly on den");
+      expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain(
+        "also runs on another machine of the group once bot holds that one alone.",
+      );
+      await both(f, asked.askId);
+      expect(await replace(f, spec)).toMatchObject({ ok: true });
+      addMemberEdge(f.sql, "farm", "studio");
+      f.awake.delete("den");
+      f.changed();
+      f.hears({ id: "j1", type: "place.wake", subject: "box", data: { placeId: "box" } });
+      expect(await on(f, "box")).not.toBeNull();
+    },
+  );
+
+  // ── a service that somebody stops while it starts ──
+  scenario("somebody stops the service while its deploy runs: what it brings never starts", async (f) => {
+    await app(f);
+    f.share(TWO);
+    putCard(
+      f.sql,
+      card("status", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: { workload: { driver: "service", hostnames: ["status.example.com"] } } as never,
+      }),
+    );
+    f.sites.plugins = [
+      {
+        plugin: "service",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["service"] },
+        ops: [
+          { name: "service.publish", mode: "session", level: "control" },
+          { name: "service.apply", mode: "call", level: "control" },
+          { name: "service.stop", mode: "call", level: "control" },
+        ],
+      },
+    ];
+    f.restart();
+    f.changed();
+    const publish = () =>
+      f.op("bot", "service.publish", {
+        cardId: "status",
+        command: ["node", "server.js"],
+        port: 8080,
+        files: { count: 42, digest: "a".repeat(64) },
+        envNames: [],
+        key: f.thumbprint,
+        actions: { backup },
+      });
+    const asked = await publish();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await publish();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    expect(await f.opens(done.data)).toMatchObject({ ok: true });
+    f.report(done.data.jobId, { kind: "start" });
+    f.changed();
+    const noted = stands(f, asked.askId!).map(({ part }) => part !== undefined);
+    const holdsNow = () => f.sessionHolds({ request: asked.askId!, part: "backup" }, Date.now());
+    expect(holdsNow()).toBe(true);
+    const stop = await f.op("owner", "service.stop", { cardId: "status" });
+    expect(stop, JSON.stringify(stop)).toMatchObject({ ok: true });
+    // Any other change of the map in that time.
+    f.changed();
+    const closes = revokedJobs(f.sql, loadGraph(f.sql), Date.now(), (each: any, at: number) =>
+      f.sessionHolds(each, at),
+    );
+    expect(closes.size).toBe(1);
+    expect(noted).toEqual([true]);
+    f.report(done.data.jobId, { kind: "exit", code: 0, signal: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { data } = await f.op("owner", "actions.schedules", { cardId: "status" });
+    const row = data.schedules.find((each: any) => each.actionName === "backup");
+    expect(row === undefined ? "not there" : (row.approval?.ended?.why ?? null)).not.toBeNull();
   });
 });
