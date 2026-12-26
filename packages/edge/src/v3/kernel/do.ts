@@ -139,6 +139,7 @@ import {
   withHostnames,
   isRecord,
   LOCAL_ROUTE_HEADER,
+  atLeast,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -235,6 +236,7 @@ import {
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec, markUsed } from "./asks.ts";
 import { isPerson } from "./person-gate.ts";
+import { memberGeneration } from "../db/identity-store.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
@@ -285,6 +287,7 @@ import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ss
 import {
   accessAudiences,
   resolveActiveSite,
+  siteHolds,
   siteVisit,
   resolveContent,
   resolvePublicHost,
@@ -3514,21 +3517,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Presses a prepared button of a Site again after the last approval, whether its page is still open or not. What
    * counts is what is true now: the person, their right to press, the button, and whoever set it up.
    */
-  private pressRun({ press, leaf, provenBy: asked, at }: PressCall, request: string): WorkflowRun {
+  private pressRun(
+    { press, leaf, provenBy: asked, at, generation }: PressCall,
+    request: string,
+  ): WorkflowRun {
     const { site, button, id, config, input } = press;
     const person = leaf as MemberId;
     const { sql } = this.ctx.storage;
     /** Why its person may not press it now, or null. */
     const refusal = () => {
       const graph = loadGraph(sql);
-      if (provenBy(graph, leaf) !== asked || signedOutSince(sql, at))
+      if (
+        provenBy(graph, leaf) !== asked ||
+        memberGeneration(sql, leaf) !== generation ||
+        signedOutSince(sql, at)
+      )
         return "The login that pressed the button has ended.";
       const level = this.siteConfig(site)?.ops?.[button]?.level ?? "use";
-      const requirements = [{ ...cardTarget(site as CardId), level, op: null }];
-      const may =
-        graph.cards.has(site as CardId) &&
-        evaluateRule(graph, { caller: person, passkey: true, requirements }, Date.now()).verdict === "run";
-      return may ? null : "Whoever pressed the button may not use its page any more.";
+      const login = isPerson(graph, leaf);
+      const held = graph.cards.has(site as CardId)
+        ? siteHolds(sql, site as CardId, Date.now()).held(person, { login, passkey: true })
+        : null;
+      return held !== null && atLeast(held, level)
+        ? null
+        : "Whoever pressed the button may not use its page any more.";
     };
     const start = async () => {
       const { host = null } = this.deployment() ?? {};
@@ -4448,6 +4460,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 press: { site: siteId, button, ...recovery, input: given },
                 leaf: caller.leafId,
                 provenBy: provenBy(loadGraph(this.ctx.storage.sql), caller.leafId),
+                generation: memberGeneration(this.ctx.storage.sql, caller.leafId),
                 at: Date.now(),
               },
         )

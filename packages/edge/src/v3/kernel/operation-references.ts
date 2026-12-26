@@ -46,6 +46,8 @@ export type Projection = {
   job?: string;
   /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
   provenBy?: string;
+  /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
+  generation?: string | null;
   /** The login that used the approvals. Where they took a verification, no other login goes on with them. */
   usedBy?: string;
   /** When a look inside is over (looks.ts). */

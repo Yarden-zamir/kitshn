@@ -26,7 +26,9 @@ import {
   type Refusal,
   type Target,
 } from "@kitshn/core";
-import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
+import { signedOutSince } from "./content.ts";
+import { isPerson } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
@@ -277,6 +279,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
+        (projection.generation !== undefined &&
+          projection.generation !== memberGeneration(s.sql, origin.caller)) ||
+        // It would start by itself for a login that its person ended.
+        (!started && saved?.start && signedOutSinceAsked(s.sql, id, origin.caller)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
@@ -511,6 +517,7 @@ export function gateSeveral(
     ...(call.window ? { window: call.window } : {}),
     ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
+    generation: memberGeneration(sql, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
@@ -663,6 +670,12 @@ function explained<T>(run: () => T): T {
   }
 }
 
+/** Whether the person who asked signed out everywhere since. */
+const signedOutSinceAsked = (sql: SqlStorage, id: string, caller: string) => {
+  // null: it is being made now.
+  const at = requestedAt(sql, id);
+  return at !== null && isPerson(loadGraph(sql), caller) && signedOutSince(sql, at);
+};
 /** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
 const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
   asked === undefined || asked === provenBy(graph, identity.memberId);

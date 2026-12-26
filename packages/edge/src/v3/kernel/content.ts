@@ -717,6 +717,31 @@ export function resolveActiveSite(
   return siteVisit(sql, card, hostname, viewer, webhook);
 }
 
+/** What people hold on a Site now. Its page asks this, and so does kitshn when it presses a button again (`pressRun`). */
+export function siteHolds(sql: SqlStorage, cardId: CardId, now: number) {
+  const projection = currentProjection(sql);
+  const graph = projection?.facts ?? loadGraph(sql);
+  const pauseMode = pauseModeOf(sql);
+  const lockdown = pauseMode === "lockdown";
+  const level = (leaf: MemberId | null, passkey: boolean) =>
+    projection
+      ? projection.siteLevel(cardId, leaf, passkey, now, pauseMode)
+      : siteLevel(graph, cardId, leaf, passkey, lockdown, now);
+  const publicLevel = level(null, false);
+  // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
+  const readClosed = pauseMode !== "off" && publicLevel === null;
+  const open = (index: Graph) => signedInLevel(index, cardId, now);
+  /** What each verified login holds here. A service token proves no person, so it gains nothing. */
+  const signedIn = lockdown ? null : projection ? projection.compileOffline(open) : open(graph);
+  const held = (leaf: MemberId, { login, passkey }: { login: boolean; passkey: boolean }) => {
+    const own = level(leaf, passkey);
+    if (readClosed) return null;
+    if (signedIn === null || !login) return own;
+    return own === null ? signedIn : higherLevel(own, signedIn);
+  };
+  return { projection, graph, pauseMode, publicLevel, readClosed, signedIn, held };
+}
+
 /** Who calls the Active Site of a card, wherever it runs. The caller proved the login for this host of the card. */
 export function siteVisit(
   sql: SqlStorage,
@@ -728,19 +753,13 @@ export function siteVisit(
   viewer = observedViewer(sql, card, hostname, viewer);
   const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
-  const projection = currentProjection(sql);
-  const graph = projection?.facts ?? loadGraph(sql);
   const cardId = card.id as CardId;
-  if (!graph.cards.has(cardId)) return { kind: "none" };
-  const pauseMode = pauseModeOf(sql);
-  const lockdown = pauseMode === "lockdown";
-  const level = (leaf: MemberId | null, passkey: boolean) =>
-    projection
-      ? projection.siteLevel(cardId, leaf, passkey, viewer.now, pauseMode)
-      : siteLevel(graph, cardId, leaf, passkey, lockdown, viewer.now);
-  const publicLevel = level(null, false);
-  // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
-  const readClosed = pauseMode !== "off" && publicLevel === null;
+  if (!(currentProjection(sql)?.facts ?? loadGraph(sql)).cards.has(cardId)) return { kind: "none" };
+  const { projection, graph, pauseMode, publicLevel, readClosed, signedIn, held } = siteHolds(
+    sql,
+    cardId,
+    viewer.now,
+  );
   // Sign-out can race the Worker's shared auth lookup and token verification. Recheck at use as in readable().
   const login = viewer.login && viewer.login.issuedAt * 1000 < signedOutAt(sql) ? null : viewer.login;
   const leafId =
@@ -749,14 +768,6 @@ export function siteVisit(
       : viewer.login === null && viewer.service
         ? serviceMember(graph, viewer.service, webhook)
         : null;
-  const open = (index: Graph) => signedInLevel(index, cardId, viewer.now);
-  /** What each verified login holds here. A service token proves no person, so it gains nothing. */
-  const signedIn = lockdown ? null : projection ? projection.compileOffline(open) : open(graph);
-  const memberLevel = (leaf: MemberId, passkey: boolean) => {
-    const held = level(leaf, passkey);
-    if (signedIn === null || login === null) return held;
-    return held === null ? signedIn : higherLevel(held, signedIn);
-  };
   const visitor =
     signedIn !== null && login !== null && leafId === null
       ? visitorPrincipal(sql, cardId, login.email.toLowerCase())
@@ -793,9 +804,9 @@ export function siteVisit(
               ...sitePerson(graph, leafId),
               signedIn: true,
               leafId,
-              level: readClosed ? null : memberLevel(leafId, login?.passkey === true),
+              level: held(leafId, { login: login !== null, passkey: login?.passkey === true }),
               passkey: login?.passkey === true,
-              passkeyLevel: readClosed ? null : memberLevel(leafId, true),
+              passkeyLevel: held(leafId, { login: login !== null, passkey: true }),
             };
           })();
   const everyoneUses = signedIn === "use" || (publicLevel !== null && atLeast(publicLevel, "use"));

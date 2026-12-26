@@ -327,7 +327,8 @@ for (const way of WAYS) {
     f.advance(1000);
     putMeta(f.sql, SIGNED_OUT_KEY, String(Date.now()));
     f.advance(1000);
-    if (way === "several") await both(f, askId);
+    // The request ended, so nobody approves it in vain.
+    if (way === "several") expect(await f.view("jo", askId!)).toBeUndefined();
     else {
       const row = (await f.view("jo", askId!))?.rows.find(({ actions }) => actions.includes("approve"));
       if (row) await f.approve("jo", askId);

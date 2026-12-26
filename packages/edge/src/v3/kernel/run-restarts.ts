@@ -41,6 +41,8 @@ export interface PressCall {
   };
   readonly leaf: string;
   readonly provenBy: string;
+  /** Whoever was deleted and comes back is somebody else (`memberGeneration`). */
+  readonly generation: string | null;
   /** When the person pressed it, with a login from before. */
   readonly at: number;
 }
@@ -99,7 +101,8 @@ export function keepPress(sql: SqlStorage, request: string, press: PressCall, no
   const restart: Restart = { until: now + PRESS_WAITS_MS };
   sql.exec(
     `INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?)
-      ON CONFLICT DO UPDATE SET run=json_set(run,'$.at',json_extract(excluded.run,'$.at')) WHERE ${PRESS}`,
+      ON CONFLICT DO UPDATE SET run=json_set(run,'$.at',json_extract(excluded.run,'$.at'),
+        '$.generation',json_extract(excluded.run,'$.generation')) WHERE ${PRESS}`,
     request,
     JSON.stringify(press),
     JSON.stringify(restart),
