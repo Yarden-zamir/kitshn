@@ -3521,16 +3521,17 @@ describe("a detached command that waits for its machine", () => {
   });
 
   scenario("does not start when its hour ends during the last check", async (f) => {
-    const { started, back } = await waiting(f, "bot");
+    const { askId, started, back } = await waiting(f, "bot");
     const real = ProductionKitshnV3.prototype as unknown as { requestHolds(): Promise<unknown> };
     const orig = real.requestHolds;
     const check = vi.spyOn(real, "requestHolds").mockImplementation(async function (this: typeof real) {
-      f.advance(2000);
+      f.advance(restartOf(f.sql, askId)!.until - Date.now() + 1);
       return orig.call(this);
     });
-    await back(HOUR - 1000);
+    // Half of the hour is left, however slow the computer is.
+    await back(HOUR / 2);
     await expect.poll(() => check.mock.calls.length).toBeGreaterThan(0);
-    await back(60000);
+    await back(60_000);
     expect(started()).toBe(0);
   });
 
