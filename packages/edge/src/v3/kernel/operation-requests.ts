@@ -849,7 +849,10 @@ export function requestCommand(
 ): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  const restart = stored?.start && !stored.job ? restartOf(sql, id) : undefined;
+  // One that somebody took back never tried to start.
+  const cancelled = () =>
+    sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='cancelled'", id).toArray().length > 0;
+  const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
