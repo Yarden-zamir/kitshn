@@ -443,7 +443,8 @@ describe("the file of a run", () => {
     const { cardId, upload, publish } = await page("up-old");
     const old = await machine("up-old-a");
     const next = await machine("up-old-b");
-    const oldDaemon = await old.daemon("4.17.0");
+    // The last one that would leave a pre-release where `prerelease: false` asks for a normal one.
+    const oldDaemon = await old.daemon("4.24.0");
     const sub = await subscribe(command(cardId, [old.id, next.id]));
     await upload("first");
     await publish();

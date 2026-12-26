@@ -78,6 +78,7 @@ function world(
       defaultBranch = "main",
       heartbeat = async () => "ok",
       files = undefined as readonly string[] | undefined,
+      prerelease = undefined as boolean | undefined,
       steps = [] as string[],
     } = {},
   ) => {
@@ -98,6 +99,7 @@ function world(
         checkpoint: null,
         timeoutMs: 60_000,
         files,
+        prerelease,
       },
       credentials: {
         secrets,
@@ -316,7 +318,8 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
           return bunRunner.stream(argv, ...rest);
         },
       };
-      const { data, start, jobs } = world(repo.dir, runner, async ({ says }) => {
+      const { data, start, jobs } = world(repo.dir, runner, async ({ says, prerelease }) => {
+        expect(prerelease).toBe(false);
         says("kitshn puts 1 file into the release of v1.");
         await uploading.promise;
         return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
@@ -330,7 +333,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         "github.tagged",
         tagged(repo.tag, "v1"),
         `echo one; while [ ! -e ${go} ]; do sleep 0.05; done; printf two`,
-        { files: ["*.dmg"] },
+        { files: ["*.dmg"], prerelease: false },
       );
       const { id } = run;
       // Of a Job that this machine does not hold, it still says that it has nothing.
