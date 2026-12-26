@@ -3510,7 +3510,11 @@ describe("History lists the requests that several people decide", () => {
       f.sql.exec(
         `INSERT INTO request_parents SELECT ?, caller, json_set(frozen,'$.id',?,'$.expiresAt',expires_at-?), attempt,
           expires_at-?, closed, closed_at FROM request_parents WHERE id=?`,
-        ...[next, next, n, n, id],
+        next,
+        next,
+        n,
+        n,
+        id,
       );
       for (const [table, columns] of [
         ["request_rows", "id, requirement, nonce"],
@@ -3522,12 +3526,14 @@ describe("History lists the requests that several people decide", () => {
     const { storage } = (f.map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
     for (const who of [sam, f.admin]) {
       expect(await asks(who)).toHaveLength(more + 1);
-      const { sql: value, cost } = trackSql(f.sql);
+      const plain = Object.getOwnPropertyDescriptor(storage, "sql");
+      const { sql: value, cost } = trackSql(storage.sql);
       Object.defineProperty(storage, "sql", { value, configurable: true });
       try {
         await who.history();
       } finally {
-        Reflect.deleteProperty(storage, "sql");
+        if (plain) Object.defineProperty(storage, "sql", plain);
+        else Reflect.deleteProperty(storage, "sql");
       }
       const { rowsRead, rowsWritten } = cost();
       expect(rowsWritten).toBe(0);
