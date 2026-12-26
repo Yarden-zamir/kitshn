@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
-import { parts } from "./checks.ts";
+import { leftOut } from "../packages/edge/scripts/left-out.mjs";
+import { failedTests, onlySlow, parts, runAll } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -314,12 +315,13 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   expect(edge.jobs.checks!.if).toBeUndefined();
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
   // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
-  for (const [part, name, folder] of [
-    ["edge", "@kitshn/edge", "edge"],
-    ["packages", "kitshn", "kitshn"],
+  const [setting, value] = parts.edge!.run.split(" ")[0]!.split("=");
+  const kitshn = parts.packages!.run.slice(parts.packages!.run.indexOf("--filter kitshn run test"));
+  for (const [name, folder, globs] of [
+    ["@kitshn/edge", "edge", leftOut([], { [setting!]: value }, "linux").filter((_, i) => i % 2 === 1)],
+    ["kitshn", "kitshn", [...kitshn.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => glob!)],
   ] as const) {
-    const command = parts[part]!.run.slice(parts[part]!.run.indexOf(`--filter ${name} run test`));
-    const left = [...command.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => new Bun.Glob(glob!));
+    const left = globs.map((glob: string) => new Bun.Glob(glob));
     const linux = edge.jobs.linux!.steps.flatMap(({ run }) =>
       run?.startsWith(`pnpm --filter ${name} `)
         ? run.split(" ").filter((word) => word.startsWith("src/"))
@@ -379,6 +381,61 @@ test("a Mac gives a pull request of Dependabot back, and no other one", () => {
   });
 });
 
+/**
+ * `checks.sh` in `dir` on a Mac that is free, with `fence` as its `sandbox-exec`. What it returns runs it, throws with the
+ * output unless it came to the fence and ended with this code, and says how often it came there.
+ */
+function checksIn(dir: string, fence: string) {
+  const program = (file: string, script: string) =>
+    writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
+  program("sysctl", `case "$*" in *loadavg) echo "{ 1.00 1.00 1.00 }" ;; *) echo 18 ;; esac`);
+  program("pmset", `echo "Now drawing from 'AC Power'"`);
+  program("uname", "echo arm64");
+  program("git", "echo .");
+  program("xcode-select", "echo .");
+  // Linux knows no such folder, and Bash 5.3 refuses to go to an empty one.
+  program("getconf", 'echo "$HOME"');
+  // The real ones would take the folder of a check that runs on this Mac now.
+  for (const name of ["rm", "chmod"]) program(name, "exit 0");
+  program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
+  program("sandbox-exec", `echo >>"$HOME/fenced"\n${fence}`);
+  mkdirSync(join(dir, "scripts"));
+  for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
+    writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
+  const node = /^node=(.+)$/m.exec(readFileSync(join(root, "scripts/checks.sh"), "utf8"))![1];
+  const version = (file: string, pattern: RegExp) => pattern.exec(readFileSync(join(root, file), "utf8"))![1];
+  const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
+  mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
+  const why = join(dir, "reason");
+  return (code: number) => {
+    const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+    const fenced = join(dir, "fenced");
+    const times = existsSync(fenced) ? readFileSync(fenced, "utf8").length : 0;
+    if (run.status !== code || times === 0)
+      throw new Error(
+        `checks.sh came to the fence ${times} times and ended with ${run.status}, not with ${code} after it:\n${run.output}`,
+      );
+    return times;
+  };
+}
+
+test("only the parts of the checks can give the commit back from inside the fence", () => {
+  for (const [install, checks, code] of [
+    [0, 0, 0],
+    [0, 75, 75],
+    [0, 1, 1],
+    [0, 9, 1],
+    [75, 0, 1],
+  ] as const)
+    sandbox("exit 1", (dir) => {
+      const run = checksIn(
+        dir,
+        `case "$*" in *scripts/checks.ts*) exit ${checks} ;; *) exit ${install} ;; esac`,
+      );
+      expect(run(code)).toBe(install === 0 ? 2 : 1);
+    });
+});
+
 // The checkout is writable for the checks, and so is the folder of the reason. What runs after them runs outside the fence.
 for (const [name, bad] of [
   [
@@ -390,33 +447,136 @@ for (const [name, bad] of [
 ] as const)
   test(`a check that changes ${name} reaches nothing outside its fence`, () => {
     sandbox("exit 1", (dir) => {
-      const program = (file: string, script: string) =>
-        writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
-      program("sysctl", `case "$*" in *loadavg) echo "{ 1.00 1.00 1.00 }" ;; *) echo 18 ;; esac`);
-      program("pmset", `echo "Now drawing from 'AC Power'"`);
-      program("uname", "echo arm64");
-      program("git", "echo .");
-      program("xcode-select", "echo .");
-      // The real ones would take the folder of a check that runs on this Mac now.
-      for (const name of ["rm", "chmod"]) program(name, "exit 0");
-      program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
-      program("sandbox-exec", `work="$HOME/work"\n${bad}\nexit 1`);
-      mkdirSync(join(dir, "scripts"));
-      for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
-        writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
-      const node = /^node=(.+)$/m.exec(readFileSync(join(root, "scripts/checks.sh"), "utf8"))![1];
-      const version = (file: string, pattern: RegExp) =>
-        pattern.exec(readFileSync(join(root, file), "utf8"))![1];
-      const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
-      mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
+      const run = checksIn(dir, `work="$HOME/work"\n${bad}\nexit 1`);
       writeFileSync(join(dir, "private"), "private");
-      const why = join(dir, "reason");
-      const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+      run(1);
       expect(existsSync(join(dir, "escaped"))).toBe(false);
-      expect(readFileSync(why, "utf8")).not.toContain("private");
-      expect(run.status).toBe(1);
+      expect(readFileSync(join(dir, "reason"), "utf8")).not.toContain("private");
     });
   });
+
+test("a Mac leaves the tests of the installer out unless somebody names them", () => {
+  const files = ["install-copy", "install", "update", "whole-way.contract"].map(
+    (name) => `src/v3/${name}.test.ts`,
+  );
+  const runs = (args: string[], env: object = {}, platform = "darwin") => {
+    const left = leftOut(args, env, platform);
+    return files.filter((file) => !left.includes(file));
+  };
+  expect(runs([])).toEqual([]);
+  // The name of a folder, of a project or of a test names no file.
+  for (const args of [["src/v3"], ["--project", "node"], ["-t", "install"], ["test/v3-db.test.ts"]])
+    expect(runs(args)).toEqual([]);
+  expect(runs(["src/v3/update.test.ts"])).toEqual([files[2]!]);
+  expect(runs(["--project", "node", "src/v3/install"])).toEqual(files.slice(0, 2));
+  expect(runs(["whole-way"])).toEqual([files[3]!]);
+  expect(runs([], { KITSHN_INSTALLER_TESTS: "1" })).toEqual(files);
+  expect(runs([], {}, "linux")).toEqual(files);
+  expect(runs([], { KITSHN_INSTALLER_TESTS: "0" }, "linux")).toEqual([]);
+});
+
+const BUN_LOG = `src/a.test.ts:
+error: expect(received).toEqual(expected)
+
+- Expected  - 1
+
+(fail) outer > compares > two things [8.11ms]
+4 |   it("throws", () => { throw new Error("first line\\nsecond line"); });
+error: first line
+second line
+(fail) outer > throws with two lines [3.72ms]
+(fail) outer > hangs [301.56ms]
+  ^ this test timed out after 300ms.
+
+ 1 pass
+`;
+const VITEST_LOG = `⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |node| src/b.test.ts > outer > compares
+ FAIL  |node| src/b.test.ts > outer > compares again
+AssertionError: expected { a: 1 } to deeply equal { a: 2 }
+
+- Expected
++ Received
+
+ FAIL  src/b.test.ts > outer > hangs
+TestTimeoutError: Test timed out in 300ms.
+If this is a long-running test, pass a timeout value as the last argument.
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+Error: Cannot perform I/O
+
+::error file=/x/src/b.test.ts,title=src/b.test.ts > outer > hangs,line=5,column=3::TestTimeoutError
+`;
+const SLOW_LOG = `src/b.test.ts:
+(fail) waits [5001.56ms]
+  ^ this test timed out after 5000ms.
+`;
+
+test("the checks name each failed test with the first line of its error", () => {
+  expect(failedTests(BUN_LOG)).toEqual([
+    {
+      test: "src/a.test.ts > outer > compares > two things",
+      error: "error: expect(received).toEqual(expected)",
+    },
+    { test: "src/a.test.ts > outer > throws with two lines", error: "error: first line" },
+    { test: "src/a.test.ts > outer > hangs", error: "this test timed out after 300ms." },
+  ]);
+  expect(failedTests(VITEST_LOG)).toEqual([
+    {
+      test: "src/b.test.ts > outer > compares",
+      error: "AssertionError: expected { a: 1 } to deeply equal { a: 2 }",
+    },
+    {
+      test: "src/b.test.ts > outer > compares again",
+      error: "AssertionError: expected { a: 1 } to deeply equal { a: 2 }",
+    },
+    { test: "src/b.test.ts > outer > hangs", error: "TestTimeoutError: Test timed out in 300ms." },
+    { test: "An error outside of the tests", error: "Error: Cannot perform I/O" },
+  ]);
+  expect(failedTests("src/a.test.ts:\n 3 pass\nerror: a line of a test that passed\n")).toEqual([]);
+  expect([BUN_LOG, VITEST_LOG, SLOW_LOG, "no test at all"].map(onlySlow)).toEqual([
+    false,
+    false,
+    true,
+    false,
+  ]);
+  // A process that died says nothing about time.
+  expect(onlySlow(`${SLOW_LOG}Test process ended with SIGSEGV`)).toBe(false);
+});
+
+test("a Mac gives a commit back when tests only ran out of time at a high load", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "checks-"));
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+  try {
+    const printed = (name: string, text: string) => {
+      writeFileSync(join(dir, name), text);
+      return { takes: 1, run: `cat '${join(dir, name)}'; exit 1` };
+    };
+    const all = {
+      fine: { takes: 1, run: "true" },
+      slow: printed("slow", SLOW_LOG),
+      wrong: printed("wrong", BUN_LOG),
+      many: printed("many", "src/c.test.ts:\n" + "(fail) one\n".repeat(50)),
+    };
+    const run = (names: string[], load: number) => runAll(names, all, () => ({ load, processors: 18 }));
+    expect(await run(["fine", "slow"], 19)).toBe(75);
+    expect(lines.at(-1)).toBe("src/b.test.ts > waits\n    this test timed out after 5000ms.");
+    expect(lines.join("\n")).toContain("This Mac got too busy (load 19, 18 processors).");
+    // A real failure stays one, and so does a test that is too slow on a quiet Mac.
+    expect(await run(["slow", "wrong"], 400)).toBe(1);
+    expect(await run(["fine", "slow"], 18)).toBe(1);
+    expect(await run(["fine", "fine"], 400)).toBe(0);
+    lines.length = 0;
+    expect(await run(["fine", "many"], 1)).toBe(1);
+    expect(lines).toContain("\nFailed tests (50, the first 40):");
+    expect(lines.filter((line) => line.startsWith("src/c.test.ts > one"))).toHaveLength(40);
+  } finally {
+    log.mockRestore();
+    rmSync(dir, { recursive: true });
+  }
+});
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
   const version = readFileSync(join(root, ".bun-version"), "utf8").trim();

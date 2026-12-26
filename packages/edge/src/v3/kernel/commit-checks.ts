@@ -6,6 +6,7 @@
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
 import { APPROVALS_ENDED, EDITED, EDIT_ENDS, SUBSCRIPTION_GONE } from "./pubsub.ts";
+import type { RunWait } from "./run-waits.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
 /** The run of a workflow in place of a machine. */
@@ -303,8 +304,14 @@ function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
   return said.size === 0 ? none : `Our machines gave it back: ${[...said].join("; ")}.${more}`;
 }
 
+const WAIT_WORDS: Readonly<Record<RunWait, string>> = {
+  nobody: ": none is there",
+  silent: ": the first one does not answer",
+  busy: ": all of them build something else",
+};
+
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
-function wordsOf(delivery: Delivery | null, kept: Kept): Words {
+function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = null): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { workflow, edited } = kept;
   const { state, target, attempt } = delivery;
@@ -320,6 +327,7 @@ function wordsOf(delivery: Delivery | null, kept: Kept): Words {
   const now = attempts.filter((each) => each.attempt > delivery.attempt_base);
   const nobody = [edited ? before : "", gaveBack(now, "No machine could run it.")].filter(Boolean).join(" ");
   const onGitHub = target === "edge-fallback";
+  const why = wait === null ? "" : WAIT_WORDS[wait];
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
   switch (state) {
@@ -327,12 +335,12 @@ function wordsOf(delivery: Delivery | null, kept: Kept): Words {
       return onGitHub
         ? goesOn(`GitHub Actions takes over${which}`, nobody)
         : edited && round === 1 && attempt === delivery.attempt_base
-          ? goesOn(`${EDITED}, so it starts again`, "It waits for a machine.")
+          ? goesOn(`${EDITED}, so it starts again`, `It waits for a machine${why}.`)
           : attempt === 0
-            ? waits("Waits for a machine")
+            ? waits(`Waits for a machine${why}`)
             : round > 1 && attempt === delivery.attempt_base
               ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
-              : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
+              : goesOn(`Waits for the next machine${which}${why}`, gaveBack(now, before));
     case "leased":
       if (onGitHub)
         return goesOn(
@@ -451,6 +459,8 @@ export interface CheckPorts {
   readonly calls: CheckCalls;
   /** A Pause starts no workflow (`afterPause`). What ended is still told. */
   readonly paused: () => boolean;
+  /** Why no machine took this run yet. */
+  readonly waitsFor: (run: string) => RunWait | null;
   /** The address of one run on the map. */
   readonly page: (run: string) => string | null;
   /** What a run printed. Only memory holds it. */
@@ -538,7 +548,20 @@ class Turn {
     }
     await this.#tell();
     if (this.kept.tries !== undefined) this.put({ tries: undefined });
-    return wait;
+    return wait ?? this.#nextLook();
+  }
+
+  /** The reason why a run waits can change with no change of the run itself. After 30 minutes it looks once an hour. */
+  #nextLook(): number | null {
+    const { sql, clock } = this.ports;
+    const [row] = sql
+      .exec<{ since: number }>(
+        "SELECT updated_at AS since FROM deliveries WHERE id = ? AND state = 'pending' AND target = 'machine'",
+        this.run,
+      )
+      .toArray();
+    if (row === undefined || this.kept.silent) return null;
+    return Math.min(Math.max(3 * (clock() - row.since), FIRST_WAIT_MS), LONGEST_WAIT_MS);
   }
 
   /** One step of the run on GitHub Actions: start it, or look how it goes. */
@@ -689,7 +712,7 @@ class Turn {
     const delivery = deliveryOf(sql, this.run);
     // A run goes a week after its end, and its commit keeps that end.
     if (silent || (delivery === null && toldEnd(this.kept.said))) return void logs.delete(this.run);
-    const words = wordsOf(delivery, this.kept);
+    const words = wordsOf(delivery, this.kept, this.ports.waitsFor(this.run));
     const url = workflow?.url ?? page(this.run);
     const { status, conclusion, title, summary } = words;
     const said = JSON.stringify([status, conclusion ?? null, title, url]);

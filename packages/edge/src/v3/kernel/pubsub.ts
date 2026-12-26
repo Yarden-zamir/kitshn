@@ -926,7 +926,7 @@ const STARTED_AND_WAITS = `state = 'pending' AND target IN ('machine', 'edge-fal
 const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
 
 /** The machines that had this run since it was published or started again. Each lease is in the log of attempts. */
-const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
+export const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
   new Set(attemptsOf(row).flatMap(({ attempt, owner }) => (attempt > row.attempt_base ? [owner] : [])));
 
 /** What each machine said that had the run, for the person who reads why nothing ran it. */
