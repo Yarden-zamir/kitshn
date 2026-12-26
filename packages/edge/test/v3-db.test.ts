@@ -72,7 +72,7 @@ import {
   putWire,
   recentChanges,
   graphRows,
-  rawGraphRows,
+  graphRowsAt,
 } from "../src/v3/db/store.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
@@ -326,6 +326,156 @@ it("rebuilds snapshots with a different format, schema, or additions stamp", () 
     expect(loadGraph(sql)).not.toBe(before);
     expect(getMeta(sql, "graph_snapshot")).not.toBe(snapshot);
   }));
+
+describe("the ordinary rules and combined approvals read one map", () => {
+  const seed = (sql: SqlStorage, storage: DurableObjectStorage) => {
+    migrateV3(storage, "activate-identity");
+    putRoom(sql, room("team"));
+    for (const id of ["ana", "bob"])
+      putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id, body: {} });
+    putCard(sql, card("app", "team"));
+    putWire(sql, wire("first"));
+  };
+  /** One handle for all readers of a test, because what kitshn keeps in memory belongs to a handle. */
+  const readers = new WeakMap<SqlStorage, { readonly handle: SqlStorage; tables: string[] }>();
+  const readerOf = (sql: SqlStorage) => {
+    const had = readers.get(sql);
+    if (had) return had;
+    const made = {
+      tables: [] as string[],
+      handle: new Proxy(sql, {
+        get: (target, key) =>
+          key !== "exec"
+            ? Reflect.get(target, key, target)
+            : (statement: string, ...args: SqlStorageValue[]) => {
+                const [, table] =
+                  /^SELECT .* FROM (\w+)(?: w LEFT JOIN .*)? ORDER BY /.exec(
+                    statement.replace(/\s+/g, " "),
+                  ) ?? [];
+                if (table) made.tables.push(table);
+                return target.exec(statement, ...args);
+              },
+      }),
+    };
+    readers.set(sql, made);
+    return made;
+  };
+  /** What both readers see, whoever comes first, and each table that they read for it. */
+  const both = (sql: SqlStorage, order: readonly ("ordinary" | "combined")[]) => {
+    const reader = readerOf(sql);
+    reader.tables = [];
+    const found = { ordinary: [] as string[], combined: [] as string[] };
+    for (const each of order)
+      found[each] =
+        each === "ordinary"
+          ? [...loadGraph(reader.handle).wires.keys()].sort()
+          : identitySnapshot(reader.handle)
+              .wires.map(({ id }) => id)
+              .sort();
+    return { ...found, tables: reader.tables };
+  };
+  const ORDERS = [
+    ["ordinary", "combined"],
+    ["combined", "ordinary"],
+  ] as const;
+  const EACH = [
+    "card_capabilities",
+    "card_links",
+    "card_tags",
+    "cards",
+    "member_edges",
+    "members",
+    "rooms",
+    "wires",
+  ];
+  for (const order of ORDERS) {
+    it(`reads each table once after a change, ${order[0]} first`, () =>
+      withDb((sql, storage) => {
+        seed(sql, storage);
+        both(sql, order);
+        expect(both(sql, order).tables).toEqual([]);
+        putWire(sql, wire("second"));
+        const { ordinary, combined, tables } = both(sql, order);
+        expect([ordinary, combined]).toEqual([
+          ["first", "second"],
+          ["first", "second"],
+        ]);
+        expect(tables.sort()).toEqual(EACH);
+        expect(both(sql, order).tables).toEqual([]);
+      }));
+    it(`sees the same moment in a transaction, and the one before after it is taken back, ${order[0]} first`, () =>
+      withDb((sql, storage) => {
+        seed(sql, storage);
+        const before = both(sql, order);
+        const seenInside: unknown[] = [];
+        expect(() =>
+          storage.transactionSync(() => {
+            putWire(sql, wire("tried"));
+            const { ordinary, combined } = both(sql, order);
+            seenInside.push(ordinary, combined);
+            sql.exec("DELETE FROM wires WHERE id='first'");
+            const after = both(sql, order);
+            seenInside.push(after.ordinary, after.combined);
+            throw new Error("rollback");
+          }),
+        ).toThrow("rollback");
+        expect(seenInside).toEqual([["first", "tried"], ["first", "tried"], ["tried"], ["tried"]]);
+        const { ordinary, combined } = both(sql, order);
+        expect([ordinary, combined]).toEqual([before.ordinary, before.combined]);
+        // Another change after it never meets the rows of the one that was taken back.
+        putWire(sql, wire("kept"));
+        const next = both(sql, order);
+        expect([next.ordinary, next.combined]).toEqual([
+          ["first", "kept"],
+          ["first", "kept"],
+        ]);
+      }));
+  }
+  it("reads no table after a sleep, and all of them after a change meanwhile", () =>
+    withDb((sql, storage) => {
+      seed(sql, storage);
+      both(sql, ORDERS[0]);
+      const asleep = () => wake(sql, storage).handle;
+      const woken = trackSql(asleep());
+      expect(identitySnapshot(woken.sql).wires.map(({ id }) => id)).toEqual(["first"]);
+      expect(loadGraph(woken.sql).wires.size).toBe(1);
+      expect(woken.cost().rowsRead).toBeLessThan(8);
+      sql.exec("DELETE FROM wires WHERE id='first'");
+      const later = asleep();
+      expect(identitySnapshot(later).wires).toEqual([]);
+      expect(loadGraph(later).wires.size).toBe(0);
+    }));
+  it("sees a change of the trust, which changes what a share needs", () =>
+    withDb((sql, storage) => {
+      seed(sql, storage);
+      putWire(sql, wire("proved", { needsPasskey: true }));
+      expect(both(sql, ORDERS[1]).ordinary).toContain("proved");
+      sql.exec("UPDATE trust_settings SET default_age_ms=1000 WHERE id=1");
+      // The ordinary rules know only the window of ten minutes, so this share gives nothing there.
+      for (const order of ORDERS) {
+        const { ordinary, combined } = both(sql, order);
+        expect(ordinary).not.toContain("proved");
+        expect(combined).toContain("proved");
+      }
+    }));
+  it("neither reader changes the rows that both use", () =>
+    withDb((sql, storage) => {
+      seed(sql, storage);
+      const { handle } = readerOf(sql);
+      const raw = graphRowsAt(handle, getMeta(sql, "graph_revision"));
+      const freeze = (value: unknown): void => {
+        if (typeof value !== "object" || value === null || Object.isFrozen(value)) return;
+        Object.freeze(value);
+        Object.values(value).forEach(freeze);
+      };
+      freeze(raw);
+      const text = JSON.stringify(raw);
+      const { ordinary, combined } = both(sql, ORDERS[0]);
+      expect([ordinary, combined]).toEqual([["first"], ["first"]]);
+      expect(graphRowsAt(handle, getMeta(sql, "graph_revision"))).toBe(raw);
+      expect(JSON.stringify(raw)).toBe(text);
+    }));
+});
 
 it("runs the Worker's Wire and capability checks on snapshot hits", () =>
   withDb((sql, storage) => {
@@ -997,9 +1147,9 @@ describe("foreign keys", () => {
       putWire(sql, wire("w-bob", { who: "bob" }));
       deleteMember(sql, "ana");
       deleteMember(sql, "phone");
-      expect(graphRows(rawGraphRows(sql)).wires.flatMap((w) => (w.targetId === "team" ? w.id : []))).toEqual([
-        "w-bob",
-      ]);
+      expect(
+        graphRows(graphRowsAt(sql, null)).wires.flatMap((w) => (w.targetId === "team" ? w.id : [])),
+      ).toEqual(["w-bob"]);
       expect(sql.exec("SELECT * FROM member_edges").toArray()).toEqual([]);
     }));
 
