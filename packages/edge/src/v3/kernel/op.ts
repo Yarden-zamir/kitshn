@@ -1426,12 +1426,22 @@ async function run(
     if (scoped !== null) throw scoped;
   }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
-  if (call.op === "ask.cancel")
+  if (call.op === "ask.cancel") {
+    const { askId } = call.input;
+    const several = store.getAsk(sql, askId) === null ? plugins.combined?.("any") : null;
+    await several?.prepare();
     return storage.transactionSync(() => {
-      const outcome = cancel(storage, graph, caller, call.input.askId, now);
+      const taken = several?.takeBack(caller, askId) ?? null;
+      if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
+      if (taken !== null && taken !== true) throw takeBackRefused(taken, askId);
+      const outcome: OpOutcome =
+        taken === true
+          ? { result: { ok: true, data: {} }, events: [] }
+          : cancel(storage, loadGraph(sql), caller, askId, now);
       plugins.command?.confirm({});
       return outcome;
     });
+  }
   if (call.op === "ask.read") {
     const { askId } = call.input;
     const data =
@@ -3797,6 +3807,12 @@ function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   } as const;
   return refused({ reason: "request-closed", state: how[state] }, "invalid");
 }
+
+/** As for an ordinary request: a hidden one reads as missing, and one that ended says how. */
+const takeBackRefused = (refusal: Refusal, askId: AskId) =>
+  refusal.reason === "request-gone"
+    ? new OpFailure("not-found", `No Ask ${askId}.`)
+    : refused(refusal, refusal.reason === "request-closed" ? "invalid" : "refused");
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);

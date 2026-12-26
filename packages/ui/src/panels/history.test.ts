@@ -216,6 +216,7 @@ describe("CHANGE_WORDS", () => {
       "sharing.update": "sharing.update",
       "identity.trust": "identity.trust",
       "request.disown": "request.disown",
+      "request.cancel": "request.cancel sam card:minecraft",
       "ask.answer": "ask.answer a1 1h",
       "ask.revoke": "ask.revoke a1",
       "change.undo": "change.undo 4",

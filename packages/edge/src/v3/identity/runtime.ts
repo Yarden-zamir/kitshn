@@ -11,6 +11,7 @@ import {
   opensFor,
   requestCommand,
   requestNames,
+  takenBack,
   requestRun,
   type OperationHooks,
   type OperationRequest,
@@ -185,6 +186,7 @@ export function runtimeRequests(
                 names: names(view),
                 ...requestRun(s.sql, view),
                 ...requestCommand(s.sql, id),
+                ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
                 ...(view.login ? { login: { ...view.login, ...opensFor(s.sql, id) } } : {}),
               },
             ]

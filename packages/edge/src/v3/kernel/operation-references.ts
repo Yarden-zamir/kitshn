@@ -67,6 +67,8 @@ export type Projection = {
   recipe?: RecipePart;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
+  /** Who took the request back before it ran. */
+  takenBackBy?: MemberId;
 };
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
 export interface RecipePart {

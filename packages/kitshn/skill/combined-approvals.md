@@ -35,6 +35,8 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 
 **Accounts.** Signing an account in or out, and changing the accounts of an app, ask like any other change. For a sign-in, you verify with your passkey first, and only then kitshn asks the others. Keep the window open: it goes on by itself after the last approval, and you choose the account there. If your passkey is too old by then, it asks you for it again, and the approvals still count.
 
+**Take a request back.** Whoever asked can take their request back until it runs, and so can an owner of what it is about: somebody who controls that Card or Room alone, without an approval. Run `kitshn op ask.cancel '{"askId":"<id>"}'` with the ID from the link. Every approval given so far ends with it, and nothing starts afterwards, also a command that kitshn was about to start. The page then says who took it back, and History keeps it. A request that ran already stays as it is. To ask again, send the same change again. It needs all of its approvals anew.
+
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 
 Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.

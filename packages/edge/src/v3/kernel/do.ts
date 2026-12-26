@@ -887,6 +887,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...requests,
       gate: (...call) => announced(() => requests.gate(...call)),
       endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
+      takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
   /** Counts each change of a request, whoever made it. */
