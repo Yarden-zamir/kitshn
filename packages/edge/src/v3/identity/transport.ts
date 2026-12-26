@@ -53,6 +53,8 @@ export interface RequestTransport {
   deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   list(actor: Session, opened?: string): readonly RequestView[];
+  /** Whether this person may open the page of this request now. */
+  opens?(actor: Session, id: string): boolean;
   actions(actor: Session): RequestActions;
   nextDue(): number | null;
   sweep(): void;
@@ -101,15 +103,56 @@ export const decodeResponse = Schema.decodeUnknownSync(RequestResponse, { onExce
 export const decodeViews = Schema.decodeUnknownSync(Schema.Array(RequestView), { onExcessProperty: "error" });
 
 export const identityTag = "kitshn:identity";
-export function invalidate(ctx: DurableObjectState, runtime: Transport | null, notify = true) {
+/** What the socket of an open Inbox keeps, also while this object sleeps: its login, and the requests that it shows. */
+interface InboxSocket {
+  readonly session: string;
+  readonly shown: readonly string[];
+}
+function inboxSocket(socket: WebSocket): InboxSocket {
+  const kept: unknown = socket.deserializeAttachment();
+  // An older kitshn kept only the login.
+  return typeof kept === "string" ? { session: kept, shown: [] } : (kept as InboxSocket);
+}
+export function openInbox(ctx: DurableObjectState, socket: WebSocket, session: string) {
+  ctx.acceptWebSocket(socket, [identityTag]);
+  socket.serializeAttachment({ session, shown: [] } satisfies InboxSocket);
+}
+/** The Inbox of this login read its list. It hears of these requests from now on, also when one stops being for it. */
+export function inboxShows(ctx: DurableObjectState, session: string, shown: readonly string[]) {
+  for (const socket of ctx.getWebSockets(identityTag))
+    if (inboxSocket(socket).session === session)
+      socket.serializeAttachment({ session, shown } satisfies InboxSocket);
+}
+/** What changed: the map, for everybody, or some requests, and what only some people have, such as their devices. */
+export type Changed = "map" | { readonly requests: readonly string[]; readonly members: readonly string[] };
+
+/**
+ * Closes each open Inbox whose login ended, and tells the others to read again if it is about them. A request that changed
+ * is about an Inbox that shows it, or whose person may open its page. Nobody else hears that something happened.
+ */
+export function invalidate(ctx: DurableObjectState, runtime: Transport | null, changed: Changed = "map") {
   for (const socket of ctx.getWebSockets(identityTag)) {
     try {
-      const id: unknown = socket.deserializeAttachment();
-      steady(runtime && typeof id === "string");
-      runtime.sessions.current(id);
-      if (notify) socket.send('{"type":"changed"}');
+      const { session, shown } = inboxSocket(socket);
+      steady(runtime && typeof session === "string");
+      const actor = runtime.sessions.current(session);
+      if (
+        changed === "map" ||
+        changed.members.includes(actor.member) ||
+        changed.requests.some((id) => shown.includes(id) || opens(runtime, actor, id))
+      )
+        socket.send('{"type":"changed"}');
     } catch {
       socket.close(4001, "Reconnect");
     }
+  }
+}
+function opens(runtime: Transport, actor: Session, id: string) {
+  try {
+    return runtime.requests?.opens?.(actor, id) === true;
+  } catch (error) {
+    // Its Inbox shows it at the next read, if it can.
+    console.error(`v3 no Inbox told of the request ${id}`, error);
+    return false;
   }
 }

@@ -27,7 +27,8 @@ import { policyMap } from "../sharing/map.ts";
 import {
   decodeResponse,
   decodeViews,
-  identityTag,
+  inboxShows,
+  openInbox,
   type RequestActions,
   type Transport,
 } from "./transport.ts";
@@ -140,7 +141,7 @@ export async function operationSession(request: Request, runtime: Transport, mem
   return session;
 }
 
-function inbox(runtime: Transport, actor: Session, body: Body) {
+function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, requests } = runtime;
   wellFormed(requests);
   const viewer = person(s, actor);
@@ -148,6 +149,11 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     requests.list(actor, body.opened === undefined ? undefined : string(body.opened)),
   );
   wellFormed(views.every((v) => v.installation === viewer.installation));
+  inboxShows(
+    ctx,
+    actor.id,
+    views.map(({ id }) => id),
+  );
   const login = s.live(actor.id);
   const devices = s.sql
     .exec<{ id: string; method: string }>(
@@ -417,8 +423,7 @@ export async function identityHttp(
     reader = actor;
     if (events) {
       const { 0: clientSocket, 1: server } = new WebSocketPair();
-      ctx.acceptWebSocket(server, [identityTag]);
-      server.serializeAttachment(actor.id);
+      openInbox(ctx, server, actor.id);
       return new Response(null, { status: 101, webSocket: clientSocket });
     }
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
@@ -437,7 +442,7 @@ export async function identityHttp(
       const { refusal, ...rest } = result;
       return json(refusal ? { ...rest, error: { code: "refused", ...explain(s, actor, refusal) } } : result);
     }
-    if (!passkey && path === "inbox") return inbox(runtime, actor, body);
+    if (!passkey && path === "inbox") return inbox(ctx, runtime, actor, body);
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);
       wellFormed(client.native === (purpose !== "register-browser"));
