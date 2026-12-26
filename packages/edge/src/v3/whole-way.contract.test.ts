@@ -80,6 +80,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   let sessions: ReturnType<typeof door>;
   let sessionPort: number;
   let daemon: ChildProcess;
+  /** The data of the computer that runs now. In Cloudflare, each one has a tunnel of its own. */
+  let running = data;
   let placeId: string;
   const cardId = "shop";
   /** What the first deploy asks for. */
@@ -208,7 +210,7 @@ export default defineApps({
   const building = (before = step.asked) => until("the build", () => step.asked > before || null);
 
   /** A port that the machine keeps for a server of its own. */
-  const portOf = (name: string) => Number(readFileSync(join(data, name), "utf8"));
+  const portOf = (name: string) => Number(readFileSync(join(running, name), "utf8"));
 
   /** What a visitor of the app gets. */
   const read = (path: string) =>
@@ -267,6 +269,7 @@ export default defineApps({
     await gone;
   }
   async function start(on = env, id = placeId) {
+    running = join(on.XDG_DATA_HOME, "kitshn");
     daemon = spawn("bun", ["--preload", certificates, DAEMON, "run"], { env: on });
     for (const stream of [daemon.stdout!, daemon.stderr!]) stream.on("data", (text) => (log += String(text)));
     await until("the machine", () => connected(id));
