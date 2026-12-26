@@ -10,6 +10,7 @@ import { type Server, createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type Page, chromium } from "playwright";
+import { OFFLINE, offline } from "./offline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -90,8 +91,9 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
       options.overviewBelow === undefined ? "" : JSON.stringify({ overviewBelow: options.overviewBelow }),
     ] as const,
   );
+  const stayingHere = await offline(context);
   const page = await context.newPage();
-  await page.goto(options.url ?? url);
+  await stayingHere(page.goto(options.url ?? url));
   await page.locator(".world .tile").first().waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(700);
@@ -264,7 +266,7 @@ async function timing(
   for (const page of Object.values(pages)) await page.context().close();
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(OFFLINE);
 try {
   if (values.only !== "timing") {
     const themes = ["light", "dark"] as const;

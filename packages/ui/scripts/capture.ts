@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
 import { devServer } from "./dev-server.ts";
+import { OFFLINE, offline } from "./offline.ts";
 
 type Theme = "light" | "dark";
 type Lod = "overview" | "full";
@@ -732,7 +733,7 @@ async function shoot(page: Page, shot: Shot) {
 }
 
 const server = await devServer(port);
-const browser = await chromium.launch();
+const browser = await chromium.launch(OFFLINE);
 const files: string[] = [];
 try {
   for (const view of VIEWS) {
@@ -749,16 +750,20 @@ try {
         await context.addInitScript((value) => {
           if (window === window.top) localStorage.setItem("kitshn-theme", value);
         }, theme);
+        const stayingHere = await offline(context);
         const page = await context.newPage();
-        if (shot === "ask") {
-          await page.goto(`${server.url}ask/ask-prune?demo=1`);
-          await page.getByText(/^\d+ of \d+$/).waitFor();
-        } else {
-          await page.goto(`${server.url}?demo=1${shot === "returned" ? "&returned=everything" : ""}`);
-          await page.getByRole("application", { name: "Rooms map" }).waitFor();
-        }
-        await page.waitForLoadState("networkidle");
-        await shoot(page, shot);
+        const show = async () => {
+          if (shot === "ask") {
+            await page.goto(`${server.url}ask/ask-prune?demo=1`);
+            await page.getByText(/^\d+ of \d+$/).waitFor();
+          } else {
+            await page.goto(`${server.url}?demo=1${shot === "returned" ? "&returned=everything" : ""}`);
+            await page.getByRole("application", { name: "Rooms map" }).waitFor();
+          }
+          await page.waitForLoadState("networkidle");
+          await shoot(page, shot);
+        };
+        await stayingHere(show());
         const file = resolve(out, `${view.name}-${shot}-${theme}.png`);
         await page.screenshot({ path: file });
         files.push(file);
