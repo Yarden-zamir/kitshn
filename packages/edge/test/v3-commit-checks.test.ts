@@ -1,7 +1,7 @@
 // What a commit shows on GitHub for a run of kitshn, and the run on GitHub Actions that takes its place
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { Printed } from "@kitshn/core";
+import type { CardId, Printed } from "@kitshn/core";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
@@ -423,6 +423,22 @@ describe("the check of a commit", () => {
     expect(github.checks.at(-1)!.output.summary).not.toMatch(/\bmac\b/);
     const [job] = await jobs(object);
     expect(job).toMatchObject({ state: "canceled", summary: `release: it did not start. ${shown}` });
+  });
+
+  it("says what a waiting run waits for, also when only that changes", async () => {
+    const object = await seed({ catchUp: true });
+    await tag(object);
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine");
+    await claim(object);
+    await tag(object, "v2", "b".repeat(40));
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine: all of them build something else");
+    const writes = github.count(/check-runs/);
+    await passes(object, 31_000);
+    expect(github.count(/check-runs/)).toBe(writes);
+    await runInDurableObject(stub(object), (instance) => void instance.online.delete("mac"));
+    await passes(object, 60_000);
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine: none is there");
+    expect(JSON.stringify(github.checks.at(-1)!.output)).not.toMatch(/\bmac\b/);
   });
 
   it("says why no machine built it, and names none", async () => {
@@ -1998,7 +2014,8 @@ describe("GitHub Actions without a free machine", () => {
         );
       });
     const [waits, onMachine, onGitHub] = [
-      [FALLBACK_AFTER_MS / 1000, null],
+      // Why it waits can change, so kitshn looks again.
+      [FALLBACK_AFTER_MS / 1000, 30],
       [120, null],
       [3 * 24 * 60 * 60, 30],
     ];
@@ -2040,6 +2057,27 @@ describe("GitHub Actions without a free machine", () => {
       sql.exec("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").toArray(),
     );
     expect(open).toEqual([]);
+  });
+
+  it("goes to GitHub at once when the machine that is left fell silent, but not while it starts again", async () => {
+    const object = await seed(FALLBACK);
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => void instance.online.add("pi"));
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
+    const spec = { ...release, ...FALLBACK, runOn: ["mac", "pi"] };
+    await op(object, ana, "subscriptions.update", { subscriptionId, spec });
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    expect(github.said.at(-1)).toBe("in_progress: Waits for the next machine");
+    const leaves = (silent: boolean) =>
+      runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+        instance.online.delete("pi");
+        instance.machineWentOffline("pi" as CardId, Date.now(), silent);
+        return sql.exec("SELECT target FROM deliveries").toArray();
+      });
+    expect(await leaves(false)).toEqual([{ target: "machine" }]);
+    expect(await leaves(true)).toEqual([{ target: "edge-fallback" }]);
   });
 
   it("gives each of two machines one chance in a round", async () => {

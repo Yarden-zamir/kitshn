@@ -302,7 +302,10 @@ describe("ConnectBridge requests", () => {
       }) as unknown as WebSocket;
     const old = socket("old", WebSocket.CLOSED),
       current = socket("new", WebSocket.OPEN);
-    const ctx = { getWebSockets: () => [old, current] } as unknown as DurableObjectState;
+    const ctx = {
+      getWebSockets: () => [old, current],
+      getWebSocketAutoResponseTimestamp: () => new Date(),
+    } as unknown as DurableObjectState;
     const publish = vi.fn();
     const bridge = new ConnectBridge(ctx, { hosts: [], release: "test" }, publish);
     bridge.closed(old);

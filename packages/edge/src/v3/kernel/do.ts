@@ -461,6 +461,7 @@ import {
   runRestarts,
   type CommandCall,
 } from "./run-restarts.ts";
+import { runWait } from "./run-waits.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
 import {
   dispatchWorkflow,
@@ -1561,8 +1562,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (pauseModeOf(this.ctx.storage.sql) === "off")
       this.events().endStranded(now, graph, (placeId) => this.machineStatus(placeId).online);
     this.notifyEnded();
+    this.wakeForRuns(now);
+  }
+
+  private wakeForRuns(now: number): void {
     const bridge = this.bridge();
     if (bridge === null) return;
+    const graph = () => unattendedGraph(this.ctx.storage.sql);
     for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
   }
 
@@ -1732,6 +1738,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
           },
           paused: () => pauseModeOf(sql) !== "off",
+          waitsFor: (run) =>
+            runWait(
+              sql,
+              unattendedGraph(sql),
+              engine,
+              run,
+              Date.now(),
+              (placeId) => this.machineStatus(placeId).online,
+              (placeId) => this.bridge()?.heardAt(placeId) ?? null,
+            ),
           page: (run) => {
             const host = this.deployment()?.host;
             return host ? `https://${host}/#run/${run}` : null;
@@ -2977,17 +2993,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The daemon of a place disconnected: the place waits for `MACHINE_OFFLINE_GRACE_MS`, and the alarm then pushes it
-   * when it is still offline. It never throws, because a socket close calls it. Known limit: a socket that ends with
-   * no close event, such as on a deploy of the Worker, starts no episode, so a machine that never connects again
-   * after it pushes nothing; the bell still shows it. Revisit when `/connect` records a last-seen time.
+   * when it is still offline. Its work goes to the others now. A daemon that starts again is away for a moment too, so
+   * only a `silent` machine ends the runs that no other one can take. It never throws, because a socket close calls it.
+   * Known limit: a socket that ends with no close event, such as on a deploy of the Worker, starts no episode, so a
+   * machine that never connects again after it pushes nothing; the bell still shows it.
    */
-  machineWentOffline(placeId: CardId, now: number): void {
+  machineWentOffline(placeId: CardId, now: number, silent = false): void {
     try {
       noteMachineOffline(this.ctx.storage.sql, placeId, now);
     } catch (noteError) {
       console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
       return;
     }
+    if (silent) this.deliveriesDue();
+    else
+      try {
+        this.wakeForRuns(now);
+      } catch (wakeError) {
+        console.error(`v3 machines not woken after ${placeId} left`, wakeError);
+      }
     this.planInBackground(null);
   }
 
@@ -3729,7 +3753,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
                   console.error("v3 reconcile after a daemon exposure change not scheduled", scheduleError);
                 }),
-              (placeId) => this.machineWentOffline(placeId, Date.now()),
+              (placeId, silent) => this.machineWentOffline(placeId, Date.now(), silent),
               {
                 redeem: (placeId, message, protocol) =>
                   redeemPass(

@@ -1,9 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import { NO_RECIPE_RUNTIME } from "@kitshn/core";
-import { beforeEach, describe, expect, it } from "vitest";
-import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { SILENT_MS } from "../src/v3/kernel/connect.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine, opThrough } from "./machine.ts";
 import { dev, kernel } from "./worker.ts";
@@ -131,5 +132,145 @@ describe("events on /connect", () => {
 
     d1.socket.close(1000);
     d2.socket.close(1000);
+  });
+});
+
+describe("a machine that falls silent with its connection open", () => {
+  /** How far the clock of kitshn is ahead. The time of a ping is always the real one. */
+  let ahead = 0;
+  beforeEach(() => {
+    ahead = 0;
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  type Daemon = Awaited<ReturnType<Awaited<ReturnType<typeof machine>>["daemon"]>>;
+  const ping = async (daemon: Daemon) => {
+    const before = daemon.messages.filter(({ type }) => type === "pong").length;
+    daemon.socket.send(CONNECT_PING);
+    expect(await daemon.until("pong", before + 1)).toBeDefined();
+  };
+  /** What a daemon says when it connects. */
+  const status = (daemon: Daemon) =>
+    daemon.socket.send(
+      JSON.stringify({
+        type: "status",
+        version: "dev",
+        os: "darwin arm64",
+        plugins: [],
+        generation: crypto.randomUUID(),
+      }),
+    );
+  /** What it says once a minute. */
+  const report = (daemon: Daemon) =>
+    daemon.socket.send(
+      JSON.stringify({ type: "session-health", sample: { observedAt: Date.now(), state: "ready" } }),
+    );
+  const agent = async (id: string) => {
+    const { connections } = (await (await dev("/api/state")).json()) as {
+      connections: Record<string, { agent: string; lastSeen: number | null }>;
+    };
+    return connections[id]!;
+  };
+  const wakes = (daemon: Daemon) => daemon.messages.filter(({ type }) => type === "deliveries.wake").length;
+  const claim = async (of: Awaited<ReturnType<typeof machine>>) =>
+    (await of.op("deliveries.claim", { pinnedRecipes: true })).data?.["delivery"] as {
+      deliveryId: string;
+    } | null;
+
+  /** Two machines for one subscription, `first` before `second`, and a run for them. */
+  async function two(name: string) {
+    const [first, second] = [await machine(`${name}-a`), await machine(`${name}-b`)];
+    const daemons = [await first.daemon(V3_PROTOCOL), await second.daemon(V3_PROTOCOL)] as const;
+    for (const daemon of daemons) {
+      status(daemon);
+      await ping(daemon);
+    }
+    const made = await op("subscriptions.create", {
+      ...login(second.id, false),
+      runOn: [first.id, second.id],
+    });
+    expect(made.ok, JSON.stringify(made)).toBe(true);
+    const runs = () =>
+      second.op("events.publish", {
+        type: "place.login",
+        subject: second.id,
+        id: `${name}-login`,
+        data: { placeId: second.id, bootId: "boot-1" },
+      });
+    return { first, second, daemons, runs };
+  }
+
+  it("keeps its turn for a moment, and then the next machine hears of the run and gets it", async () => {
+    const { first, second, daemons, runs } = await two("quiet");
+    const [asleep, free] = daemons;
+    ahead = SILENT_MS - 15_000;
+    expect(await runs()).toMatchObject({ data: { deliveries: 1 } });
+    expect(await free.until("deliveries.wake")).toBeDefined();
+    expect(await claim(second)).toBeNull();
+    expect((await agent(first.id)).agent).toBe("connected");
+
+    ahead = SILENT_MS + 5000;
+    const before = wakes(free);
+    report(free);
+    expect(await free.until("deliveries.wake", before + 1)).toBeDefined();
+    const away = await agent(first.id);
+    expect(away.agent).toBe("disconnected");
+    // The time of its last ping.
+    expect(Math.abs(away.lastSeen! - (Date.now() - ahead))).toBeLessThan(SILENT_MS);
+    // Both ask at the same moment, because the first one wakes up. Only one gets it.
+    const got = await Promise.all([claim(second), claim(first)]);
+    expect(got.filter((each) => each !== null)).toHaveLength(1);
+    expect([await claim(first), await claim(second)]).toEqual([null, null]);
+
+    // It speaks again on the same connection.
+    report(asleep);
+    await expect.poll(async () => (await agent(first.id)).agent).toBe("connected");
+    for (const daemon of daemons) daemon.socket.close(1000);
+  });
+
+  it("gives the run to the next machine at once when the first one was silent before", async () => {
+    const { second, daemons, runs } = await two("long");
+    ahead = 60 * 60_000;
+    report(daemons[1]);
+    await expect.poll(async () => (await agent(second.id)).agent).toBe("connected");
+    expect(await runs()).toMatchObject({ data: { deliveries: 1 } });
+    expect(await claim(second)).not.toBeNull();
+    for (const daemon of daemons) daemon.socket.close(1000);
+  });
+
+  it("tells the next machine at once when the first one closes its connection", async () => {
+    const { second, daemons, runs } = await two("closes");
+    await runs();
+    expect(await daemons[1].until("deliveries.wake")).toBeDefined();
+    expect(await claim(second)).toBeNull();
+    const before = wakes(daemons[1]);
+    daemons[0].socket.close(1000);
+    expect(await daemons[1].until("deliveries.wake", before + 1)).toBeDefined();
+    expect(await claim(second)).not.toBeNull();
+    daemons[1].socket.close(1000);
+  });
+
+  it("takes no machine for silent that it knows no time of, or that is too old", async () => {
+    const [unknown, old] = [await machine("unknown-time"), await machine("old-ping")];
+    const daemons = [await unknown.daemon(V3_PROTOCOL), await old.daemon("4.7.0")] as const;
+    await ping(daemons[1]);
+    ahead = 60 * 60_000;
+    expect((await agent(unknown.id)).agent).toBe("connected");
+    expect((await agent(old.id)).agent).toBe("legacy");
+    for (const daemon of daemons) daemon.socket.close(1000);
+  });
+
+  it("waits for the reports of a machine while it knows no ping of it", async () => {
+    const box = await machine("no-ping");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    status(daemon);
+    await expect.poll(async () => (await agent(box.id)).lastSeen).not.toBeNull();
+    ahead = 2 * SILENT_MS - 10_000;
+    expect((await agent(box.id)).agent).toBe("connected");
+    ahead = 2 * SILENT_MS + 10_000;
+    expect((await agent(box.id)).agent).toBe("disconnected");
+    daemon.socket.close(1000);
   });
 });

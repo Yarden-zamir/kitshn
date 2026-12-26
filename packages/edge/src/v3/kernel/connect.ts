@@ -535,6 +535,14 @@ const decodeLastReports = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, LastReport)),
 );
 
+/**
+ * How long a machine may be silent. It pings every `KEEPALIVE_MS` and connects again after a ping without an answer, so
+ * one that is up is never this late, also not during an update of itself.
+ */
+export const SILENT_MS = 2.5 * KEEPALIVE_MS;
+/** The same while no ping of its connection is known. Then only its reports count, and one comes each minute. */
+const SILENT_REPORT_MS = 2.5 * 60_000;
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -544,6 +552,8 @@ interface Attachment {
   /** The update that the daemon said to wait with. null: it waits with none. Missing: it is too old to say. */
   readonly update?: (Pick<MachineUpdate, "count" | "open"> & { readonly since: number }) | null;
   readonly lastSeen?: number;
+  /** kitshn took this machine for gone, because it fell silent with its connection open (`lookForSilent`). */
+  readonly silent?: true;
   /** The version of the kernel that heard the report of `lastSeen`. */
   readonly kernel?: string;
   readonly placeId: CardId;
@@ -885,8 +895,8 @@ export class ConnectBridge {
     private readonly publish: (events: readonly Broadcast[]) => void,
     /** The stored daemon exposures changed: the reconciler runs, then daemons get their new `access` push. */
     private readonly exposuresChanged: () => void = () => {},
-    /** The last socket of a place that was online closed, so its machine is offline now. */
-    private readonly wentOffline: (placeId: CardId) => void = () => {},
+    /** The last socket of a place that was online closed, or its machine fell silent, so it is offline now. */
+    private readonly wentOffline: (placeId: CardId, silent: boolean) => void = () => {},
     private readonly sessions: SessionHooks = {
       redeem: async () => ({ ok: false, error: "This kitshn takes no Sessions." }),
       sshCaPublicKey: async () => null,
@@ -944,24 +954,101 @@ export class ConnectBridge {
     );
   }
 
-  /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
+  /**
+   * When this connection last said anything. The Durable Object answers the pings of a machine without waking up, and
+   * keeps the time of the last one.
+   */
+  private heardOn(socket: WebSocket, { lastSeen }: Attachment): { ping: number | null; at: number | null } {
+    const ping = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null;
+    return { ping, at: ping === null ? (lastSeen ?? null) : Math.max(ping, lastSeen ?? 0) };
+  }
+
+  /**
+   * Whether the machine behind an open connection is gone, such as a laptop that fell asleep. Cloudflare can take long to
+   * close such a connection. A daemon from before protocol 4.8 may ping in another way, so it never counts as silent.
+   */
+  private isSilent(socket: WebSocket, attachment: Attachment, now = Date.now()): boolean {
+    if (attachment.phase !== "v3") return false;
+    const { ping, at } = this.heardOn(socket, attachment);
+    return at !== null && now - at > (ping === null ? SILENT_REPORT_MS : SILENT_MS);
+  }
+
+  /** The connections of a machine that passed the challenge. */
+  private passed(placeId: CardId) {
+    return this.ctx.getWebSockets(placeTag(placeId)).flatMap((socket) => {
+      const attachment = attachmentOf(socket);
+      return socket.readyState === WebSocket.OPEN && attachment !== null && attachment.phase !== "challenged"
+        ? [{ socket, attachment }]
+        : [];
+    });
+  }
+
+  /** What the machine reported on the connection on which it still speaks. Null: it is offline or silent. */
+  private present(placeId: CardId): Attachment | null {
+    const now = Date.now();
+    return (
+      this.passed(placeId).find(({ socket, attachment }) => !this.isSilent(socket, attachment, now))
+        ?.attachment ?? null
+    );
+  }
+
+  /** When kitshn last heard the machine. Null: nobody knows. */
+  heardAt(placeId: CardId): number | null {
+    const open = this.passed(placeId).map(
+      ({ socket, attachment }) => this.heardOn(socket, attachment).at ?? 0,
+    );
+    return Math.max(0, ...open) || (this.lastReport(placeId)?.at ?? null);
+  }
+
+  /**
+   * Takes each machine for gone that fell silent since the last look: the map shows it, and its work goes to the others.
+   * Each machine that is up reports once a minute, so this runs then and needs no alarm.
+   */
+  lookForSilent(): void {
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      const attachment = attachmentOf(socket);
+      if (socket.readyState !== WebSocket.OPEN || !attachment || attachment.silent) continue;
+      if (!this.isSilent(socket, attachment)) continue;
+      socket.serializeAttachment({ ...attachment, silent: true });
+      if (this.present(attachment.placeId) === null) this.gone(attachment.placeId, true);
+    }
+  }
+
+  private gone(placeId: CardId, silent: boolean) {
+    this.wentOffline(placeId, silent);
+    this.publish([{ event: { type: "place.status", placeId, status: null }, to: { card: placeId } }]);
+  }
+
+  /** The machine speaks again on the connection that it had before it fell silent. */
+  private back(socket: WebSocket, before: Attachment): Attachment {
+    const { silent: _, ...attachment } = before;
+    const { placeId } = attachment;
+    const next = { ...attachment, lastSeen: Date.now(), ...this.heardBy() };
+    socket.serializeAttachment(next);
+    this.cameOnline(placeId);
+    const live = this.live(placeId);
+    if (live !== null) {
+      const status = { ...live, connection: evidence(next) };
+      this.publish([{ event: { type: "place.status", placeId, status }, to: { card: placeId } }]);
+    }
+    return next;
+  }
+
+  /** Whether a daemon of the place is connected now and speaks, and the version that it reported. */
   status(placeId: CardId): {
     readonly online: boolean;
     readonly version: string | null;
     readonly os: string | null;
     readonly composeGuard?: boolean;
   } {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
-      const attachment = attachmentOf(socket);
-      if (socket.readyState === WebSocket.OPEN && attachment !== null && attachment.phase !== "challenged")
-        return {
-          online: true,
-          version: attachment.version,
-          os: attachment.os ?? null,
-          ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
-        };
-    }
-    return { online: false, version: null, os: null };
+    const attachment = this.present(placeId);
+    if (attachment === null) return { online: false, version: null, os: null };
+    return {
+      online: true,
+      version: attachment.version,
+      os: attachment.os ?? null,
+      ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
+    };
   }
 
   /** How many machines are connected now, and how many are or were connected to this version of the kernel. */
@@ -980,7 +1067,7 @@ export class ConnectBridge {
   /** The live status snapshot of a connected v3 daemon, matching `place.status` for `/api/state`. */
   live(placeId: CardId): PlaceLive | null {
     const found = this.socketOf(placeId);
-    if (found === null) return null;
+    if (found === null || this.isSilent(found.socket, found.attachment)) return null;
     const { attachment } = found;
     if (attachment.version === null) return null;
     return {
@@ -1071,7 +1158,8 @@ export class ConnectBridge {
 
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
   connected(placeId: CardId): boolean {
-    return this.socketOf(placeId) !== null;
+    const found = this.socketOf(placeId);
+    return found !== null && !this.isSilent(found.socket, found.attachment);
   }
 
   /** Whether the connected daemon takes the rules of combined requirements; null without one that has a key. `report` hides this, since it shows a withheld daemon as legacy. */
@@ -1106,18 +1194,13 @@ export class ConnectBridge {
     return Object.hasOwn(this.seen, placeId) ? this.seen[placeId]! : null;
   }
   connection(placeId: CardId): MachineConnection {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
-      const a = attachmentOf(socket);
-      if (socket.readyState === WebSocket.OPEN && a && a.phase !== "challenged") return evidence(a);
-    }
-    return disconnected(this.lastReport(placeId)?.at ?? null);
+    const attachment = this.present(placeId);
+    return attachment === null ? disconnected(this.heardAt(placeId)) : evidence(attachment);
   }
   /** A keyless daemon can appear connected without any report (K-1708). */
   report(placeId: CardId): MachineReport {
-    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
-      const attachment = attachmentOf(socket);
-      if (socket.readyState !== WebSocket.OPEN || attachment === null || attachment.phase === "challenged")
-        continue;
+    const attachment = this.present(placeId);
+    if (attachment !== null)
       return attachment.phase === "v3" && !this.withheld(attachment)
         ? {
             protocol: "v3",
@@ -1133,9 +1216,8 @@ export class ConnectBridge {
             os: attachment.os ?? null,
             plugins: [],
           };
-    }
-    const last = this.lastReport(placeId);
-    return { ...OFFLINE, version: last?.version ?? null, connection: disconnected(last?.at ?? null) };
+    const version = this.passed(placeId)[0]?.attachment.version ?? this.lastReport(placeId)?.version ?? null;
+    return { ...OFFLINE, version, connection: disconnected(this.heardAt(placeId)) };
   }
 
   /** The plugins that every connected v3 daemon reports, for the rules of external capabilities. */
@@ -1198,8 +1280,9 @@ export class ConnectBridge {
 
   /** Handles one message of a daemon socket. Never throws: a message that breaks the protocol closes the socket. */
   async message(socket: WebSocket, data: string | ArrayBuffer, graph: () => Graph): Promise<void> {
-    const attachment = attachmentOf(socket);
+    let attachment = attachmentOf(socket);
     if (attachment === null || socket.readyState !== WebSocket.OPEN) return;
+    if (attachment.silent) attachment = this.back(socket, attachment);
     // Protocol 4 carries no bytes on `/connect`: they flow in Sessions.
     if (typeof data !== "string") return refuse(socket, "A binary message on /connect.");
     const json = parse(data);
@@ -1364,6 +1447,7 @@ export class ConnectBridge {
           ...(message.copies === undefined ? {} : { copies: message.copies }),
         });
         this.publishConnection(next);
+        this.lookForSilent();
         // The daemon says it each minute, so only something new reads a row.
         const { copies: said } = attachment;
         if (
@@ -1934,13 +2018,7 @@ export class ConnectBridge {
         };
         store.putMeta(this.ctx.storage.sql, store.LAST_REPORTS_KEY, JSON.stringify(this.seen));
       }
-      this.wentOffline(attachment.placeId);
-      this.publish([
-        {
-          event: { type: "place.status", placeId: attachment.placeId, status: null },
-          to: { card: attachment.placeId },
-        },
-      ]);
+      if (!attachment.silent) this.gone(attachment.placeId, false);
     }
     const gone = new Error(`The machine ${attachment.placeId} disconnected.`);
     for (const [id, pending] of this.calls)

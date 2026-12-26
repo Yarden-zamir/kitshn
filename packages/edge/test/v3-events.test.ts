@@ -44,6 +44,7 @@ import {
 import { NEEDS_ASK, opHandlerOutcome, runEventOp, subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
 import { syncPlaceSets } from "../src/v3/kernel/place-sets.ts";
+import { runWait } from "../src/v3/kernel/run-waits.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** The deliveries engine (pubsub.ts) on a real SQLite Durable Object: leases, fencing, policies and the row budget. */
@@ -2332,6 +2333,49 @@ describe("a run that no machine takes", () => {
       world.engine.endWorkflow(id, "failed", "Failed on GitHub Actions.", NOW + 5000);
       expect(only(world)).toMatchObject({ state: "failed", error: "Failed on GitHub Actions." });
       expect(store.getJob(world.sql, `${id}_1`)).toMatchObject({ state: "failed", endedAt: NOW + 5000 });
+    }));
+
+  it("knows why nobody took it yet", () =>
+    withWorld((world) => {
+      build(world);
+      world.publish(tagged());
+      const { id } = only(world);
+      const heard = new Map<CardId, number>([
+        [MAC, NOW],
+        [PI, NOW],
+      ]);
+      const why = (now = NOW) =>
+        runWait(
+          world.sql,
+          loadGraph(world.sql),
+          world.engine,
+          id,
+          now,
+          world.isOnline,
+          (place) => heard.get(place) ?? null,
+        );
+      expect(why()).toBeNull();
+      // One ping is late.
+      expect(why(NOW + 50_000)).toBe("silent");
+      // Nobody knows when it last spoke.
+      heard.delete(MAC);
+      expect(why(NOW + 50_000)).toBeNull();
+      const lease = (place: CardId) =>
+        world.sql.exec(
+          `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, lease_until, target, place_id, depth, created_at, updated_at)
+           SELECT ?1, subscription_id, 'other', ?1, event, 'leased', 9e12, target, ?2, 0, 1, 1 FROM deliveries WHERE id = ?3`,
+          `busy-${place}`,
+          place,
+          id,
+        );
+      lease(MAC);
+      expect(why()).toBeNull();
+      lease(PI);
+      expect(why()).toBe("busy");
+      world.online.clear();
+      expect(why()).toBe("nobody");
+      world.engine.cancel(id, NOW, "x");
+      expect(why()).toBeNull();
     }));
 
   it("ends as failed without a fallback, with a check that says why", () =>

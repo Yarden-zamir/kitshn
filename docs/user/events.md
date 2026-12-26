@@ -168,7 +168,7 @@ build: subscribe({
 }),
 ```
 
-It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the build itself failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
+It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. A machine that says nothing for 75 seconds, such as a laptop that fell asleep, counts as offline. It never starts after the build itself failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
 
 The five minutes do not count while the run waits for its room in a `queue`. `startTimeout` sets another time.
 
