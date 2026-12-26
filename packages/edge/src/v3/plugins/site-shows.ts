@@ -76,12 +76,15 @@ const limit = <E extends { readonly rateLimit?: RateLimit | false }>(
   whose: Said,
   usual: Said | RateLimit,
 ): readonly Part<E>[] => [
-  part(
-    "detail",
-    ({ rateLimit }: E) => rateLimit ?? (usual instanceof Said ? null : usual),
-    (each) => (each === null ? (usual as Said) : each === false ? said`no limit` : rate(each)),
-    whose,
-  ),
+  {
+    ...part(
+      "detail",
+      ({ rateLimit }: E) => rateLimit ?? (usual instanceof Said ? null : usual),
+      (each) => (each === null ? (usual as Said) : each === false ? said`no limit` : rate(each)),
+      whose,
+    ),
+    access: true,
+  },
 ];
 const size = <E>(label: Said, value: (entry: E) => number): readonly Part<E>[] => [
   part("detail", value, sizeText, label),
@@ -160,6 +163,7 @@ const hooks: Kind<HookConfig> = {
           return key === null ? said`no` : said`yes, ${key}`;
         },
         says: said`It checks visitors with Turnstile`,
+        access: true,
       },
     ],
     grantedBy: [works()],

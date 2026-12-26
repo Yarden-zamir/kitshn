@@ -24,6 +24,7 @@ const kernelTests = [
   "test/v3-commit-checks.test.ts",
   "test/v3-github-hook.test.ts",
   "test/v3-key-expiry.test.ts",
+  "test/v3-live-updates.test.ts",
   "test/v3-passkey-pushes.test.ts",
   "test/v3-driver-move.test.ts",
   "test/v3-publish.test.ts",

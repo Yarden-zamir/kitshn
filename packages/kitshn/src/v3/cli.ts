@@ -1418,6 +1418,7 @@ async function deployApp(
         ...(Object.keys(vars).length === 0 ? {} : { vars }),
         ...(Object.keys(secrets).length === 0 ? {} : { secrets }),
         ...(hostnames === undefined ? {} : { hostnames }),
+        ...events,
       };
 
       const data = await deployWorker(target, payload, {
@@ -1463,6 +1464,7 @@ async function deployApp(
         cardId: targetCardId,
         requestId,
         manifest,
+        ...events,
       })) as SiteRelease;
       if (!plan?.revision) return fail("release.deploy returned no revision.");
       if (plan.placeId === PLACE_EDGE_ID && ingressOf(app) === "lan")

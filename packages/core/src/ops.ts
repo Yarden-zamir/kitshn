@@ -1018,7 +1018,8 @@ export const kernelOps = {
   "ask.cancel": defineOp({
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
-    description: "Cancel your pending Ask or abandon an unused one-time Wire approval.",
+    description:
+      "Take back your pending Ask, or abandon an unused one-time Wire approval. A request that several people approve can also be taken back by an owner of what it is about, until it runs. Every approval given so far ends with it.",
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),

@@ -254,6 +254,22 @@ class Authority implements RequestAuthority {
       "refuse"
     );
   }
+  asked(review: Review, actor: Actor) {
+    const { caller, argsHash, identity } = review.origin;
+    if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller) return false;
+    // `identity` holds the leaf and the email address or key behind it, and not the account that an owner groups it in.
+    // A change of shares keeps no asker once something about it changed. Only a person asks for one.
+    const asker = this.kernel.identity(locate(review)) ?? {
+      memberId: actor.leaf as MemberId,
+      plugin: null,
+      preview: false,
+    };
+    const source = this.source(review);
+    return (
+      !!source.actor(asker.memberId) &&
+      source.origin(asker, this.s.auth.installation, { op: review.op, argsHash }).identity === identity
+    );
+  }
   visible(review: Review, actor: Actor) {
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
@@ -593,12 +609,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         if (other) s.end(other);
         return { name: result.value?.name ?? "The other login", ended: other !== null, here };
       }),
-    cancel: (call: Call, id: string) =>
-      requests.cancel(
-        id,
-        context().source.origin(identity, s.auth.installation, bound(call, call.continuation)),
-        s.now(),
-      ),
+    takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
+      requests.takeBack(id, context().actor, s.now(), refuse),
     answerRequirements: (response: RequestResponse) =>
       inspect(response, (...args) => {
         const { proofs, ready } = approval(response.action, ...args);
@@ -635,6 +647,8 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
   return {
     readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
       kernel.enabled() === true ? authority.source().readers(...call) : null,
+    verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
+      kernel.enabled() === true && authority.source().verifies(...call),
     nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),
     sweep: () => {
       if (kernel.enabled() === true) requests.sweep(s.now());

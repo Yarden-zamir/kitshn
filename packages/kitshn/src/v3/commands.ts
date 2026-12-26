@@ -1362,7 +1362,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "wait: exit 0 approved, 1 denied or expired, 2 no such Ask, 3 still waiting",
         args: ["ask"],
       },
-      { name: "cancel", arity: 1, about: "take back a request of yours", args: ["ask"] },
+      { name: "cancel", arity: 1, about: "take back a request that did not run yet", args: ["ask"] },
     ],
     flags: [
       JSON_FLAG,

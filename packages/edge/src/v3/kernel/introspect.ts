@@ -86,6 +86,7 @@ import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { approvedWorker } from "./takeover.ts";
+import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 import { visibleDescendants } from "./descendants.ts";
@@ -812,9 +813,10 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     jobs: jobViews(
       source.sql,
       graph,
-      "SELECT id FROM jobs WHERE card_id = ? OR place_id = ? ORDER BY created_at DESC, id LIMIT ?",
+      `SELECT id FROM jobs WHERE card_id = ? OR (place_id = ? AND ${SHOWN_JOB}) ORDER BY created_at DESC, id LIMIT ?`,
       card.id,
       card.id,
+      ...shownJobArgs(jobReader(graph, viewer, now)),
       DIAGNOSTIC_ROWS,
     ),
   };

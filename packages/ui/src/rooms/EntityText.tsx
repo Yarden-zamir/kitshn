@@ -389,6 +389,17 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "identity.trust":
     case "request.disown":
       return [CHANGE_WORDS[op]!];
+    case "request.cancel":
+      if (parts.length === 3) {
+        const [kind, id = ""] = parts[2]!.split(/:(.*)/s);
+        return [
+          `${CHANGE_WORDS[op]} of `,
+          memberPart(parts[1]!),
+          " for ",
+          kind === "room" ? roomPart(id) : cardPart(id),
+        ];
+      }
+      break;
     case "site.go_back":
     case "site.went_back":
       if (parts.length === 3)

@@ -200,7 +200,7 @@ import {
   type StoreEnv,
   allOf,
 } from "./passes.ts";
-import { executionContext, jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
 import { cardTitle, findLeaf, loadGraph, daemonCaller, nameOf } from "./graph.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -1888,7 +1888,7 @@ export class ConnectBridge {
     this.jobDone(next);
     const { id: jobId, state, cardId, kind } = next;
     this.publish([
-      { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(next) },
+      { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: { job: next } },
     ]);
   }
 

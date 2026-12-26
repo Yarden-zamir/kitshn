@@ -497,6 +497,7 @@ function OpEditor({
         value={form.fixedInput}
         rows={3}
         placeholder='{ "service": "web" }'
+        hint="Everybody who sees this card can read these values. Put no secret here."
         onChange={(fixedInput) => set({ ...form, fixedInput })}
       />
     </>

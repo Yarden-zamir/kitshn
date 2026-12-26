@@ -108,6 +108,10 @@ const REASONS = {
     "Only who sent this request can cancel it.",
     "If it waits for you, you can deny it.",
   ),
+  "not-yours-to-take-back": says(
+    "Only the one who asked, or an owner of what it is about, can take this request back.",
+    "If it waits for you, you can deny it.",
+  ),
   "not-your-approval": says(
     "Only the person who approved this can take it back.",
     "Remove the share on the map instead.",

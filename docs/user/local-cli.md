@@ -166,7 +166,7 @@ export KITSHN_WAIT_FOR_APPROVAL=300                         # every command of t
 - **Without the exit code.** The last line on stderr says `Waits for approval. Nothing ran yet.` With `--json`, stdout has one document with `state: "waiting"`, `askId` and `askUrl`.
 - **A command that asks more than once,** such as a copy from one machine to another, says so. Let it wait, because a one-time approval of the first step is used up when you start it again.
 - **A Job that starts by itself.** An approval can start a command with `--detach`. The command then never sends it again. With a wait it prints the Job.
-- **`kitshn asks show <id|link>`** says what a request is about, its state and what to do next. **`kitshn asks cancel <id|link>`** takes back a request that nobody answered yet. One of several people cannot be taken back yet and ends by itself.
+- **`kitshn asks show <id|link>`** says what a request is about, its state and what to do next. **`kitshn asks cancel <id|link>`** takes back your request, or one about something that you control alone. If several people approve it, you can take it back until it runs, and every approval so far ends with it.
 
 A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
 
@@ -397,6 +397,8 @@ kitshn jobs stop box job-123
 `run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.
 
 A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
+
+Whoever sees a card sees its Jobs, and you always see the ones that you started. Access to the machine alone shows no Job of an app on it. If somebody needs those, share the app with them.
 
 `--notify` pushes to your devices when the Job ends, unless you muted Jobs. For an agent or a machine, it pushes to the person who joined that machine. The command says when it reaches no device.
 
