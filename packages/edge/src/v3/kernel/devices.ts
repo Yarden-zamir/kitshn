@@ -11,7 +11,6 @@ import {
   everyoneViews,
   higherLevel,
   line,
-  showValue,
   type AskLine,
   type CapabilityKey,
   type CardId,

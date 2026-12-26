@@ -264,6 +264,23 @@ describe("what ends with somebody", () => {
 
 describe("a login that leaves its account", () => {
   scenario(
+    "whose own requests the others can then approve: the page says it for whoever stays",
+    async (f) => {
+      setUp(f);
+      person(f, "max-web", "Max on the web");
+      person(f, "max-agent", "Helper", "token");
+      account(f, "max", "Max", "max-web", "max-agent");
+      addMemberEdge(f.sql, "judges", "max");
+      f.grant("yard", "max-agent", { asks: "judges" });
+      f.changed();
+      const input = { kind: "identity", memberId: "max", name: "Max", leafIds: ["max-web"] };
+      const { lines } = await page(f, "member.set", input);
+      expect(lines.filter((each) => each!.startsWith("power: "))).toEqual([
+        'power: "Max on the web" (max-web@example.com) then counts as somebody else than Helper, and can approve requests of Helper for: Yard',
+      ]);
+    },
+  );
+  scenario(
     "that approves nothing for the others: the page says that it counts as somebody else",
     async (f) => {
       setUp(f);

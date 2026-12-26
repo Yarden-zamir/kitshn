@@ -306,17 +306,17 @@ export function gainersOf(
  * The logins that count as two people from then on, where one of them then approves what the other one asks. One person
  * never could.
  */
-function partsOf({ graph, before, leaves, deletes, changed }: Plan, now: number) {
+function partsOf({ graph, before, after, leaves, deletes, changed }: Plan, now: number) {
   const account = before.get(changed);
   if (account?.kind !== "identity") return [];
   const apart = deletes === account.id ? account.leafIds : leaves;
   return account.leafIds.flatMap((approver) => {
-    // What they are in through the account ends for whoever leaves it.
-    const mine = [...holdersOf(before, approver)].filter((id) => id !== account.id);
+    // Whoever leaves the account loses what they had through it.
+    const mine = holdersOf(after, approver);
     return account.leafIds.flatMap((asker) => {
       if (asker === approver || !(apart.includes(asker) || apart.includes(approver))) return [];
-      const duties = wiresOf(graph, holdersOf(before, asker), now).filter((wire) =>
-        approvalsOf(graph, wire).some(({ memberId }) => mine.includes(memberId)),
+      const duties = wiresOf(graph, holdersOf(after, asker), now).filter((wire) =>
+        approvalsOf(graph, wire).some(({ memberId }) => mine.has(memberId)),
       );
       return duties.length === 0 ? [] : [{ approver, asker, duties }];
     });

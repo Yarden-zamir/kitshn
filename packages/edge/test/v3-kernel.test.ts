@@ -1186,12 +1186,13 @@ describe("Asks", () => {
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
     const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
     expect(effects).toEqual([
-      "Whoever signs in as new@example.com then acts as bob.",
+      "Whoever signs in as new@example.com then acts as bob, and bob@example.com no longer does.",
       "bob can then approve requests for: team",
       "bob gets: lab (control), team (view)",
       // The exact terms are folded.
       "lab through bob: control with passkey",
       "team through crew: view",
+      "Approves for team: requests of ci",
     ]);
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
