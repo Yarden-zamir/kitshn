@@ -158,7 +158,10 @@ export const SubscriptionSpecSchema = Schema.Struct({
       Schema.isMaxLength(20),
     ),
   ),
-  /** Who hears of the end of a delivery; default `on-fail`. */
+  /**
+   * When a push says how a run ended: to the subscriber, or for a repository to the people who control the card. Without
+   * it, `on-fail` for a person and `never` for a repository.
+   */
   notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
   /** GitHub Actions runs this workflow instead when no machine of `runOn` can: for a run that builds a commit. */
   fallback: Schema.optionalKey(FallbackWorkflow),

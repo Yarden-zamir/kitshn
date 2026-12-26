@@ -643,6 +643,8 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
           type: "place.login",
           subject: MAC,
           state: "failed",
+          name: "place.login",
+          asked: false,
         },
       ]);
       world.subscribe({ ...login, handler: { kind: "command", run: "new callback" } }, "s-on");
