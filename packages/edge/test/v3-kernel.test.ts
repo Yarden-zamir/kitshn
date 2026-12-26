@@ -62,6 +62,7 @@ import {
   type Json,
   deleteWire,
   type Wire,
+  putCfObject,
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
@@ -126,6 +127,7 @@ import {
   VAPID_META_KEY,
   writeDevices,
   type PushDevice,
+  signOutAll,
 } from "../src/v3/kernel/parity.ts";
 import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
@@ -5908,6 +5910,62 @@ describe("parity routes", () => {
       data: { revoked: ["app:app.example.com", "app:old:old.example.com"], left: [] },
     });
     expect(await cfTake(object)).toEqual(["revoke", "revoke"]);
+  });
+
+  it("ends the sessions of each host first, and a second call goes on where the first one stopped (K-110)", async () => {
+    const object = await seed();
+    await settled(object);
+    await runInDurableObject(stub(object), async (_, { storage: { sql } }) => {
+      const hosts = Array.from(
+        { length: 30 },
+        (_, i) => `page${String(i).padStart(2, "0")}:p${i}.example.com`,
+      );
+      const paths = hosts.map((host) => host + "/_kitshn/login/passkey");
+      sql.exec("DELETE FROM cf_objects");
+      for (const key of [...hosts, ...paths])
+        putCfObject(sql, {
+          kind: "access_app",
+          key,
+          desired: null,
+          applied: { id: key, aud: key },
+          error: null,
+          retryAt: null,
+        });
+      const ended: string[] = [];
+      let fails: string | null = null;
+      const client = {
+        revokeSessions: async (id: string) => {
+          if (id === fails) throw new Error("Cloudflare refused it");
+          ended.push(id);
+        },
+      };
+      const signOut = async (now: number) => {
+        ended.length = 0;
+        const answer = await signOutAll(sql, now, client as never, () => {});
+        return ((await answer.json()) as { data: { left: string[] } }).data.left;
+      };
+      const now = Date.now();
+      expect(await signOut(now)).toEqual(paths.slice(10));
+      expect(ended).toEqual([...hosts, ...paths.slice(0, 10)]);
+      expect(await signOut(now + 60_000)).toEqual([]);
+      // Somebody may have signed in again since, so the calls that remain end the first ones once more.
+      expect(ended).toEqual([...paths.slice(10), ...hosts.slice(0, 20)]);
+
+      // One application that always fails keeps no other one open, and no list longer than ten minutes.
+      sql.exec("DELETE FROM cf_objects WHERE key LIKE '%/%'");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      fails = hosts[3]!;
+      const others = hosts.filter((key) => key !== fails);
+      for (const minutes of [10, 11, 19, 21]) {
+        expect(await signOut(now + minutes * 60_000)).toEqual([fails]);
+        expect(ended).toEqual(others);
+      }
+      expect(JSON.parse(getMeta(sql, "sign_out_left")!)).toMatchObject({ at: now + 21 * 60_000 });
+      fails = null;
+      expect(await signOut(now + 22 * 60_000)).toEqual([]);
+      expect(ended).toHaveLength(30);
+      expect(getMeta(sql, "sign_out_left")).toBeNull();
+    });
   });
 
   it("signs out everywhere only with the passkey that the owner's Wire asks", async () => {
