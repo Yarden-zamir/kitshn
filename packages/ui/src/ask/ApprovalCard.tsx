@@ -318,6 +318,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
                               : stamp("expired", "EXPIRED", [
                                   "The call waited too long. The caller can ask again.",
                                 ])}
+                {state.status === "approved" && state.ran && <p className="decision-note">{state.ran}</p>}
+                {state.status === "outdated" && state.why && <p className="decision-note">{state.why}</p>}
                 {run && (
                   <p className="decision-note">
                     {status === "exists"

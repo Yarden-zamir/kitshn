@@ -27,6 +27,8 @@ import {
 import { uuid } from "../sharing/proposal.ts";
 import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
+  pressed,
+  requestedAt,
   requestStatus,
   deployRequests,
   inTime,
@@ -43,7 +45,7 @@ import {
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
-import { SiteAction } from "./site-actions.ts";
+import { severalState, SiteAction } from "./site-actions.ts";
 import {
   completeIdentitySwitch,
   identityPlugin,
@@ -137,6 +139,7 @@ import {
   withHostnames,
   isRecord,
   LOCAL_ROUTE_HEADER,
+  atLeast,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -232,7 +235,9 @@ import {
   type StartRow,
 } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
-import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
+import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec, markUsed } from "./asks.ts";
+import { isPerson } from "./person-gate.ts";
+import { memberGeneration } from "../db/identity-store.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
@@ -283,10 +288,12 @@ import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ss
 import {
   accessAudiences,
   resolveActiveSite,
+  siteHolds,
   siteVisit,
   resolveContent,
   resolvePublicHost,
   signedOutAt,
+  signedOutSince,
   type ActiveSiteAnswer,
   type ContentAnswer,
   type ContentRequest,
@@ -482,8 +489,11 @@ import {
   nextRestart,
   NotStarted,
   restartOf,
+  prunePresses,
+  settlePress,
   runRestarts,
   type CommandCall,
+  type PressCall,
 } from "./run-restarts.ts";
 import { runWait } from "./run-waits.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
@@ -873,6 +883,13 @@ const pausesNow = (sql: SqlStorage, op: string, input: unknown) =>
   isJsonObject(input) &&
   input["paused"] === true &&
   (input["lockdown"] === true || pauseModeOf(sql) !== "lockdown");
+
+const siteOpError = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
+  status: "error",
+  httpStatus,
+  code,
+  message,
+});
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -3467,8 +3484,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       };
       const session = by ? actor() : null;
       // The login of a person, or the token or computer of anybody else.
-      const proven = () =>
-        provenBy(loadGraph(sessions.sql), caller.memberId) === asked && (!by || actor() !== null);
+      const sentAt = requestedAt(sessions.sql, request) ?? 0;
+      const proven = () => {
+        const graph = loadGraph(sessions.sql);
+        if (provenBy(graph, caller.memberId) !== asked || (by && actor() === null)) return false;
+        return !isPerson(graph, caller.memberId) || !signedOutSince(sessions.sql, sentAt);
+      };
       const end = (why: string) => {
         this.deployRequests("any")?.end(request);
         return new NotStarted(why, true);
@@ -3511,6 +3532,121 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       cancel: async () => {},
     };
   }
+  /** Whether the approvals of a request still wait for their call. */
+  private approvalWaits(request: string): { readonly lasting: boolean } | null {
+    const sql = this.ctx.storage.sql;
+    const ask = store.getAsk(sql, request);
+    if (!ask)
+      return store.identityEnabled(sql) && awaitsRetry(sql, request, Date.now()) ? { lasting: false } : null;
+    const spec = decodeSpec(ask.spec);
+    return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
+  }
+  /** Ends the approval of a press that nobody needs any more. false: it was used, or it ended before. */
+  private endPressApproval(request: string, needed: boolean): boolean {
+    const { sql } = this.ctx.storage;
+    const waits = this.approvalWaits(request);
+    if (!waits) return false;
+    if (store.getAsk(sql, request) === null) this.deployRequests("any")?.end(request);
+    else if (waits.lasting || !needed) markUsed(sql, request as AskId, Date.now());
+    // As a request whose call would do something else now: the next press asks anew.
+    else
+      sql.exec(
+        "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json('true')) WHERE id=?",
+        request,
+      );
+    return true;
+  }
+  /**
+   * Presses a prepared button of a Site again after the last approval, whether its page is still open or not. What
+   * counts is what is true now: the person, their right to press, the button, and whoever set it up.
+   */
+  private pressRun(
+    { press, leaf, provenBy: asked, at, generation }: PressCall,
+    request: string,
+  ): WorkflowRun {
+    const { site, button, id, config, input } = press;
+    const person = leaf as MemberId;
+    const { sql } = this.ctx.storage;
+    /** Why its person may not press it now, or null. */
+    const refusal = () => {
+      const graph = loadGraph(sql);
+      if (
+        provenBy(graph, leaf) !== asked ||
+        memberGeneration(sql, leaf) !== generation ||
+        signedOutSince(sql, at)
+      )
+        return "The login that pressed the button has ended.";
+      const level = this.siteConfig(site)?.ops?.[button]?.level ?? "use";
+      const login = isPerson(graph, leaf);
+      const held = graph.cards.has(site as CardId)
+        ? siteHolds(sql, site as CardId, Date.now()).held(person, { login, passkey: true })
+        : null;
+      return held !== null && atLeast(held, level)
+        ? null
+        : "Whoever pressed the button may not use its page any more.";
+    };
+    const start = async () => {
+      const { host = null } = this.deployment() ?? {};
+      const action = new SiteAction(sql, this.siteActions, id, person, site, button, host);
+      const over = (why: string) => {
+        action.notStarted(request, "failed");
+        this.endPressApproval(request, true);
+        settlePress(sql, request, { why });
+        this.requestChanged(request);
+        return new NotStarted(why, true);
+      };
+      await this.combined("any")?.runtime.sessions.preparePlanning();
+      const refused = refusal();
+      if (refused !== null) throw over(refused);
+      const caller = { leafId: person, passkey: false };
+      const again = { request, current: () => refusal() === null };
+      const pressed = await this.pressButton(site, button, caller, input as Json, { id, config }, again);
+      if ("status" in pressed) {
+        // Its page presses it at this moment.
+        if (pressed.status !== "error") throw new NotStarted("Its page starts it.");
+        throw over(pressed.message);
+      }
+      const { result } = pressed;
+      if (result.ok || !this.approvalWaits(request)) return true;
+      if ("askId" in result) throw new NotStarted("Somebody has to verify again. Then it starts.", true);
+      if (result.error.code !== "offline" && result.error.code !== "paused") throw over(result.error.message);
+      action.notStarted(request, "ask");
+      throw new NotStarted("Its machine is offline. It starts when the machine is back, for up to an hour.");
+    };
+    return {
+      read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
+      start,
+      cancel: async () => {},
+    };
+  }
+  /** What became of a press that used its approval, for the page of its request. */
+  private settlePressed(request: string, result: OpOutcome["result"]): void {
+    if (this.approvalWaits(request)) return;
+    const { sql } = this.ctx.storage;
+    const end = (): Parameters<typeof settlePress>[2] => {
+      if (result.ok) {
+        const { data } = result;
+        const job = isJsonObject(data) && data["kind"] === "started" ? data["jobId"] : undefined;
+        return { started: true, ...(typeof job === "string" ? { job } : {}) };
+      }
+      if ("askId" in result) return { why: "Something changed, so a new request waits for approval." };
+      const { code, message: why, unconfirmed } = result.error;
+      if (unconfirmed) return { started: true, unsure: true, why };
+      // Its machine went away at that moment.
+      if (code === "offline") return { why: `${why} Nothing ran. Press the button again.` };
+      return { started: true, failed: true, why };
+    };
+    settlePress(sql, request, end());
+    this.requestChanged(request);
+  }
+  /** The open pages of a request read it again. */
+  private requestChanged(request: string): void {
+    const { sql } = this.ctx.storage;
+    const ask = store.getAsk(sql, request);
+    if (!ask) return invalidate(this.ctx, this.identityRuntime(), { requests: [request], members: [] });
+    const to = askAudience(loadGraph(sql), ask, Date.now());
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to }]);
+  }
   /**
    * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
    * never throws, and the page of a request that is open reads it again when the state of its run changes.
@@ -3521,23 +3657,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       runRestarts(sql, {
         clock: () => Date.now(),
         paused: () => pauseModeOf(sql) !== "off",
-        waiting: (request) => {
-          const ask = store.getAsk(sql, request);
-          if (!ask)
-            return store.identityEnabled(sql) && awaitsRetry(sql, request, Date.now())
-              ? { lasting: false }
-              : null;
-          const spec = decodeSpec(ask.spec);
-          return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
-        },
+        waiting: (request) => this.approvalWaits(request),
         workflowRun: (run, request) =>
-          "op" in run ? this.commandRun(run, request) : this.workflowRun(run.repoId, run.runId),
-        changed: (request) => {
-          const ask = store.getAsk(sql, request);
-          if (!ask) return invalidate(this.ctx, this.identityRuntime(), { requests: [request], members: [] });
-          const to = askAudience(loadGraph(sql), ask, Date.now());
-          this.publish([{ event: { type: "graph.changed", changeId: null }, to }]);
-        },
+          "op" in run
+            ? this.commandRun(run, request)
+            : "press" in run
+              ? this.pressRun(run, request)
+              : this.workflowRun(run.repoId, run.runId),
+        changed: (request) => this.requestChanged(request),
       })
         .then((served) => (served ? this.scheduleAlarm(null) : undefined))
         .catch((error: unknown) => console.error("v3 workflow runs not started again", error)),
@@ -4311,12 +4438,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     given: Json,
     recovery?: { id: string; config: string },
   ): Promise<SiteOpAnswer> {
-    const fail = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
-      status: "error",
-      httpStatus,
-      code,
-      message,
-    });
+    const pressed = await this.pressButton(siteId, button, caller, given, recovery);
+    if ("status" in pressed) return pressed;
+    const { action, result } = pressed;
+    if (action) return { status: "progress", progress: action.progress() };
+    if (result.ok) return { status: "ok", data: result.data };
+    if ("askId" in result)
+      return {
+        status: "ask",
+        askId: result.askId,
+        url: askUrl(this.deployment()?.host ?? null, result.askId),
+      };
+    if (result.error.code === "passkey")
+      return siteOpError(
+        STATUS.passkey,
+        "passkey",
+        `This needs your passkey again, and only the map asks for it. Run it there: ${this.deployment()?.host ? `https://${this.deployment()!.host}` : "open kitshn"}.`,
+      );
+    return siteOpError(STATUS[result.error.code], result.error.code, result.error.message);
+  }
+
+  /** `again`: the request whose last approval presses it again, without its page (`pressRun`). */
+  private async pressButton(
+    siteId: string,
+    button: string,
+    caller: { readonly leafId: MemberId; readonly passkey: boolean },
+    given: Json,
+    recovery?: { id: string; config: string },
+    again?: { readonly request: string; readonly current: () => boolean },
+  ): Promise<SiteOpAnswer | { readonly action: SiteAction | null; readonly result: OpOutcome["result"] }> {
+    const fail = siteOpError;
     const key = buttonName(button);
     let found = siteEntries(this.siteConfig(siteId)).get(key);
     const rests = found?.config.approval !== undefined;
@@ -4334,6 +4485,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");
     if (recovery && canonicalJson(config) !== recovery.config)
       return fail(409, "changed", "The button changed.");
+    const input = opButtonInput(config, given);
+    const as: Caller = {
+      memberId: caller.leafId,
+      passkey: caller.passkey,
+      preview: false,
+      ask: { intent: null, requestedDuration: "once", labels: null, noAsk: false },
+      plugin: null,
+      pressed: { site: siteId as CardId, button },
+      siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
+    };
     const action = recovery
       ? new SiteAction(
           this.ctx.storage.sql,
@@ -4343,30 +4504,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           siteId,
           button,
           this.deployment()?.host ?? null,
+          // Nobody stores a secret value. Its page has it, and sends it again after the approval.
+          this.hidesInput(config.op, input, as)
+            ? undefined
+            : {
+                press: { site: siteId, button, ...recovery, input: given },
+                leaf: caller.leafId,
+                provenBy: provenBy(loadGraph(this.ctx.storage.sql), caller.leafId),
+                generation: memberGeneration(this.ctx.storage.sql, caller.leafId),
+                at: Date.now(),
+              },
         )
       : null;
-    const approval = action?.claim();
+    const approval = again ? action!.claimAgain(again.request) && again.request : action?.claim();
     if (approval === false && action) return { status: "progress", progress: action.progress() };
     const outcome = await this.op(
       {
-        ...(action ? { siteAction: { action, approval: approval || null } } : {}),
-        memberId: caller.leafId,
-        passkey: caller.passkey,
-        preview: false,
-        ask: {
-          intent: `The op button ${button} of the site ${siteId}.`,
-          requestedDuration: "once",
-          labels: null,
-          noAsk: false,
-        },
-        plugin: null,
-        siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
+        ...(action
+          ? {
+              siteAction: {
+                action,
+                approval: approval || null,
+                notNeeded: (request: string) => this.endPressApproval(request, false),
+              },
+            }
+          : {}),
+        ...(again ? { current: again.current } : {}),
+        ...as,
         ...(request !== undefined && {
           buttonApproved: () => entryApproval(this.ctx.storage.sql, holds, Date.now())(request, key),
         }),
       },
       config.op,
-      opButtonInput(config, given),
+      input,
     ).finally(() => action?.release()); // Every later write below leaves `checking`.
     const { result } = outcome;
     if (action) {
@@ -4379,22 +4549,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         action.finish("completed", job);
       } else if ("askId" in result) action.asked(result.askId);
       else action.finish(result.error.unconfirmed ? "unknown" : "failed");
-      return { status: "progress", progress: action.progress() };
+      if (approval) this.settlePressed(approval, result);
     }
-    if (result.ok) return { status: "ok", data: result.data };
-    if ("askId" in result)
-      return {
-        status: "ask",
-        askId: result.askId,
-        url: askUrl(this.deployment()?.host ?? null, result.askId),
-      };
-    if (result.error.code === "passkey")
-      return fail(
-        STATUS.passkey,
-        "passkey",
-        `This needs your passkey again, and only the map asks for it. Run it there: ${this.deployment()?.host ? `https://${this.deployment()!.host}` : "open kitshn"}.`,
-      );
-    return fail(STATUS[result.error.code], result.error.code, result.error.message);
+    return { action, result };
+  }
+  /** Whether a call brings a value that the page of a request hides, such as the variables of a command. */
+  private hidesInput(op: string, input: JsonObject, caller: Caller): boolean {
+    const known = isOpName(op) ? kernelOps[op] : this.registryFor(op, input, caller).ops.get(op)?.op;
+    const { secret = [] } = (known?.ask ?? {}) as { readonly secret?: readonly string[] };
+    const empty = (value: unknown) =>
+      value === undefined || value === "" || (isJsonObject(value) && Object.keys(value).length === 0);
+    return ["env", "stdin", ...secret].some((key) => !empty(input[key]));
   }
 
   /** RPC of the Worker: the state of an Ask, only for the leaf that made it (`/_kitshn/ask/<askId>`); else null. */
@@ -4406,7 +4571,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (leafId === EVERYONE_MEMBER_ID) return null;
     const { sql } = this.ctx.storage;
     const ask = store.getAsk(sql, askId as AskId);
-    return ask === null || ask.caller !== leafId ? null : askState(sql, loadGraph(sql), ask, Date.now());
+    if (ask === null) {
+      // As for one approver, an approval that ran stays one.
+      const state = severalState(sql, askId, leafId);
+      return state === "consumed" ? "approved" : state;
+    }
+    return ask.caller !== leafId ? null : askState(sql, loadGraph(sql), ask, Date.now());
   }
 
   /**
@@ -6582,6 +6752,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         askView(ask, graph, now, {
           viewer: memberId,
           restart: restartOf(sql, ask.id),
+          press: pressed(sql, ask.id),
           machineStatus: (id) => this.machineStatus(id),
           ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:
@@ -8202,7 +8373,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         this.ctx.storage.transactionSync(() => {
           endOldStarts(this.ctx.storage.sql, now);
-          store.pruneHistory(this.ctx.storage.sql, now);
+          store.pruneHistory(this.ctx.storage.sql, now, () => prunePresses(this.ctx.storage.sql, now));
         });
       } catch (error) {
         console.error("v3 History retention failed", error);

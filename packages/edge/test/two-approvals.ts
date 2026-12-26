@@ -361,6 +361,12 @@ export async function fixture(state: DurableObjectState) {
       }),
       bindings,
     );
+  /** The page of a request to one person. */
+  const page = async (who: string, id: string) => {
+    const login = await accessToken("admin", { email: who + "@example.com" });
+    const headers = { "cf-access-jwt-assertion": login };
+    return worker.fetch(new Request(`${origin}/api/asks/${id}`, { headers }), bindings);
+  };
   const op = async (who: string, name: string, input: unknown, body?: string) =>
     (
       await post(
@@ -654,6 +660,7 @@ export async function fixture(state: DurableObjectState) {
     },
     share,
     post,
+    page,
     own,
     unshare: () =>
       changeIdentity(
@@ -906,18 +913,19 @@ export const REPO = {
   oidcOwner: "acme",
 };
 
-export const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused"; as?: object }> = {
+export const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused" | "asks"; as?: object }> = {
   person: { who: "kim", outcome: "starts" },
   token: { who: "bot", outcome: "starts", as: { verifier: "token", externalId: "bot-client" } },
   place: { who: "studio", outcome: "starts", as: { verifier: "token", externalId: "studio.access" } },
   repo: { who: "shop", outcome: "starts", as: REPO },
-  // Nobody can answer a visitor or a button later, and a connected client has no commands.
+  // Nobody can answer a visitor later, and a connected client has no commands.
   everyone: { who: "everyone", outcome: "refused", as: { verifier: "everyone", externalId: "everyone" } },
   oauth: { who: "client", outcome: "refused", as: { verifier: "oauth", externalId: "client" } },
   proxy_token: { who: "proxy", outcome: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
+  // Its page sends it again (`v3-buttons-ask.test.ts`), so it does not start without its button.
   "site button": {
     who: "kim",
-    outcome: "refused",
+    outcome: "asks",
     as: { memberId: "kim", siteButton: { cardId: "tool", grantedBy: "owner" } },
   },
 };

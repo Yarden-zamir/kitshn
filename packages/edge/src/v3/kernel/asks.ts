@@ -1,5 +1,6 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
+import type { RequestView } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
@@ -662,6 +663,8 @@ export interface AskViewOptions {
   readonly newer?: string | null;
   /** How kitshn starts the workflow run again (`restartOf`). Missing: it does not, or this is a list. */
   readonly restart?: Restart | undefined;
+  /** What became of the button press that asked (`pressed`). */
+  readonly press?: Pick<RequestView, "ran" | "why"> | null;
   /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
   readonly ended?: "changed" | "paused" | "time" | null;
 }
@@ -858,6 +861,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             now,
             options?.ended === "changed" || options?.ended === "paused",
           ),
+    /** What became of the button press that asked, once somebody approved it. */
+    ran: options?.press?.ran ?? null,
+    why: options?.press?.why ?? null,
   };
   const own = ownRequest(ask, spec, viewer);
   // A repository that asks learns nothing about the map from its own request.

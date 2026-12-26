@@ -17,6 +17,7 @@ import { connectLive, liveUrl } from "../lib/ws.ts";
 import { decisionOf } from "./consequences.ts";
 import {
   defaultChoice,
+  ends,
   type AskAnswer,
   type AskState,
   type Grants,
@@ -82,6 +83,8 @@ type Review = KernelAsk & {
   readonly endedByPause?: boolean;
   readonly newer?: AskId | null;
   readonly exists?: boolean;
+  readonly ran?: keyof typeof ends | null;
+  readonly why?: string | null;
   readonly run?: WaitingRun | null;
   readonly lan?: boolean;
   readonly job?: string;
@@ -103,6 +106,7 @@ function stateOf(
           newer: ask.newer ?? null,
           ...(ask.endedByPause ? { byPause: true as const } : {}),
           ...(ask.run && { run: ask.run }),
+          ...(ask.why && { why: ask.why }),
         };
       if (ask.exists === true) return { status: "exists", ...(ask.run && { run: ask.run }) };
       return ask.replaced === true ? { status: "replaced", newer: ask.newer ?? null } : { status: ask.state };
@@ -117,6 +121,7 @@ function stateOf(
         byYou: ask.byYou === true,
         ...(ask.job && { job: ask.job }),
         ...(ask.run && { run: ask.run }),
+        ...(ask.ran && { ran: [ends[ask.ran], ask.why].filter(Boolean).join(" ") }),
         choice: { ...defaultChoice(view), ...ask.scopes, duration: ask.chosenDuration ?? view.requested },
         wire: ask.grants
           ? { kind: "grants", grants: ask.grants }

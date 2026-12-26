@@ -1074,8 +1074,9 @@ export function deferRetention(sql: SqlStorage, now: number) {
 }
 
 /** Run inside the alarm transaction. At most four batches per rolling day, including across restarts. */
-export function pruneHistory(sql: SqlStorage, now: number) {
+export function pruneHistory(sql: SqlStorage, now: number, also?: () => void) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
+  also?.();
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
   sql.exec(

@@ -25,6 +25,29 @@ export interface CommandCall {
   /** What proved the caller when they asked (`provenBy`). */
   readonly provenBy: string;
 }
+/**
+ * A press of a prepared button of a Site (site-actions.ts), kept with the request that it made. The last approval presses
+ * it again, as its person. Unlike the others it is stored before anybody approves, and has no `due` until then.
+ */
+export interface PressCall {
+  readonly press: {
+    readonly site: string;
+    readonly button: string;
+    /** The ID that the page prepared, so the same press never runs twice. */
+    readonly id: string;
+    /** The button as it was at the press. */
+    readonly config: string;
+    readonly input: unknown;
+  };
+  readonly leaf: string;
+  readonly provenBy: string;
+  /** Whoever was deleted and comes back is somebody else (`memberGeneration`). */
+  readonly generation: string | null;
+  /** When the person pressed it, with a login from before. */
+  readonly at: number;
+}
+type Owed = Run | CommandCall | PressCall;
+const ofGitHub = (run: Owed): run is Run => !("op" in run) && !("press" in run);
 /** kitshn sent the call, and it did not run. `final`: another try could not start it either. */
 export class NotStarted extends Error {
   constructor(
@@ -42,6 +65,11 @@ export interface Restart {
   /** The attempt that kitshn started or tries to start, so it is no start by hand (first-deploy.ts). */
   readonly attempt?: number;
   readonly started?: boolean;
+  /** The Job that a press started, or that it ran and failed. */
+  readonly job?: string;
+  readonly failed?: boolean;
+  /** Its answer got lost, so nobody knows whether it ran. */
+  readonly unsure?: boolean;
   /** The run still went on at the last try. */
   readonly runs?: boolean;
   /** The run ended well on the access that this approval gives, so nothing waits for a new attempt. */
@@ -64,6 +92,53 @@ export function oweRestart(sql: SqlStorage, request: string, run: Run | CommandC
     JSON.stringify(restart),
   );
 }
+
+const PRESS = "json_type(run,'$.press')='object'";
+/** Nobody can approve a request for longer. */
+const PRESS_WAITS_MS = 24 * 60 * 60_000;
+/** Another press for the same request only shows that the login of its person still stands: approvals start only one. */
+export function keepPress(sql: SqlStorage, request: string, press: PressCall, now: number): void {
+  const restart: Restart = { until: now + PRESS_WAITS_MS };
+  sql.exec(
+    `INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?)
+      ON CONFLICT DO UPDATE SET run=json_set(run,'$.at',json_extract(excluded.run,'$.at'),
+        '$.generation',json_extract(excluded.run,'$.generation')) WHERE ${PRESS}`,
+    request,
+    JSON.stringify(press),
+    JSON.stringify(restart),
+  );
+}
+/** Runs in the transaction of the last approval. false: no prepared press waits for it. */
+export const owePress = (sql: SqlStorage, request: string, now: number): boolean =>
+  sql.exec(
+    `UPDATE run_restarts SET restart=? WHERE request=? AND ${PRESS} AND json_extract(restart,'$.started') IS NULL`,
+    JSON.stringify({ until: now + RESTART_FOR_MS, due: now } satisfies Restart),
+    request,
+  ).rowsWritten > 0;
+/** The press is over. The use of its approvals ended the restart, so it says itself what became of it. Its input goes. */
+export const settlePress = (sql: SqlStorage, request: string, end: Omit<Restart, "until" | "due">) =>
+  sql.exec(
+    `UPDATE run_restarts SET restart=json_patch(json_remove(restart,'$.due'),?),
+      run=json_remove(run,'$.press.input') WHERE request=? AND ${PRESS}`,
+    JSON.stringify(end),
+    request,
+  );
+/** Once a day: what a page sent goes when nobody approved it in time, and later the word of what became of a press. */
+export const prunePresses = (sql: SqlStorage, now: number) =>
+  sql.exec(
+    `DELETE FROM run_restarts WHERE ${PRESS} AND due IS NULL AND json_extract(restart,'$.until')<
+      iif(json_type(run,'$.press.input') IS NULL, ?, ?)`,
+    now - KEEP_MS,
+    now,
+  );
+/** What became of the press that made this request, once its approvals were there. */
+export const pressOf = (sql: SqlStorage, request: string): Restart | undefined => {
+  const row = sql
+    .exec<RestartRow>(`SELECT * FROM run_restarts WHERE request=? AND ${PRESS}`, request)
+    .toArray()[0];
+  const restart = row && (JSON.parse(row.restart) as Restart);
+  return restart && (restart.due !== undefined || restart.started || restart.why) ? restart : undefined;
+};
 
 /** The call came, or another approval took the place of this one: kitshn has nothing left to do. */
 export const endRestart = (sql: SqlStorage, request: string) =>
@@ -88,7 +163,7 @@ export const nextRestart = (sql: SqlStorage): number | null => next(sql)?.due ??
 export const hastenCommands = (sql: SqlStorage, now: number): boolean =>
   sql.exec(
     `UPDATE run_restarts SET restart=json_set(restart,'$.due',?)
-      WHERE due>? AND json_extract(run,'$.op') IS NOT NULL AND json_extract(restart,'$.until')>?`,
+      WHERE due>? AND (json_extract(run,'$.op') IS NOT NULL OR ${PRESS}) AND json_extract(restart,'$.until')>?`,
     now,
     now,
     now,
@@ -139,7 +214,7 @@ export async function runRestarts(
     readonly paused: () => boolean;
     /** The approval that waits for its call, or null. `lasting`: it gave Wires, so no use of it ends the restart. */
     readonly waiting: (request: string) => { readonly lasting: boolean } | null;
-    readonly workflowRun: (run: Run | CommandCall, request: string) => WorkflowRun | null;
+    readonly workflowRun: (run: Owed, request: string) => WorkflowRun | null;
     /** What the page of the request says is no longer the same. */
     readonly changed: (request: string) => void;
   },
@@ -167,19 +242,19 @@ export async function runRestarts(
     if (!approval) {
       // The last reason of a command, such as an offline machine, is not why its request ended.
       const { why: _why, ...rest } = settled;
-      put("op" in (JSON.parse(row.run) as object) ? rest : settled);
+      put(ofGitHub(JSON.parse(row.run) as Owed) ? settled : rest);
       continue;
     }
     const over = now >= current.until;
     const isPausedNow = paused();
-    const call = JSON.parse(row.run) as Run | CommandCall;
+    const call = JSON.parse(row.run) as Owed;
     const run = isPausedNow ? null : workflowRun(call, request);
     let after: Restart;
     // Nobody expects the command any more. Its approvals still hold for its caller.
-    if (over && "op" in call)
+    if (over && !ofGitHub(call))
       after = {
         ...settled,
-        why: "kitshn tried for an hour. Send it again to start it.",
+        why: `kitshn tried for an hour. ${"press" in call ? "Press the button" : "Send it"} again to start it.`,
       };
     else if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };

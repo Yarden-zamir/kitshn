@@ -2552,11 +2552,19 @@ for (const [kind, caller] of Object.entries(CALLERS))
     const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
     machineOf(f);
-    if (caller.outcome === "starts" || kind === "site button") f.share(TWO, { who: caller.who });
+    if (caller.outcome !== "refused") f.share(TWO, { who: caller.who });
     const asked = await send(f, caller);
     if (caller.outcome === "refused") {
       expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(f.requests()).toEqual([]);
+      return;
+    }
+    if (caller.outcome === "asks") {
+      expect(asked).toMatchObject(asks);
+      expect(asked).not.toHaveProperty("startsItself");
+      await both(f, asked.askId);
+      await f.settle();
+      expect(sent).not.toHaveBeenCalled();
       return;
     }
     expect(asked).toMatchObject({ ok: false, startsItself: true });

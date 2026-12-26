@@ -338,7 +338,7 @@ import { limitedShare, passkeyShare } from "./limited-share.ts";
 import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
-import { oweRestart } from "./run-restarts.ts";
+import { oweRestart, owePress } from "./run-restarts.ts";
 import {
   NOT_COMPARED,
   changedLines,
@@ -499,7 +499,14 @@ export interface Caller {
   readonly siteButton?: SiteButtonScope;
   /** What several people approved for that button, and whether they stand by it now. null: kitshn cannot tell. */
   readonly buttonApproved?: () => Approved | null;
-  readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
+  readonly siteAction?: {
+    readonly action: import("./site-actions.ts").SiteAction;
+    readonly approval: string | null;
+    /** Its person may do it alone by now, so nobody has to approve it. false: another press used the approval. */
+    readonly notNeeded: (request: string) => boolean;
+  };
+  /** Which button of which Site it was, for the page of a request. */
+  readonly pressed?: { readonly site: CardId; readonly button: string };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
@@ -2403,13 +2410,32 @@ export function severalOf(
     return (call: SeveralCall, rule: Rule) =>
       keeps(call, rule) ? gateSeveral(login, caller, call, command) : null;
   }
-  if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
-    return null;
+  if (caller.plugin !== null || caller.preview || caller.cause) return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+  if (caller.siteButton)
+    return (call: SeveralCall, rule: Rule) =>
+      isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
+        ? pressed(caller, () => combined?.()?.gate(caller, call, command) ?? null)
+        : null;
   return (call: SeveralCall, rule: Rule) =>
     isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
       ? (combined?.()?.gate(caller, call, command) ?? null)
       : (oneAsks(call, rule)?.gate(caller, call, command) ?? null);
+}
+
+/** Tells a prepared button about the request to several people that its press made, or runs on. */
+function pressed({ siteAction }: Caller, gate: () => Gated | null): Gated | null {
+  const gated = gate();
+  if (!siteAction || !gated) return gated;
+  const { action, approval } = siteAction;
+  if (gated.kind === "ask") {
+    if ("askId" in gated.outcome.result) action.asked(gated.outcome.result.askId);
+    return gated;
+  }
+  if (approval !== null && approval !== gated.id)
+    throw new OpFailure("refused", "The button approval changed.");
+  action.started(gated.id ?? undefined);
+  return { ...gated, again: () => pressed({ siteAction } as Caller, gated.again) };
 }
 
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
@@ -2502,6 +2528,29 @@ export function gate(
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
+  const { pressed: by, siteButton } = caller;
+  if (siteButton) {
+    // Only its button may start it: the rules of the Site count again then (`pressRun`).
+    const { run: _run, ...rest } = call;
+    call = rest;
+  }
+  if (by && siteButton) {
+    const { inputs } = call;
+    call = {
+      ...call,
+      inputs: (names, titled, sees) => [
+        line.change(
+          said`${
+            sees(cardTarget(by.site))
+              ? said`The page ${names.card(by.site)}`
+              : said`A page that you do not see`
+          } asks for this as ${names.member(caller.memberId)}, with the button ${by.button}. ${names.member(siteButton.grantedBy)} set it up.`
+            .text,
+        ),
+        ...(inputs?.(names, titled, sees) ?? []),
+      ],
+    };
+  }
   // Undo and others reach a card that the call does not name.
   for (const { targetKind, targetId } of call.requirements) {
     const problem = targetKind === "card" ? previewProblem(graph, caller, call.op, targetId, now) : null;
@@ -2617,13 +2666,12 @@ export function gate(
         { caller: caller.memberId, op: call.op, argsHash: call.hash },
         now,
       );
-      if (
-        !approval ||
-        approval.id !== caller.siteAction.approval ||
-        !decodeSpec(approval.spec).answer?.grants?.length
-      )
-        throw new OpFailure("refused", "The button approval changed.");
-      const { action } = caller.siteAction;
+      const { action, approval: request, notNeeded } = caller.siteAction;
+      if (approval?.id !== request || !decodeSpec(approval.spec).answer?.grants?.length) {
+        if (!notNeeded(request)) throw new OpFailure("refused", "The button approval changed.");
+        action.started(request);
+        return allowed(storage.sql, graph);
+      }
       storage.transactionSync(() => {
         markUsed(storage.sql, approval.id as AskId, now);
         action.started(approval.id);
@@ -5042,6 +5090,7 @@ async function answer(
     spec.repoRun !== undefined && !spec.repoRun.done && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
+  let presses = false;
   const { recorded, data } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
@@ -5081,6 +5130,8 @@ async function answer(
     keepRepoLine(sql, graph, ask);
     if (spec.app !== undefined) replaceApprovals(sql, spec.app, askId, now);
     if (restarts) oweRestart(sql, askId, spec.repoRun!, now);
+    // A Job that starts on the approval is the press already.
+    presses = run === undefined && owePress(sql, askId, now);
     if (origins.length)
       commit(
         sql,
@@ -5098,7 +5149,7 @@ async function answer(
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
     return { recorded: answer, data };
   });
-  if (restarts) plugins.onRestart?.();
+  if (restarts || presses) plugins.onRestart?.();
   const events: Broadcast[] = [notify("approved")];
   if (data.grants) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   if (run !== undefined) {

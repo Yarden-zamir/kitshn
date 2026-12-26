@@ -26,11 +26,14 @@ import {
   type Refusal,
   type Target,
 } from "@kitshn/core";
-import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
+import { signedOutSince } from "./content.ts";
+import { isPerson } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, COMPARES_MAP, askUrl, decodeSpec, fingerprint, repoRunOf } from "./asks.ts";
+import { awaitsRetry } from "../requests/lifecycle.ts";
 import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -64,7 +67,16 @@ import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { standingRequests } from "./standing.ts";
-import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
+import {
+  awaitsCall,
+  endRestart,
+  oweRestart,
+  owePress,
+  pressOf,
+  restartOf,
+  runState,
+  type Run,
+} from "./run-restarts.ts";
 import {
   GONE_MESSAGE,
   NO_ASK_MESSAGE,
@@ -249,6 +261,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
+      else if (change.ready) owePress(s.sql, change.requestId, s.now());
       return hooks.stage(change);
     },
     identity({ id, origin }) {
@@ -266,6 +279,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
+        // It would start by itself, for a login that its person ended or for somebody else.
+        (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
@@ -495,7 +510,14 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(call.run
-      ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
+      ? {
+          start: {
+            op: call.run.op,
+            input: call.run.input,
+            provenBy: provenBy(graph, caller.memberId),
+            generation: memberGeneration(sql, caller.memberId),
+          },
+        }
       : {}),
     ...(call.window ? { window: call.window } : {}),
     ...(call.recipe ? { recipe: call.recipe } : {}),
@@ -652,6 +674,13 @@ function explained<T>(run: () => T): T {
   }
 }
 
+/** Whether the person who asked signed out everywhere since, or was deleted. */
+function startsForNobody(sql: SqlStorage, id: string, caller: string, generation?: string | null) {
+  if (generation !== undefined && generation !== memberGeneration(sql, caller)) return true;
+  // null: it is being made now.
+  const at = requestedAt(sql, id);
+  return at !== null && isPerson(loadGraph(sql), caller) && signedOutSince(sql, at);
+}
 /** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
 const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
   asked === undefined || asked === provenBy(graph, identity.memberId);
@@ -1018,6 +1047,31 @@ export const howItEnded = (sql: SqlStorage, { job, ran }: Pick<PastPage, "job" |
   (job === undefined ? null : howItRan(sql, job)) ??
   (ran === "runs" || ran === "starts" || ran === "waits" ? "unsure" : ran);
 
+/** What became of the button press that made a request to one person or to several, whoever still has its page open. */
+export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | "why"> | null {
+  const press = pressOf(sql, id);
+  if (!press) return null;
+  if (press.due !== undefined) {
+    // Its next try is noted, but the approval can be over by now, as after a Pause.
+    const ask = getAsk(sql, id);
+    const now = Date.now();
+    const waits = ask ? awaitsCall(ask, decodeSpec(ask.spec), now) : awaitsRetry(sql, id, now);
+    if (!waits || pauseModeOf(sql) !== "off") return null;
+  }
+  const ran = press.job
+    ? (howItRan(sql, press.job) ?? "unsure")
+    : press.due !== undefined
+      ? "starts"
+      : press.unsure
+        ? "unsure"
+        : press.failed
+          ? "badly"
+          : press.started
+            ? "well"
+            : "refused";
+  return { ran, ...(press.why ? { why: press.why } : {}) };
+}
+
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
 export function requestCommand(
   sql: SqlStorage,
@@ -1034,12 +1088,19 @@ export function requestCommand(
       )
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
-  const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
+  const press = stored && !cancelled() ? pressed(sql, id) : null;
+  const ran = stored?.job
+    ? howItRan(sql, stored.job)
+    : restart
+      ? restart.due
+        ? "starts"
+        : "refused"
+      : (press?.ran ?? null);
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
-    ...(restart?.why ? { why: restart.why } : {}),
+    ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
     ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
