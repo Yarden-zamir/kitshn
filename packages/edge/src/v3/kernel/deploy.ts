@@ -126,7 +126,7 @@ import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
-import type { Brought, BroughtEvent } from "./brought-events.ts";
+import { withEvents, type Brought, type BroughtEvent } from "./brought-events.ts";
 import { standingName } from "./pubsub.ts";
 import { startOf, type Landing, type StartRow } from "./starts.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
@@ -503,7 +503,7 @@ export interface DeployPluginConfig {
   /** null while combined approvals are off, or no share of this kitshn needs them. */
   readonly combined?: () => DeployRequests | null;
   /** The subscriptions that a deploy of this caller brings, where several people decide about them. */
-  readonly brought?: (caller: MemberId, events: RecipeEvents) => Brought | null;
+  readonly brought?: (caller: MemberId, events: RecipeEvents, verifies?: false) => Brought | null;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<
@@ -2071,10 +2071,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         async starts(input, caller) {
           await startable(input, caller);
           const running = await workedOn(input.cardId, caller.memberId);
-          const { key: _key, ...plan } = input;
+          const { key: _key, subscriptions, ...plan } = input;
           const { files, commit: _commit, ...bundle } = input.bundle;
           return {
-            plan,
+            ...withEvents(plan, subscriptions, eventsOfStart(input, caller)),
             live: liveOf(sql, input.cardId),
             version: activeRelease(store.getCard(sql, input.cardId)?.capabilities.workload?.config),
             content: files ?? bundle,
@@ -2101,11 +2101,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               adds: (names, titled, sees) => [
                 ...(actions ? actions(names) : []),
                 ...(events?.adds(names, titled, sees) ?? []),
-                ...(events ? [onApprovals(who)] : []),
+                ...(events?.count ? [onApprovals(who)] : []),
                 ...eachEnds((events?.count ?? 0) + (found ? aloneIn(found.changed) : 0)),
               ],
-              found: RUNS_STAY,
-              ...(events
+              ...(found?.needs.length || events?.count ? { found: RUNS_STAY } : {}),
+              ...(events?.count
                 ? {
                     check: () => {
                       ready(input, caller.memberId, true);

@@ -254,10 +254,11 @@ export function rowsOf(lines: readonly AskLine[]) {
   const all = new Map<string, ThingFacts>();
   for (const { thing } of lines)
     if (thing) all.set(thingKey(thing), { ...all.get(thingKey(thing)), ...thing });
+  const alone = [...all.values()].every(({ group }) => group === "now");
+  if (alone) for (const [key, { beside }] of all) if (beside) all.delete(key);
   const facts = [...all.values()];
   const simple =
-    lines.filter(({ kind }) => kind !== "detail").length <= PLAIN_LINES &&
-    facts.every(({ group }) => group === "now");
+    alone && (facts.length === 0 || lines.filter(({ kind }) => kind !== "detail").length <= PLAIN_LINES);
   if (simple) return { things: [], shared: null, at: new Map<string, number>() };
   const runs = facts.filter(({ group }) => group === "runs");
   const on = shared(runs.map((each) => each.on));
@@ -266,7 +267,7 @@ export function rowsOf(lines: readonly AskLine[]) {
     ({ kind, news }) => kind === "function" && news !== "new" && news !== "starts again",
   );
   const code = known.length > 1 ? shared(known.map((each) => each.code)) : undefined;
-  const things = facts.map(({ on: _on, brief, code: own, ...thing }): AskThing => {
+  const things = facts.map(({ on: _on, brief, code: own, beside: _beside, ...thing }): AskThing => {
     const { news: mark, ...rest } = thing;
     const news = own !== undefined && own === code && mark === "new code" ? undefined : mark;
     return {

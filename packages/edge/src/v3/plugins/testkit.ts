@@ -55,6 +55,7 @@ export function memoryStart(live: string | null = null): Start {
     stopped: false,
     open: () => open,
     upload: () => upload,
+    bring: () => {},
     keepUpload: (token, done) => void (upload = { token, done }),
     activate: () => open,
     back: () => void (upload = null),

@@ -312,7 +312,7 @@ export function withActions(
             ...lines(names, titled, sees),
             ...standingLines(sql, card, placeId, changed, who)(names),
             ...(events?.adds(names, titled, sees) ?? []),
-            ...(events ? [onApprovals(who)] : []),
+            ...(events?.count ? [onApprovals(who)] : []),
             ...eachEnds((events?.count ?? 0) + aloneIn(changed)),
           ].filter(
             ({ kind, same }) =>

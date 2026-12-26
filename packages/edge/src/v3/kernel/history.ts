@@ -53,9 +53,10 @@ import {
   type StoredChange,
 } from "./changes.ts";
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
+import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
 import { error } from "./router.ts";
 
-/** What the History reads of the map and the viewer. `reach`: the cards that the viewer reaches. */
+/** What the History reads of the map and the viewer. */
 export interface HistoryContext {
   readonly sql: SqlStorage;
   readonly graph: Graph;
@@ -63,9 +64,8 @@ export interface HistoryContext {
   readonly now: number;
   /** The viewer holds `change.read` on the top Room: it reads changes and every Ask. */
   readonly includeChanges: boolean;
-  /** The viewer holds `state.read` on the top Room: it reads every card, so every job (the rule of `GET /api/jobs`). */
-  readonly readsMap: boolean;
-  readonly reach: readonly CardId[];
+  /** Which Jobs and cards the viewer sees. */
+  readonly reader: JobReader;
   /** What the page of a request of several people shows this viewer, or null. Null without combined approvals. */
   readonly requests?: ((id: string) => RequestView | null) | null;
 }
@@ -422,7 +422,7 @@ function jobItems(
   need: number,
   cursor: Cursor | null,
 ) {
-  const { sql, graph, viewer, readsMap } = context;
+  const { sql, graph, reader } = context;
   // SQLite can match the partial index for either a single failure state or the whole disjunction.
   const states =
     filter.status === "failed"
@@ -434,26 +434,19 @@ function jobItems(
     filter.category === "deploys" || filter.category === "executions"
       ? `AND kind ${filter.category === "deploys" ? "IN" : "NOT IN"} (${sqlList([...DEPLOY_JOB_KINDS])})`
       : "";
-  const reach = JSON.stringify(context.reach);
-  const reachSet = new Set<string>(context.reach);
-  const sees = (cardId: string) => readsMap || reachSet.has(cardId);
+  const sees = (cardId: string) => reader.cards === null || reader.cards.has(cardId);
   return scan(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
       return sql
         .exec<store.JobRow & { at: number }>(
-          // The rule of `GET /api/jobs`: jobs on cards and places that the viewer reaches, and the viewer's own.
           `SELECT *, created_at AS at FROM jobs
-           WHERE (? = 1 OR card_id IN (SELECT value FROM json_each(?))
-                  OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
+           WHERE ${SHOWN_JOB}
              ${states}
              ${kind}
              AND ${where}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
-          readsMap ? 1 : 0,
-          reach,
-          reach,
-          viewer,
+          ...shownJobArgs(reader),
           ...args,
           CHUNK,
         )
@@ -615,13 +608,13 @@ const list = (names: readonly string[]) => new Intl.ListFormat("en", { type: "co
 
 /** A request of several people as a row: never more than its page shows this viewer. */
 function requestItem(
-  { graph, viewer, readsMap, reach }: HistoryContext,
+  { graph, viewer, reader }: HistoryContext,
   scope: Omit<Scope, "request" | "shownAsChange">,
   view: RequestView,
 ): HistoryAskItem | null {
   const [kind, target = ""] = view.target.split(", ")[0]!.split(/:(.*)/s);
   const cardId = kind === "card" ? target : null;
-  const sees = cardId !== null && (readsMap || reach.includes(cardId as CardId));
+  const sees = cardId !== null && (reader.cards === null || reader.cards.has(cardId));
   const roomId = kind === "room" ? target : sees ? (graph.cards.get(cardId as CardId)?.roomId ?? null) : null;
   const names = view.names ?? { caller: view.caller, target: "" };
   const people = view.rows.filter((row) => row.kind === "approval");

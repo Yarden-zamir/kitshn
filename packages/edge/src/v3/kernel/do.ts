@@ -10,6 +10,7 @@ import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
 import { control, replaceControl } from "../page-control.ts";
+import { isMembers, liveAudience } from "./live-audience.ts";
 import { pushGraph, unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -198,7 +199,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
-import { endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
+import { releasesOn, endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import {
   COMPOSE_BUNDLE_OP,
@@ -208,6 +209,7 @@ import {
   landingOf,
   startOf,
   startedOn,
+  workerBrings,
   type StartRow,
 } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
@@ -219,11 +221,11 @@ import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
-import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
+import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
-import { closedAt, endLostStanding } from "./standing.ts";
+import { standsFor, closedAt, endLostStanding } from "./standing.ts";
 import {
   approvedEntries,
   buttonName,
@@ -273,7 +275,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { broughtEvents, landEvents } from "./brought-events.ts";
+import { broughtEvents, landEvents, type BroughtEvent } from "./brought-events.ts";
 import {
   approveBrought,
   deployPlugin,
@@ -425,7 +427,6 @@ import {
   jobCause,
   runOfJob,
   type ExecutionCause,
-  jobAudience,
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
@@ -587,7 +588,6 @@ import {
   canReadState,
   holdsTopRoom,
   readState,
-  seesKey,
   topRoomGrants,
   seenMembers,
 } from "./state.ts";
@@ -1406,7 +1406,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!this.events().subscribed("job.ended")) return;
       const sql = this.ctx.storage.sql;
       const job = store.getJob(sql, jobId);
-      const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;
+      // Never its machine: a Job whose card is gone stays with its caller (`jobs/follow-card`).
+      const subject = (job?.cardId ?? null) as CardId | null;
       if (job === null || subject === null) return;
       this.publishKernelEvent(
         "job.ended",
@@ -1934,10 +1935,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** The subscriptions of a deploy that several people decide about. */
-  private brought(caller: MemberId, events: RecipeEvents) {
+  protected brought(caller: MemberId, events: RecipeEvents, verifies?: false) {
     const { sql } = this.ctx.storage;
     const engine = this.events();
-    return broughtEvents(sql, loadGraph(sql), engine, caller, events, this.deployRequests("any"), Date.now());
+    const combined = this.deployRequests("any");
+    return broughtEvents(sql, loadGraph(sql), engine, caller, events, combined, Date.now(), verifies);
   }
 
   /** The app is live, so its card gets the Actions that came with it. Whether that changed the card. */
@@ -1952,27 +1954,46 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error(`v3 Actions of ${start.card_id} not written after its deploy`, error);
     }
     // Each of the two lands without the other.
-    const stored = this.landEvents(start);
+    const { events = [] } = landingOf(start);
+    const stored =
+      start.approval !== null && this.landEvents(start.card_id, start.caller, start.approval, events);
     if (wrote || stored) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
   }
-  private landEvents(start: StartRow): boolean {
-    const { events = [] } = landingOf(start);
+  /** From its start on, a Pause or a lost share ends what a Worker brings, as for a Compose app (`approveBrought`). */
+  protected noteBrought(request: string, events: readonly BroughtEvent[]): void {
+    if (events.length > 0)
+      standsFor(
+        this.ctx.storage.sql,
+        request,
+        events.map(({ id, needs }) => ({ name: standingName(id), needs })),
+      );
+  }
+  protected landWorker(job: string): void {
+    const start = startOf(this.ctx.storage.sql, job);
+    if (start?.approval) this.landEvents(start.card_id, start.caller, start.approval, workerBrings(start));
+  }
+  private landEvents(
+    cardId: CardId,
+    caller: MemberId,
+    request: string,
+    events: readonly BroughtEvent[],
+  ): boolean {
     const { storage } = this.ctx;
     const { sql } = storage;
     const now = Date.now();
-    if (events.length === 0 || start.approval === null) return false;
+    if (events.length === 0) return false;
     try {
       const stored = storage.transactionSync(() => {
-        const count = landEvents(this.events(), sql, start.caller, start.approval!, events, now);
+        const count = landEvents(this.events(), sql, caller, request, events, now);
         if (count > 0)
-          commit(sql, new Writer(sql), start.caller, `subscriptions.replace ${count} changes`, now, null);
+          commit(sql, new Writer(sql), caller, `subscriptions.replace ${count} changes`, now, null);
         return count;
       });
       if (stored === 0) return false;
     } catch (error) {
       // `kitshn deploy` compares them once more, and says what is missing.
-      console.error(`v3 subscriptions of ${start.card_id} not stored after its deploy`, error);
+      console.error(`v3 subscriptions of ${cardId} not stored after its deploy`, error);
       this.events().invalidate();
       return false;
     }
@@ -2804,7 +2825,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.putJob(sql, job);
       const { id: jobId, state, kind } = job;
       this.publish([
-        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(job) },
+        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: { job } },
       ]);
     };
     const context = executionContext(sql, caller);
@@ -3429,7 +3450,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
       combined: () => this.deployRequests(),
-      brought: (caller, events) => this.brought(caller, events),
+      brought: (...by) => this.brought(...by),
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -3443,6 +3464,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = (this.release = releasePlugin({
       ...deployConfig,
+      landEvents: (...landed) => void this.landEvents(...landed),
       validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
         this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
@@ -4492,7 +4514,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
-    const since = request === undefined ? activeConfigOf(site)?.hooks?.[hook]?.since : closedAt(sql, request);
+    // Between the approval and going live, the hook from before still took calls.
+    const own = activeConfigOf(site)?.hooks?.[hook]?.since;
+    const since = request === undefined ? own : Math.max(own ?? 0, closedAt(sql, request));
     return {
       ...resolution,
       ...(site !== null && machinePlace(site) !== null && { onMachine: true as const }),
@@ -6973,7 +6997,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.broadcast(broadcasts);
   }
   private broadcast(broadcasts: readonly Broadcast[]) {
-    let graph: Graph | null = null;
+    const audience = liveAudience(this.ctx.storage.sql);
     const viewerOf = (socket: WebSocket) =>
       this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as MemberId | undefined;
     for (const { event, to } of broadcasts) {
@@ -6981,17 +7005,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
-          : "card" in to
-            ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
-                graph ??= unattendedGraph(this.ctx.storage.sql);
+          : isMembers(to)
+            ? [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))]
+            : this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
                 const viewer = viewerOf(socket);
-                return (
-                  viewer !== undefined &&
-                  seesCard(graph, viewer, to.card as CardId, now) &&
-                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, now, true))
-                );
-              })
-            : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+                return viewer !== undefined && audience.has(to, viewer, now);
+              });
       if (sockets.length === 0) continue;
       const connection =
         event.type === "place.connection"
@@ -7003,7 +7022,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       let messageFor = (_viewer: MemberId | undefined) => message;
       if (connection !== undefined && "placeId" in event) {
         // Each viewer gets the part of it that they may know.
-        const known = (graph ??= unattendedGraph(this.ctx.storage.sql));
+        const known = audience.unattended();
         const connectionFor = this.connectionsFor(event.placeId as CardId, connection, now);
         messageFor = (viewer) => {
           if (viewer === undefined) return message;
@@ -7082,7 +7101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ({ request }) => request,
         );
         // What a deploy brings is not on the card yet.
-        for (const id of startedOn(sql)) if (!named.has(id)) named.set(id, []);
+        for (const id of [...startedOn(sql), ...releasesOn(sql)]) if (!named.has(id)) named.set(id, []);
         return named;
       },
     });

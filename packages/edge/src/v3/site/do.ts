@@ -974,7 +974,7 @@ export class SiteDO extends DurableObject {
           ok: false,
           retryable: false,
           status: null,
-          error: "This call waited since before the hook was approved, so it is not sent.",
+          error: "This call waited since before the hook began to work as it does now, so it is not sent.",
         };
       else if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
