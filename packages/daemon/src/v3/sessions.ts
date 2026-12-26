@@ -1005,6 +1005,11 @@ export class SessionServer {
     return run;
   }
 
+  /** Whether this Job is a run of an event that this machine still holds. */
+  runs(jobId: JobId): boolean {
+    return [...this.#runs.values()].some((run) => run.jobId === jobId);
+  }
+
   #wakeIdle() {
     for (const finish of this.#idle) finish();
   }
@@ -1233,7 +1238,7 @@ export function execPort(
       if (sessions.close([jobId], SESSION_CLOSE.ended, "the Job was stopped") > 0) return;
       throw new Error(noSuchJob(jobId));
     },
-    output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes),
+    output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes, sessions.runs(jobId)),
     closeSessions: (jobIds, reason) =>
       void sessions.close(
         jobIds,

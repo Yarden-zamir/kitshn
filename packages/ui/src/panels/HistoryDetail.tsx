@@ -412,7 +412,7 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
             </div>
           ) : (
             <JobOutput
-              key={`${job.jobId} ${isActiveJob(job) ? "live" : "spool"}`}
+              key={`${job.jobId} ${outputOp(job)}`}
               source={jobs}
               cardId={card.id}
               jobId={job.jobId}
