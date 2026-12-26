@@ -5571,10 +5571,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const requirements = [{ ...cardTarget(cardId), level: "control", op: "site.undo_go_back" } as const];
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
-    const address = [
-      ...(addressWaits(sql, graph, this.cloudflare(), now) ?? []),
-      ...this.sessionWaits(graph),
-    ];
+    const address = addressWaits(sql, graph, this.cloudflare(), now);
+    const sessions = this.sessionWaits(graph);
     const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     return {
@@ -5593,9 +5591,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
       ...(files.length > 0 && { files }),
-      ...((address.length > 0 || releases?.size) && {
+      ...((address || sessions.length > 0 || releases?.size) && {
         // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
-        address: Object.fromEntries([...(releases ?? []), ...address].filter(([id]) => shown.has(id))),
+        address: Object.fromEntries(
+          [...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
+        ),
       }),
     };
   }
