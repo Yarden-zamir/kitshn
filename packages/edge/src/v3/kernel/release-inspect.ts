@@ -14,7 +14,14 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
-import { activeSiteRevision, keepsRoute, startEnds, type ReleaseRow } from "./release-store.ts";
+import {
+  PLAN_JSON,
+  activeSiteRevision,
+  keepsRoute,
+  startEnds,
+  storedPlan,
+  type ReleaseRow,
+} from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
@@ -78,7 +85,7 @@ export function inspectReleases(
     const card = cardId ? graph.cards.get(cardId) : null;
     if (cardId ? !card : !draft || !graph.rooms.has(draft.roomId)) return;
     const plan = row
-      ? (JSON.parse(row.plan) as {
+      ? (storedPlan(row) as {
           retire?: unknown;
           finishes?: boolean;
           principal?: string;
@@ -241,7 +248,7 @@ export function inspectReleases(
   // Exact receipts can still describe a superseded or expired release.
   const pending =
     input.requestId == null
-      ? " AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL"
+      ? ` AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(${PLAN_JSON},'$.cancelled') IS NULL`
       : "";
   // Without a Card, SQLite would read every confirmed release of the caller to find the few unfinished ones.
   const from = args.length === 1 ? "site_releases INDEXED BY site_visible" : "site_releases";

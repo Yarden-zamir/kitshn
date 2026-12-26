@@ -12,6 +12,8 @@ import {
   openMoves,
   routeEvidence,
   unconfirmedWaits,
+  nextLook,
+  unconfirmed,
 } from "../src/v3/kernel/release-store.ts";
 import { nextPrune } from "../src/v3/kernel/site-prune.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
@@ -2628,6 +2630,85 @@ describe("a live version whose deployer never comes back", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  describe("next to a version whose plan kitshn does not know", () => {
+    const known = {
+      hostnames: ["odd.example.com"],
+      placeId: PLACE_EDGE_ID,
+      roomId: "deployments",
+      managesData: true,
+      retire: null,
+      tunnelId: null,
+    };
+    const without = (field: keyof typeof known) =>
+      JSON.stringify({ ...known, [field]: undefined, liveAt: Date.now() - 5 * 60_000 });
+    it.each<[string, string]>([
+      ["no field", "{}"],
+      ["no JSON", "private"],
+      ["null", "null"],
+      ["other types", JSON.stringify({ ...known, hostnames: "odd.example.com", liveAt: "yesterday" })],
+      ...Object.keys(known).map(
+        (field) => [`no ${field}`, without(field as keyof typeof known)] as [string, string],
+      ),
+    ])("finishes the healthy one and shows the map: %s", async (_, plan) => {
+      const { object, input } = await site();
+      const data = await breakData(object);
+      const odd = input("odd", ["odd.example.com"]);
+      await inDb(object, (sql) => {
+        const workload = { driver: "site", appKey: "odd", hostnames: ["odd.example.com"] };
+        putCard(
+          sql,
+          card("odd", { roomId: "deployments", placeId: PLACE_EDGE_ID, capabilities: { workload } }),
+        );
+        for (const [state, current] of [
+          ["routing", 1],
+          ["cleanup", 0],
+        ] as const)
+          sql.exec(
+            "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES(?,'odd','ana',?,'m',?,?,?,?,?)",
+            `r-${state}`,
+            state,
+            state,
+            current,
+            plan,
+            // The evidence of one is unreadable too.
+            plan === "private" ? "private" : null,
+            1,
+          );
+        sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES('odd','r-routing')");
+      });
+      await cutOff(object, input("only"));
+      const text = "Its new version is live, but kitshn cannot read how it was deployed. Deploy it again.";
+      const map = async () =>
+        (
+          (await (await call(object, ana, "/api/state")).json()) as {
+            waits: { address?: Record<string, { text: string }> };
+          }
+        ).waits.address?.["odd"]?.text;
+      expect(await map()).toBe(text);
+      data.works();
+      await alarm(object);
+      await until(async () => (await live(object)).state === "confirmed");
+      expect(await live(object, "odd"), "nothing guesses for this one").toMatchObject({
+        revision: "r-routing",
+        state: "routing",
+      });
+      expect(await map()).toBe(text);
+      expect((await op(object, ana, "release.inspect", {})).body.ok).toBe(true);
+      const look = await inDb(object, (sql) => nextLook(unconfirmed(sql), Date.now()));
+      expect(look === null || look > Date.now(), "the alarm does not spin").toBe(true);
+
+      // What the card asks for works.
+      const next = await publish(object, ana, {
+        ...odd,
+        cardId: "odd",
+        manifest: { ...odd.manifest, key: "odd" },
+      });
+      await until(async () => (await live(object, "odd")).state === "confirmed");
+      expect(await live(object, "odd")).toMatchObject({ revision: next.revision });
+      expect(await map()).toBeUndefined();
+    });
   });
 
   it("reads little for the words of 60 waiting Sites", async () => {

@@ -129,8 +129,10 @@ import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
 import {
   FIRST_LOOK_MS,
+  PLAN_JSON,
   asDeployed,
   setUpFailed,
+  storedPlan,
   siteIngress,
   startEnds,
   keepsRoute,
@@ -267,7 +269,7 @@ const within = <T>(work: Promise<T>, until: number): Promise<T> =>
       );
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
-const planOf = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as Plan;
+const planOf = (row: Pick<ReleaseRow, "plan">) => storedPlan(row) as unknown as Plan;
 const identity = (row: ReleaseRow) => ({
   revision: row.revision,
   manifestDigest: row.manifest,
@@ -1958,7 +1960,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     goesOn(job, passkey) {
       const row = sql
         .exec<ReleaseRow>(
-          "SELECT * FROM site_releases WHERE state='staging' AND json_extract(plan,'$.job')=?",
+          `SELECT * FROM site_releases WHERE state='staging' AND json_extract(${PLAN_JSON},'$.job')=?`,
           job,
         )
         .toArray()[0];

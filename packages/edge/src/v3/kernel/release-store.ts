@@ -30,18 +30,70 @@ export function routeEvidence(graph: Graph, id: CardId, now: number, projection?
 }
 
 interface RoutePlan {
-  readonly hostnames: string[];
-  readonly placeId: CardId;
-  readonly roomId?: string;
-  readonly liveAt?: number;
+  /** false: kitshn does not know this plan in full, so the alarm leaves its version alone and the card says so. */
+  readonly readable: boolean;
+  readonly hostnames: readonly string[];
+  readonly placeId: CardId | null;
+  readonly roomId: string | null;
+  readonly liveAt: number | undefined;
   /** Since when its data cannot be set up. */
-  readonly dataFailed?: number;
+  readonly dataFailed: number | undefined;
   readonly managesData: boolean;
   readonly retire: unknown;
-  readonly finishes?: boolean;
+  readonly finishes: boolean;
   readonly tunnelId: string | null;
 }
-const routePlan = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as RoutePlan;
+const objectOf = (json: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(json);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : null;
+  } catch {
+    return null;
+  }
+};
+/** A stored plan. One that nobody can read has no fields, so it stops only its own version. */
+export const storedPlan = (row: Pick<ReleaseRow, "plan">) => objectOf(row.plan) ?? {};
+/** The same in SQL: `json_extract` stops the whole statement at text that is no JSON, also for the other Sites. */
+export const PLAN_JSON = "CASE WHEN json_valid(plan) THEN plan END";
+const timeOf = (value: unknown) => (Number.isFinite(value) ? (value as number) : undefined);
+/** The one place that decides whether kitshn knows a plan well enough to go on with its version. */
+function routePlan(row: Pick<ReleaseRow, "plan">): RoutePlan {
+  const plan = storedPlan(row);
+  const { hostnames, placeId, roomId, managesData, retire, tunnelId, finishes } = plan;
+  const times = { liveAt: timeOf(plan["liveAt"]), dataFailed: timeOf(plan["dataFailed"]) };
+  if (
+    Array.isArray(hostnames) &&
+    hostnames.every((host) => typeof host === "string") &&
+    typeof placeId === "string" &&
+    typeof roomId === "string" &&
+    typeof managesData === "boolean" &&
+    typeof retire === "object" &&
+    (tunnelId === null || typeof tunnelId === "string")
+  )
+    return {
+      readable: true,
+      hostnames,
+      placeId: placeId as CardId,
+      roomId,
+      managesData,
+      retire,
+      tunnelId,
+      finishes: finishes === true,
+      ...times,
+    };
+  // No place and an old app that waits: nothing goes on with it by itself.
+  return {
+    readable: false,
+    hostnames: [],
+    placeId: null,
+    roomId: null,
+    managesData: true,
+    retire: {},
+    tunnelId: null,
+    finishes: true,
+    ...times,
+  };
+}
 /**
  * `deploys/finished-by-kitshn`: a live version at Cloudflare that replaces no other app. The alarm finishes it, also when
  * somebody shares it before its address is confirmed: that is a decision of its own and changes nothing in the version.
@@ -72,7 +124,7 @@ export function keepsRoute(
   return (
     sql
       .exec(
-        "SELECT 1 WHERE json_valid(?1) AND json_remove(?1,'$.access')=json_remove(?2,'$.access')",
+        "SELECT 1 WHERE CASE WHEN json_valid(?1) THEN json_remove(?1,'$.access')=json_remove(?2,'$.access') END",
         row.activated,
         evidence,
       )
@@ -107,8 +159,8 @@ export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60
  * A move to a machine that did not finish. The Site works at Cloudflare as before. The same deploy goes on with it for a
  * day, and nothing else waits for it.
  */
-export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(plan,'$.retire.kind') IS 'site'
-  AND json_extract(plan,'$.until') IS NULL`;
+export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(${PLAN_JSON},'$.retire.kind') IS 'site'
+  AND json_extract(${PLAN_JSON},'$.until') IS NULL`;
 
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
@@ -149,8 +201,8 @@ export const openMoves = (sql: SqlStorage, cardId: string) =>
   sql
     .exec<ReleaseRow>(
       `SELECT * FROM site_releases WHERE card_id=? AND state IN ('routing','cleanup')
-        AND json_extract(plan,'$.retire') IS NOT NULL
-        AND ifnull(json_extract(plan,'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
+        AND json_extract(${PLAN_JSON},'$.retire') IS NOT NULL
+        AND ifnull(json_extract(${PLAN_JSON},'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
       cardId,
     )
     .toArray();
@@ -160,15 +212,15 @@ interface Unconfirmed extends Pick<
   ReleaseRow,
   "revision" | "card_id" | "plan" | "state" | "activated" | "data_ready" | "socket"
 > {
-  /** The alarm finishes it (`finishesItself`). */
+  /** The alarm finishes it (`finishesItself`). Never one whose plan it cannot read (`routePlan`). */
   readonly itself: boolean;
 }
-/** The live versions whose address nobody confirmed yet. A plan that nobody can read must not stop the others. */
+/** The live versions whose address nobody confirmed yet. */
 export const unconfirmed = (sql: SqlStorage) =>
   sql
     .exec<Omit<Unconfirmed, "itself">>(
       `SELECT revision,card_id,plan,state,activated,data_ready,socket FROM site_releases
-        WHERE current=1 AND state IN ('routing','cleanup') AND json_valid(plan)`,
+        WHERE current=1 AND state IN ('routing','cleanup')`,
     )
     .toArray()
     .map((row): Unconfirmed => ({ ...row, itself: finishesItself(sql, row) }));
@@ -245,6 +297,12 @@ export function unconfirmedWaits(
     const card = graph.cards.get(row.card_id);
     if (now < liveSince(row) + SAYS_WHY_MS || !card) continue;
     const plan = routePlan(row);
+    if (!plan.readable) {
+      waits.set(card.id, {
+        text: `Its new version is live, but kitshn cannot read how it was deployed. Deploy it again${later}.`,
+      });
+      continue;
+    }
     const [done, finish] =
       plan.hostnames.length > 0
         ? ["confirmed its address", "confirms its address"]
@@ -280,7 +338,10 @@ export function unconfirmedWaits(
  * release on the same hostname.
  */
 export const pendingSiteRoutes = (sql: SqlStorage, live = unconfirmed(sql)) =>
-  live.filter(({ data_ready }) => data_ready === 1);
+  live.filter(
+    (row) =>
+      row.data_ready === 1 && routePlan(row).readable && (row.activated === null || objectOf(row.activated)),
+  );
 
 /** All addresses must reach the same Site socket through the daemon's access gate. */
 export function siteIngress(
