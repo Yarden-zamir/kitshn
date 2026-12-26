@@ -75,6 +75,7 @@ import {
   type JsonObject,
   isJsonObject,
   addressChange,
+  hostnamesElsewhere,
   capabilityConfig,
   ownWorkloadIngress,
   workloadIngress,
@@ -193,6 +194,7 @@ import {
   type WireRequirement,
   type AskNames,
   machinePlace,
+  type Said,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -1850,21 +1852,35 @@ const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
  */
 function movedAddress(graph: Graph, { cardId, capability, config }: OpInput<"card.set_capability">) {
   const card = graph.cards.get(cardId);
-  const { added, gone } = addressChange(card && capabilityConfig(card, capability), config);
-  if (added.length + gone.length === 0) return null;
-  const given = added.length > 0;
-  const moved = given ? added : gone;
-  return {
-    text: given
-      ? "give the card {cardId} the address {hosts}"
-      : "take the address {hosts} away from the card {cardId}",
-    hosts: moved.map(showValue).join(", "),
-    headline: (names: AskNames) =>
-      (given
-        ? said`Give ${names.card(cardId)} the address ${moved}`
-        : said`Take the address ${moved} away from ${names.card(cardId)}`
-      ).text,
-  };
+  const { added, gone, first } = addressChange(
+    card && capabilityConfig(card, capability),
+    config,
+    card ? hostnamesElsewhere(card, capability) : [],
+  );
+  const says = (hosts: readonly string[], text: string, headline: (card: Said) => Said) => ({
+    text,
+    hosts: hosts.map(showValue).join(", "),
+    headline: (names: AskNames) => headline(names.card(cardId)).text,
+  });
+  if (added.length > 0)
+    return says(
+      added,
+      "give the card {cardId} the address {hosts}",
+      (name) => said`Give ${name} the address ${added}`,
+    );
+  if (gone.length > 0)
+    return says(
+      gone,
+      "take the address {hosts} away from the card {cardId}",
+      (name) => said`Take the address ${gone} away from ${name}`,
+    );
+  return first === null
+    ? null
+    : says(
+        [first],
+        "make {hosts} the first address of the card {cardId}",
+        (name) => said`Make ${first} the first address of ${name}`,
+      );
 }
 
 /** A new hostname in a capability config needs `use` on the card of its zone, for the op that writes it (zones.ts). */

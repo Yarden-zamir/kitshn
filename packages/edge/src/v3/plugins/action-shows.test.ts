@@ -31,6 +31,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     versionAt: () => null,
     branch: () => null,
     backedUp: () => false,
+    hostnamesElsewhere: () => [],
     setAt: () => null,
     backupTime: () => null,
   };

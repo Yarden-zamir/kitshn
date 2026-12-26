@@ -3,7 +3,7 @@
 import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
-import { addressChange } from "./card-look.ts";
+import { addressChange, configHostnames } from "./card-look.ts";
 import { Schema } from "effect";
 import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTemplate } from "./ask.ts";
 import {
@@ -23,6 +23,7 @@ import {
   type Said,
   type Shows,
   stopsAt,
+  type AskNames,
   VERSION,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
@@ -316,14 +317,16 @@ const OPENS_UPLOADS = always(
 const IN_PLAN = "The text of the request says the whole plan (`organizeText`).";
 type Settings = Readonly<Record<string, unknown>>;
 type SetCapability = { readonly cardId: string; readonly capability: string; readonly config: Settings };
+const changedAddresses = ({ cardId, capability, config }: SetCapability, names: AskNames) =>
+  addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
 function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
-  const { hostname, hostnames, lanPort, ...rest } = config;
+  const { hostname: _, hostnames: _all, lanPort, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
     );
-  const addresses = [...new Set([...words(hostname), ...words(hostnames)])];
+  const addresses = configHostnames(config);
   return [
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
     ...stopsAt(gone),
@@ -683,11 +686,13 @@ export const kernelOps = {
       cardId: TARGET,
       // A request about an address names it in its title, so there the capability is a detail.
       capability: parts((capability: string, input: SetCapability, names) => {
-        const { added, gone } = addressChange(names.config(input.cardId, capability), input.config);
-        return [(added.length + gone.length > 0 ? detail : deciding)(said`Capability: ${capability}`)];
+        const { added, gone, first } = changedAddresses(input, names);
+        return [
+          (added.length + gone.length > 0 || first ? detail : deciding)(said`Capability: ${capability}`),
+        ];
       }),
-      config: parts((config: Settings, { cardId, capability }: SetCapability, names) =>
-        capabilityLines(capability, config, addressChange(names.config(cardId, capability), config).gone),
+      config: parts((config: Settings, input: SetCapability, names) =>
+        capabilityLines(input.capability, config, changedAddresses(input, names).gone),
       ),
       version: VERSION,
     },

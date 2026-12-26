@@ -9,6 +9,7 @@ import {
   type JsonObject,
   type ReleaseProgress,
 } from "@kitshn/core/client";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
 import { askLink } from "./client.ts";
@@ -28,12 +29,15 @@ const LOOKS = [1, 2, 4, 8];
 /** The app key that `kitshn publish` and a drop on the map give a page. Any other one is an app of a recipe. */
 const PAGE_KEY = "site";
 
+const isName = (host: string) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host);
+const urlOf = (text: string) => (/^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text) : null);
+
 function hostOfInput(text: string): string {
-  const host = /^https?:\/\//i.test(text) ? (URL.canParse(text) ? new URL(text) : null) : null;
+  const host = urlOf(text);
   if (host && (host.pathname !== "/" || host.search || host.port))
     return usage(`An address has no path and no port: ${safeText(host.hostname)}`);
   const name = (host?.hostname ?? text).toLowerCase();
-  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)
+  return isName(name)
     ? name
     : usage(`Give the whole address, such as report.example.com, and not ${safeText(text)}.`);
 }
@@ -50,14 +54,24 @@ async function problem(remote: Remote, page: CardRef, host: string, cards: reado
       Object.values(card.configs).some((config) => configHostnames(config).includes(host)),
   );
   if (holder) return `${host} is the address of ${nameWithId(holder.title, holder.id)} already.`;
-  // An address that fails to connect can go. Only what is on its way has to arrive first.
+  const kept = Object.entries(page.configs).find(
+    ([key, config]) => key.startsWith("external:") && configHostnames(config).length > 0,
+  );
+  if (kept) {
+    const [key, config] = kept;
+    const from = key === `external:${KITSHN2_PLUGIN}` ? "its import from kitshn 2" : `the capability ${key}`;
+    return `${name} holds ${configHostnames(config).join(" and ")} also through ${from}, so that address would not stop. Open its Card on the map, remove the capability ${key} there, then run the same command again.`;
+  }
+  // A version whose address fails to connect waits for ever, and another address can help it.
   if (page.connecting === "failed") return null;
   const input = { cardId: page.id };
   const releases = (await callData(remote.client, "release.inspect", input)) as ReleaseProgress[];
-  if (page.connecting || releases.some(({ state }) => state === "routing"))
-    return `kitshn still connects the last change of ${name}. Try again in a minute. If it stays like this, publish the page once more first.`;
+  if (releases.some(({ state }) => state === "routing"))
+    return `kitshn still connects the last version of ${name}. Try again in a minute. If it stays like this, publish the page once more first.`;
   return null;
 }
+
+const at = (card: CardRef) => configHostnames(card.configs["workload"]);
 
 export async function address(
   remote: Remote,
@@ -75,17 +89,32 @@ export async function address(
   };
   const next = options.approvalMs === null ? null : approvals(remote, { ms: options.approvalMs, waiting });
   let previous: string | null = null;
+  /** The page that the first look found. The command never takes another one, whatever its name is later. */
+  let id: string | null = null;
+  let missing = false;
   let changed = false;
+  /** The change is there, or its approval is used. Then nothing goes out again: somebody else may have changed it since. */
+  let spent = false;
   let raced = false;
   const approved = new Set<string>();
   for (;;) {
     const state = await readState(client);
-    const at = (card: CardRef) => configHostnames(card.configs["workload"]);
-    const found = findPage(state.cards, wanted);
-    // After the change, nothing has the old address any more. So a page with the new one is the one that was meant.
-    const page = found ?? state.cards.find((card) => card.look === "site" && at(card).includes(host));
-    if (!page) return usage(noPage(wanted));
-    const { id, title } = page;
+    const has = (card: CardRef | undefined) => card !== undefined && at(card).includes(host);
+    let page: CardRef | null | undefined;
+    if (id !== null) page = state.cards.find((card) => card.id === id);
+    else if ((page = findPage(state.cards, wanted)) === null) {
+      // After the change, nothing has the old address any more. So a page with the new one can be the one that was meant.
+      if (isName((urlOf(wanted)?.hostname ?? wanted).toLowerCase())) page = findPage(state.cards, host);
+      if (!page || !has(page)) return usage(noPage(wanted));
+      missing = true;
+    }
+    if (!page) return fail(`The page ${id} is gone, or you can no longer see it.`);
+    const { title } = page;
+    id = page.id;
+    const replaced = () =>
+      fail(
+        `The page ${nameWithId(title, page.id)} does not have the address ${host} now: somebody changed the page in the meantime. This command changes nothing more. If you still want this address, run the same command again.`,
+      );
     const room = state.rooms.find((each) => each.id === page.roomId)?.name ?? page.roomId;
     const report = (phase: string, more: object = {}) => {
       if (options.json)
@@ -94,35 +123,42 @@ export async function address(
             state: phase,
             change: changed ? "updated" : "none",
             page: { id, name: title, room },
+            ...(missing ? { notFound: wanted } : {}),
             address: `https://${host}`,
             previous: previous === null ? null : `https://${previous}`,
             ...more,
           }),
         );
     };
-    if (at(page).includes(host)) {
+    if (has(page)) {
       let { connecting } = page;
       for (const seconds of changed ? LOOKS : []) {
         if (!connecting) break;
         await sleep(seconds * 1000);
-        connecting = (await readState(client)).cards.find((card) => card.id === id)?.connecting;
+        const now = (await readState(client)).cards.find((card) => card.id === id);
+        if (!has(now)) return replaced();
+        connecting = now?.connecting;
       }
       report(connecting ? "starting" : "live");
       if (!options.json) io.out(`https://${host}`);
-      if (!found) say(noPage(wanted));
+      if (missing) say(noPage(wanted));
       const name = JSON.stringify(title);
       say(
         !changed
           ? `The page ${name} has this address already.`
           : `The page ${name} has a new address.${previous === null ? "" : ` https://${previous} no longer answers.`}`,
       );
-      if (connecting === "waiting") say("kitshn still connects the address. It can take a minute.");
+      if (connecting === "waiting")
+        say(
+          "kitshn still connects the address. If it takes longer than a minute, Health on the map says why.",
+        );
       if (connecting === "failed")
         say(
           "kitshn could not connect the address yet, and tries again by itself. Health on the map says why.",
         );
       return EXIT.ok;
     }
+    if (spent) return replaced();
     const why = await problem(remote, page, host, state.cards);
     if (why !== null) return fail(why);
     const [first, ...others] = at(page);
@@ -131,7 +167,7 @@ export async function address(
     const input = { cardId: id, capability: "workload", config, version: page.versions["workload"] };
     const answer = await client.call(OP, input);
     if (answer.ok) {
-      changed = true;
+      changed = spent = true;
       continue;
     }
     if (!("askId" in answer)) {
@@ -157,9 +193,13 @@ export async function address(
       waiting(askId, answer.requestRecovery === "unavailable");
     else {
       const step = await next(OP, askId, answer.requestRecovery === "unavailable");
-      // `verify`: the approval was used, so the change may be there. Either way the page says what is left to do.
-      if (step.stopped === null || (step.stopped === "verify" && !approved.has(askId))) {
-        if (step.stopped !== null || !step.again) approved.add(askId);
+      if (step.stopped === null) {
+        if (!step.again) approved.add(askId);
+        continue;
+      }
+      // The approval was used, so the change was there. The page says whether it still is.
+      if (step.stopped === "verify") {
+        spent = true;
         continue;
       }
       if (step.stopped === "denied" || step.stopped === "expired" || step.stopped === "resubmit")

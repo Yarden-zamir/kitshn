@@ -10,6 +10,7 @@ import {
   getCard,
   pendingCapabilitySync,
   putCard,
+  putCfObject,
   putMember,
   putMeta,
   putRoom,
@@ -554,10 +555,79 @@ describe("another address for a page", () => {
     });
     await op(object, ana, "card.set_capability", await to("new.example.com", ana));
     expect(await connecting()).toBe("waiting");
-    await inDb(object, (sql) => sql.exec("UPDATE capability_sync SET error='Cloudflare said no.'"));
-    expect(await connecting()).toBe("failed");
+    // One object that fails writes an error to every row that waits. It counts for the card of that object only.
+    await inDb(object, (sql) => sql.exec("UPDATE capability_sync SET error='An object waits for a retry.'"));
+    const cfObject = (kind: string, key: string, error: string | null) =>
+      inDb(object, (sql) => putCfObject(sql, { kind, key, desired: {}, applied: {}, error, retryAt: null }));
+    await cfObject("dns", "broken.example.com", "no");
+    await cfObject("access_app", `${cardId}-2:broken.example.com`, "no");
+    await cfObject("dns", "new.example.com", null);
+    expect(await connecting()).toBe("waiting");
+    for (const [kind, key] of [
+      ["dns", "new.example.com"],
+      ["access_app", `${cardId}:new.example.com`],
+      ["access_policy", `${cardId}:anyone`],
+    ] as const) {
+      await cfObject(kind, key, "no");
+      expect(await connecting(), kind).toBe("failed");
+      await cfObject(kind, key, null);
+    }
+    expect(await connecting()).toBe("waiting");
     await settle();
     expect(await connecting()).toBeUndefined();
+  });
+
+  it("says failed only for the card whose object fails in a real run", async () => {
+    const { object, cardId } = await page();
+    const states = async () =>
+      Object.fromEntries(
+        (await op(object, ana, "state.read", {})).data.cards.map(
+          ({ id, connecting }: { id: string; connecting?: string }) => [
+            id === cardId ? "page" : id,
+            connecting,
+          ],
+        ),
+      );
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      instance.offlineZones = false;
+      instance["cloudflareOnce"] = undefined;
+      const old = getCard(sql, cardId)!;
+      const config = { driver: "site", hostnames: ["broken.example.com"], address: "broken.example.com" };
+      putCard(sql, {
+        ...old,
+        id: "broken",
+        name: "Broken",
+        capabilities: { workload: { ...old.capabilities.workload!, config } },
+      });
+      sql.exec(
+        "INSERT INTO capability_sync (card_id, capability, desired_version, applied_version, generation) VALUES ('broken','workload',2,NULL,'g')",
+      );
+      instance.cf.fail((call) => JSON.stringify(call).includes("broken.example.com"), 500);
+      await instance["reconcile"](Date.now() + 120_000, []).catch(() => {});
+    });
+    expect(await states()).toMatchObject({ page: "waiting", broken: "failed" });
+    await runInDurableObject(stub(object), async (instance) => {
+      instance.cf.heal();
+      await instance["reconcile"](Date.now() + 9_000_000, []);
+      instance.offlineZones = true;
+    });
+    expect(await states()).toMatchObject({ page: undefined, broken: undefined });
+  });
+
+  it("does not say that an address stops which the import from kitshn 2 still holds, until that is removed", async () => {
+    const { object, cardId, to } = await page();
+    await inDb(object, (sql) => {
+      const old = getCard(sql, cardId)!;
+      const imported = { version: 1, grantedBy: null, config: { type: "site.static", address: HOST } };
+      putCard(sql, { ...old, capabilities: { ...old.capabilities, "external:kitshn2": imported } } as never);
+    });
+    const says = async () =>
+      effects(object, (await op(object, agent, "card.set_capability", await to("new.example.com"))).askId);
+    expect(await says()).not.toContainEqual(expect.stringContaining("stops answering"));
+    // The way that `kitshn address` names.
+    const theImport = { cardId, capability: "external:kitshn2" };
+    expect((await op(object, ana, "card.remove_capability", theImport)).ok).toBe(true);
+    expect(await says()).toContainEqual(expect.stringContaining(`It stops answering at: ${HOST}`));
   });
 });
 

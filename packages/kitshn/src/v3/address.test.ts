@@ -11,6 +11,7 @@ interface Page {
   version: number;
   config: Record<string, unknown>;
   connecting?: "waiting" | "failed";
+  imported?: object;
 }
 let server: FakeKitshn;
 let out: string[];
@@ -63,11 +64,14 @@ beforeEach(async () => {
           rooms: [{ id: "team", name: "Team", parentRoomId: null, wires: [] }],
           places: [],
           members: [],
-          cards: pages.map(({ version, config, ...each }) => ({
+          cards: pages.map(({ version, config, imported, ...each }) => ({
             ...each,
             roomId: "team",
             placeId: "place-edge",
-            capabilities: { workload: { version, config, grantedBy: null } },
+            capabilities: {
+              workload: { version, config, grantedBy: null },
+              ...(imported ? { "external:kitshn2": { version: 1, config: imported, grantedBy: null } } : {}),
+            },
           })),
           myAsks: [],
           asksToAnswer: [],
@@ -128,6 +132,17 @@ const cli = (...args: string[]) =>
 const sent = () => server.calls.filter(({ path }) => path === "/op/card.set_capability");
 const said = () => err.join("\n");
 
+/** Somebody else gives the page another address before the look number `at` that sees the new one. */
+const replacedAt = (at: number) => {
+  let reads = 0;
+  before = (name) => {
+    if (name !== "state.read" || page().config["address"] !== "new.example.com" || ++reads !== at) return;
+    page().version += 1;
+    page().config = { ...page().config, hostnames: ["theirs.example.com"], address: "theirs.example.com" };
+    delete page().connecting;
+  };
+};
+
 describe("kitshn address", () => {
   it.each(["report", "old.example.com", "https://old.example.com/"])(
     "changes only the address of %s",
@@ -150,12 +165,56 @@ describe("kitshn address", () => {
     },
   );
 
-  it("says that the page has the address already, and changes nothing, also when it is named by the old one", async () => {
-    for (const wanted of ["report", "old.example.com", "old.example.com"])
-      expect(await cli(wanted, "new.example.com")).toBe(EXIT.ok);
+  it.each(["site", "file"])(
+    "says that a %s has the address already, and changes nothing, also when it is named by the old one",
+    async (look) => {
+      (page() as { look: string }).look = look;
+      for (const wanted of ["report", "old.example.com", "https://old.example.com"])
+        expect(await cli(wanted, "new.example.com", "--json")).toBe(EXIT.ok);
+      expect(sent()).toHaveLength(1);
+      expect(said()).toContain('The page "report" has this address already.');
+      expect(said()).toContain("No page has the id, address or name https://old.example.com.");
+      const [first, , last] = out.map((line) => JSON.parse(line));
+      expect(first).not.toHaveProperty("notFound");
+      expect(last).toMatchObject({
+        state: "live",
+        change: "none",
+        notFound: "https://old.example.com",
+        page: { id: "report" },
+      });
+    },
+  );
+
+  it.each([1, 3])("sends its change once, and leaves what somebody sets before look %i", async (at) => {
+    looks = 9;
+    replacedAt(at);
+    expect(await cli("report", "new.example.com", "--json")).toBe(EXIT.failed);
     expect(sent()).toHaveLength(1);
-    expect(said()).toContain('The page "report" has this address already.');
-    expect(said()).toContain("No page has the id, address or name old.example.com.");
+    expect(page().config["address"]).toBe("theirs.example.com");
+    expect(out).toEqual([]);
+    expect(said()).toContain("somebody changed the page in the meantime");
+  });
+
+  it("says when the page goes away while it still connects", async () => {
+    looks = 9;
+    let reads = 0;
+    before = (name) => {
+      if (name === "state.read" && page()?.config["address"] === "new.example.com" && ++reads === 1)
+        pages = pages.filter(({ id }) => id !== "report");
+    };
+    expect(await cli("report", "new.example.com", "--json")).toBe(EXIT.failed);
+    expect(out).toEqual([]);
+    expect(said()).toContain("The page report is gone");
+  });
+
+  it("sends nothing again on an approval that is used, when the page has another address since", async () => {
+    asks = true;
+    before = (name) => {
+      if (name === "ask.read") request!.state = "used";
+    };
+    expect(await cli("report", "new.example.com", "--wait-for-approval", "5")).toBe(EXIT.failed);
+    expect(sent()).toHaveLength(1);
+    expect(said()).toContain("does not have the address new.example.com now");
   });
 
   it("replaces the first of several addresses, and keeps the others", async () => {
@@ -190,6 +249,18 @@ describe("kitshn address", () => {
   it.each<[string, string[], () => void, string]>([
     ["no page", ["nothing", "new.example.com"], () => {}, "No page has the id, address or name nothing."],
     [
+      "a name that no page has, when another page has the address",
+      ["reprot", "taken.example.com"],
+      () => {},
+      "No page has the id, address or name reprot.",
+    ],
+    [
+      "a page from kitshn 2 that holds its address twice",
+      ["report", "new.example.com"],
+      () => (page().imported = { type: "site.static", address: "old.example.com" }),
+      "remove the capability external:kitshn2",
+    ],
+    [
       "an address of another page",
       ["report", "taken.example.com"],
       () => {},
@@ -213,12 +284,6 @@ describe("kitshn address", () => {
       "a version that connects",
       ["report", "new.example.com"],
       () => (releases = [{ state: "routing" }]),
-      "Try again in a minute",
-    ],
-    [
-      "an address that connects",
-      ["report", "new.example.com"],
-      () => ((page().connecting = "waiting"), (looks = 9)),
       "Try again in a minute",
     ],
   ])("refuses %s before anybody is asked", async (_, args, prepare, text) => {
@@ -301,6 +366,12 @@ describe("kitshn address", () => {
     times = 9;
     expect(await cli("report", "third.example.com")).toBe(EXIT.failed);
     expect(said()).toContain("Somebody keeps changing the page report.");
+    expect(page().config["address"]).toBe("new.example.com");
+  });
+
+  it("replaces an address that still connects, because one broken object of another Card keeps it waiting", async () => {
+    [page().connecting, looks] = ["waiting", 9];
+    expect(await cli("report", "new.example.com")).toBe(EXIT.ok);
     expect(page().config["address"]).toBe("new.example.com");
   });
 

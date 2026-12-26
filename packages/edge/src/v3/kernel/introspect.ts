@@ -409,7 +409,12 @@ export function readStateSummary(
     store
       .pendingCapabilitySync(source.sql)
       .filter(({ capability }) => capability === "workload")
-      .map(({ cardId, error }) => [cardId, error === null ? ("waiting" as const) : ("failed" as const)]),
+      .map(({ cardId, error }) => {
+        const card = graph.cards.get(cardId as CardId);
+        // One object that fails keeps every card waiting, so the error of the row does not say whose it is.
+        const failed = error !== null && card && store.cfObjectFails(source.sql, cardId, cardHostnames(card));
+        return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
+      }),
   );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },

@@ -37,6 +37,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   versionAt: () => null,
   branch: () => null,
   backedUp: () => false,
+  hostnamesElsewhere: () => [],
   setAt: () => null,
   backupTime: () => null,
 });

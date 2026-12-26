@@ -295,7 +295,8 @@ export const CardView = Schema.Struct({
   /** The live version of a Site on the edge. It starts with the time of its deploy in UTC, to the millisecond. */
   release: Schema.optionalKey(Schema.String),
   /**
-   * kitshn still connects the addresses that the card has now. `failed`: the last try did not work, and it tries again.
+   * kitshn still connects the addresses that the card has now. `failed`: Cloudflare refused one of its objects or did
+   * not answer, and kitshn tries again.
    * Missing: they are connected, or the card has none.
    */
   connecting: Schema.optionalKey(Schema.Literals(["waiting", "failed"])),
