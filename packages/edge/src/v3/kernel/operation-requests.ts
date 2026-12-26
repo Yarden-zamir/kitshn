@@ -1026,13 +1026,13 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-        : view.disowned && view.state === "cancelled"
-          ? [
-              STATUS.cancelled[0],
-              "The person whose name this request has did not send it, so nothing ran.",
-              STATUS.cancelled[2],
-            ]
-          : STATUS[view.state];
+          : view.disowned && view.state === "cancelled"
+            ? [
+                STATUS.cancelled[0],
+                "The person whose name this request has did not send it, so nothing ran.",
+                STATUS.cancelled[2],
+              ]
+            : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
