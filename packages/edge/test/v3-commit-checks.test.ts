@@ -436,9 +436,10 @@ describe("the check of a commit", () => {
     await passes(object, 31_000);
     expect(github.count(/check-runs/)).toBe(writes);
     await runInDurableObject(stub(object), (instance) => void instance.online.delete("mac"));
-    await passes(object, 60_000);
-    expect(github.said.at(-1)).toBe("queued: Waits for a machine: none is there");
-    expect(JSON.stringify(github.checks.at(-1)!.output)).not.toMatch(/\bmac\b/);
+    await passes(object, 2 * MINUTE);
+    const { output } = github.checks.find((check) => check.head_sha === "b".repeat(40))!;
+    expect(output.title).toBe("Waits for a machine: none is there");
+    expect(JSON.stringify(output)).not.toMatch(/\bmac\b/);
   });
 
   it("says why no machine built it, and names none", async () => {
@@ -2073,7 +2074,8 @@ describe("GitHub Actions without a free machine", () => {
     const leaves = (silent: boolean) =>
       runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
         instance.online.delete("pi");
-        instance.machineWentOffline("pi" as CardId, Date.now(), silent);
+        if (silent) instance.machineFellSilent();
+        else instance.machineWentOffline("pi" as CardId, Date.now());
         return sql.exec("SELECT target FROM deliveries").toArray();
       });
     expect(await leaves(false)).toEqual([{ target: "machine" }]);

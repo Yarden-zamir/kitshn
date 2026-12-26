@@ -358,7 +358,11 @@ describe("ConnectBridge requests", () => {
           throw new Error("Can't call WebSocket send() after close().");
         },
       };
-      const ctx = { storage: { sql }, getWebSockets: () => [socket] } as unknown as DurableObjectState;
+      const ctx = {
+        storage: { sql },
+        getWebSockets: () => [socket],
+        getWebSocketAutoResponseTimestamp: () => new Date(),
+      } as unknown as DurableObjectState;
       const bridge = new ConnectBridge(ctx, { hosts: [] } as unknown as ConnectConfig, () => {});
       await expect(bridge.stopJob(id("vps"), "job-1" as JobId)).rejects.toThrow("not connected");
       expect(vi.getTimerCount()).toBe(0);

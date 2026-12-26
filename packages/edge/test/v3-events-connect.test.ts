@@ -273,4 +273,156 @@ describe("a machine that falls silent with its connection open", () => {
     expect((await agent(box.id)).agent).toBe("disconnected");
     daemon.socket.close(1000);
   });
+
+  /** The object of kitshn itself. */
+  // oxlint-disable-next-line typescript/no-explicit-any
+  const inside = <T>(work: (instance: any) => T | Promise<T>) =>
+    runInDurableObject(kernel(), (instance) => work(instance));
+  const silent = { online: false, silent: true, version: null, os: null };
+  const statusOf = (id: string) => inside((instance) => instance.machineStatus(id));
+
+  it("notices the next silence of a machine that only pinged in between", async () => {
+    const { first, second, daemons, runs } = await two("nap");
+    const [asleep, free] = daemons;
+    ahead = SILENT_MS + 5000;
+    report(free);
+    await expect.poll(() => statusOf(first.id)).toEqual(silent);
+    // It wakes for a moment: a ping, and no report before it sleeps again.
+    ahead = 0;
+    await ping(asleep);
+    expect((await agent(first.id)).agent).toBe("connected");
+    await runs();
+    expect(await free.until("deliveries.wake")).toBeDefined();
+    expect(await claim(second)).toBeNull();
+    const before = wakes(free);
+    ahead = 3 * SILENT_MS;
+    report(free);
+    expect(await free.until("deliveries.wake", before + 1)).toBeDefined();
+    expect(await claim(second)).not.toBeNull();
+    for (const daemon of daemons) daemon.socket.close(1000);
+  });
+
+  it("tells an open map that a machine is back that somebody saw as offline, with no other machine", async () => {
+    const box = await machine("solo");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    status(daemon);
+    await ping(daemon);
+    const told: unknown[] = [];
+    const calls = await inside((instance) => {
+      const publish = instance.publish.bind(instance);
+      vi.spyOn(instance, "publish").mockImplementation((all: unknown) => {
+        for (const { event } of all as { event: { type: string; placeId?: string; status?: unknown } }[])
+          if (event.placeId === box.id && event.type === "place.status") told.push(event.status);
+        return publish(all);
+      });
+      return {
+        came: vi.spyOn(instance, "machineCameOnline"),
+        fell: vi.spyOn(instance, "machineFellSilent"),
+        left: vi.spyOn(instance, "machineWentOffline"),
+        runs: vi.spyOn(instance, "scheduleDeps"),
+      };
+    });
+    ahead = 10 * 60_000;
+    // Several people open the map. One silence is one change.
+    for (let reader = 0; reader < 3; reader++) expect((await agent(box.id)).agent).toBe("disconnected");
+    await expect.poll(() => told).toEqual([null]);
+    expect(calls.fell).toHaveBeenCalledTimes(1);
+    report(daemon);
+    await expect.poll(async () => (await agent(box.id)).agent).toBe("connected");
+    expect(told).toEqual([null, expect.objectContaining({ version: "dev" })]);
+    // Its commands and hooks go on. A `wake` Action runs only on a new connection, and only a close can push "offline".
+    expect(calls.came.mock.calls).toEqual([[box.id, false]]);
+    expect(calls.runs).not.toHaveBeenCalled();
+    expect(calls.left).not.toHaveBeenCalled();
+    const again = await box.daemon(V3_PROTOCOL);
+    expect(calls.came.mock.calls.at(-1)).toEqual([box.id, true]);
+    expect(calls.runs).toHaveBeenCalled();
+    for (const { socket } of [daemon, again]) socket.close(1000);
+  });
+
+  it("pushes nothing for a machine that connected again and then fell silent", async () => {
+    const box = await machine("push");
+    const first = await box.daemon(V3_PROTOCOL);
+    first.socket.close(1000);
+    await expect.poll(async () => (await agent(box.id)).agent).toBe("disconnected");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    status(daemon);
+    await ping(daemon);
+    const deliver = await inside((instance) =>
+      vi.spyOn(instance, "deliverPush").mockResolvedValue(undefined),
+    );
+    /** The machines of the other tests are away too. */
+    const pushes = () =>
+      deliver.mock.calls.filter(
+        (call: unknown[]) => (call[2] as { event: string }).event === `machine:${box.id}`,
+      ).length;
+    ahead = 16 * 60_000;
+    expect(await statusOf(box.id)).toEqual(silent);
+    await inside((instance) => instance.pushOfflineMachines(Date.now()));
+    expect(pushes()).toBe(0);
+    // It closes its connection and stays away.
+    daemon.socket.close(1000);
+    await expect.poll(() => statusOf(box.id)).toEqual({ online: false, version: null, os: null });
+    ahead = 33 * 60_000;
+    await inside((instance) => instance.pushOfflineMachines(Date.now()));
+    expect(pushes()).toBe(1);
+  });
+
+  it("calls a silent machine offline wherever kitshn asks for it, and still ends its Sessions", async () => {
+    const box = await machine("asked");
+    const daemon = await box.daemon(V3_PROTOCOL);
+    daemon.socket.send(
+      JSON.stringify({
+        type: "status",
+        version: "dev",
+        os: "darwin arm64",
+        plugins: [
+          {
+            plugin: "compose",
+            version: "1.0.0",
+            external: false,
+            capability: { workload: ["compose"] },
+            ops: [{ name: "compose.stats", mode: "call", level: "view" }],
+          },
+        ],
+        generation: crypto.randomUUID(),
+      }),
+    );
+    await ping(daemon);
+    const said = () =>
+      inside(async (instance) => {
+        const bridge = instance.bridge();
+        const fails = (work: Promise<unknown>) =>
+          Promise.race([
+            work.then(
+              () => "answered",
+              (error: { code?: string; message: string }) => `${error.code}: ${error.message}`,
+            ),
+            new Promise((resolve) => setTimeout(resolve, 200, "sent")),
+          ]);
+        return {
+          connected: bridge.connected(box.id),
+          job: bridge.sendJob(box.id, 1, { kind: "backup" }),
+          copies: bridge.copiesLive(box.id) !== null,
+          stop: await fails(bridge.stopJob(box.id, "j1")),
+          op: await fails(bridge.machineCall(box.id, box.id, "compose.stats", "owner", {})),
+        };
+      });
+    await expect.poll(async () => (await agent(box.id)).lastSeen).not.toBeNull();
+    expect(await said()).toEqual({ connected: true, job: true, copies: true, stop: "sent", op: "sent" });
+    const sent = daemon.messages.length;
+    ahead = 10 * 60_000;
+    expect(await said()).toEqual({
+      connected: false,
+      job: false,
+      copies: false,
+      stop: `offline: The machine ${box.id} is not connected.`,
+      op: `offline: The machine ${box.id} does not run compose.stats.`,
+    });
+    expect(daemon.messages.slice(sent)).toEqual([]);
+    expect(await op("pause.set", { paused: true, lockdown: true })).toMatchObject({ ok: true });
+    expect(await daemon.until("sessions-close")).toMatchObject({ jobIds: null });
+    expect(await op("pause.set", { paused: false })).toMatchObject({ ok: true });
+    daemon.socket.close(1000);
+  });
 });

@@ -489,7 +489,7 @@ class Turn {
     return wait ?? this.#nextLook();
   }
 
-  /** The reason why a run waits can change with no change of the run itself. */
+  /** The reason why a run waits can change with no change of the run itself. After 30 minutes it looks once an hour. */
   #nextLook(): number | null {
     const { sql, clock } = this.ports;
     const [row] = sql
@@ -498,7 +498,8 @@ class Turn {
         this.run,
       )
       .toArray();
-    return row === undefined || this.kept.silent ? null : waitAfter(clock() - row.since);
+    if (row === undefined || this.kept.silent) return null;
+    return Math.min(Math.max(3 * (clock() - row.since), FIRST_WAIT_MS), LONGEST_WAIT_MS);
   }
 
   /** One step of the run on GitHub Actions: start it, or look how it goes. */

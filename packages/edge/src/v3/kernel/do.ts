@@ -1558,7 +1558,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const bridge = this.bridge();
     if (bridge === null) return;
     const graph = () => unattendedGraph(this.ctx.storage.sql);
-    for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
+    try {
+      for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
+    } catch (wakeError) {
+      console.error("v3 daemons not woken for their deliveries", wakeError);
+    }
   }
 
   /** Runs the due deliveries of `op` handlers, one drain at a time; a call during a drain makes it look once more. */
@@ -2983,36 +2987,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The daemon of a place disconnected: the place waits for `MACHINE_OFFLINE_GRACE_MS`, and the alarm then pushes it
    * when it is still offline. Its work goes to the others now. A daemon that starts again is away for a moment too, so
-   * only a `silent` machine ends the runs that no other one can take. It never throws, because a socket close calls it.
+   * this ends no run that only it could take. It never throws, because a socket close calls it.
    * Known limit: a socket that ends with no close event, such as on a deploy of the Worker, starts no episode, so a
    * machine that never connects again after it pushes nothing; the bell still shows it.
    */
-  machineWentOffline(placeId: CardId, now: number, silent = false): void {
+  machineWentOffline(placeId: CardId, now: number): void {
     try {
       noteMachineOffline(this.ctx.storage.sql, placeId, now);
     } catch (noteError) {
       console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
       return;
     }
-    if (silent) this.deliveriesDue();
-    else
-      try {
-        this.wakeForRuns(now);
-      } catch (wakeError) {
-        console.error(`v3 machines not woken after ${placeId} left`, wakeError);
-      }
+    this.wakeForRuns(now);
+    this.planInBackground(null);
+  }
+
+  /** A machine fell silent. It counts as offline, but it pushes nothing: a laptop sleeps and wakes many times. */
+  machineFellSilent(): void {
+    this.deliveriesDue();
     this.planInBackground(null);
   }
 
   /**
    * Pushes each machine whose grace time ended at `now` and that is still offline (`machinePush`). A machine that
-   * connected again, or whose place card went away, pushes nothing. The alarm calls it; tests call it with a chosen
+   * connected again, also one that is silent now, or whose place card went away, pushes nothing. The alarm calls it; tests call it with a chosen
    * time. Known limit: these pushes share the subrequests of the alarm run with the reconciler (K-406), so a push
    * over the limit fails and is logged. Revisit if offline pushes get lost.
    */
   async pushOfflineMachines(now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const due = takeOfflineDue(sql, now).filter((placeId) => !this.machineStatus(placeId).online);
+    const due = takeOfflineDue(sql, now).filter((placeId) => {
+      const { online, silent } = this.machineStatus(placeId);
+      return !online && !silent;
+    });
     if (due.length === 0) return;
     const graph = pushGraph(sql);
     await Promise.all(
@@ -3682,7 +3689,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
                   console.error("v3 reconcile after a daemon exposure change not scheduled", scheduleError);
                 }),
-              (placeId, silent) => this.machineWentOffline(placeId, Date.now(), silent),
+              (placeId) => this.machineWentOffline(placeId, Date.now()),
               {
                 redeem: (placeId, message, protocol) =>
                   redeemPass(
@@ -3723,7 +3730,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
-              (placeId) => this.machineCameOnline(placeId),
+              (placeId, connected) => this.machineCameOnline(placeId, connected),
               (placeId) => this.machineBooted(placeId),
               this.events(),
               (entries) => {
@@ -3795,6 +3802,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 connected: (placeId, computer) => this.copies.machineConnected(placeId, computer),
                 said: (placeId, says) => this.copies.machineSaid(placeId, says),
               },
+              () => this.machineFellSilent(),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -5171,17 +5179,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * A machine connected again: each site with a `queue` hook to one of its cards sends its waiting calls now instead
-   * of at their next retry. No other site wakes.
+   * A machine is back: each site with a `queue` hook to one of its cards sends its waiting calls now instead of at their
+   * next retry. No other site wakes. `connected`: on a new connection.
    */
-  private machineCameOnline(placeId: CardId): void {
+  private machineCameOnline(placeId: CardId, connected: boolean): void {
     if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
-    this.ctx.waitUntil(
-      runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
-        console.error(`v3 wake Actions of ${placeId} failed`, error);
-      }),
-    );
+    if (connected)
+      this.ctx.waitUntil(
+        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
+          console.error(`v3 wake Actions of ${placeId} failed`, error);
+        }),
+      );
+    // It asks for runs by itself when it connects.
+    else this.wakeForRuns(Date.now());
     let sites: CardId[];
     try {
       sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
