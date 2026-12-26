@@ -2,17 +2,18 @@ import kitshn from "/_kitshn/sdk.js";
 import { COLORS, SIZE, replay, settings } from "./pattern.js";
 
 const $ = (selector) => document.querySelector(selector);
-const doc = kitshn.state({ debounceMs: 150 });
+const doc = kitshn.state();
 const strokes = kitshn.collection("strokes");
-
-let me = { signedIn: false, canUse: false };
-let current = { value: null };
+let me = { canUse: false };
+let state = null;
 let rows = [];
 let color = "coral";
-let connections = 0;
+let reads = 0;
 
-// The rows of one canvas, oldest first, in pages of 200.
-async function readStrokes(epoch) {
+// Every stroke of the current canvas, oldest first. Only the newest read may render.
+async function refresh() {
+  const read = ++reads;
+  const { epoch } = settings(state);
   const all = [];
   let cursor;
   do {
@@ -20,193 +21,85 @@ async function readStrokes(epoch) {
     all.push(...page.rows);
     cursor = page.cursor ?? undefined;
   } while (cursor);
-  return all;
-}
-
-let reading = null;
-let again = false;
-// One read at a time; a change during a read reads once more after it.
-async function refresh() {
-  if (reading) {
-    again = true;
-    return reading;
-  }
-  reading = (async () => {
-    do {
-      again = false;
-      rows = await readStrokes(settings(current.value).epoch);
-    } while (again);
-    reading = null;
-    render();
-  })().catch((error) => {
-    reading = null;
-    $("#status").textContent = `Could not read the strokes (${error.status ?? error.message}).`;
-  });
-  return reading;
-}
-
-function short(principalId) {
-  if (principalId === null) return "a guest";
-  if (principalId === me.principalId) return "you";
-  return principalId.length > 14 ? principalId.slice(0, 12) + "…" : principalId;
-}
-
-function renderPalette() {
-  const palette = $("#palette");
-  for (const [name, hex] of Object.entries(COLORS)) {
-    const label = document.createElement("label");
-    label.className = "swatch";
-    label.style.setProperty("--swatch", hex ?? "var(--paper)");
-    const input = Object.assign(document.createElement("input"), {
-      type: "radio",
-      name: "color",
-      value: name,
-    });
-    input.checked = name === color;
-    input.onchange = () => (color = name);
-    label.append(input, document.createTextNode(name));
-    palette.append(label);
-  }
-}
-
-function renderGrid(grid) {
-  const box = $("#grid");
-  if (box.childElementCount === 0) {
-    for (let y = 0; y < SIZE; y++)
-      for (let x = 0; x < SIZE; x++) {
-        const cell = Object.assign(document.createElement("button"), { type: "button", className: "cell" });
-        cell.dataset.x = String(x);
-        cell.dataset.y = String(y);
-        cell.onclick = () => paint(x, y);
-        box.append(cell);
-      }
-  }
-  for (const cell of box.children) {
-    const fill = grid[Number(cell.dataset.y)][Number(cell.dataset.x)];
-    cell.style.background = fill ?? "";
-    const name = Object.keys(COLORS).find((key) => COLORS[key] === fill) ?? "paper";
-    cell.setAttribute("aria-label", `Cell ${cell.dataset.x}, ${cell.dataset.y}: ${name}`);
-    cell.disabled = !me.canUse;
-  }
-}
-
-function renderWallpaper(grid, repeat) {
-  const wall = $("#wallpaper");
-  const tile = grid
-    .flat()
-    .map((fill) => `<i style="background:${fill ?? "var(--paper)"}"></i>`)
-    .join("");
-  wall.style.setProperty("--repeat", String(repeat));
-  wall.innerHTML = Array(repeat * repeat)
-    .fill(`<div class="tile">${tile}</div>`)
-    .join("");
+  if (read === reads) render((rows = all));
 }
 
 function render() {
-  const set = settings(current.value);
-  const { grid, ignored } = replay(rows, current.value);
-  $("#title").textContent = set.title;
-  document.title = set.title;
-  renderGrid(grid);
-  renderWallpaper(grid, set.repeat);
-  const form = $("#design");
-  if (document.activeElement !== form.title) form.title.value = set.title;
-  form.symmetry.value = set.symmetry;
-  form.repeat.value = String(set.repeat);
-  form.repeatOut.value = String(set.repeat);
-  for (const field of [form.title, form.symmetry, form.repeat, $("#fresh")]) field.disabled = !me.canUse;
-  $("#log").replaceChildren(
-    ...rows
-      .slice(-6)
-      .reverse()
-      .map((row) => {
-        const item = document.createElement("li");
-        item.textContent = `${short(row.createdBy)}: ${row.data.color} at ${row.data.x}, ${row.data.y}`;
-        return item;
-      }),
-  );
-  $("#ignored").textContent = ignored.length
-    ? `${ignored.length} stroke${ignored.length === 1 ? "" : "s"} broke a rule and count for nothing (${ignored.at(-1).reason}).`
-    : "";
-  const mine = rows.findLast((row) => me.principalId && row.createdBy === me.principalId);
-  $("#undo").disabled = !me.canUse || mine === undefined;
-}
-
-async function paint(x, y) {
-  if (!me.canUse) return;
-  try {
-    await strokes.add({ x, y, color, epoch: settings(current.value).epoch });
-  } catch (error) {
-    $("#status").textContent = `That stroke was refused (${error.status ?? error.message}).`;
+  const set = settings(state);
+  const { grid, ignored } = replay(rows, state);
+  for (const cell of $("#grid").children) {
+    const fill = grid[cell.dataset.y][cell.dataset.x];
+    const name = Object.keys(COLORS).find((key) => COLORS[key] === fill) ?? "paper";
+    cell.style.background = fill ?? "";
+    cell.setAttribute("aria-label", `Cell ${cell.dataset.x}, ${cell.dataset.y}: ${name}`);
+    cell.disabled = !me.canUse;
   }
+  const tile = grid
+    .flat()
+    .map((fill) => `<i style="background:${fill ?? "transparent"}"></i>`)
+    .join("");
+  $("#wallpaper").style.setProperty("--repeat", set.repeat);
+  $("#wallpaper").innerHTML = `<div class="tile">${tile}</div>`.repeat(set.repeat * set.repeat);
+  const form = $("#design");
+  form.symmetry.value = set.symmetry;
+  form.repeat.value = set.repeat;
+  for (const field of form.elements) field.disabled = !me.canUse;
+  $("#ignored").textContent = ignored.length
+    ? `${ignored.length} stroke(s) broke a rule and paint nothing: ${ignored.at(-1).reason}.`
+    : "";
 }
 
 function signIn() {
-  // A sign-in page refuses to open in a frame, so a framed page signs in in its own tab and reloads after.
-  if (window.top !== window) {
-    window.open(
-      location.origin + "/_kitshn/login?next=" + encodeURIComponent(location.pathname),
-      "_blank",
-      "noopener",
-    );
-    $("#status").textContent = "Sign in in the new tab, then reload this card.";
-  } else kitshn.login();
+  // Login pages refuse frames: a framed page signs in in a tab of its own, then reloads.
+  if (window.top === window) return kitshn.login();
+  window.open(`/_kitshn/login?next=${encodeURIComponent(location.pathname)}`, "_blank");
+  $("#status").textContent = "Sign in in the new tab, then reload.";
 }
 
-async function start() {
-  $("#host").textContent = location.host;
-  renderPalette();
-  me = await kitshn.me();
-  const who = $("#who");
-  if (!me.signedIn) {
-    const button = Object.assign(document.createElement("button"), {
-      type: "button",
-      textContent: "Sign in to paint",
-    });
-    button.onclick = signIn;
-    who.replaceChildren("You are watching. ", button);
-  } else
-    who.textContent = me.canUse
-      ? `You paint as ${me.name ?? me.principalId}.`
-      : `${me.name ?? me.principalId} may watch, not paint.`;
-
-  const form = $("#design");
-  form.title.onchange = () => doc.patch({ title: form.title.value });
-  form.symmetry.onchange = () => doc.patch({ symmetry: form.symmetry.value });
-  form.repeat.oninput = () => {
-    form.repeatOut.value = form.repeat.value;
-    doc.patch({ repeat: Number(form.repeat.value) });
-  };
-  $("#fresh").onclick = () => doc.patch({ epoch: settings(current.value).epoch + 1 });
-  $("#undo").onclick = async () => {
-    const mine = rows.findLast((row) => row.createdBy === me.principalId);
-    if (mine) await strokes.delete(mine.id, { ifRevision: mine.revision }).catch(() => refresh());
-  };
-
-  kitshn.onPresence(({ members, anonymous }) => {
-    $("#here").replaceChildren(
-      ...members.map((member) => Object.assign(document.createElement("li"), { textContent: member.name })),
-      ...(anonymous
-        ? [Object.assign(document.createElement("li"), { textContent: `${anonymous} guest(s)` })]
-        : []),
-    );
-  });
-  doc.subscribe((entry) => {
-    const epoch = settings(current.value).epoch;
-    current = entry;
-    if (settings(entry.value).epoch !== epoch) refresh();
-    else render();
-  });
-  strokes.subscribe((message) => {
-    if (message.type === "connected") {
-      connections++;
-      $("#status").textContent = connections === 1 ? "Live" : `Live again (reconnected ${connections - 1}×)`;
-    }
-    refresh();
-  });
-  render();
+for (const [name, hex] of Object.entries(COLORS)) {
+  const label = document.createElement("label");
+  label.style.setProperty("--swatch", hex ?? "transparent");
+  label.innerHTML = `<input type="radio" name="color" value="${name}" ${name === color ? "checked" : ""}> ${name}`;
+  label.onchange = () => (color = name);
+  $("#palette").append(label);
 }
+for (let y = 0; y < SIZE; y++)
+  for (let x = 0; x < SIZE; x++) {
+    const cell = Object.assign(document.createElement("button"), { type: "button" });
+    Object.assign(cell.dataset, { x, y });
+    cell.onclick = () =>
+      strokes.add({ x, y, color, epoch: settings(state).epoch }).catch((error) => {
+        $("#status").textContent = `That stroke was refused (${error.status}).`;
+      });
+    $("#grid").append(cell);
+  }
 
-start().catch((error) => {
-  $("#status").textContent = `This page could not start (${error.status ?? error.message}).`;
+const form = $("#design");
+form.symmetry.onchange = () => doc.patch({ symmetry: form.symmetry.value });
+form.repeat.onchange = () => doc.patch({ repeat: Number(form.repeat.value) });
+form.fresh.onclick = () => doc.patch({ epoch: settings(state).epoch + 1 });
+
+me = await kitshn.me();
+if (!me.signedIn)
+  $("#who").replaceChildren(
+    "You are watching. ",
+    Object.assign(document.createElement("button"), { textContent: "Sign in to paint", onclick: signIn }),
+  );
+else $("#who").textContent = me.canUse ? `You paint as ${me.name}.` : `${me.name} may watch, not paint.`;
+
+kitshn.onPresence(({ members, anonymous }) => {
+  $("#here").textContent = [
+    ...members.map((member) => member.name),
+    ...(anonymous ? [`${anonymous} guest(s)`] : []),
+  ].join(", ");
+});
+doc.subscribe(({ value }) => {
+  const canvas = settings(state).epoch;
+  state = value;
+  if (settings(value).epoch !== canvas) refresh();
+  else render();
+});
+strokes.subscribe((message) => {
+  if (message.type === "connected") $("#status").textContent = "Live";
+  refresh();
 });

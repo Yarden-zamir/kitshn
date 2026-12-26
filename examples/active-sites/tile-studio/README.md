@@ -6,18 +6,18 @@ The tile is never stored. Each page replays the strokes of the current canvas un
 
 | What | Where | Who |
 | --- | --- | --- |
-| Settings: name, symmetry, repeat, canvas number | the state document (`site.kv_get` and `site.kv_patch` with key `state`) | read: `view`, write: `use` |
-| Strokes: `{ x, y, color, epoch }` | collection `strokes` | read: `view`, add: `use`, take back: its author or `control` |
+| Settings: symmetry, repeat, canvas number | the state document (`site.kv_get` and `site.kv_patch` with key `state`) | read: `view`, write: `use` |
+| Strokes: `{ x, y, color, epoch }` | collection `strokes` | read: `view`, add: `use`, delete: its author or `control` |
 
 ## Play
 
 1. Open the Site. Without a login, the page says that you are watching and offers **Sign in to paint**.
-2. Pick a color and click cells. **Paper** erases. **Take back my last stroke** removes your own last stroke.
+2. Pick a color and click cells. **Paper** erases.
 3. Change **Symmetry** or **Repeat** and watch the tile and the wallpaper change on every open page.
 4. **New canvas** starts an empty tile. The strokes of the old canvas stay in the collection.
-5. Open the Site in a second tab or on a second device, or have a second person open it. Their names show at the top while they are there.
+5. Open the Site in a second tab or on a second device, or have a second person open it. Their names show next to **Here** while they are there.
 
-Each control is a button, a select or a slider with a label, so a keyboard or screen reader reaches each cell by its position and color.
+Each control is a labelled button, select or field. A keyboard or screen reader reaches each cell by its position and its color.
 
 ## Let an agent play
 

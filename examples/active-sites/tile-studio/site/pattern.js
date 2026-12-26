@@ -15,20 +15,16 @@ export const COLORS = {
 
 export const SYMMETRIES = ["none", "mirror", "quad"];
 
-export const DEFAULTS = { title: "Tile Studio", symmetry: "none", repeat: 3, epoch: 0 };
+export const DEFAULTS = { symmetry: "none", repeat: 3, epoch: 0 };
 
 /** The settings of the state document, with each missing or wrong field replaced by its default. */
 export function settings(doc) {
   const value = doc && typeof doc === "object" ? doc : {};
-  const title =
-    typeof value.title === "string" && value.title.trim() !== ""
-      ? value.title.trim().slice(0, 60)
-      : DEFAULTS.title;
   const symmetry = SYMMETRIES.includes(value.symmetry) ? value.symmetry : DEFAULTS.symmetry;
   const repeat =
     Number.isInteger(value.repeat) && value.repeat >= 1 && value.repeat <= 4 ? value.repeat : DEFAULTS.repeat;
   const epoch = Number.isInteger(value.epoch) && value.epoch >= 0 ? value.epoch : DEFAULTS.epoch;
-  return { title, symmetry, repeat, epoch };
+  return { symmetry, repeat, epoch };
 }
 
 /** Why a stroke does not count, or null. Row shapes check types; these are the rules of the game. */

@@ -45,9 +45,8 @@ test("a stroke that breaks a rule counts for nothing and says why", () => {
 
 test("settings fall back to their defaults one field at a time", () => {
   assert.deepEqual(settings(null), DEFAULTS);
-  assert.deepEqual(settings({ symmetry: "spiral", repeat: 9, epoch: -1, title: " " }), DEFAULTS);
-  assert.deepEqual(settings({ symmetry: "quad", repeat: 2, epoch: 3, title: "Kitchen floor" }), {
-    title: "Kitchen floor",
+  assert.deepEqual(settings({ symmetry: "spiral", repeat: 9, epoch: -1 }), DEFAULTS);
+  assert.deepEqual(settings({ symmetry: "quad", repeat: 2, epoch: 3 }), {
     symmetry: "quad",
     repeat: 2,
     epoch: 3,

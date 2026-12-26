@@ -67,11 +67,10 @@ await preview("use", async (origin) => {
     await kitshn.collection("strokes").add({ x: 12, y: 0, color: "coral", epoch: 0 });
   });
   await cell(a, 4, 4).and(a.locator('[aria-label$=": coral"]')).waitFor();
-  await a.getByText(/1 stroke broke a rule/).waitFor();
+  await a.getByText(/1 stroke\(s\) broke a rule/).waitFor();
   if (shots) await a.screenshot({ path: `${shots}/tile-studio-live.png`, fullPage: true });
 
-  // Take back the last own stroke, then a new canvas starts empty for both pages.
-  await a.getByRole("button", { name: "Take back my last stroke" }).click();
+  // A new canvas starts empty for both pages.
   await a.getByRole("button", { name: "New canvas" }).click();
   await cell(b, 1, 2).and(b.locator('[aria-label$=": paper"]')).waitFor();
 
@@ -89,7 +88,7 @@ await preview("use", async (origin) => {
     const chat = await context.newPage();
     await chat.goto(`http://localhost:${host.address().port}/`);
     const framed = chat.frameLocator("iframe");
-    await framed.getByText(/^Live/).waitFor();
+    await framed.getByText("Live", { exact: true }).waitFor();
     await framed.getByLabel("leaf").check();
     await cell(framed, 0, 0).click();
     await cell(a, 0, 0).and(a.locator('[aria-label$=": leaf"]')).waitFor();
