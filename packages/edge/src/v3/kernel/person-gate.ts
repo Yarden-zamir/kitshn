@@ -9,7 +9,7 @@ import {
   type evaluateRule,
   EVERYONE_MEMBER_ID,
   getLeaf,
-  isRestrictedVerifier,
+  isStandardVerifier,
   isActive,
   KITSHN_ROOM_ID,
   leavesOf,
@@ -65,7 +65,7 @@ export function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
   const asked = leaves.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : leaves;
   return [...asked].filter((id) => {
     const member = graph.members.get(id);
-    return member?.kind === "leaf" && id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(member.verifier);
+    return member?.kind === "leaf" && id !== EVERYONE_MEMBER_ID && isStandardVerifier(member.verifier);
   });
 }
 

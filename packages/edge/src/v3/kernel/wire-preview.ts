@@ -13,7 +13,7 @@ import {
   checkK105,
   compileAccess,
   daemonGrants,
-  mapGrants,
+  effectiveAudience,
   evaluateAnswer,
   evaluateRule,
   holdsGrant,
@@ -36,7 +36,7 @@ import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
 import { impactTargets, type PolicyMap } from "../sharing/map.ts";
 import { pickApprover, type Caller } from "./op.ts";
-import { allowsWireEdit } from "./oauth-members.ts";
+import { guestApproverProblem } from "./suggest.ts";
 import { shownGraph } from "./shown-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
@@ -144,7 +144,7 @@ export function accessAudience(
 ) {
   const { now, memberId } = context;
   return {
-    grants: [...mapGrants(snapshot, target, now)].flatMap((grant) => {
+    grants: effectiveAudience(snapshot, target, now).grants.flatMap((grant) => {
       const { source, leafId, level, ops, asks, self, endsAt, needsPasskey } = grant;
       const proposed = change !== undefined && source.wireId === change.id;
       if (!proposed && !wires.has(source.wireId)) return [];
@@ -198,7 +198,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     if (![...targets].some((t) => t.id === next.targetId)) return unavailable;
     const known = { ...graph, members: new Map([...graph.members].filter(([id]) => !unseen.includes(id))) };
     if (
-      !allowsWireEdit(known, old, next) ||
+      guestApproverProblem(known, next.asks) !== null ||
       (next.targetKind === "room" && next.targetId === PRIVATE_ROOM_ID) ||
       [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(known.members.get(id))) ||
       signedInWireProblem(graph, next) !== null
@@ -255,9 +255,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     !unseen.length &&
     recipient &&
     (recipient.kind === "leaf"
-      ? recipient.verifier === "oauth" ||
-        recipient.verifier === "proxy_token" ||
-        receivesWire(next, recipient.verifier)
+      ? recipient.verifier === "proxy_token" || receivesWire(next, recipient.verifier)
       : full)
       ? requestedWireEffects(
           shown,

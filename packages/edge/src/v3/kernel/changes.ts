@@ -12,7 +12,7 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
-  isRestrictedVerifier,
+  isStandardVerifier,
   principalOf,
   type JsonValue,
 } from "@kitshn/core";
@@ -575,7 +575,7 @@ export function answerable(
   const choices = approvals.map(({ memberId, self }) => ({
     self,
     ids: [...(graph.leavesOf.get(memberId) ?? [])].filter(
-      (id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier),
+      (id) => id !== EVERYONE_MEMBER_ID && isStandardVerifier(getLeaf(graph, id).verifier),
     ),
   }));
   if (recipients.length === 0) return distinctAssignment(choices.map(({ ids }) => ids.map(principal)));

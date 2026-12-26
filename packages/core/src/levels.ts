@@ -10,14 +10,19 @@ export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b
 /** Future SSO verifiers extend this union. `everyone` proves nothing: only the built-in `everyone` Member has it. */
 export const STANDARD_VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
 export type StandardVerifier = (typeof STANDARD_VERIFIERS)[number];
-export const RESTRICTED_VERIFIERS = ["oauth", "proxy_token"] as const;
+export const RESTRICTED_VERIFIERS = ["proxy_token"] as const;
 export type RestrictedVerifier = (typeof RESTRICTED_VERIFIERS)[number];
-export const VERIFIERS = [...STANDARD_VERIFIERS, ...RESTRICTED_VERIFIERS] as const;
+/** `oauth`: an app that a person connected. It holds Wires like every other Member, and only its connection makes it. */
+export const VERIFIERS = [...STANDARD_VERIFIERS, "oauth", ...RESTRICTED_VERIFIERS] as const;
 export type Verifier = (typeof VERIFIERS)[number];
 
-/** True for non-standard verifiers (`oauth`, `proxy_token`) that never enter the ordinary audience or sets. */
+/** True for a verifier (`proxy_token`) that never enters the ordinary audience or sets. */
 export const isRestrictedVerifier = (verifier: Verifier | null | undefined): verifier is RestrictedVerifier =>
-  verifier === "oauth" || verifier === "proxy_token";
+  verifier === "proxy_token";
 
+/**
+ * Whether Access or a machine proves this login. What stands for somebody needs one: a Member that `member.set` writes,
+ * a part of an account, and whoever approves a request.
+ */
 export const isStandardVerifier = (verifier: Verifier): verifier is StandardVerifier =>
-  !isRestrictedVerifier(verifier);
+  (STANDARD_VERIFIERS as readonly Verifier[]).includes(verifier);

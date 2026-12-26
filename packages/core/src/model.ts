@@ -207,7 +207,7 @@ export type Wire = Target & {
  */
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
-/** Restricted verifiers (`oauth`, `proxy_token`) have no ordinary caller authority, including public grants. */
+/** A restricted verifier (`proxy_token`) has no ordinary caller authority, including public grants. */
 export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
   const member = graph.members.get(caller);
   if (member?.kind !== "leaf" || isRestrictedVerifier(member.verifier)) return new Set();

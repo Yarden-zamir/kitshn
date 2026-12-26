@@ -1670,7 +1670,7 @@ describe("OAuth Members", () => {
     return object;
   }
 
-  it("reads an OAuth Member without admitting it to the generic kernel", async () => {
+  it("shows a connected app on the map, and lets no generic route take its name", async () => {
     const object = await connected();
     const owner = await request(object, "ana", "/api/state");
     expect(owner.status).toBe(200);
@@ -1699,27 +1699,24 @@ describe("OAuth Members", () => {
         wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
       ),
     );
-    const grouping = await op(object, "agent", "member.set", {
-      memberId: null,
-      kind: "set",
-      name: "Team",
-      memberIds: [id],
-    });
+    const account = { memberId: null, kind: "identity", name: "Ana", leafIds: [id] };
+    const grouping = await op(object, "agent", "member.set", account);
     expect(grouping.body.error?.code).toBe("invalid");
     expect(grouping.body.askId).toBeUndefined();
-    const proposal = await op(object, "agent", "wire.set", { ...share("app"), who: id });
-    expect(proposal.body.error?.code).toBe("invalid");
-    expect(proposal.body.askId).toBeUndefined();
+    const approver = await op(object, "ana", "wire.set", { ...share("app"), who: "bob", asks: id });
+    expect(approver.body.error).toMatchObject({
+      code: "invalid",
+      message: "A connected app or a proxy token cannot approve requests.",
+    });
   });
 
-  it("refuses manual creation, conversion in either direction, rebinding and membership", async () => {
+  it("refuses manual creation, conversion in either direction, rebinding, a new name and an account", async () => {
     const object = await connected();
     for (const input of [
       { ...leaf, memberId: null, externalId: "new" },
       { ...leaf, memberId: "bob", externalId: "new" },
       { ...leaf, memberId: id, verifier: "person", externalId: "app@example.com" },
       { ...leaf, memberId: id, externalId: "new" },
-      { memberId: null, name: "Group", kind: "set", memberIds: [id] },
       { memberId: null, name: "Identity", kind: "identity", leafIds: [id] },
     ]) {
       expect((await op(object, "ana", "member.set", input)).body.error?.code).toBe("invalid");
@@ -1730,73 +1727,40 @@ describe("OAuth Members", () => {
     });
   });
 
-  it("only narrows the existing finite Card grant and never restores it through Undo", async () => {
+  it("takes any Wire that a Member can take, joins a group, and Undo works for both", async () => {
     const object = await connected();
-    const grant = {
-      ...share("app"),
-      wireId: "consent",
-      who: id,
-      level: "use" as const,
-      targetKind: "card" as const,
-      ops: ["jobs.list", "jobs.get"],
-      endsAt: Date.now() + HOUR,
-      asks: "ana",
-      needsPasskey: true,
+    const change = async (name: string, input: unknown) => {
+      const { body } = await op(object, "ana", name, input);
+      expect(body).toMatchObject({ ok: true });
+      return body.data!;
     };
-    const { wireId, ...fields } = grant;
-    await inDb(object, (sql) => putWire(sql, wire(wireId, fields)));
-    const preview = await op(object, "ana", "state.access", {
-      _passive: true,
-      call: { op: "wire.set", input: { ...grant, ops: null } },
+    const room = { ...share("team"), targetKind: "room", who: id, level: "use" };
+    const { wireId, changeId } = await change("wire.set", room);
+    await change("wire.set", { ...room, wireId, level: "control", ops: ["jobs.*"], asks: "ana" });
+    await change("wire.delete", { wireId });
+    const [last] = await inDb(object, (sql) => store.recentChanges(sql, 1));
+    await change("change.undo", { changeId: String(last!.id) });
+    expect(await inDb(object, (sql) => getWire(sql, String(wireId)))).toMatchObject({ who: id, asks: "ana" });
+    expect(changeId).toBeTruthy();
+    const group = { memberId: null, kind: "set", name: "Helpers", memberIds: [id] };
+    const { memberId } = await change("member.set", group);
+    expect(await inDb(object, (sql) => membersOf(sql, String(memberId)))).toEqual([id]);
+  });
+
+  it("ends with its Member, for good: Undo brings neither the app nor its Wires back", async () => {
+    const object = await connected();
+    await op(object, "ana", "wire.set", { ...share("app"), who: id });
+    const gone = await op(object, "ana", "member.delete", { memberId: id });
+    const changeId = gone.body.data?.changeId;
+    expect((await op(object, "ana", "change.undo", { changeId })).body.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("Connect it again from the app"),
     });
-    expect(preview.body.data).toMatchObject({ kind: "blocked", reason: "invalid-wire" });
-    for (const edit of [
-      { wireId: null },
-      { who: "bob" },
-      { targetId: "vault" },
-      { targetKind: "room", targetId: "kitshn" },
-      { level: "control" },
-      { endsAt: null },
-      { endsAt: grant.endsAt + 1 },
-      { asks: null },
-      { needsPasskey: false },
-      { ops: null },
-      { ops: ["*"] },
-      { ops: ["secrets.read.KEY"] },
-      { ops: ["jobs.list", "jobs.get", "jobs.run"] },
-      { wireId: null, who: "bob", asks: id },
-    ]) {
-      expect((await op(object, "ana", "wire.set", { ...grant, ...edit })).body.error?.code).toBe("invalid");
-    }
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toEqual({ id: wireId, ...fields });
-    const narrowing = await op(object, "ana", "state.access", {
-      _passive: true,
-      call: { op: "wire.set", input: { ...grant, level: "view", ops: ["jobs.list"] } },
-    });
-    expect(narrowing.body.data?.effects).toEqual([
-      expect.stringContaining("Replace"),
-      expect.stringContaining("jobs.list"),
-    ]);
-    const reduce = async (name: string, input: unknown) => {
-      const result = await op(object, "ana", name, input);
-      expect(result.body.ok).toBe(true);
-      const undo = await op(object, "ana", "change.undo", { changeId: result.body.data?.changeId });
-      expect(undo.body.error?.code).toBe("refused");
-      return String(result.body.data?.changeId);
-    };
-    await reduce("wire.set", { ...grant, level: "view", ops: ["jobs.list"], endsAt: grant.endsAt - 1000 });
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({
-      level: "view",
-      ops: ["jobs.list"],
-    });
-    const changeId = await reduce("wire.delete", { wireId });
-    // Even a historical patch without the Undo marker cannot recreate the grant.
+    // Even a patch without that mark cannot make the Member again.
     await inDb(object, (sql) => {
-      sql.exec("UPDATE changes SET undo_blocked=NULL WHERE id=?", changeId);
+      sql.exec("UPDATE changes SET undo_blocked=NULL WHERE id=?", String(changeId));
     });
     expect((await op(object, "ana", "change.undo", { changeId })).body.error?.code).toBe("invalid");
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
-    await reduce("member.delete", { memberId: id });
     expect(await inDb(object, (sql) => getMember(sql, id))).toBeNull();
   });
 });

@@ -102,7 +102,6 @@ import {
   type PlaceCandidate,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
-import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
@@ -1093,7 +1092,6 @@ function deployView(
             (member) =>
               // Its request says who gets in (`SIGNED_IN_LINE`) only when the recipe suggests it.
               (member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires)) &&
-              !isOAuth(member) &&
               !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
           )
           .map((member) => ({
@@ -1141,7 +1139,7 @@ export type AskView = ReturnType<typeof askView>;
  */
 export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
   const leaf = graph.members.get(viewer);
-  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
+  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
   if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
   if (approvers.has(viewer)) return isPerson(graph, viewer) || !decodeSpec(ask.spec).newApp?.owner;
@@ -1663,11 +1661,8 @@ function mapEffects(
     lines.push(...requestedWireEffects(after, terms, sees, combinedRequirements(after, wire.id)).lines);
     gained.push(wire);
   }
-  const gone = [...before.wires.values()].filter(({ id }) => !after.wires.has(id));
-  if (gone.some(({ who }) => isOAuth(before.members.get(who)))) lines.push(OAUTH_STAYS_OUT);
   return { lines, gained };
 }
-const OAUTH_STAYS_OUT = line.final("Undo cannot give a connected app its access back.");
 
 /** What becomes of an app that turns into a Site on `place`. */
 export const moveLines = (
@@ -1722,7 +1717,6 @@ export function proposedEffects(
       const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
       if (spec.op === "wire.delete") headline = text;
       add(text);
-      if (spec.op === "wire.delete" && isOAuth(graph.members.get(wire.who))) lines.push(OAUTH_STAYS_OUT);
     }
   }
   // What a new app needs is what its approver holds. The repository gets none of it.

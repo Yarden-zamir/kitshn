@@ -944,9 +944,20 @@ export const ADDITIONS: readonly Addition[] = [
   // Only a subscription with `startTimeout` or a fallback writes here.
   "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
   ...OAUTH_INDEXES,
-  `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
+  // An app joins groups like every other Member. An older kitshn that comes back makes its trigger again by itself.
+  "DROP TRIGGER IF EXISTS member_edges_no_oauth",
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth_account BEFORE INSERT ON member_edges
     WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
-    BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`,
+      AND (SELECT identity FROM members WHERE id = NEW.set_id) = 1
+    BEGIN ${fail("OAuth Members cannot join an account")}; END`,
+  // Whatever deletes the Member of an app ends its connection and every token with it.
+  `CREATE TRIGGER IF NOT EXISTS members_oauth_delete BEFORE DELETE ON members WHEN OLD.verifier = 'oauth'
+    BEGIN
+      UPDATE oauth_tokens SET revoked_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE revoked_at IS NULL AND connection_id IN (SELECT id FROM oauth_connections WHERE member_id = OLD.id);
+      UPDATE oauth_connections SET state = 'revoked', revoked_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE member_id = OLD.id AND state = 'connected';
+    END`,
   `CREATE TRIGGER IF NOT EXISTS members_no_oauth_conversion BEFORE UPDATE OF verifier, external_id ON members
     WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)

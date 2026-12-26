@@ -83,8 +83,8 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
       const member = getMember(graph, id);
       if (id === KERNEL_SETS.signedIn.id) throw new OrganizeError(SIGNED_IN_TARGET_MESSAGE);
       if (isSelfReportedSet(member)) throw new OrganizeError(`${id} ${SELF_REPORTED_SET_MESSAGE}.`);
-      if (member.kind === "leaf" && member.verifier === "oauth")
-        throw new OrganizeError("A connected app cannot receive or approve a Room Wire.");
+      if (id === wire.asks && member.kind === "leaf" && member.verifier === "oauth")
+        throw new OrganizeError("A connected app cannot approve requests.");
       if (member.kind === "leaf" && member.verifier === "proxy_token")
         throw new OrganizeError("A proxy token cannot receive or approve a Room Wire.");
     }

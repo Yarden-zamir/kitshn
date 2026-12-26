@@ -283,7 +283,7 @@ function FirstDeployAsk(props: DeployAskProps) {
       onSelect: () => setRoom({ kind: "create", name: "", custom: true }),
     },
   ];
-  const wireMembers = deploy.members.filter((member) => member.verifier !== "oauth");
+  const wireMembers = deploy.members;
   const firstByName = new Map<string, MemberId>();
   const showIds = new Set<MemberId>();
   for (const member of wireMembers) {

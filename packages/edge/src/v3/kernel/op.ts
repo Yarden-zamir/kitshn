@@ -72,7 +72,7 @@ import {
 } from "./page.ts";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
-import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
+import { checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   CONTINUATION_ARG,
@@ -1022,8 +1022,8 @@ async function runUnshown(
 }
 
 /**
- * Whether this caller can ask for a look. A connected client and a proxy token have what their owner gave, and a run
- * of a repository asks for each read by itself, so that no other run reads on its approvals.
+ * Whether this caller can ask for a look. A proxy token has what its owner gave, and a run of a repository asks for
+ * each read by itself, so that no other run reads on its approvals.
  */
 const mayLook = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);
@@ -1031,8 +1031,7 @@ const mayLook = (graph: Graph, id: MemberId) => {
     id !== EVERYONE_MEMBER_ID &&
     leaf?.kind === "leaf" &&
     leaf.verifier !== "repo" &&
-    !isRestrictedVerifier(leaf.verifier) &&
-    !oauthMember(graph, id)
+    !isRestrictedVerifier(leaf.verifier)
   );
 };
 
@@ -2710,14 +2709,11 @@ export function gate(
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
-    const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
-    if (oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
-      throw invalid(oauthRefusal);
+    const logins = input.kind === "identity" ? input.leafIds : [];
+    if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
   const wire = call.wireChange;
-  if (wire && !allowsWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire))
-    throw invalid(oauthRefusal);
   if (
     wire &&
     !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
@@ -5844,7 +5840,7 @@ export function commit(
   }
   const oauth = checkOAuthChanges(graph, writer.patch);
   if (oauth === "invalid") throw invalid(oauthRefusal);
-  if (oauth === "reduced") undoBlocked ??= "Undo cannot restore OAuth access.";
+  if (oauth === "ended") undoBlocked ??= "The app is disconnected. Connect it again from the app.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
 }

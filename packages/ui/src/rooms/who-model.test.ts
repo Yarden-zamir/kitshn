@@ -8,7 +8,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { canAssignMember, memberReach } from "./model.ts";
+import { canApprove, canAssignMember, memberReach } from "./model.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import type { TierDiff } from "./impact.ts";
@@ -312,7 +312,7 @@ describe("memberDeleteImpact", () => {
   });
 });
 
-it("keeps public access out of a connected app's reach and excludes it from manual assignments", () => {
+it("counts what Everyone gets in the reach of a connected app, and keeps it out of accounts and approvals", () => {
   const input = demoGraph(NOW);
   const id = M("connected-app");
   const graph = buildGraph({
@@ -322,13 +322,11 @@ it("keeps public access out of a connected app's reach and excludes it from manu
       { kind: "leaf", id, name: "Calendar", verifier: "oauth", externalId: "oauth:fixture" },
     ],
   });
-  expect(memberReach(graph, EVERYONE_MEMBER_ID, NOW).cards.size).toBeGreaterThan(0);
-  expect(memberReach(graph, id, NOW).cards.size).toBe(0);
-  expect(memberSummaries(graph, [], NOW).find((r) => r.member.id === id)).toMatchObject({
-    kind: "oauth",
-    reach: 0,
-  });
-  const target = input.cards[0]!;
+  const everyone = memberReach(graph, EVERYONE_MEMBER_ID, NOW).cards;
+  expect(everyone.size).toBeGreaterThan(0);
+  expect(memberReach(graph, id, NOW).cards).toEqual(everyone);
+  expect(memberSummaries(graph, [], NOW).find((r) => r.member.id === id)).toMatchObject({ kind: "oauth" });
+  const target = input.cards.find((card) => !everyone.has(card.id))!;
   const scoped = buildGraph({
     ...input,
     members: [...graph.members.values()],
@@ -347,9 +345,9 @@ it("keeps public access out of a connected app's reach and excludes it from manu
       },
     ],
   });
-  expect([...memberReach(scoped, id, NOW).cards.keys()]).toEqual([target.id]);
-  expect(memberSummaries(scoped, [], NOW).find((r) => r.member.id === id)?.reach).toBe(1);
-  expect(memberReach(scoped, id, NOW + 1).cards.size).toBe(0);
-  expect(canAssignMember(graph.members.get(id)!)).toBe(false);
+  expect(memberReach(scoped, id, NOW).cards.has(target.id)).toBe(true);
+  expect(memberReach(scoped, id, NOW + 1).cards.has(target.id)).toBe(false);
+  expect(canAssignMember(graph.members.get(id)!)).toBe(true);
+  expect(canApprove(graph.members.get(id)!)).toBe(false);
   expect(signInCandidates(graph, null).some(({ leaf }) => leaf.id === id)).toBe(false);
 });

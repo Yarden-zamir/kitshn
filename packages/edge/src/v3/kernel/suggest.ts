@@ -7,8 +7,8 @@ import {
   canonicalJson,
   cardTarget,
   EVERYONE_MEMBER_ID,
-  GUEST_MESSAGE,
-  mayHoldDuty,
+  approverProblem,
+  isGuest,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   type ApprovedRoom,
@@ -33,7 +33,7 @@ import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
-import { oauthMember, oauthRefusal } from "./oauth-members.ts";
+
 import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 
 /** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
@@ -118,8 +118,7 @@ export function resolveSuggest(
         ...entry,
         skipped:
           entry.skipped ??
-          (oauthMember(graph, entry.memberId) ? "Connected apps cannot receive new Wires" : null) ??
-          (oauthMember(graph, asks) ? "Connected apps cannot approve requests" : null) ??
+          (asks === null ? null : appApproverProblem(graph, asks)) ??
           (wire.asks !== undefined && asks === null
             ? `no Member ${wire.asks} to ask`
             : asks !== null && isSelfReportedSet(graph.members.get(asks))
@@ -234,7 +233,6 @@ export const noMember = (id: string) =>
 export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | null): string | null {
   if ("memberId" in who && !graph.members.has(who.memberId)) return noMember(who.memberId);
   for (const memberId of ["memberId" in who ? who.memberId : null, asks]) {
-    if (oauthMember(graph, memberId)) return oauthRefusal;
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
       return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
   }
@@ -248,13 +246,17 @@ export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | 
 }
 
 /**
- * A guest gives no approvals: that is a duty in the map, not something that somebody shared with them. The text names
- * nobody, because the caller may have sent the id of a Member whom they cannot see.
+ * A guest or an app gives no approvals: that is a duty in the map, not something that somebody shared with them. The
+ * text names nobody, because the caller may have sent the id of a Member whom they cannot see.
  */
 export const guestApproverProblem = (graph: Graph, id: string | null) =>
-  id === null || mayHoldDuty(graph.members.get(id as MemberId))
-    ? null
-    : `The approver ${GUEST_MESSAGE}, so that they can approve.`;
+  id === null ? null : approverProblem(graph.members.get(id as MemberId));
+
+/** The page of a deploy skips such a suggestion with its reason. A guest there is refused with the answer. */
+const appApproverProblem = (graph: Graph, id: string) => {
+  const member = graph.members.get(id as MemberId);
+  return isGuest(member) ? null : approverProblem(member);
+};
 
 /** `access/signed-in`: whether a deploy may give its new Site to anyone who signs in, so its request says so. */
 export const suggestsSignedIn = (wires: readonly { memberId: string | null; skipped: string | null }[]) =>

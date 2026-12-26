@@ -32,13 +32,13 @@ const data = {
 };
 
 describe("organize plan", () => {
-  it("rejects connected apps as Room recipients or approvers before proposing the move", () => {
+  it("gives a connected app a Room like any Member, but never lets it approve", () => {
     const app = leaf("app", "oauth");
     const graph = buildGraph({ ...data, members: [...data.members, app] });
-    for (const field of ["who", "asks"]) {
-      const proposal = { ...input, promoteWireIds: [], wires: [{ ...grant, [field]: app.id }] };
-      expect(() => organizeEffects(graph, proposal, 1)).toThrow(/connected app/i);
-    }
+    const plan = (field: string) =>
+      organizeEffects(graph, { ...input, promoteWireIds: [], wires: [{ ...grant, [field]: app.id }] }, 1);
+    expect(plan("who").wires).toHaveLength(1);
+    expect(() => plan("asks")).toThrow(/connected app/i);
   });
   it("requires each constituent op on the original targets, including cleanup", () => {
     expect(
