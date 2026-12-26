@@ -606,6 +606,8 @@ describe("names from kitshn", () => {
       (await tab(["restart", ""])).names,
     );
     expect((await tab(["restart", "--wait-for-approval", "clim"])).names).toEqual(["climbing-log"]);
+    expect((await tab(["ls", "--kind", "page", ""])).names).toEqual(["q1w2e3r4"]);
+    expect((await tab(["show", "--kind", "vault", ""])).names).toEqual(["personal-tokens"]);
     expect((await tab(["share", "3000", "--room", ""])).names).toEqual(["Home"]);
     expect((await tab(["op", ""])).names).toEqual(["state.read", "secrets.names", "action.run"]);
     expect((await tab(["access", "edit", "wire-1", "--op", ""])).names).toEqual([

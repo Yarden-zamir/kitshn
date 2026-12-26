@@ -31,7 +31,7 @@ If the service reports a daily limit, wait until the displayed local reset time 
 
 ## Find a card or Action
 
-Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. Use `kitshn ls --kind machine` to list machines. For a Member or Room, `kitshn show` accepts its unique name or the printed `name (id)`. Use the ID to choose between duplicate names. A partial match is only a suggestion.
+Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. Use `kitshn ls --kind machine` to see which machines are online, else since when not, and their version. `--kind` also takes `site`, `page` and `vault`. For a Member or Room, `kitshn show` accepts its unique name or the printed `name (id)`. Use the ID to choose between duplicate names. A partial match is only a suggestion.
 
 For a card called Groceries with a search Action, you could run these reads.
 
@@ -41,6 +41,23 @@ kitshn ls --kind action --json
 kitshn show groceries
 kitshn show groceries search
 ~~~
+
+**`kitshn show <card>` answers the everyday questions:** its status, its machine, the live version with its date, the addresses, the Room and who has access. The same works for a machine.
+
+~~~text
+$ kitshn show photos
+card  Photo library (photos)  Home (home)  Kitchen (box)
+  Status        online
+  Machine       Kitchen (box)  online  kitshn 3.2.1
+  Live version  r-42  of 2026-12-20 10:12 UTC  commit 0123456
+  Address       https://photos.example.com
+  Room          Home (home)
+  Access        2 people
+                  Dana (dana)  control
+                  Robin (robin)  view
+~~~
+
+It never opens a request. What you may not see is called hidden. If you see only a part of who has access, it says that others can have access too. `--json` has the same facts, and `kitshn help show` lists their names.
 
 Add `--cursor <number>` to repeat a list from the next page. A fresh list can change when the map changes. In the map, open the command palette and select the Action to review its inputs. In the terminal, press Tab after the Action name to see parameters and after `area=` to see any fixed choices.
 
@@ -191,7 +208,7 @@ For `status` and `mesh`, select the daemon with either `--socket` or `--data`. A
 
 For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only when an attested caller cannot read `machine.json` and calls through the daemon. On Windows use `--socket`. Direct calls reject either flag.
 
-Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. An operation that takes a file stands in `kitshn ops` with its command, `kitshn op <name> --body <file>`. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
+Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, `kitshn ops <name>` for the input of one operation with an example, and `kitshn status` for the daemon. An operation that takes a file stands in `kitshn ops` with its command, `kitshn op <name> --body <file>`. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
 For `kitshn skill show [guide]`, the CLI reads from `KITSHN_SERVER` or the joined machine’s server. The standalone CLI also carries the package guides. Without a connection, the native CLI can show the installed entry guide and tells you which details need a connection.
 

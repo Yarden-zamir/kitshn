@@ -169,7 +169,7 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 - **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
 - **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
 
-For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
+For an imported folder, check the Card, its address and who has access with `kitshn show <card>`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
 
 ~~~sh
 kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'

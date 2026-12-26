@@ -257,11 +257,26 @@ const DAEMON_SERVER: FlagSpec = {
   about: "the HTTP or HTTPS URL of the kitshn server (default: machine.json)",
 };
 
+/** The facts of `show <card> --json`. A test compares them with what it prints. */
+export const SHOW_FIELDS = [
+  "id",
+  "label",
+  "look",
+  "room",
+  "status",
+  "machine",
+  "version",
+  "addresses",
+  "access",
+  "hidden",
+  "actions",
+] as const;
+
 const TARGET_KIND: FlagSpec = {
   name: "kind",
   value: "kind",
-  completes: { values: ["card", "action", "room", "member", "machine"] },
-  about: "limit to card, action, room, member or machine",
+  completes: { values: ["card", "machine", "site", "page", "vault", "action", "room", "member"] },
+  about: "limit to one kind. A page is a Site or a single file",
 };
 const WIRE_FLAGS: readonly FlagSpec[] = [
   {
@@ -315,22 +330,29 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "cursor", value: "number", completes: "text", about: "continue from the previous list" },
       JSON_FLAG,
     ],
-    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind action --json"],
-    notes: ["Search reads your visible map. A match does not grant access."],
+    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind page"],
+    notes: [
+      "Search reads your visible map, and never opens a request. A match does not grant access.",
+      "With --kind machine, each line says whether the machine is online, else since when it is offline, and its version of kitshn. --json has them as online, offlineSince and version.",
+    ],
   },
   {
     name: "show",
     scope: "app",
     group: "Find & use",
-    summary: "describe a visible target or one of its Actions",
+    summary: "the status, version, address and access of a card, or the inputs of an Action",
     server: true,
     serverFlags: ["server"],
     arity: [1, 2],
     usage: ["show <target> [--kind <kind>] [--json]", "show <card> <action> [--json]"],
     args: ["target", "action"],
     flags: [TARGET_KIND, JSON_FLAG],
-    examples: ["kitshn show groceries", "kitshn show groceries search"],
-    notes: ["Use an exact ID, unique name or host. Choose the card and Action to see the required inputs."],
+    examples: ["kitshn show groceries", "kitshn show my-box", "kitshn show groceries search"],
+    notes: [
+      "Use an exact ID, unique name or host. Choose the card and Action to see the required inputs.",
+      "It reads what you may see, and never opens a request. What you may not see is called hidden.",
+      `--json of a card: ${SHOW_FIELDS.join(", ")}. A time is in UTC, and null means that kitshn does not know it. hidden names each fact that you may not see, or only in part. access.complete is false when others can have access too.`,
+    ],
   },
   {
     name: "ready",
@@ -1391,11 +1413,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "ops",
     scope: "daemon",
     group: "Tools & API",
-    summary: "the ops that you can call",
+    summary: "the ops that you can call, or the input of one",
     server: true,
-    usage: ["ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
+    arity: [0, 1],
+    args: ["op"],
+    usage: ["ops [<name>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
     flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
-    examples: ["kitshn ops", "kitshn ops --json"],
+    examples: ["kitshn ops", "kitshn ops card.move", "kitshn ops --json"],
     notes: ["An op that takes a file shows its command: kitshn op <name> --body <file>.", ...IDENTITY_NOTES],
   },
   // ── Daemon & setup ──

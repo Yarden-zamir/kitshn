@@ -186,6 +186,8 @@ export interface Place {
   readonly protocol: string;
   /** The platform and architecture of the connected daemon (`win32 x64`). An older Worker sends none. */
   readonly os?: string | null;
+  /** The version of the connected daemon. */
+  readonly version?: string | null;
 }
 export interface CardRef {
   readonly id: string;
@@ -203,6 +205,8 @@ export interface CardRef {
   readonly release?: string;
   /** kitshn still connects its addresses. `failed`: the last try did not work. */
   readonly connecting?: "waiting" | "failed";
+  /** What its plugin says about it. `problem`: its settings do not read. */
+  readonly status?: { readonly status: string; readonly problem?: string };
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
   /** Which settings those are, for a change that replaces only them. */
@@ -233,6 +237,16 @@ interface AskRef {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+const statusOf = (value: unknown): Pick<CardRef, "status"> =>
+  isRecord(value) && typeof value["status"] === "string"
+    ? {
+        status: {
+          status: value["status"],
+          ...(typeof value["problem"] === "string" ? { problem: value["problem"] } : {}),
+        },
+      }
+    : {};
 
 /** One field of each capability of a card in `state.read`. */
 const capabilitiesOf = <T>(card: Record<string, unknown>, field: (each: Record<string, unknown>) => T) =>
@@ -287,6 +301,8 @@ export async function readState(
     members: list(state["members"]).map((member) => ({
       id: text(member["id"]),
       name: text(member["name"]),
+      /** `person`, or what else it is. null: a group. */
+      kind: text(member["verifier"]) || null,
       /** The email address of a person. */
       address: member["verifier"] === "person" ? text(member["externalId"]) : null,
     })),
@@ -305,6 +321,7 @@ export async function readState(
       }))[0],
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
+      version: typeof place["version"] === "string" ? place["version"] : null,
     })),
     rooms: rooms.map((room): RoomRef => ({
       id: text(room["id"]),
@@ -326,6 +343,7 @@ export async function readState(
       ...(card["connecting"] === "waiting" || card["connecting"] === "failed"
         ? { connecting: card["connecting"] }
         : {}),
+      ...statusOf(card["status"]),
       configs: capabilitiesOf(card, (each) => each["config"]),
       versions: capabilitiesOf(card, ({ version }) => (typeof version === "number" ? version : undefined)),
     })),

@@ -8,8 +8,8 @@ The table describes possible effects. Access depends on the caller and target. S
 
 | Command, inputs and examples | Binary | Effect | Verification | Exclusions and limits |
 | --- | --- | --- | --- | --- |
-| [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
-| [`show`](#show-npm-and-daemon) | npm and daemon | Describes one visible selection. | Check the target ID and available Action inputs. | No diagnostics or command execution. Ambiguous matches require a selection. |
+| [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. A machine says whether it is online. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
+| [`show`](#show-npm-and-daemon) | npm and daemon | Answers what a card or machine does now, without a request. | Check the target ID, the status, and hidden for what you may not see. | No diagnostics or command execution. Ambiguous matches require a selection. |
 | [`ready`](#ready-npm-and-daemon) | npm and daemon | Checks a proposed operation without starting it. | Read the decision, missing requirements and unconfirmed effects. | No permission reservation, approval, upload or route probe. Unknown means stop and verify. |
 | [`usage`](#usage-npm-and-daemon) | npm and daemon | Reads today's free-plan usage and the top five causes. | Check the UTC day, caller groups and operation counts. | Requires control of the top Room. Local counts can miss work before hibernation. |
 | [`whoami`](#whoami-npm-and-daemon) | npm and daemon | Reads the current caller and server. | Check the returned server and Member ID. | Needs an existing identity. No automatic machine fallback. |
@@ -52,7 +52,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`state`](#state-daemon) | daemon | Reads the caller's view of the graph. | Check the viewer and exact resource IDs in the result. | Missing entries can be outside the caller's view. |
 | [`inspect`](#inspect-daemon) | daemon | Reads diagnostics for one card or the installation. | Check the target ID and reported health or failures. | No automatic repair. |
 | [`plugins`](#plugins-daemon) | daemon | Lists edge and machine plugins and their operations. | Match the plugin and operation names to the intended place. | A listing grants no execution rights. |
-| [`ops`](#ops-daemon) | daemon | Reads the server's MCP tool catalog. | Check the exact tool name and input schema in JSON output. | Excludes operations unavailable through remote MCP. |
+| [`ops`](#ops-daemon) | daemon | Reads the server's MCP tool catalog. | Check the exact name, then the input and the example of kitshn ops <name>. | Excludes operations unavailable through remote MCP. |
 | [`status`](#status-daemon) | daemon | Reads local machine and daemon status. | Check registration, key and connection status. | A connection alone cannot prove the remote Session route works. |
 | [`mesh`](#mesh-daemon) | daemon | Lists local mesh addresses. | Check the expected card and loopback address. | A listed URL cannot prove application health. |
 | [`join`](#join-daemon) | daemon | Registers this machine and saves its identity locally. | Check local status and the registered machine in the intended Room. | Registration alone installs no services. |
@@ -87,7 +87,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 ~~~text
 kitshn ls groceries
 kitshn ls --kind machine
-kitshn ls --kind action --json
+kitshn ls --kind page
 ~~~
 
 ### `show` (npm and daemon)
@@ -105,6 +105,7 @@ kitshn show <card> <action> [--json]
 
 ~~~text
 kitshn show groceries
+kitshn show my-box
 kitshn show groceries search
 ~~~
 
@@ -882,7 +883,7 @@ kitshn plugins
 ### `ops` (daemon)
 
 ~~~text
-kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
+kitshn ops [<name>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 ~~~
 
 **Flags**  `--json`, `--as-machine`, `--config <machine.json>`, `--data <folder>`, `--socket <path>`, `--server <url>`, `-h, --help`
@@ -891,6 +892,7 @@ kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
 
 ~~~text
 kitshn ops
+kitshn ops card.move
 kitshn ops --json
 ~~~
 

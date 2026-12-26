@@ -104,10 +104,13 @@ export const OPS_REQUEST = {
   params: { _meta: { [RAW_BODY_META]: true } },
 };
 
+/** Whether an operation takes the bytes of a file besides its input. */
+export const takesFile = (op: { readonly _meta?: unknown }) =>
+  isRecord(op._meta) && op._meta[RAW_BODY_META] === true;
+
 /** One line of `kitshn ops`: the name, and for an op that takes a file how to send it. */
 export function opLine(op: { readonly name: string; readonly _meta?: unknown }): string {
-  const raw = isRecord(op._meta) && op._meta[RAW_BODY_META] === true;
-  return raw ? `${op.name}\tkitshn op ${op.name} --body <file>` : op.name;
+  return takesFile(op) ? `${op.name}\tkitshn op ${op.name} --body <file>` : op.name;
 }
 
 /** The value of `--arg key=value`: a JSON literal (`true`, `3`, `["a"]`, `"x"`), else the text as it is. */

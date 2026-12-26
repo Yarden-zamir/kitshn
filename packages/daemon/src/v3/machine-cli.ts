@@ -709,15 +709,29 @@ async function readText(command: ReadCall, io: MachineIo): Promise<number> {
   }
 }
 
-/** `kitshn ops`: every op that `kitshn op` can call, which are the MCP tools of kitshn and the ops that take a file. */
+/** `kitshn ops [<name>]`: the input of one op, or every op that `kitshn op` can call, which are the MCP tools of kitshn and the ops that take a file. */
 async function ops(command: ReadCall, io: MachineIo): Promise<number> {
   const { json } = command;
-  const { OPS_REQUEST, opLine } = await import("kitshn/v3");
+  const { OPS_REQUEST, opLine, operationText, takesFile } = await import("kitshn/v3");
   const body = await callKitshn(command, io, "/mcp", { method: "POST", body: JSON.stringify(OPS_REQUEST) });
   const result = isRecord(body) ? body["result"] : undefined;
   const tools = isRecord(result) ? result["tools"] : undefined;
   if (!Array.isArray(tools) || !tools.every((tool) => isRecord(tool) && typeof tool["name"] === "string"))
     throw new CliError("/mcp answered tools/list with no tool list.");
+  if (command.op !== undefined) {
+    const found = (tools as Array<{ name: string; _meta?: unknown }>).find(({ name }) => name === command.op);
+    if (!found) {
+      const { unknownOp } = await import("kitshn/help");
+      throw new CliError(
+        unknownOp(
+          command.op,
+          tools.map(({ name }: { name: string }) => name),
+        ),
+      );
+    }
+    io.out(json ? JSON.stringify(found) : operationText(found, takesFile(found)));
+    return 0;
+  }
   if (json) io.out(JSON.stringify(tools));
   else for (const tool of tools as Array<{ name: string }>) io.out(opLine(tool));
   return 0;

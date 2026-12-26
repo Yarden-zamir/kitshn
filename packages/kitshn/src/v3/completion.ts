@@ -528,6 +528,9 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
     if (completes === undefined) return {};
     if (completes === "target" && kind !== undefined && kind !== "card") {
       if (kind === "action") return { wants: { kind: "target", before: operands, look: ["action"] } };
+      if (kind === "site") return planOf({ look: ["site"] }, "", current, operands, scope);
+      if (kind === "page") return planOf({ look: ["site", "file"] }, "", current, operands, scope);
+      if (kind === "vault") return planOf("store", "", current, operands, scope);
       return kind === "machine" || kind === "room" || kind === "member"
         ? { wants: { kind, before: operands } }
         : {};
