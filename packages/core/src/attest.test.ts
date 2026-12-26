@@ -11,6 +11,7 @@ import {
   verifyPluginCall,
 } from "./attest.ts";
 import { newMachineKey } from "./machine.ts";
+import { audienceToken } from "./testkit.ts";
 
 describe("plugin attestations", () => {
   it("takes subjects of 1 to 128 characters with no whitespace, control character or slash", () => {
@@ -75,20 +76,17 @@ describe("plugin attestations", () => {
     expect(await verifyAttestation(call, () => key.x, 1001)).toMatchObject({ ok: false });
   });
 
-  it("signs an optional aud claim and separates card-call tokens from attestations", async () => {
+  it("refuses an attestation for an audience, and separates card-call tokens from attestations", async () => {
     const key = await newMachineKey();
-    const { token } = await signAttestation(
-      key,
-      { placeId: "p1", plugin: "t3", subject: "thread-1", group: "agents", aud: "accounts:c-acc" },
-      1000,
-    );
-    expect(await verifyAttestation(token, () => key.x, 2000)).toMatchObject({
-      ok: true,
-      payload: { aud: "accounts:c-acc" },
-    });
-    await expect(
-      signAttestation(key, { placeId: "p1", plugin: "t3", subject: "thread-1", aud: "bad aud" }, 1000),
-    ).rejects.toThrow(/audience/);
+    const claim = { placeId: "p1", plugin: "t3", subject: "thread-1", group: "agents" };
+    // The helper signs as a machine does: without an audience the same token is good.
+    const plain = await audienceToken(key, { ...claim, aud: undefined }, 1000);
+    expect(await verifyAttestation(plain, () => key.x, 2000)).toMatchObject({ ok: true, payload: claim });
+    for (const aud of ["accounts:c1", "", null, 1])
+      expect(
+        await verifyAttestation(await audienceToken(key, { ...claim, aud }, 1000), () => key.x, 2000),
+      ).toEqual({ ok: false, reason: expect.stringContaining("bound to an audience") });
+    const { token } = await signAttestation(key, claim, 1000);
     const cardCall = await signCardCall(key, { placeId: "p1", cardId: "app1", proxyId: "px1" }, 1000);
     expect(await verifyCardCall(cardCall, () => key.x, 1001)).toEqual({
       ok: true,

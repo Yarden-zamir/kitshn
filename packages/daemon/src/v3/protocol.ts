@@ -26,19 +26,18 @@ import {
   type MeshProxyTarget,
   type PlaceMeshMode,
   type UidCheckMode,
+  isRecord,
 } from "@kitshn/core/client";
 import {
-  ACCOUNTS_MAX_AUTH_ORIGINS,
   CardHealthSchema,
   CardIssueSchema,
-  EVENT_TYPES,
   HealthcheckSchema,
   OfflineTriggerSchema,
+  ScriptText,
   STATS_MAX_POINTS,
   STATS_MIN_POINTS,
   STATS_WINDOWS,
   WORKLOAD_DRIVERS,
-  authOriginProblem,
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { Schema } from "effect";
@@ -92,8 +91,11 @@ import { Schema } from "effect";
  * Minor 4.22 opens a port for one IP address on approvals, and closes it at their end (`doorOp`).
  *
  * Minor 4.23 keeps the approvals of a local port with it (`Exposure.approved`), so kitshn knows a port that comes back.
+ *
+ * Minor 4.24 takes a whole script with a command (`script` of a job spec). An older daemon would start its program without
+ * it, so it gets no script (`speaksScripts`).
  */
-export const V3_PROTOCOL = "4.23.0";
+export const V3_PROTOCOL = "4.24.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -145,6 +147,9 @@ export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
 
 /** Whether a daemon checks an input with its size and digest before it starts the command (4.21 or later). */
 export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
+
+/** Whether a daemon runs a script that comes with its Job (4.24 or later). */
+export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
@@ -267,7 +272,6 @@ export const CardGrants = Schema.Struct({
           endsAt: Schema.NullOr(Schema.Int),
           source: Schema.optionalKey(Schema.Literals(["oauth", "wire"])),
           externalId: Schema.optionalKey(Text),
-          excluded: Schema.optionalKey(Schema.Array(Text)),
         }),
       ),
     }),
@@ -578,7 +582,14 @@ const ProcessSpec = {
  * - `op`: a Session of a plugin op of `mode: "session"`, which the daemon hands to its plugin.
  */
 export const JobSpec = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("run"), ...ProcessSpec }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    ...ProcessSpec,
+    /** The word `at` of `argv` is the name of this script. The machine puts it into a file and gives its path instead. */
+    script: Schema.optionalKey(
+      Schema.Struct({ at: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 })), text: ScriptText }),
+    ),
+  }),
   Schema.Struct({
     kind: Schema.Literal("action"),
     supervised: Schema.optionalKey(Schema.Boolean),
@@ -824,7 +835,8 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("events"),
-    subscribed: Schema.Array(Schema.Literals(EVENT_TYPES)),
+    /** Text, because another version of kitshn can name a type that this daemon does not know and never publishes. */
+    subscribed: Schema.Array(Text),
     triggers: Schema.Array(OfflineTriggerSchema),
     hash: Hash,
   }),
@@ -1027,12 +1039,6 @@ export const PluginIssueDecl = Schema.Struct({
 });
 export type PluginIssueDecl = typeof PluginIssueDecl.Type;
 
-const AuthOrigin = Schema.String.check(
-  Schema.makeFilter((text: string) => authOriginProblem(text) ?? undefined, {
-    expected: "an https origin such as https://claude.ai",
-  }),
-);
-
 export const ExternalManifest = Schema.Struct({
   plugin: PluginName,
   version: Text,
@@ -1056,9 +1062,6 @@ export const ExternalManifest = Schema.Struct({
   issues: Schema.optionalKey(
     Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
   ),
-  authOrigins: Schema.optionalKey(
-    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
-  ),
 });
 export type ExternalManifest = typeof ExternalManifest.Type;
 
@@ -1073,9 +1076,6 @@ export const PluginReport = Schema.Struct({
   capability: Schema.optionalKey(PluginCapability),
   issues: Schema.optionalKey(
     Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
-  ),
-  authOrigins: Schema.optionalKey(
-    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
   ),
 });
 export type PluginReport = typeof PluginReport.Type;
@@ -1334,15 +1334,16 @@ export const PluginMessage = Schema.Union([
     id: Text,
     ...ExternalManifest.fields,
   }),
-  /** Capability 4: may the visitor with these identity headers (or audience-bound `attest`) reach the card? */
+  /** Capability 4: may the visitor with these identity headers reach the card? */
   Schema.Struct({
     type: Schema.Literal("check"),
     id: Text,
     cardId: CardId,
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
-    op: Schema.optionalKey(Text),
-    attest: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384))),
+    /** An older plugin asked with these for an account (#909). The daemon must see them to refuse. */
+    op: Schema.optionalKey(Unknown),
+    attest: Schema.optionalKey(Unknown),
   }),
   /** Report active issues for a card owned by this external plugin (empty list clears). */
   Schema.Struct({
@@ -1374,8 +1375,8 @@ export const PluginMessage = Schema.Union([
     labels: Schema.optionalKey(Labels),
     /** The first call of a new subject puts its leaf in the Member set `<placeId>/<plugin>:<group>`. */
     group: Schema.optionalKey(PluginName),
-    /** Optional audience restriction, such as `accounts:<cardId>`. Rejected by `forward` and `/proxy/*`. */
-    aud: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+    /** The daemon must see an audience to refuse it. A token without the one asked for would open more. */
+    aud: Schema.optionalKey(Unknown),
     ttlMs: Schema.optionalKey(TtlMs),
   }),
   /**
@@ -1476,6 +1477,8 @@ export interface LocalStatus {
     readonly uidCheck?: UidCheckMode;
     readonly routes: readonly MeshRoute[];
   };
+  /** Another `kitshn` that a terminal of this person starts instead of this one (`CommandPath.other`). */
+  readonly otherKitshn?: string | null;
   /** This daemon passes `LOCAL_ROUTE_HEADER` of an attested call on. */
   readonly localRoute?: true;
   /** Whether this daemon enforces the Compose containment guard (`K-818`). */
@@ -1615,7 +1618,9 @@ export type DaemonToPlugin =
 
 const decodeSocketMessage = Schema.decodeUnknownSync(PluginMessage);
 const decodeRegistration = Schema.decodeUnknownSync(PluginMessage.members[0], { onExcessProperty: "error" });
-export const decodePluginMessage = (value: unknown): PluginMessage =>
-  typeof value === "object" && value !== null && "type" in value && value.type === "register"
-    ? decodeRegistration(value)
-    : decodeSocketMessage(value);
+export function decodePluginMessage(value: unknown): PluginMessage {
+  if (!isRecord(value) || value["type"] !== "register") return decodeSocketMessage(value);
+  // The sign-in pages of accounts (#909). A plugin that still names them registers without them.
+  const { authOrigins: _, ...registration } = value;
+  return decodeRegistration(registration);
+}

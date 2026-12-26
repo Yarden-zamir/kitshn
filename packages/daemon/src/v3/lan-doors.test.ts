@@ -2,16 +2,9 @@ import { mkdirSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { freePort } from "../../../kitshn/src/try.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { C, tempFolder } from "./testkit.ts";
-
-/** A free TCP port of loopback. */
-async function freePort(): Promise<number> {
-  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = probe.port;
-  probe.stop(true);
-  return port;
-}
 
 const ask = (port: number, text: string) =>
   new Promise<string>((resolve, reject) => {

@@ -1830,6 +1830,30 @@ describe("kitshn jobs and asks", () => {
       }
     });
 
+    it("waits for a machine that does not answer, says it once, and loses and repeats nothing", async () => {
+      const silent = refuse(
+        "The machine box did not answer within 30 seconds. You can try the same again.",
+        "internal",
+      );
+      const outputs = [page("a", 1), silent, silent, silent, page("b", 2), page("c", 3, true)];
+      const { code } = await follow(outputs, [running, run({ state: "failed", exitCode: 7 })]);
+      expect(code).toBe(7);
+      expect(Buffer.concat(stdout).toString()).toBe("abc");
+      expect(reads("jobs.output").map(({ input }) => (input as { from: { out: number } }).from.out)).toEqual([
+        0, 1, 1, 1, 1, 2,
+      ]);
+      expect(lines).toEqual([
+        "kitshn: The machine box did not answer within 30 seconds. Waiting for it.",
+        "kitshn: Job j1 failed with exit code 7.",
+      ]);
+      // Without --follow, the command ends and says that it can run again.
+      lines = [];
+      expect(await cli(["jobs", "logs", "box", "j1"], () => silent, null)).toBe(EXIT.failed);
+      expect(lines).toEqual([
+        "kitshn: jobs.output: The machine box did not answer within 30 seconds. You can try the same again. (internal).",
+      ]);
+    });
+
     it("has no time limit, asks more slowly, and ends once kitshn knows that the Job is over", async () => {
       const away = refuse("The machine box is not connected.", "offline");
       const jobs = [...Array<Reply>(100).fill(running), run({ state: "lost" })];
@@ -3145,6 +3169,140 @@ it.each(
 )("refuses %s with %s", async (input, flag) => {
   const code = await cli(["run", "box", input!, flag!, "--", "cat"], () => ask("unexpected"), null);
   expect({ code, sent: Boolean(op("exec.run")) }).toEqual({ code: EXIT.usage, sent: false });
+});
+
+it("never prints a script while it waits for its approval", async () => {
+  writeFileSync(join(dir, "s.sh"), "TOKEN=hunter2\nls\n");
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  const text = "run a script of 2 lines with /bin/sh on box, named s.sh:\nTOKEN=hunter2↵\nls↵\n";
+  await cli(
+    ["run", "box", "--json", "--wait-for-approval", "--script", "s.sh"],
+    ({ path }) =>
+      path !== "/op/ask.read"
+        ? { json: { ok: false, identityRequest: true, askId: "example" }, status: 202 }
+        : run({
+            askId: "example",
+            op: "exec.run",
+            state: "pending",
+            job: null,
+            used: false,
+            approverName: "Robin",
+            text,
+            nextAction: { kind: "retryExact" },
+            answer: null,
+            expiresAt: now + 3600000,
+          }),
+    null,
+    {
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  );
+  expect(lines.join("\n")).toContain("Waiting for Robin");
+  expect(lines.join("\n")).not.toContain("hunter2");
+});
+
+it("lets no line of a script pass for another request in the list", async () => {
+  const text =
+    "run a script of 2 lines with /bin/sh on box, named s.sh:\nls\n  Robin → you  run ls on box  exec.run  ask-9";
+  const said: string[] = [];
+  const ask = { id: "ask-1", callerName: "Sam", approverName: "Robin", text, op: "exec.run", effects: [] };
+  const { asks } = await import("./remote.ts");
+  const client = {
+    call: async () => ({ ok: true, data: { myAsks: [ask], asksToAnswer: [] } }),
+    state: async () => ({ myAsks: [ask], asksToAnswer: [] }),
+  };
+  await asks({ client, io: { out: (line: string) => said.push(line), err: () => {} } } as never, false).catch(
+    (e: Error) => said.push(String(e)),
+  );
+  expect(said.join("\n")).not.toContain("ask-9");
+});
+
+describe("run --script", () => {
+  const send = async (args: readonly string[], more: Partial<CliIo> = {}) => {
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(["run", "box", ...args], (call) => machine.grant(call), machine, {
+      input: () => chunks(),
+      ...more,
+    });
+    return { code, input: op("exec.run")?.input as Record<string, unknown> | undefined };
+  };
+  const text = `#!/usr/bin/env -S sh -eu\necho "$1" 'it''s' \\\\ ↵\n`;
+
+  it("sends the file as it is, in place of a command, with the words after --", async () => {
+    writeFileSync(join(dir, "deploy.sh"), text);
+    const { code, input } = await send(["--script", "deploy.sh", "--", "a b", "--flag"], {
+      input: () => chunks(Buffer.from("typed")),
+    });
+    expect(code).toBe(0);
+    expect(input).toMatchObject({
+      script: { text, name: "deploy.sh", args: ["a b", "--flag"] },
+      stdin: true,
+    });
+    expect(input).not.toHaveProperty("argv");
+    // The script stays out of every message.
+    expect(lines.join("\n")).not.toContain("echo");
+  });
+
+  it("reads the script from stdin, which then is no input of it", async () => {
+    const { code, input } = await send(["--script", "-"], {
+      input: () => chunks(Buffer.from(text.slice(0, 9)), Buffer.from(text.slice(9))),
+    });
+    expect([code, input]).toMatchObject([0, { script: { text }, stdin: false }]);
+    expect(input!["script"]).toEqual({ text });
+  });
+
+  it("leaves out a file name that is not safe in a path or a text", async () => {
+    writeFileSync(join(dir, "my script.sh"), "ls");
+    expect((await send(["--script", "my script.sh"])).input!["script"]).toEqual({ text: "ls" });
+  });
+
+  it.each([
+    ["a missing file", null, "cannot read"],
+    ["an empty file", "", "not empty"],
+    ["a program", Buffer.from([0x7f, 0x45, 0xff, 0]), "takes a text file"],
+    ["a zero byte", "a\0b", "not empty"],
+    ["a file that is too large", "x".repeat(64 * 1024 + 1), "at most 64 KB"],
+    ["a first line that ends as on Windows", "#!/bin/sh\r\nls\r\n", "LF line ends"],
+  ])("refuses %s before anything is sent", async (_, content, says) => {
+    if (content !== null) writeFileSync(join(dir, "s"), content);
+    const { code, input } = await send(["--script", "s"]);
+    expect({ code, input, calls: server?.calls.length ?? 0 }).toEqual({
+      code: EXIT.usage,
+      input: undefined,
+      calls: 0,
+    });
+    expect(lines.join("\n")).toContain(says);
+  });
+
+  it.each([
+    ["--script", "s", "--sh", "ls"],
+    ["--script", "s", "--sync"],
+    ["--script", "-", "--stdin"],
+    ["--script", "-", "--stdin-file", "s"],
+  ])("refuses %s %s with %s", async (...args) => {
+    writeFileSync(join(dir, "s"), "ls");
+    expect(await send(args)).toEqual({ code: EXIT.usage, input: undefined });
+  });
+
+  it("waits for its end, or goes on alone", async () => {
+    writeFileSync(join(dir, "s"), "ls");
+    for (const [flag, field] of [
+      ["--json", "wait"],
+      ["--detach", "detach"],
+    ] as const) {
+      await server?.close();
+      await cli(["run", "box", "--script", "s", flag], () => run({ kind: "started", jobId: "j" }), null);
+      expect(op("exec.run")?.input).toMatchObject({
+        script: { text: "ls", name: "s" },
+        stdin: false,
+        [field]: true,
+      });
+    }
+  });
 });
 
 describe("timed terminal endings", () => {

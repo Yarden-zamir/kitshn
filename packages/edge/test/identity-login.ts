@@ -142,7 +142,16 @@ export async function fixture(state: DurableObjectState) {
       const row = view.rows.find((r) => r.actions.includes(action))!;
       return { requestId, rowId: row.id, nonce: row.nonce!, action };
     }
-    const legacy = (path: string, body: unknown) => post(path, body, {}, false);
+    /** Without the marker of the Inbox. A browser sends its cookie on the passkey path by itself. */
+    const legacy = (path: string, body: unknown) =>
+      post(
+        path,
+        body,
+        path.startsWith("/op/passkey/")
+          ? { origin, cookie: headers.cookie ?? `__Host-kitshn-login=${headers["Kitshn-Login"]}` }
+          : {},
+        false,
+      );
     const state = (marked = true) =>
       worker.fetch(
         new Request(origin + "/api/state", {
@@ -154,10 +163,11 @@ export async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-    async function listen() {
+    /** `path`: what the Inbox hears, or `/ws`, what the map hears. */
+    async function listen(path = "/api/identity/events") {
       const { cookie, ...login } = headers;
       const reply = await worker.fetch(
-        new Request(origin + "/api/identity/events", {
+        new Request(origin + path, {
           headers: {
             upgrade: "websocket",
             "cf-access-jwt-assertion": token,
@@ -167,7 +177,8 @@ export async function fixture(state: DurableObjectState) {
         }),
         bindings,
       );
-      const socket = reply.webSocket!;
+      if (!reply.webSocket) throw new Error(`${reply.status} ${await reply.text()}`);
+      const socket = reply.webSocket;
       socket.accept();
       return socket;
     }

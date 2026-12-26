@@ -16,7 +16,6 @@ import {
   STATS_WINDOW_NAMES,
 } from "./health.ts";
 import { TARGET, decides, details, type Shows } from "./ask-inputs.ts";
-import { ACCOUNT_SLOT_ID } from "./card.ts";
 import { JOB_STATES } from "./jobs.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
 
@@ -68,7 +67,7 @@ export const CardHealthSchema = Schema.Struct({
 export const CardIssueSchema = Schema.Struct({
   kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
   severity: Schema.Literals(ISSUE_SEVERITIES),
-  slotId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(ACCOUNT_SLOT_ID)))),
+  slotId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,39}$/)))),
   since: Time,
   expiresAt: Schema.optionalKey(Schema.NullOr(Time)),
   detail: Schema.optionalKey(

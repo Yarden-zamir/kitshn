@@ -22,7 +22,7 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 
 ## Run on a machine
 
-For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout also stops the command. Check the Job in the message before retrying. On Linux or macOS, use `kitshn run box --sh 'id -un; pwd'` to check the account and working directory.
+For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout also stops the command. Check the Job in the message before retrying. On Linux or macOS, `--sh 'id -un; pwd'` runs one line, and `--script fix.sh` a whole file.
 
 - For long work use `kitshn run box --detach -- make build`, then `kitshn jobs logs box <job> --follow`. It waits while the machine is away and exits with the code of the command. After 255, check `kitshn jobs box <job>` before you start another. Add `--notify` only if the person asked to be told.
 - For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link.
@@ -81,7 +81,7 @@ A Compose app also names the key under `environment` in its Compose file. A Site
 
 Check key names with `kitshn vault list <store>`. Pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 
-Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. When you choose how an app calls an API, see `kitshn skill show proxies`: the app can call it without ever holding the credential. For account slots or an attested caller use `kitshn skill show accounts`.
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. When you choose how an app calls an API, see `kitshn skill show proxies`: the app can call it without ever holding the credential.
 
 ## Recover without repeating a write
 

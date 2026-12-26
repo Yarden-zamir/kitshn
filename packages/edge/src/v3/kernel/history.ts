@@ -48,6 +48,8 @@ import {
   rowKey,
   touchedLater,
   undoProblem,
+  undoesNothing,
+  UNDOES_NOTHING,
   undoMoves,
   type RowPatch,
   type StoredChange,
@@ -403,7 +405,8 @@ function changeItems(
           row.undo_blocked === null &&
           row.undone_by === null &&
           patch.length > 0 &&
-          !touched({ id: row.id, patch }),
+          !touched({ id: row.id, patch }) &&
+          !undoesNothing(sql, patch),
         linkedAsk,
       };
     },
@@ -897,13 +900,15 @@ export async function changeDetail(
     row.undo_blocked ??
     (undoneBy !== null
       ? `Already undone by change #${undoneBy}.`
-      : patch.length === 0
+      : row.patch === "[]"
         ? "This change wrote no rows."
         : next.size > 0
           ? "A later change modified the same rows."
-          : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
-            ? "Later changes depend on rows this change created."
-            : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
+          : undoesNothing(sql, patch)
+            ? UNDOES_NOTHING
+            : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
+              ? "Later changes depend on rows this change created."
+              : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
   const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();
   const detail: ChangeDetail = {
     id: String(row.id),

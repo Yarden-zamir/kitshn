@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { RequestView } from "@kitshn/core/client";
 import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { ASK, BACKGROUND, PluginOpRefused, type ReadCall } from "../lib/plugin-op.ts";
@@ -155,7 +156,7 @@ const NO_LINE: Readonly<Record<string, string>> = {
   "rooms/UploadStarts.tsx": "it sends people to the events of the card, which have the line",
 };
 it("offers Ask in every view that reads by itself", () => {
-  const root = new URL("..", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("..", import.meta.url));
   const files = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx") && file !== "panels/load.tsx")
     .map((file) => ({ file, text: readFileSync(root + file, "utf8") }))

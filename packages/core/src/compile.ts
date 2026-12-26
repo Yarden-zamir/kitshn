@@ -176,12 +176,10 @@ export interface ClientGrant {
   readonly op: string;
   /** Exclusive end in epoch milliseconds. Even a permanent grant requires a current machine lease. */
   readonly endsAt: number | null;
-  /** How this grant was projected: `oauth` (connected client, default) or `wire` (op-scoped Wire such as `accounts.use.<slot>`). */
+  /** How this grant was projected: `oauth` (connected client, default) or `wire` (a Wire, such as a port for one address). */
   readonly source?: "oauth" | "wire";
-  /** External identity of the leaf or attested group (`grp-<sha>`) for local `check`. */
+  /** External identity of the person, for a check on the machine. */
   readonly externalId?: string;
-  /** Existing machine leaves removed from this attested group set, which must not match the group locally. */
-  readonly excluded?: readonly string[];
 }
 
 export interface ClientGrants {

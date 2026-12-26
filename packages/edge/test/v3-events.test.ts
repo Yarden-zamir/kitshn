@@ -1812,9 +1812,14 @@ describe("a command as a Job", () => {
       world.subscribe({ runOn: ["mac", "pi"] });
       world.publish({});
       const first = claim(world, MAC)!;
-      end(world, first, exited(75));
+      end(world, first, { ...exited(75), why: "this kitshn is too old for x.y" });
       const at = NOW + backoffMs(1);
-      expect(world.row(first.row.id)).toMatchObject({ state: "pending", next_at: at, place_id: null });
+      expect(world.row(first.row.id)).toMatchObject({
+        state: "pending",
+        next_at: at,
+        place_id: null,
+        error: "The machine gave it back: this kitshn is too old for x.y",
+      });
       expect(claim(world, MAC, at)).toBeNull();
       const second = claim(world, PI, at)!;
       end(world, second, exited(1), at);

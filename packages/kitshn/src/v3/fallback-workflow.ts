@@ -51,7 +51,8 @@ export async function workflowLacks(text: string, on: SubscriptionSpec["on"]): P
     ...(required.length > 0
       ? [`a default for ${and(required)}, which it requires and kitshn does not send`]
       : []),
-    ...(on === "github.pr_synced" && !has("pull_request")
+    // A workflow for pull requests can call this one for those of strangers.
+    ...(on === "github.pr_synced" && !has("pull_request") && !has("workflow_call")
       ? ["the trigger pull_request, which checks the pull requests of strangers"]
       : []),
   ];

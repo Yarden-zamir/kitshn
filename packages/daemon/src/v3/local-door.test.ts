@@ -11,6 +11,7 @@ import {
   sessionKey,
   webSocket,
 } from "../../../kitshn/src/v3/session.ts";
+import { freePort } from "../../../kitshn/src/try.ts";
 import { runJobSession } from "../../../kitshn/src/v3/remote.ts";
 import { Jobs } from "./jobs.ts";
 import { LocalDoor } from "./local-door.ts";
@@ -67,7 +68,6 @@ function* blocks() {
     yield block;
   }
 }
-const freePort = () => Bun.listen({ hostname: HOST, port: 0, socket: { data() {} } });
 
 /** What kitshn heard on one connection. */
 const listener = () => {
@@ -104,9 +104,7 @@ async function machine(options: { service?: Service; host?: string } = {}) {
     home: data,
   });
   server.listen({ port: 0 });
-  const free = freePort();
-  const { port } = free;
-  free.stop(true);
+  const port = await freePort();
   const service = server.service as { kind: "port"; port: number };
   const door = new LocalDoor({
     service: options.service ?? service,

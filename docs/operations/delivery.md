@@ -2,7 +2,18 @@
 
 ## Check the candidate
 
-The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning, packaging, and an update of the daemon under traffic on Linux. [The same on a Mac](../../.github/workflows/mac-updates.yml) runs apart, only for a pull request that touches the daemon, because no release waits for a Mac.
+The [release workflow](../../.github/workflows/edge.yml) runs on pull requests and pushes to the default branch. `kitshn v3 checks` is its required check. A pull request to this repository gets two checks:
+
+- **`kitshn / checks`** runs [the parts of `scripts/checks.ts`](../../scripts/checks.ts) on a Mac of the owner, through [the recipe](../../kitshn.recipe.ts): static checks, the tests of all packages but the daemon, and the browser checks. It checks the head commit as it is, not merged with `main`. When no Mac can, kitshn starts [the same parts at GitHub](../../.github/workflows/checks.yml).
+- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, all the parts above, the tests that no Mac runs (the daemon, Docker, the installer, the updater, the delivery scripts and a real `sshd`), an update of the daemon under traffic, planning and packaging.
+
+So GitHub still runs the parts for every pull request. They leave `kitshn v3 checks` for the pull requests of this repository only after `kitshn / checks` had good runs and is required too.
+
+kitshn runs no code of a fork, so a pull request from one never gets `kitshn / checks`. When kitshn itself is down, that check does not arrive either. Once it is required, the owner merges with the bypass of the rule in both cases, and only when `kitshn v3 checks` is green. When kitshn is down then, start [`checks.yml`](../../.github/workflows/checks.yml) by hand for the head commit first, because nothing else runs its parts.
+
+A Mac gives the commit back when it stays busy for a minute, runs on its battery or checks another commit. It also never runs a pull request of Dependabot, which brings new packages of strangers. The real kitshn runs on that Mac too, so [`scripts/checks.sh`](../../scripts/checks.sh) puts the checks into a fence with an empty home. The fence stops a test that goes wrong and not a person: the checks can still reach the internet and the other local ports of the Mac, read files outside the home folder, and ask most services of macOS, and whoever can push a branch here can change the script itself. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
+
+[An update of the daemon on a Mac](../../.github/workflows/mac-updates.yml) runs apart on a runner of GitHub, only for a pull request that touches the daemon, because no release waits for a Mac.
 
 Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
 

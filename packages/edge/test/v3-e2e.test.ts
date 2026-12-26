@@ -1039,6 +1039,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
+              opener: {},
               machineClient: undefined,
               memberId: "owner" as never,
               preview: false,
@@ -4985,6 +4986,32 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       opScope: "op",
     });
 
+  it("sends a script whole, and none to a machine that is too old or runs Windows", async () => {
+    const call = { cardId: "vps-1", script: { text: "#!/bin/bash -e\nls\n", args: ["x"] }, wait: true };
+    const says = async () => JSON.stringify((await op("owner", "exec.run", call)).body);
+    const old = await execDaemon([], "kitshn", "4.23.0");
+    expect(await says()).toContain("Update kitshn on it.");
+    old.socket.close();
+    const daemon = await execDaemon();
+    try {
+      const specs: unknown[] = [];
+      daemon.onRequest((message) => {
+        specs.push(message["spec"]);
+        return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+      });
+      expect(await says()).toContain('"exitCode":0');
+      expect(specs).toMatchObject([
+        { argv: ["/bin/bash", "-e", "script", "x"], script: { at: 2, text: call.script.text } },
+      ]);
+      daemon.send({ type: "status", version: "3.0.0", os: "win32 x64", plugins: [], user: "kitshn" });
+      let answer = "";
+      for (let i = 0; i < 50 && !answer.includes("Windows"); i++) answer = await says();
+      expect(answer).toContain("A script needs Linux or macOS, and this machine runs Windows.");
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("runs exec.run with wait on the daemon and answers its exit code and output, with a jobs row", async () => {
     const daemon = await execDaemon();
     try {
@@ -5304,6 +5331,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(shell.status).toBe(202);
       expect(await approval(shell)).toMatchObject({
         text: 'run the shell /bin/sh -c -- "a; b" in /srv on vps-1, with the variables A',
+      });
+      const { argv: _, ...rest } = base;
+      const scripted = await op("partner", "exec.run", {
+        ...rest,
+        script: { text: 'echo "$1"\nrm x\n', args: ["a b"] },
+      });
+      expect(await approval(scripted)).toMatchObject({
+        text: 'run a script of 2 lines with /bin/sh, with the words "a b" in /srv on vps-1, with the variables A, named script:\necho "$1"↵\nrm x↵\n',
       });
       expect((await approveOnce(askIdOf(asked))).status).toBe(200);
       for (const changed of [

@@ -3,7 +3,18 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
-import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
+import {
+  ACTION_NAME,
+  EXACT_INPUT_MAX_BYTES,
+  READ_AGAIN,
+  SCRIPT_MAX_BYTES,
+  SCRIPT_MAX_LINES,
+  SCRIPT_NAME,
+  ghAddMaskLines,
+  isScript,
+  scriptLines,
+  secretValuesOf,
+} from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -21,6 +32,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  createReadStream,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -31,7 +43,7 @@ import {
 } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import {
   CliError,
@@ -57,6 +69,7 @@ import {
   EXIT,
   AskedError,
   OpFailedError,
+  askLine,
   askStaysOpen,
   callData,
   couldNotRead,
@@ -727,6 +740,8 @@ export interface RunFlags {
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
   readonly json: boolean;
   readonly sh: string | undefined;
+  /** A local script to run in place of a command: its path, or `-` for stdin. The words of the command are its arguments. */
+  readonly script?: string;
   /** The server limits a JSON wait. The CLI closes a streaming Session at the deadline. */
   readonly timeoutMs: number | null;
 }
@@ -741,6 +756,44 @@ export function runArgv(machine: Place, argv: readonly string[], sh: string | un
       `--sh needs /bin/sh on Linux or macOS. This machine reports ${safeText(machine.os || "no OS")}. Use -- <program> [args...] instead.`,
     );
   return ["/bin/sh", "-c", "--", sh];
+}
+
+/** `--script`: the whole text, and its file name if that is safe on the machine. */
+async function scriptInput(io: CliIo, path: string) {
+  const bytes: Uint8Array[] = [];
+  let size = 0;
+  const input = path === "-" ? io.input?.() : undefined;
+  if (path === "-" && !input) return usage("--script - needs a script on stdin.");
+  try {
+    for await (const chunk of input ?? createReadStream(resolve(io.cwd, path), { end: SCRIPT_MAX_BYTES })) {
+      bytes.push(chunk as Uint8Array);
+      if ((size += (chunk as Uint8Array).byteLength) > SCRIPT_MAX_BYTES) break;
+    }
+  } catch (error) {
+    return usage(`--script cannot read ${safeText(path)}: ${errorText(error)}`);
+  }
+  if (size > SCRIPT_MAX_BYTES)
+    return usage(
+      `--script takes at most ${SCRIPT_MAX_BYTES / 1024} KB. Copy a larger file with kitshn cp, then run it there.`,
+    );
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(bytes));
+  } catch {
+    return usage("--script takes a text file. Copy a program with kitshn cp, then run it there.");
+  }
+  if (scriptLines(text).length > SCRIPT_MAX_LINES)
+    return usage(
+      `--script takes at most ${SCRIPT_MAX_LINES} lines, because somebody can have to read them. Copy a longer one with kitshn cp, then run it there.`,
+    );
+  if (!isScript(text)) return usage("--script needs a text file that is not empty.");
+  // The system looks for a program whose name ends with it, and its message shows nothing of that.
+  if (/^#![^\n]*\r(\n|$)/.test(text))
+    return usage(
+      "The first line of this script ends as on Windows, so Linux and macOS find no such program. Save it with LF line ends.",
+    );
+  const name = basename(path);
+  return { text, ...(SCRIPT_NAME.test(name) ? { name } : {}) };
 }
 
 /** All of a file, read before anybody is asked, so a later change of it changes nothing. */
@@ -855,15 +908,18 @@ export const noCommand = (word: string) =>
 
 /** `kitshn run <machine|card> -- <command...>`: `exec.run` on the place card. */
 export async function run(remote: Remote, target: string, argv: readonly string[], flags: RunFlags) {
-  const machine = await machineOf(remote.client, target, flags.sh === undefined ? argv : undefined).catch(
-    (error: unknown) => {
-      // Who cannot read the map still learns what the line lacks.
-      if (argv.length > 0 || flags.sh !== undefined || error instanceof UsageError) throw error;
-      return null;
-    },
-  );
+  const script = flags.script === undefined ? null : await scriptInput(remote.io, flags.script);
+  const machine = await machineOf(
+    remote.client,
+    target,
+    flags.sh === undefined && !script ? argv : undefined,
+  ).catch((error: unknown) => {
+    // Who cannot read the map still learns what the line lacks.
+    if (argv.length > 0 || flags.sh !== undefined || script || error instanceof UsageError) throw error;
+    return null;
+  });
   if (machine === null) throw noCommand(target);
-  if (argv.length === 0 && flags.sh === undefined)
+  if (argv.length === 0 && flags.sh === undefined && !script)
     throw new UsageError(
       `run needs a command after --, such as:\n  ${shellLine(["kitshn", "run", safeText(target), "--", "df", "-h"])}`,
       false,
@@ -871,9 +927,9 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   const cardId = machine.placeId;
   const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key, file } = await runInput(flags);
+  const { input, key, file } = await runInput(flags.script === "-" ? { ...flags, stdin: false } : flags);
   // A single word may be a valid executable path. Suggest a shell only after the actual spawn failed.
-  const line = command.length === 1 ? command[0] : undefined;
+  const line = command.length === 1 && !script ? command[0] : undefined;
   const hint =
     line &&
     supportsSh(machine) &&
@@ -882,7 +938,13 @@ export async function run(remote: Remote, target: string, argv: readonly string[
     safeText(target) === target
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
-  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
+  const answer = await remote.client.call("exec.run", {
+    cardId,
+    ...(script
+      ? { script: { ...script, ...(argv.length > 0 ? { args: [...argv] } : {}) } }
+      : { argv: command }),
+    ...input,
+  });
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
@@ -1690,6 +1752,8 @@ const POLL_MS = 2000;
 const POLL_MOST_MS = 10_000;
 /** One of their reads gives up after this long, so a dead connection never holds the wait. */
 const READ_MS = 30_000;
+/** kitshn itself waits 30 seconds for the machine, and says so then. */
+const OUTPUT_READ_MS = 60_000;
 
 /** The op errors that another read can get past. */
 const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
@@ -1828,8 +1892,8 @@ export async function jobs(
       const stderr = stderrOf(io);
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
-      const read = (name: string, input: object) =>
-        callData(remote.client, name, input, flags.follow ? { limitMs: READ_MS } : {});
+      const read = (name: string, input: object, limitMs = READ_MS) =>
+        callData(remote.client, name, input, flags.follow ? { limitMs } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
@@ -1856,7 +1920,13 @@ export async function jobs(
         const { problem, again } = readProblem(io, error);
         if (!again || error instanceof SignedOutError)
           throw error instanceof CliError ? error : new CliError(problem);
-        if (failures++ === 0) io.err(`kitshn: ${couldNotRead(`Job ${jobId}`, problem)} Still trying.`);
+        const [silent, late] = problem.split(` ${READ_AGAIN}`);
+        if (failures++ === 0)
+          io.err(
+            late === undefined
+              ? `kitshn: ${couldNotRead(`Job ${jobId}`, problem)} Still trying.`
+              : `kitshn: ${safeText(silent!)} Waiting for it.`,
+          );
         await sleep(pause);
         pause = Math.min(pause * 2, POLL_MOST_MS);
         return null;
@@ -1864,7 +1934,7 @@ export async function jobs(
       for (;;) {
         let data: unknown;
         try {
-          data = await read("jobs.output", { cardId, jobId, from });
+          data = await read("jobs.output", { cardId, jobId, from }, OUTPUT_READ_MS);
         } catch (error) {
           if (!flags.follow || notApproved(error)) throw error;
           if (over !== null) {
@@ -1935,7 +2005,7 @@ export async function asks(remote: Remote, json: boolean) {
     return;
   }
   const line = (ask: AskRef) =>
-    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${ask.text}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -2032,7 +2102,7 @@ export async function showAsk(remote: Remote, value: string, json: boolean) {
   const say = (label: string, value: string) => value && io.out(`${label}: ${safeText(value)}`);
   const at = (value: unknown) => (typeof value === "number" ? new Date(value).toISOString() : "");
   const answer = isRecord(data["answer"]) ? data["answer"] : null;
-  io.out(safeText(`${text(data["callerName"])} asks to ${text(data["text"]) || text(data["op"])}`));
+  io.out(`${safeText(text(data["callerName"]))} asks to ${askLine(text(data["text"]) || text(data["op"]))}`);
   for (const line of Array.isArray(data["effects"]) ? data["effects"] : [])
     io.out(`  · ${safeText(text(line))}`);
   say("State", text(data["state"]) + (data["used"] === true ? ", used" : ""));

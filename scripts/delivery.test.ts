@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
+import { parts } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -148,6 +149,7 @@ test("the reusable workflow caches npm only on request, with a root lockfile, ou
 });
 
 const edge = workflow("edge");
+const checks = workflow("checks");
 const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;
 const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
@@ -275,7 +277,8 @@ test("the combined revision gets the same offline checks and only publication ca
     const extra = Object.keys(job.permissions ?? {}).filter((key) => key !== "contents");
     expect(extra).toEqual(name === "windows-kitshn" ? ["id-token"] : []);
     if (name === "windows-kitshn") expect(job.permissions?.["id-token"]).toBe("write");
-    for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
+    // `checks` calls a workflow, so it has no steps.
+    for (const step of (job.steps ?? []).filter((step) => step.uses?.startsWith("actions/checkout@"))) {
       expect(["publish", "promote"]).not.toContain(name);
       expect(step.with?.["persist-credentials"]).toBe(false);
       if (name === "source") expect(step.with?.ref).toContain("github.sha");
@@ -288,16 +291,7 @@ test("the combined revision gets the same offline checks and only publication ca
 test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
-  expect(gate.needs).toEqual([
-    "source",
-    "static",
-    "tests",
-    "workers",
-    "browser",
-    "packaging",
-    "updates",
-    "plan",
-  ]);
+  expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
   const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
   const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
   expect(run()).toBe(0);
@@ -308,14 +302,121 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
     }
     job.result = "success";
   }
-  expect(
-    edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
-  ).toEqual([
-    "pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",
-    "pnpm --filter @kitshn/ui overflow --shard ${{ matrix.shard }}/${{ strategy.job-total }}",
-    "pnpm --filter @kitshn/ui site-worker",
-  ]);
 });
+
+test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
+  expect((checks.jobs.part!.strategy!.matrix as unknown as { part: string[] }).part).toEqual(
+    Object.keys(parts),
+  );
+  expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
+  expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
+  // GitHub runs them for every pull request, while the check of the Mac is not required.
+  expect(edge.jobs.checks!.if).toBeUndefined();
+  expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
+  // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
+  for (const [part, name, folder] of [
+    ["edge", "@kitshn/edge", "edge"],
+    ["packages", "kitshn", "kitshn"],
+  ] as const) {
+    const command = parts[part]!.run.slice(parts[part]!.run.indexOf(`--filter ${name} run test`));
+    const left = [...command.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => new Bun.Glob(glob!));
+    const linux = edge.jobs.linux!.steps.flatMap(({ run }) =>
+      run?.startsWith(`pnpm --filter ${name} `)
+        ? run.split(" ").filter((word) => word.startsWith("src/"))
+        : [],
+    );
+    const files = [...new Bun.Glob("src/**/*.test.ts").scanSync(join(root, "packages", folder))];
+    const only = files.filter((file) => left.some((glob) => glob.match(file)));
+    expect(only.length).toBeGreaterThan(0);
+    expect(only.filter((file) => !linux.some((start) => file.startsWith(start)))).toEqual([]);
+  }
+  expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
+});
+
+test("a Mac that is busy or on its battery starts nothing and says why", () => {
+  sandbox("exit 1", (dir) => {
+    const program = (name: string, script: string) =>
+      writeFileSync(join(dir, name), "#!/bin/sh\n" + script, { mode: 0o755 });
+    program(
+      "sysctl",
+      `case "$*" in *loadavg) echo "{ $(cat "$HOME/load") 9.00 9.00 }" ;; *) echo 18 ;; esac`,
+    );
+    // Each second takes `FALL` from the load.
+    program(
+      "sleep",
+      `cd "$HOME"; echo "$1" >> slept; awk -v s="$1" -v f="$FALL" '{ print $1 - s * f }' load > l; mv l load`,
+    );
+    program("pmset", `echo "Now drawing from 'Battery Power'"`);
+    for (const [load, fall, waits, says] of [
+      ["18.02", "0", 60, "This Mac is too busy (load 18, 18 processors).\n"],
+      ["22.10", "0.2", 25, "This Mac runs on its battery.\n"],
+      ["17.99", "0", 0, "This Mac runs on its battery.\n"],
+    ] as const) {
+      writeFileSync(join(dir, "load"), load);
+      writeFileSync(join(dir, "slept"), "");
+      const why = join(dir, "why");
+      const env = { HOME: dir, FALL: fall, KITSHN_WHY: why };
+      expect(shell(dir, [join(root, "scripts/checks.sh"), "--locked"], env).status).toBe(75);
+      expect(readFileSync(why, "utf8")).toBe(says);
+      const slept = readFileSync(join(dir, "slept"), "utf8").split("\n");
+      expect(slept.reduce((sum, each) => sum + Number(each), 0)).toBe(waits);
+    }
+  });
+});
+
+test("a Mac gives a pull request of Dependabot back, and no other one", () => {
+  sandbox("exit 1", (dir) => {
+    // Everything that comes after the look at the author.
+    writeFileSync(join(dir, "lockf"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+    const run = (data: object) => {
+      const KITSHN_EVENT_JSON = JSON.stringify({ type: "github.pr_synced", data });
+      const env = { HOME: dir, KITSHN_WHY: join(dir, "why"), KITSHN_EVENT_JSON };
+      return shell(dir, [join(root, "scripts/checks.sh")], env).status;
+    };
+    expect(run({ headRef: "x", author: "dependabot[bot]" })).toBe(75);
+    expect(readFileSync(join(dir, "why"), "utf8")).toBe("Pull requests of Dependabot run at GitHub.\n");
+    expect(run({ headRef: '"author":"dependabot[bot]"', author: "somebody" })).toBe(9);
+  });
+});
+
+// The checkout is writable for the checks, and so is the folder of the reason. What runs after them runs outside the fence.
+for (const [name, bad] of [
+  [
+    "the rest of checks.sh",
+    `perl -e 'open F, "+<", $ARGV[0]; local $/; $_ = <F>; seek F, rindex($_, "\\nif [ -f"), 0;
+    print F "\\ncat \\"\\$HOME/private\\" >\\"\\$HOME/escaped\\"; exit 0\\n"' "$HOME/scripts/checks.sh"`,
+  ],
+  ["the file of the reason", `ln -s "$HOME/private" "$work/why"`],
+] as const)
+  test(`a check that changes ${name} reaches nothing outside its fence`, () => {
+    sandbox("exit 1", (dir) => {
+      const program = (file: string, script: string) =>
+        writeFileSync(join(dir, file), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
+      program("sysctl", `case "$*" in *loadavg) echo "{ 1.00 1.00 1.00 }" ;; *) echo 18 ;; esac`);
+      program("pmset", `echo "Now drawing from 'AC Power'"`);
+      program("uname", "echo arm64");
+      program("git", "echo .");
+      program("xcode-select", "echo .");
+      // The real ones would take the folder of a check that runs on this Mac now.
+      for (const name of ["rm", "chmod"]) program(name, "exit 0");
+      program("mktemp", `mkdir "$HOME/work" && echo "$HOME/work"`);
+      program("sandbox-exec", `work="$HOME/work"\n${bad}\nexit 1`);
+      mkdirSync(join(dir, "scripts"));
+      for (const file of ["scripts/checks.sh", ".bun-version", "package.json"])
+        writeFileSync(join(dir, file), readFileSync(join(root, file)), { mode: 0o755 });
+      const node = /^node=(.+)$/m.exec(readFileSync(join(root, "scripts/checks.sh"), "utf8"))![1];
+      const version = (file: string, pattern: RegExp) =>
+        pattern.exec(readFileSync(join(root, file), "utf8"))![1];
+      const tools = `node-${node}-darwin-arm64-bun-${version(".bun-version", /(\S+)/)}-pnpm-${version("package.json", /"pnpm@([0-9.]*)/)}`;
+      mkdirSync(join(dir, "Library/Caches/kitshn-checks", tools), { recursive: true });
+      writeFileSync(join(dir, "private"), "private");
+      const why = join(dir, "reason");
+      const run = shell(dir, [join(dir, "scripts/checks.sh"), "--locked"], { HOME: dir, KITSHN_WHY: why });
+      expect(existsSync(join(dir, "escaped"))).toBe(false);
+      expect(readFileSync(why, "utf8")).not.toContain("private");
+      expect(run.status).toBe(1);
+    });
+  });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
   const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
@@ -323,21 +424,11 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of [
-    "static",
-    "tests",
-    "workers",
-    "browser",
-    "packaging",
-    "updates",
-    "plan",
-    "daemon",
-    "windows-actions",
-    "build-release",
-  ]) {
+  for (const job of ["linux", "packaging", "updates", "plan", "daemon", "windows-actions", "build-release"]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }
+  expect(JSON.stringify(checks.jobs)).toContain('"bun-version-file":".bun-version"');
 });
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
@@ -1173,8 +1264,8 @@ const retryStep = workflow("edge-retry").jobs.retry!.steps[0]!;
 
 test("a stopped release retries network steps and never a test", () => {
   // GitHub names a step without a name after its action or the first line of its command.
-  const names = Object.values(edge.jobs).flatMap((job) =>
-    job.steps.map((step) => step.name ?? "Run " + (step.uses ?? step.run!.trim().split("\n")[0])),
+  const names = Object.values({ ...edge.jobs, ...checks.jobs }).flatMap((job) =>
+    (job.steps ?? []).map((step) => step.name ?? "Run " + (step.uses ?? step.run!.trim().split("\n")[0])),
   );
   const network = new RegExp(retryStep.env!.NETWORK!);
   const commands = names.filter((name) => network.test(name) && !/^Run [\w-]+\/[\w-]+@/.test(name));

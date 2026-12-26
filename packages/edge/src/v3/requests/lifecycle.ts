@@ -605,10 +605,16 @@ export class Requests {
 
   /**
    * For a person whose other login started this request, however it ended: closes it if it is open, with the other open
-   * requests of that login, and gives the login. It closes them as they are stored, with no `refresh`, so it works
-   * whatever changed around them. One that lapsed counts as cancelled from now on.
+   * requests of `logins`, which end with that one, and gives the login. It closes them as they are stored, with no
+   * `refresh`, so it works whatever changed around them. One that ended before keeps its end.
    */
-  disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
+  disown(
+    id: string,
+    actor: Actor,
+    now: number,
+    refuse: (review: Review) => Refusal | null,
+    logins: () => readonly string[],
+  ) {
     return this.storage.transactionSync((): Looked<Disowned> => {
       if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
       const { review, closed } = this.load(id, now);
@@ -616,19 +622,15 @@ export class Requests {
       const refusal = refuse(review);
       if (refusal) return { refusal };
       if (!closed) this.close(review, "cancelled");
-      else if (closed === "stale" || closed === "expired")
-        this.sql.exec("UPDATE request_parents SET closed='cancelled' WHERE id=?", id);
       const startedBy = review.startedBy ?? null;
-      const others = startedBy
-        ? this.sql
-            .exec<{ id: string }>(
-              `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-                AND json_extract(frozen,'$.startedBy.login')=?`,
-              actor.leaf,
-              startedBy.login,
-            )
-            .toArray()
-        : [];
+      const others = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+            AND json_extract(frozen,'$.startedBy.login') IN (SELECT value FROM json_each(?))`,
+          actor.leaf,
+          JSON.stringify(logins()),
+        )
+        .toArray();
       for (const other of others) this.close(this.load(other.id, now).review, "cancelled");
       for (const each of [id, ...others.map((other) => other.id)])
         this.sql.exec(

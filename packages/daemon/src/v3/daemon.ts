@@ -74,9 +74,10 @@ import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { checkouts } from "./event-checkout.ts";
+import { CommandPath } from "./command-path.ts";
 import { commandHandler, daemonEnv } from "./event-command.ts";
 import { eventFiles } from "./event-file.ts";
-import { recipeRuntime } from "kitshn/recipe-callback";
+import { recipeChildEnv, recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
@@ -171,6 +172,8 @@ export interface DaemonOptions {
   readonly onDropped?: () => void;
   /** The external plugin names that may register on the plugin socket (`allowedPlugins`). */
   readonly allowedPlugins: ReadonlySet<string>;
+  /** What commands find on this machine. Missing: they get the PATH of the daemon. */
+  readonly commandPath?: CommandPath;
   /** The argv that starts this binary for a job-shim (`shimLauncher`). */
   readonly shimCommand?: () => Promise<Argv>;
   /**
@@ -525,7 +528,7 @@ function canonicalSocketPath(path: string): string {
 
 /**
  * Where the link proxy (K-1609) listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
- * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
+ * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 can reach peers.
  */
 export function linkSocketPath(
   data: string,
@@ -548,6 +551,8 @@ export function linkSocketPath(
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => Promise<void>> {
   const { identity, data, log } = options;
+  // First of all, because timers and callbacks of the parts below read it while the start still goes on.
+  const stopping = new AbortController();
   // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") chmodSync(data, 0o700);
@@ -617,8 +622,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     onReport: () => reportSoon(),
     protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
   });
+  /** What every command of a person starts with. The daemon itself keeps its own PATH, also to choose a runtime. */
+  const { commandPath } = options;
+  const commandEnv = () => commandPath?.env() ?? daemonEnv();
   const service = servicePlugin({
     data,
+    get baseEnv() {
+      return commandEnv();
+    },
     access,
     log,
     onPublished: () => host.refreshExposures(),
@@ -713,6 +724,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     redeem: (request) => redeemOverLink(() => current, request),
     log,
     home: homedir(),
+    get env() {
+      return commandEnv();
+    },
     projectOf: (cardId) => activeProjectOf(data, cardId),
     serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
@@ -968,6 +982,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             },
             composeGuard: true,
             localRoute: true,
+            otherKitshn: commandPath?.other() ?? null,
             lanDoors: lanDoors.list(),
           };
         },
@@ -1041,7 +1056,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // Events (section 1.6): local events with their offline triggers and outbox, and the delivery worker.
   const ops = machineOps(identity);
   const triggers = new Triggers({ data, server: identity.server, placeId, log });
-  const localEvents = new LocalEvents({ placeId, outbox: new Outbox(data, log), triggers, ops, log });
+  const localEvents = new LocalEvents({
+    placeId,
+    outbox: new Outbox(data, log),
+    triggers,
+    ops,
+    log,
+    env: commandEnv,
+  });
   // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
   // sends the signals of its app as events of that card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
@@ -1144,17 +1166,17 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
-  const stopping = new AbortController();
   const checkout = checkouts({ data, runner, log, stopping: stopping.signal });
   const functions = { runtime: resolveRecipeRuntime, zone: () => machine.get().zone };
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
-      command: commandHandler(jobs, checkout, releasePublisher(), functions),
+      command: commandHandler(jobs, checkout, releasePublisher(), functions, commandEnv),
       recipe: recipeHandler({
         checkouts: checkout,
         zone: functions.zone,
         child: spawnEventRun(undefined, resolveRecipeRuntime),
+        baseEnv: async () => recipeChildEnv(commandEnv()) as Record<string, string>,
       }),
     },
     files: eventFiles({ data, identity, log, local: (site, id) => sites.uploadFile(site as CardId, id) }),
@@ -1191,6 +1213,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       },
       exec: execPort(jobs, sessions, {
         home: homedir(),
+        get env() {
+          return commandEnv();
+        },
         serviceContext: (cardId) => serviceActionContext(data, cardId),
       }),
       health,
@@ -1382,10 +1407,17 @@ export async function startMachine(
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
   watch.start();
+  const [program, ...source] = selfCommand();
   const stop = await startDaemon({
     identity,
     version,
     data: config.data,
+    commandPath: new CommandPath({
+      data: config.data,
+      home: homedir(),
+      log,
+      ...(source.length === 0 ? { program } : {}),
+    }),
     fastRetryUntil,
     // Known limit: the address that the internet sees (K-2003) is not refreshed, so a declared address always counts.
     // Revisit when the ports plugin opens doors on a machine behind NAT.
@@ -1457,25 +1489,19 @@ async function refreshVaultCache(identity: MachineIdentity, log: (text: string) 
   }
 }
 
-/** Matches the Worker's 15-minute debounce for transient warnings (`stats.ts`). */
-export const ISSUE_DEBOUNCE_MS = 15 * 60_000;
 /** Startup grace before sending an empty `card-issue-sync` while local plugins reconnect after daemon restart. */
 export const ISSUE_STARTUP_GRACE_MS = 30_000;
-const TRANSIENT_ISSUE_KINDS: ReadonlySet<string> = new Set(["accounts.expiring", "accounts.error"]);
 
 export interface CardIssueStoreOptions {
   readonly onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
   readonly onSync?: (cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void;
   readonly now?: () => number;
-  readonly debounceMs?: number;
   readonly startupGraceMs?: number;
 }
 
 /**
  * Tracks active plugin-reported card issues per plugin and card:
  * - Merges issues from multiple plugins on the same card without clobbering.
- * - Clamps each issue's `since` to the daemon's own first-seen timestamp so a plugin cannot skip debounce with `since: 0`.
- * - Re-sends a card's issues once a transient warning crosses the 15-minute debounce even if the plugin stays quiet.
  * - Clears a plugin's issues when its socket closes.
  * - Delays an empty `card-issue-sync` on cold startup so reconnecting plugins do not cause a wipe-and-push storm.
  */
@@ -1483,13 +1509,9 @@ export class CardIssueStore {
   readonly #onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
   readonly #onSync: ((cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void) | undefined;
   readonly #now: () => number;
-  readonly #debounceMs: number;
   readonly #startupGraceMs: number;
   readonly #startedAt: number;
   readonly #byPlugin = new Map<string, Map<CardId, readonly CardIssue[]>>();
-  readonly #firstSeen = new Map<string, number>();
-  readonly #timers = new Map<CardId, ReturnType<typeof setTimeout>>();
-  readonly #skewRetries = new Set<CardId>();
   #startupTimer: ReturnType<typeof setTimeout> | null = null;
   #startupSynced = false;
   #stopped = false;
@@ -1498,7 +1520,6 @@ export class CardIssueStore {
     this.#onCardIssue = options.onCardIssue;
     this.#onSync = options.onSync;
     this.#now = options.now ?? Date.now;
-    this.#debounceMs = options.debounceMs ?? ISSUE_DEBOUNCE_MS;
     this.#startupGraceMs = options.startupGraceMs ?? ISSUE_STARTUP_GRACE_MS;
     this.#startedAt = this.#now();
     if (this.#onSync !== undefined && this.#startupGraceMs > 0) {
@@ -1517,57 +1538,30 @@ export class CardIssueStore {
 
   report(plugin: string, cardId: CardId, incoming: readonly CardIssue[]): readonly CardIssue[] {
     const now = this.#now();
-    const prefix = `${plugin}\u0000${cardId}\u0000`;
-    const activeKeys = new Set<string>();
-    const clamped: CardIssue[] = incoming.map((issue) => {
-      const key = `${prefix}${issue.kind}\u0000${issue.slotId ?? ""}`;
-      activeKeys.add(key);
-      const transient = issue.severity === "warning" && TRANSIENT_ISSUE_KINDS.has(issue.kind);
-      if (transient) {
-        // Clamp `since` to daemon first-seen `[seen, now]` only on transient warnings so a plugin cannot bypass the
-        // 15-minute debounce with `since: 0`, without rewriting non-transient issue timestamps across daemon restarts.
-        const seen = this.#firstSeen.get(key) ?? now;
-        this.#firstSeen.set(key, seen);
-        const since = Math.min(Math.max(issue.since, seen), now);
-        return since === issue.since ? issue : { ...issue, since };
-      }
+    const reported: CardIssue[] = incoming.map((issue) => {
       const since = Math.min(issue.since, now);
       return since === issue.since ? issue : { ...issue, since };
     });
-    for (const key of this.#firstSeen.keys()) {
-      if (key.startsWith(prefix) && !activeKeys.has(key)) this.#firstSeen.delete(key);
-    }
     let cards = this.#byPlugin.get(plugin);
     if (cards === undefined) {
       cards = new Map();
       this.#byPlugin.set(plugin, cards);
     }
-    if (clamped.length === 0) cards.delete(cardId);
-    else cards.set(cardId, clamped);
+    if (reported.length === 0) cards.delete(cardId);
+    else cards.set(cardId, reported);
     if (cards.size === 0) this.#byPlugin.delete(plugin);
 
     const merged = this.#mergedFor(cardId);
-    this.#skewRetries.delete(cardId);
-    this.#scheduleDebounce(cardId, merged, now);
     this.#onCardIssue(cardId, merged);
     return merged;
   }
 
   pluginClosed(plugin: string): void {
     const cards = this.#byPlugin.get(plugin);
-    const prefix = `${plugin}\u0000`;
-    for (const key of this.#firstSeen.keys()) {
-      if (key.startsWith(prefix)) this.#firstSeen.delete(key);
-    }
     if (cards === undefined) return;
     const affected = [...cards.keys()];
     this.#byPlugin.delete(plugin);
-    const now = this.#now();
-    for (const cardId of affected) {
-      const merged = this.#mergedFor(cardId);
-      this.#scheduleDebounce(cardId, merged, now);
-      this.#onCardIssue(cardId, merged);
-    }
+    for (const cardId of affected) this.#onCardIssue(cardId, this.#mergedFor(cardId));
   }
 
   /** Drops the reports about cards that left the machine. Without a lease nobody knows which did, so all stay. */
@@ -1576,13 +1570,7 @@ export class CardIssueStore {
     const liveCards = new Set([placeId, ...grants.all().map((table) => table.cardId)]);
     for (const [plugin, cards] of this.#byPlugin) {
       for (const cardId of cards.keys()) {
-        if (liveCards.has(cardId)) continue;
-        cards.delete(cardId);
-        const prefix = `${plugin}\u0000${cardId}\u0000`;
-        for (const key of this.#firstSeen.keys()) {
-          if (key.startsWith(prefix)) this.#firstSeen.delete(key);
-        }
-        this.#clearTimer(cardId);
+        if (!liveCards.has(cardId)) cards.delete(cardId);
       }
       if (cards.size === 0) this.#byPlugin.delete(plugin);
     }
@@ -1614,8 +1602,6 @@ export class CardIssueStore {
       clearTimeout(this.#startupTimer);
       this.#startupTimer = null;
     }
-    for (const timer of this.#timers.values()) clearTimeout(timer);
-    this.#timers.clear();
   }
 
   #mergedFor(cardId: CardId): CardIssue[] {
@@ -1632,49 +1618,5 @@ export class CardIssueStore {
       }
     }
     return out;
-  }
-
-  #clearTimer(cardId: CardId): void {
-    const existing = this.#timers.get(cardId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      this.#timers.delete(cardId);
-    }
-  }
-
-  #scheduleDebounce(cardId: CardId, merged: readonly CardIssue[], now: number): void {
-    this.#clearTimer(cardId);
-    if (this.#stopped) return;
-    let soonest: number | null = null;
-    for (const issue of merged) {
-      if (issue.severity !== "warning" || !TRANSIENT_ISSUE_KINDS.has(issue.kind)) continue;
-      const remaining = this.#debounceMs - (now - issue.since);
-      if (remaining > 0 && (soonest === null || remaining < soonest)) soonest = remaining;
-    }
-    if (soonest === null) return;
-    // Pad by up to 5s (proportionally smaller in tests) plus one follow-up retry 60s later so modest daemon/Worker
-    // clock skew never leaves a transient warning stuck after the 15-minute threshold.
-    const cushion = Math.min(5_000, Math.max(25, Math.ceil(this.#debounceMs * 0.1)));
-    const timer = setTimeout(() => {
-      this.#timers.delete(cardId);
-      if (this.#stopped) return;
-      const current = this.#mergedFor(cardId);
-      if (current.length === 0) return;
-      this.#onCardIssue(cardId, current);
-      this.#scheduleDebounce(cardId, current, this.#now());
-      if (!this.#timers.has(cardId) && this.#debounceMs >= 60_000 && !this.#skewRetries.has(cardId)) {
-        this.#skewRetries.add(cardId);
-        const followUp = setTimeout(() => {
-          this.#timers.delete(cardId);
-          if (this.#stopped) return;
-          const still = this.#mergedFor(cardId);
-          if (still.length > 0) this.#onCardIssue(cardId, still);
-        }, 60_000);
-        followUp.unref?.();
-        this.#timers.set(cardId, followUp);
-      }
-    }, soonest + cushion);
-    timer.unref?.();
-    this.#timers.set(cardId, timer);
   }
 }

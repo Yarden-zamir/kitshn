@@ -1,3 +1,4 @@
+import type { AccessPolicy } from "@kitshn/core";
 import { createHmac, randomBytes } from "node:crypto";
 import { decodeJwt } from "jose";
 import { currentProjection } from "./external-projection.ts";
@@ -242,6 +243,24 @@ export function siteLoginApps(
     projection?.siteLogins(cardId, now, mode) ??
     siteLogins(graph, cardId, compileAccess(graph, cardId, now, mode), now);
   return { plain: plain !== null, passkey: passkey !== null };
+}
+
+/**
+ * Whether some Active Site asks this person to sign in. kitshn does not hear of such a login, so nobody knows whether a
+ * device of theirs has one. Only combined approvals ask this.
+ */
+export function signsInToSites(sql: SqlStorage, member: MemberId, now: number): boolean {
+  const projection = currentProjection(sql);
+  if (!projection) return false;
+  const mode = pauseModeOf(sql);
+  const admits = (policy: AccessPolicy | null) =>
+    policy !== null && (policy.anyLogin === true || policy.allow.some(({ leafId }) => leafId === member));
+  return [...projection.facts.cards.values()].some((card) => {
+    if (workloadDriver(card) !== "site" || !hasActiveFeatures(activeConfigOf(card))) return false;
+    const access = projection.access(card.id, now, mode);
+    const { plain, passkey } = projection.siteLogins(card.id, now, mode);
+    return (!access.bypass && admits(access)) || admits(plain) || admits(passkey);
+  });
 }
 
 /** The keys of a site path: the object itself, and `index.html` for a folder or a path without an extension. */

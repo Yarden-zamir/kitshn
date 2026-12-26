@@ -145,7 +145,7 @@ export function daemonEnv(): Vars {
 }
 
 /**
- * Runs one command line to its end in the home folder, with the daemon's environment and `vars`. An abort kills its
+ * Runs one command line to its end in the home folder, with `env` and `vars`. An abort kills its
  * process group. Resolves with the exit code (null for a signal or a kill); throws when it cannot start.
  */
 export async function runCommandLine(
@@ -153,9 +153,10 @@ export async function runCommandLine(
   vars: Readonly<Record<string, string>>,
   signal: AbortSignal,
   spawn: Spawn = spawnGroup,
+  env: () => Vars = daemonEnv,
 ): Promise<number | null> {
   if (signal.aborted) return null;
-  const child = spawn(shellArgv(run), { env: { ...daemonEnv(), ...vars }, cwd: homedir() });
+  const child = spawn(shellArgv(run), { env: { ...env(), ...vars }, cwd: homedir() });
   const kill = () => child.kill();
   signal.addEventListener("abort", kill, { once: true });
   try {
@@ -196,6 +197,8 @@ export function commandHandler(
   checkouts: Checkouts,
   publish: Publish,
   functions: Functions,
+  /** What each command starts with, besides its own variables (`CommandPath.env`). */
+  baseEnv: () => Vars = daemonEnv,
 ): DeliveryHandler {
   return async (run) => {
     const { lease, file, signal } = run;
@@ -248,7 +251,7 @@ export function commandHandler(
     };
     const shell = (line: string): Program => ({
       argv: shellArgv(line),
-      env: daemonEnv(),
+      env: baseEnv(),
       ...(process.platform === "win32" ? { verbatim: true } : {}),
     });
     if (!namesCommit(event.type) && handler.kind === "command")
@@ -274,7 +277,11 @@ export function commandHandler(
           ...(keys ? { branch: repo.defaultBranch } : {}),
         },
         async (folder, commit) => {
-          if (slowly) run.gettingCode((slowly = false));
+          if (slowly) {
+            run.gettingCode((slowly = false));
+            // Else the log ends with an old line about the fetch until the program writes something.
+            jobs.note(id, "kitshn has the code.");
+          }
           // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
           if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
           const log = new PrintedLog([folder, ...(program.input ? [program.input.folder] : [])], maskValues);
@@ -323,7 +330,7 @@ export function commandHandler(
       (folder) =>
         build({
           argv: recipeChildArgv(runtime, BUILD_CHILD),
-          env: recipeChildEnv(daemonEnv()) as Vars,
+          env: recipeChildEnv(baseEnv()) as Vars,
           input: { ...call, folder, runtime: runtimeModule() },
         }),
     ).finally(() => jobs.forget(id));

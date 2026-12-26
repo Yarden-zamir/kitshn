@@ -9,10 +9,12 @@ import {
   always,
   type Said,
   namesOf,
+  parts,
   PLUMBING,
   TARGET,
   command,
   decides,
+  deciding,
   details,
   leftOut,
   said,
@@ -25,6 +27,7 @@ import { DeployMetaSchema } from "./compose-ops.ts";
 import { JOB_KINDS, JOB_STATES } from "./jobs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, IdSchema, MemberIdSchema as MemberId, TimeSchema as Time } from "./ops.ts";
+import { SCRIPT_MAX_BYTES, SCRIPT_MAX_LINES, SCRIPT_NAME, isScript } from "./script.ts";
 
 const JobId = IdSchema.pipe(Schema.brand("JobId"));
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
@@ -41,6 +44,24 @@ const Argv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
   Schema.isMaxLength(256),
   Schema.makeFilter((argv: readonly string[]) => argv[0] !== "" || "a program name that is not empty"),
 );
+export const ScriptText = Schema.String.check(
+  Schema.makeFilter(
+    (text: string) =>
+      isScript(text) ||
+      `a text of at most ${SCRIPT_MAX_BYTES / 1024} KB and ${SCRIPT_MAX_LINES} lines, with no zero byte`,
+  ),
+);
+/**
+ * `machines/whole-script`: a whole script in place of an argv, so an older kitshn refuses the call and never runs its words as a
+ * command. The machine starts the program of its first line with the script, then `args`. `name`: its file name there.
+ */
+const Script = Schema.Struct({
+  text: ScriptText,
+  name: Schema.optionalKey(Schema.String.check(Schema.isPattern(SCRIPT_NAME))),
+  args: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(Schema.isMaxLength(250)),
+  ),
+});
 /**
  * A record whose every key has the form of `name`. A pattern on the key schema of a record drops the other keys
  * without a word, so the keys are checked on the whole record instead.
@@ -227,6 +248,11 @@ const RUN_ASK = {
   text: "run {argv}[ in {cwd}] on {card}[, with the variables {envNames}][, with the stores {secrets}][, with stdin{stdin}]",
   secret: ["env"],
 } as const satisfies AskTemplate;
+/** The same for a script. Its text comes last, so nothing in it can pass for words of kitshn. */
+export const SCRIPT_ASK = {
+  text: "run a script of {lines} with {program}[, with the words {args}][ in {cwd}] on {card}[, with the variables {envNames}][, with the stores {secrets}][, with stdin{stdin}][, named {name}]:\n{script}",
+  secret: ["env"],
+} as const satisfies AskTemplate;
 const ACTION_ASK = {
   text: "run the Action {action} ({argv})[ with {params}][ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
 } satisfies AskTemplate;
@@ -314,16 +340,39 @@ const SESSION = lost("Undo cannot take back what the caller does over this conne
 
 export const execOps = {
   "exec.run": defineExecOp({
-    input: Schema.Struct({ cardId: CardId, argv: Argv, env: defaultTo(Env, {}), ...runOptions }),
+    input: Schema.Struct({
+      cardId: CardId,
+      argv: Schema.optionalKey(Argv),
+      script: Schema.optionalKey(Script),
+      env: defaultTo(Env, {}),
+      ...runOptions,
+    }).check(
+      Schema.makeFilter(
+        ({ argv, script }: { readonly argv?: unknown; readonly script?: unknown }) =>
+          (argv === undefined) !== (script === undefined) || "either argv or script",
+      ),
+    ),
     output: RunOutput,
     level: "control",
     target: "place",
     description:
-      "Run a command as the machine daemon’s OS user. Answers a Pass for a Session, or with wait: true the exit code and output, or with detach: true the started Job.",
+      "Run a command (argv), or a whole script in its place, as the machine daemon’s OS user. Answers a Pass for a Session, or with wait: true the exit code and output, or with detach: true the started Job.",
     ask: RUN_ASK,
     shows: {
       cardId: TARGET,
-      argv: decides("Command", command),
+      argv: decides("Command", (argv: readonly string[] | undefined) => (argv ? command(argv) : null)),
+      // The text of the call says all of it (`SCRIPT_ASK`).
+      script: saidAs(
+        "argv",
+        parts((script: (typeof Script)["Type"] | undefined) =>
+          script === undefined
+            ? []
+            : [
+                deciding(said`Script: ${command([script.text, ...(script.args ?? [])])}`),
+                ...(script.name === undefined ? [] : [deciding(said`Name of the script: ${script.name}`)]),
+              ],
+        ),
+      ),
       env: saidAs(
         "envNames",
         decides.line((env: Readonly<Record<string, string>>) =>

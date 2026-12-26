@@ -31,7 +31,7 @@ Name the files when you assign work. If two changes edit the same files, stack t
 
 1. Start from the current `main`, or from the branch you stack on. Never work in a shared checkout, on the default branch or on a detached HEAD.
 2. Push the first useful commit and open a draft that links the issue. Push each coherent step, and always before a pause or handback. Read the staged diff for secrets, private data and unrelated files first.
-3. Run the test files of the code you touch, and `pnpm run check:static` before each push. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
+3. Run the test files of the code you touch, and `pnpm run check:static` before each push. For a defect, see the test fail first. Every push gets [the full check](../operations/delivery.md#check-the-candidate), on a Mac of the owner and at GitHub. Do not run `pnpm run check` on a machine that other agents share.
 4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data. For a new or redesigned screen the coordinator also publishes the demo map, so that the owner tries it beside the present one.
 5. If a push or a pull request fails, read the remote state before you try again. Report a block at once with the exact error.
 

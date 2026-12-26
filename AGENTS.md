@@ -23,6 +23,6 @@ Read [the pillars](docs/v3/pillars.md). Use [the index](docs/README.md) to find 
 
 Work in a worktree on a named branch. Push the first useful commit at once, open a draft pull request and keep its description true. A coordinator reviews, approves and merges. [The workflow](docs/v3/WORKFLOW.md) says who designs, builds and reviews, and how to mark a breaking change. Keep plans in the issue or the pull request and scratch work out of the repository.
 
-Use pnpm and the Bun version in `.bun-version`. Run the tests of what you touch with `pnpm --filter <package> run test <file>`. CI runs the full `pnpm run check` on every push. Look at each changed screen yourself, and build the UI separately. [Run kitshn on your computer](docs/README.md#run-kitshn-on-your-computer) to try a change in a browser.
+Use pnpm and the Bun version in `.bun-version`. Run the tests of what you touch with `pnpm --filter <package> run test <file>`. Every push gets [the full check](docs/operations/delivery.md#check-the-candidate). Look at each changed screen yourself, and build the UI separately. [Run kitshn on your computer](docs/README.md#run-kitshn-on-your-computer) to try a change in a browser.
 
 Fix the docs and examples that your change makes wrong. Define behavior once, in code and tests. Prefer deleting code to adding it. Record only cross-component decisions that need a reason, as [named decisions](docs/README.md#decisions), and keep existing K numbers stable.

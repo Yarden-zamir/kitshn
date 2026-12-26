@@ -5,6 +5,7 @@ import { memberGeneration, trustSettings } from "../db/identity-store.ts";
 import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { MemberId } from "@kitshn/core";
+import type { SignedOut } from "../kernel/openers.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
 import { Sessions, type Session, type Authority, steady } from "./session.ts";
@@ -17,11 +18,15 @@ type Submission =
 // Construct per authenticated action. Only the request owner resolves the frozen attempt,
 // matches codes and records evidence atomically. No session or proof reference crosses HTTP.
 export interface RequestActions {
-  /** `before`: how the request had ended, or null when this closed it. `undo`: how what it does is undone. */
+  /**
+   * `before`: how the request had ended, or null when this closed it. `undo`: how what it does is undone. `ends`: all
+   * that this signed out, except the login that says it.
+   */
   disown(requestId: string): {
     name: string;
     ended: boolean;
     here: boolean;
+    ends: SignedOut;
     before: RequestView["state"] | null;
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
     others: number;

@@ -1657,7 +1657,7 @@ describe("a request stays closed, whatever changed around it", () => {
         const message = `Chrome on a Mac is signed out${seen ? "" : ", and the request is closed"}.`;
         expect(await disown(sam, askId)).toEqual([200, { message }]);
         back();
-        expect(closed(f, askId)).toBe("cancelled");
+        expect(closed(f, askId)).toBe(seen ? "stale" : "cancelled");
         // A second press finds nothing to do, and adds nothing to History.
         const again = "Chrome on a Mac was signed out already.";
         expect(await disown(sam, askId)).toEqual([200, { message: again }]);
