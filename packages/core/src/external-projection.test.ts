@@ -105,9 +105,8 @@ describe("external Wire projection", () => {
     expect(p.access(id, 0, "lockdown").bypass).toBe(false);
   });
   it("gives a private Site without a feature a passkey login only for whom nothing else opens it", () => {
-    const plain = (more: Record<string, unknown> = {}) =>
+    const plain = (more: Record<string, unknown> = { placeId: null }) =>
       card(id, "work", {
-        placeId: null,
         capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
         ...more,
       });
