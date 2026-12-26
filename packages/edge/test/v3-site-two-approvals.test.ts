@@ -813,12 +813,17 @@ async function fixture(state: DurableObjectState) {
   };
 }
 afterEach(() => vi.restoreAllMocks());
+// Only the alarm of the object under test runs, when the test asks for it. The one behind it wakes for the alarm that it
+// left, also when its test is over, and a thousand of those slow down the tests that still run.
+const { alarm } = ProductionKitshnV3.prototype;
+ProductionKitshnV3.prototype.alarm = async function (this: ProductionKitshnV3) {
+  if (this.constructor !== ProductionKitshnV3) await alarm.call(this);
+};
 const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
   it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
-      Object.assign(object, { alarm: async () => {} });
-      await test(await fixture(state));
-    }),
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
+      test(await fixture(state)),
+    ),
   );
 
 scenario("both approvers read one request, and the deploy goes live once", async (f) => {
