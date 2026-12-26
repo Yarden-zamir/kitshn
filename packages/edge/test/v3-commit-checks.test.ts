@@ -824,6 +824,92 @@ it("tells whoever waits for a failed build which one it was, and the commit only
   );
 });
 
+describe("the push of a build that ended", () => {
+  /** The build belongs to its repository, as after a deploy, and each person has a phone. */
+  async function builds(spec: object, online = true) {
+    const object = await seed(spec, online);
+    await wireRepo(object, "w-app", { targetKind: "card", targetId: "shop" });
+    await wireRepo(object, "w-runs", { targetKind: "card", targetId: "mac", ops: ["events.run"] });
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE event_subscriptions SET owner = ?", SHOP);
+      putMeta(sql, VAPID_META_KEY, jwk);
+      const shop = { targetKind: "card", targetId: "shop" } as const;
+      const shares: Record<string, Parameters<typeof wire>[1] | null> = {
+        // ana controls the whole map. Her share asks for a passkey, as the one of an owner often does.
+        ana: null,
+        bob: { level: "view" },
+        carl: { level: "control" },
+        muted: { level: "control" },
+        asks: { level: "control", asks: "ana" },
+        limited: { level: "control", ops: ["compose.restart"] },
+        away: null,
+      };
+      for (const [who, share] of Object.entries(shares)) {
+        const email = `${who}@example.com`;
+        if (who !== "ana" && who !== "bob")
+          putMember(sql, { id: who, kind: "leaf", verifier: "person", externalId: email, body: {} });
+        if (share !== null) putWire(sql, wire(`w-${who}`, { ...shop, who, ...share }));
+        const keys = { p256dh: "p", auth: "a" };
+        writeDevices(sql, who, [{ id: who, endpoint: who, keys, label: null, createdAt: 1 }]);
+      }
+      putWire(sql, wire("w-owner", { needsPasskey: true }));
+      putMeta(sql, "notify_mutes:muted", JSON.stringify({ job: "forever" }));
+    });
+    // The object keeps its subscriptions in memory.
+    await restart(object, online);
+    return object;
+  }
+  const pushes = (object: string) => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+
+  it("reaches once whoever controls the card, when GitHub failed after each Mac gave it back", async () => {
+    const object = await builds({ fallback: "build.yml", notify: "on-fail" });
+    await tag(object);
+    const why = "the key PRIVATE is gone";
+    await complete(object, (await claim(object))!, { _tag: "exited", code: 75, signal: null, why });
+    await passes(object, MINUTE);
+    expect(github.runs).toHaveLength(1);
+    // The run goes on at GitHub.
+    expect(await pushes(object)).toEqual([]);
+    github.end("failure");
+    await passes(object, 20 * MINUTE);
+    const [run] = await inDb(object, (sql) =>
+      sql.exec<{ id: string; state: string }>("SELECT id, state FROM deliveries").toArray(),
+    );
+    expect(run!.state).toBe("failed");
+    const id = `delivery:${run!.id}`;
+    const message = { id, tag: id, title: "release of shop failed", body: "", path: "/" };
+    expect((await pushes(object)).toSorted((a, b) => (a.endpoint < b.endpoint ? -1 : 1))).toEqual([
+      { endpoint: "ana", message },
+      { endpoint: "carl", message },
+    ]);
+    await restart(object);
+    await passes(object, 60 * MINUTE);
+    expect(await pushes(object)).toEqual([]);
+  });
+
+  it.each<[string | undefined, number, string[]]>([
+    // Each red pull request would ring.
+    [undefined, 2, []],
+    ["never", 2, []],
+    ["on-fail", 0, []],
+    ["on-fail", 2, ["release of shop failed", "release of shop failed"]],
+    ["always", 0, ["release of shop passed", "release of shop passed"]],
+  ])("with notify %s and exit code %i says %j", async (notify, code, says) => {
+    const object = await builds(notify === undefined ? {} : { notify });
+    await tag(object);
+    await complete(object, (await claim(object))!, code);
+    await settle(object);
+    expect((await pushes(object)).map(({ message }) => (message as { title: string }).title)).toEqual(says);
+  });
+
+  it("comes also when no machine is there and nothing else builds it", async () => {
+    const object = await builds({ notify: "on-fail" }, false);
+    await tag(object);
+    expect(await pushes(object)).toHaveLength(2);
+  });
+});
+
 describe("the fallback on GitHub Actions", () => {
   const FALLBACK = { fallback: "build.yml" };
 
@@ -1246,91 +1332,5 @@ describe("the fallback on GitHub Actions", () => {
     await complete(object, first, 0);
     expect(await claim(object)).not.toBeNull();
     expect(github.runs).toEqual([]);
-  });
-});
-
-describe("the push of a build that ended", () => {
-  /** The build belongs to its repository, as after a deploy, and each person has a phone. */
-  async function builds(spec: object, online = true) {
-    const object = await seed(spec, online);
-    await wireRepo(object, "w-app", { targetKind: "card", targetId: "shop" });
-    await wireRepo(object, "w-runs", { targetKind: "card", targetId: "mac", ops: ["events.run"] });
-    const jwk = await generateVapidJwk();
-    await inDb(object, (sql) => {
-      sql.exec("UPDATE event_subscriptions SET owner = ?", SHOP);
-      putMeta(sql, VAPID_META_KEY, jwk);
-      const shop = { targetKind: "card", targetId: "shop" } as const;
-      const shares: Record<string, Parameters<typeof wire>[1] | null> = {
-        // ana controls the whole map. Her share asks for a passkey, as the one of an owner often does.
-        ana: null,
-        bob: { level: "view" },
-        carl: { level: "control" },
-        muted: { level: "control" },
-        asks: { level: "control", asks: "ana" },
-        limited: { level: "control", ops: ["compose.restart"] },
-        away: null,
-      };
-      for (const [who, share] of Object.entries(shares)) {
-        const email = `${who}@example.com`;
-        if (who !== "ana" && who !== "bob")
-          putMember(sql, { id: who, kind: "leaf", verifier: "person", externalId: email, body: {} });
-        if (share !== null) putWire(sql, wire(`w-${who}`, { ...shop, who, ...share }));
-        const keys = { p256dh: "p", auth: "a" };
-        writeDevices(sql, who, [{ id: who, endpoint: who, keys, label: null, createdAt: 1 }]);
-      }
-      putWire(sql, wire("w-owner", { needsPasskey: true }));
-      putMeta(sql, "notify_mutes:muted", JSON.stringify({ job: "forever" }));
-    });
-    // The object keeps its subscriptions in memory.
-    await restart(object, online);
-    return object;
-  }
-  const pushes = (object: string) => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
-
-  it("reaches once whoever controls the card, when GitHub failed after each Mac gave it back", async () => {
-    const object = await builds({ fallback: "build.yml", notify: "on-fail" });
-    await tag(object);
-    const why = "the key PRIVATE is gone";
-    await complete(object, (await claim(object))!, { _tag: "exited", code: 75, signal: null, why });
-    await passes(object, MINUTE);
-    expect(github.runs).toHaveLength(1);
-    // The run goes on at GitHub.
-    expect(await pushes(object)).toEqual([]);
-    github.end("failure");
-    await passes(object, 20 * MINUTE);
-    const [run] = await inDb(object, (sql) =>
-      sql.exec<{ id: string; state: string }>("SELECT id, state FROM deliveries").toArray(),
-    );
-    expect(run!.state).toBe("failed");
-    const id = `delivery:${run!.id}`;
-    const message = { id, tag: id, title: "release of shop failed", body: "", path: "/" };
-    expect((await pushes(object)).toSorted((a, b) => (a.endpoint < b.endpoint ? -1 : 1))).toEqual([
-      { endpoint: "ana", message },
-      { endpoint: "carl", message },
-    ]);
-    await restart(object);
-    await passes(object, 60 * MINUTE);
-    expect(await pushes(object)).toEqual([]);
-  });
-
-  it.each<[string | undefined, number, string[]]>([
-    // Each red pull request would ring.
-    [undefined, 2, []],
-    ["never", 2, []],
-    ["on-fail", 0, []],
-    ["on-fail", 2, ["release of shop failed", "release of shop failed"]],
-    ["always", 0, ["release of shop passed", "release of shop passed"]],
-  ])("with notify %s and exit code %i says %j", async (notify, code, says) => {
-    const object = await builds(notify === undefined ? {} : { notify });
-    await tag(object);
-    await complete(object, (await claim(object))!, code);
-    await settle(object);
-    expect((await pushes(object)).map(({ message }) => (message as { title: string }).title)).toEqual(says);
-  });
-
-  it("comes also when no machine is there and nothing else builds it", async () => {
-    const object = await builds({ notify: "on-fail" }, false);
-    await tag(object);
-    expect(await pushes(object)).toHaveLength(2);
   });
 });
