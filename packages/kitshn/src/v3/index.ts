@@ -27,6 +27,7 @@ export {
   askedError,
   nameWithId,
   OpFailedError,
+  askLine,
   safeText,
   waitsText,
 } from "./common.ts";

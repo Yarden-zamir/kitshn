@@ -73,6 +73,8 @@ export function stillCovered(sql: SqlStorage, request: string): boolean {
 /** Where the machine runs it, as kitshn knows it before the start. */
 export interface CommandPlace {
   readonly machine: CardId;
+  /** The word of the command that is a whole script, and its file name on the machine. */
+  readonly script?: { readonly at: number; readonly name: string } | undefined;
   /** The user of the daemon, or null when the machine never said it. */
   readonly user: string | null;
   readonly service?: string | null;
@@ -94,7 +96,7 @@ export interface CommandPlace {
 const tells = (notify: ActionNotify) =>
   `kitshn tells the one who asked${notify === "always" ? "" : ", but only of a failure"}`;
 
-type Call = Omit<ExecOpInput<"exec.run">, "cardId" | "argv" | "env">;
+type Call = Omit<ExecOpInput<"exec.run">, "cardId" | "argv" | "script" | "env">;
 export function commandPage(
   sql: SqlStorage,
   argv: readonly string[],
@@ -147,7 +149,9 @@ export function commandPage(
       "What it runs",
       at.inherits && versionOf(sql, at.app)
         ? "programs and scripts as this version of the app holds them"
-        : "programs and scripts as they are at that moment",
+        : at.script
+          ? "this script, and the programs in it as they are at that moment"
+          : "programs and scripts as they are at that moment",
     );
     add("Stops after", Number.isFinite(limit) && spanText(limit).text);
     add("Goes on", detach === true && "when the one who asked is gone");
@@ -164,6 +168,7 @@ export function commandPage(
     if (!stdin) facts.push({ label: "Input", value: "none" });
     return {
       argv: [...argv],
+      ...(at.script === undefined ? {} : { script: { at: at.script.at, name: at.script.name } }),
       facts,
       variables: [...variables],
       input: exact ?? (stdin ? "typed" : "none"),

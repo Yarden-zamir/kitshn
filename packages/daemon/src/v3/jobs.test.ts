@@ -1,5 +1,13 @@
 import type { JobId } from "@kitshn/core/client";
-import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
@@ -252,6 +260,146 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await expect(jobs.start(J("bad"), { ...sh(""), argv: ["/no/such/program"] })).rejects.toThrow();
     expect(reports.at(-1)).toEqual({ jobId: "bad", event: { kind: "exit", code: null, signal: null } });
     expect(existsSync(join(data, "jobs"))).toBe(true);
+  });
+
+  describe("a script", () => {
+    /** `$0` first, so a test sees where it was. */
+    const script = (text: string, name = "deploy.sh") => ({
+      ...sh(""),
+      argv: ["/bin/sh", name, "a b"] as [string, ...string[]],
+      script: { at: 1, text: `echo "$0"\n${text}` },
+    });
+    const files = (folder: string) =>
+      (readdirSync(folder, { recursive: true }) as string[]).filter((name) => name.startsWith("script"));
+    /** Starts it, and waits until it runs. */
+    const running = async (from: ReturnType<typeof jobsIn>, text: string) => {
+      const id = J("script");
+      const handle = await from.jobs.start(id, script(`${text}\n`));
+      await until(() => from.jobs.output(id, { out: 0, err: 0 }, 1000).out !== "", "the script");
+      expect(files(handle.folder)).toEqual(["script", "script/deploy.sh"]);
+      return handle;
+    };
+
+    it("runs with its arguments and stdin, only for this user, and no process list shows it", async () => {
+      const { jobs } = jobsIn();
+      const seen = collect();
+      const mode = process.platform === "darwin" ? "stat -f %Lp" : "stat -c %a";
+      const text = [
+        `echo "$1"`,
+        `${mode} "$0" "$(dirname "$0")"`,
+        `ps -ww -o args= -p $$`,
+        "cat",
+        "# SECRET-WORD",
+      ];
+      const process_ = { ...script(text.join("\n")), stdin: true };
+      const handle = await jobs.start(J("s1"), process_, seen.sink);
+      await handle.stdin(new TextEncoder().encode("typed"));
+      await handle.endStdin();
+      expect(await handle.ended).toMatchObject({ code: 0 });
+      await until(() => seen.exit() !== null, "the exit");
+      const path = join(handle.folder, "script", "deploy.sh");
+      expect(seen.text.stdout.split("\n")).toEqual([
+        path,
+        "a b",
+        "600",
+        "700",
+        `/bin/sh ${path} a b`,
+        "typed",
+      ]);
+      expect(files(handle.folder)).toEqual([]);
+    });
+
+    it.each([
+      ["a failure", "exit 3", { code: 3 }],
+      ["its own signal", "kill -KILL $$", { signal: "KILL" }],
+    ])("leaves no file after %s", async (_, text, end) => {
+      const { jobs } = jobsIn();
+      const handle = await jobs.start(J("s2"), script(text));
+      expect(await handle.ended).toMatchObject(end);
+      expect(files(handle.folder)).toEqual([]);
+    });
+
+    it("leaves no file after a stop and after a time limit", async () => {
+      const from = jobsIn();
+      const handle = await running(from, "sleep 60");
+      await from.jobs.stop(J("script"), "TERM");
+      expect(await handle.ended).toMatchObject({ signal: "TERM" });
+      expect(files(handle.folder)).toEqual([]);
+      const late = await from.jobs.start(J("late"), { ...script("sleep 60"), timeoutMs: 100 });
+      expect(await late.ended).toMatchObject({ signal: "TERM" });
+      expect(files(late.folder)).toEqual([]);
+    });
+
+    it("leaves no file when its program does not exist or its name leads elsewhere", async () => {
+      const { jobs, data } = jobsIn();
+      const none = { ...script(""), argv: ["/no/such/program", "x"] as [string, ...string[]] };
+      await expect(jobs.start(J("none"), none)).rejects.toThrow("/no/such/program");
+      expect(files(jobs.folder("none"))).toEqual([]);
+      await expect(jobs.start(J("up"), script("", "../../out.sh"))).rejects.toThrow("no safe name");
+      expect(
+        (readdirSync(data, { recursive: true }) as string[]).filter((name) => name.endsWith(".sh")),
+      ).toEqual([]);
+    });
+
+    it("never writes through a link that stands in its place", async () => {
+      const folder = tempFolder();
+      const elsewhere = tempFolder();
+      symlinkSync(elsewhere, join(folder, JOB_FILES.script));
+      const [program, ...args] = selfCommand();
+      const shim = Bun.spawn([program, ...args, "job-shim", folder], {
+        stdin: new TextEncoder().encode(JSON.stringify({ jobId: "l", ...script("touch /tmp/never") })),
+        stdout: "pipe",
+      });
+      expect(await new Response(shim.stdout).text()).toContain("EEXIST");
+      expect(readdirSync(elsewhere)).toEqual([]);
+    });
+
+    it("leaves no file when the shim is killed while the daemon runs", async () => {
+      const handle = await running(jobsIn(), "sleep 60");
+      const info = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      process.kill(info.shimPid, "SIGKILL");
+      expect(await handle.ended).toMatchObject({ lost: true });
+      expect(files(handle.folder)).toEqual([]);
+      process.kill(-info.childPid, "SIGKILL");
+    });
+
+    it("goes on across a restart or an update of the daemon, and leaves no file at its end", async () => {
+      const first = jobsIn();
+      const { folder } = await running(first, "sleep 1; echo end");
+      first.jobs.close();
+      expect(files(folder)).toHaveLength(2);
+      const { jobs } = jobsIn(first.data);
+      await jobs.recover();
+      expect(await jobs.get(J("script"))!.ended).toMatchObject({ code: 0 });
+      expect(files(folder)).toEqual([]);
+    });
+
+    it("leaves no file when it ends while no daemon runs", async () => {
+      const from = jobsIn();
+      const { folder } = await running(from, "sleep 1");
+      from.jobs.close();
+      await until(() => existsSync(join(folder, JOB_FILES.exit)), "the end", 5000);
+      expect(files(folder)).toEqual([]);
+    });
+
+    it("leaves no file when the shim died while no daemon ran, with an end and without one", async () => {
+      const first = jobsIn();
+      const { folder } = await running(first, "sleep 60");
+      const info = JSON.parse(readFileSync(join(folder, JOB_FILES.info), "utf8"));
+      first.jobs.close();
+      process.kill(info.shimPid, "SIGKILL");
+      process.kill(-info.childPid, "SIGKILL");
+      expect(files(folder)).toHaveLength(2);
+      // One whose shim wrote its end, but could not remove the file.
+      const ended = first.jobs.folder("ended");
+      mkdirSync(join(ended, "script"), { recursive: true });
+      writeFileSync(join(ended, "script", "x.sh"), "");
+      writeJsonFile(join(ended, JOB_FILES.exit), { jobId: "ended", code: 0, signal: null, endedAt: 1 });
+      const { jobs, reports } = jobsIn(first.data);
+      await jobs.recover();
+      await until(() => reports.length === 2, "both ends");
+      expect([files(folder), files(ended)]).toEqual([[], []]);
+    });
   });
 
   it("fails a start at once with the exit code and stderr of a shim that died before it answered", async () => {
