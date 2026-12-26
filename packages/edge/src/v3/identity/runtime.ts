@@ -17,6 +17,7 @@ import {
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
+import { signsInToSites } from "../kernel/content.ts";
 import { openPorts, outsideOf } from "../kernel/openers.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
@@ -170,6 +171,7 @@ export function runtimeRequests(
     },
     list(actor, opened) {
       /** Asked before the person signs that login out. */
+      let sites: boolean | undefined;
       const keepsOpen = (id: string, { login }: RequestView) => {
         if (!login || login.current || login.ended) return {};
         const [by] = s.sql
@@ -183,7 +185,8 @@ export function runtimeRequests(
           signIns: s.signIns(by!.login).map((each) => each.digest),
         };
         const ports = openPorts(s.sql, outsideOf(s.sql, who, s.now()));
-        return ports.length > 0 ? { ports } : {};
+        sites ??= signsInToSites(s.sql, actor.member as MemberId, s.now());
+        return { ...(ports.length > 0 ? { ports } : {}), ...(sites ? { sites } : {}) };
       };
       const api = actions(actor);
       const names = requestNames(s.sql, actor.member as MemberId, s.now());

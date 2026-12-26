@@ -168,6 +168,8 @@ function Disown({
   ahead,
   running,
   ports,
+  sites,
+  onMap,
   shared,
   act,
   onKeep,
@@ -180,6 +182,9 @@ function Disown({
   readonly running: boolean;
   /** What stays open, because no message closes it. */
   readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
+  /** A Site asks this person to sign in. kitshn does not know whether that login did. */
+  readonly sites: boolean;
+  readonly onMap: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -198,14 +203,22 @@ function Disown({
         {
           " This also closes what it has open, such as a terminal. A terminal or command that it joined stops too, also one of yours."
         }
-        {ports.map(({ name, ip, until }) => (
-          <span key={name + ip}>
+        {ports.map(({ name, card, ip, until }) => (
+          <span key={card + ip}>
             {" "}
-            <RequestText value={name} /> stays open for {ip} until{" "}
-            {new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because
-            its machine cannot close that before.
+            {onMap ? (
+              <a href={"/#card/" + encodeURIComponent(card)}>
+                <RequestText value={name} />
+              </a>
+            ) : (
+              <RequestText value={name} />
+            )}
+            {until === null
+              ? " stays open at its address until somebody stops it."
+              : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
           </span>
         ))}
+        {sites && " If it signed in to a Site, it stays signed in there."}
         {ahead && " It does not take back what the request did."}
         {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
@@ -602,6 +615,8 @@ function Review(props: RequestPromptProps) {
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
           ports={request.login?.ports ?? []}
+          sites={request.login?.sites === true}
+          onMap={props.onMap === true}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}

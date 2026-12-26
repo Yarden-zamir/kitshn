@@ -704,6 +704,7 @@ const shownTo = (ran: NonNullable<RequestView["ran"]>, more: object = {}, login:
       onRespond={async () => {}}
       onClose={() => {}}
       onDisown={async () => {}}
+      onMap
     />,
   );
 
@@ -722,10 +723,23 @@ it("says that a command that runs goes on, and where to stop it", () => {
 
 it("names a port that stays open, before the person signs the login out", () => {
   const until = Date.now() + 3 * 3_600_000;
-  shownTo("well", {}, { ports: [{ name: "Game server", ip: "203.0.113.7", until }] });
+  shownTo(
+    "well",
+    {},
+    {
+      sites: true,
+      ports: [
+        { name: "Game server", card: "game", ip: "203.0.113.7", until },
+        { name: "Dev server", card: "dev", until: null },
+      ],
+    },
+  );
   click("This wasn’t me");
   const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
   expect(question).toContain("A terminal or command that it joined stops too, also one of yours.");
+  expect(question).toContain("Dev server stays open at its address until somebody stops it.");
+  expect(question).toContain("If it signed in to a Site, it stays signed in there.");
+  expect(screen.getByRole("link", { name: "Dev server" }).getAttribute("href")).toBe("/#card/dev");
   expect(question).toMatch(/Game server stays open for 203\.0\.113\.7 until .+, because its machine cannot/);
 });
 

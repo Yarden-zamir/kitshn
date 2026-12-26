@@ -1,7 +1,8 @@
 // Who opened something that goes on after its call, so that it ends when somebody signs that login out (`endAccess`).
 import type { CardId } from "@kitshn/core";
-import { cardTitle } from "./graph.ts";
-import { deletePluginKv, getCard, putPluginKv } from "../db/store.ts";
+import { cardTitle, loadGraph } from "./graph.ts";
+import { daemonTunnels } from "./hosts.ts";
+import { deletePluginKv, putPluginKv } from "../db/store.ts";
 import type { Caller } from "./op.ts";
 
 export interface Opener {
@@ -27,10 +28,14 @@ export const opened = ({ login, signIn }: Opener, { logins, signIns }: SignedOut
 export type Outside =
   /** A port for one IP address on an own share. Its machine closes it at its time, and no message closes it before. */
   | { readonly door: { readonly cardId: CardId; readonly ip: string } }
+  /** A local port on an own share (`kitshn share`). It is open until somebody stops it. */
+  | { readonly share: CardId }
   /** The live logs of a Worker, which come straight from Cloudflare. */
   | { readonly tail: { readonly script: string; readonly id: string } };
 type Entry = Outside & Opener & { readonly until: number };
 
+/** A share has no end of its own. */
+export const NO_END = Number.MAX_SAFE_INTEGER;
 /** Cloudflare ends live logs after some hours. Until then kitshn remembers who started them. */
 export const TAIL_MS = 24 * 60 * 60_000;
 const OUTSIDE = "opened";
@@ -45,19 +50,43 @@ const entries = (sql: SqlStorage) =>
 
 /** Remembers it until its time. A call that names nobody, such as one of a machine, has no login that can end. */
 export function noteOutside(sql: SqlStorage, by: Opener, what: Outside, until: number, now: number): void {
-  if (by.login === undefined && by.signIn === undefined) return;
   for (const old of entries(sql)) if (old.until <= now) deletePluginKv(sql, OUTSIDE, old.key);
+  const key = keyOf(what);
+  // Whoever opens it again has it from now on.
+  deletePluginKv(sql, OUTSIDE, key);
+  if (by.login === undefined && by.signIn === undefined) return;
   const entry: Entry = { ...what, ...by, until };
   const { buffer } = new TextEncoder().encode(JSON.stringify(entry));
-  putPluginKv(sql, OUTSIDE, "door" in what ? JSON.stringify(what.door) : what.tail.id, buffer);
+  putPluginKv(sql, OUTSIDE, key, buffer);
 }
+const keyOf = (what: Outside) =>
+  "door" in what
+    ? JSON.stringify(what.door)
+    : "share" in what
+      ? "share:" + what.share
+      : "tail:" + what.tail.id;
+/** Somebody stopped it. */
+export const forgetOutside = (sql: SqlStorage, what: Outside) => deletePluginKv(sql, OUTSIDE, keyOf(what));
 /** What they still have open there. */
 export const outsideOf = (sql: SqlStorage, who: SignedOut, now: number) =>
   entries(sql).filter((each) => each.until > now && opened(each, who));
-/** The doors among them, in the words of a person who sees their cards. */
-export function openPorts(sql: SqlStorage, outside: ReturnType<typeof outsideOf>) {
-  return outside.flatMap((each) => {
-    const card = "door" in each ? getCard(sql, each.door.cardId) : null;
-    return "door" in each && card ? [{ name: cardTitle(card), ip: each.door.ip, until: each.until }] : [];
+/** A port that stays open. `until: null`: until somebody stops it. */
+type OpenPort = { readonly name: string; readonly card: string } & (
+  { readonly ip: string; readonly until: number } | { readonly until: null }
+);
+/** The ports among them, for a person who sees their cards. */
+export function openPorts(sql: SqlStorage, outside: ReturnType<typeof outsideOf>): readonly OpenPort[] {
+  if (outside.length === 0) return [];
+  const graph = loadGraph(sql);
+  return outside.flatMap((each): readonly OpenPort[] => {
+    const id = "door" in each ? each.door.cardId : "share" in each ? each.share : null;
+    const card = id === null ? undefined : graph.cards.get(id);
+    if (!card) return [];
+    const named = { name: cardTitle(card), card: card.id };
+    if ("door" in each) return [{ ...named, ip: each.door.ip, until: each.until }];
+    const open = daemonTunnels(sql, graph).some(
+      ({ cardId, approved }) => cardId === card.id && approved === undefined,
+    );
+    return open ? [{ ...named, until: null }] : [];
   });
 }

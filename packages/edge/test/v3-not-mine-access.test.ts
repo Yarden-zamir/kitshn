@@ -290,11 +290,73 @@ describe("what a login that somebody signs out had open", () => {
       expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
       elsewhere(f);
       const ports = (await f.view("kim", askId!))!.login!.ports!;
-      expect(ports).toMatchObject([{ name: "game", ip: "203.0.113.7" }]);
+      expect(ports).toMatchObject([{ name: "game", card: "game", ip: "203.0.113.7" }]);
       expect(ports[0]!.until).toBeGreaterThan(Date.now() + 50 * 60_000);
       // Nobody else reads of it.
       expect((await f.view("owner", askId!))!.login).toBeUndefined();
       expect(await disown(f, askId)).toMatch(/game stays open for 203\.0\.113\.7 until .* UTC/);
+    },
+  );
+
+  scenario(
+    "a local port on the person's own share stays, and the page names it until somebody stops it",
+    async (f) => {
+      const localhost = (name: string) => ({ name, mode: "call", level: "control" });
+      f.sites.plugins = [
+        {
+          plugin: "localhost",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["local-port"] },
+          ops: [localhost("localhost.stop"), localhost("localhost.share")],
+        },
+      ];
+      f.restart();
+      inShed(f);
+      const workload = { driver: "local-port", hostname: "dev.example.com" };
+      putCard(f.sql, card("dev", { roomId: "shed", placeId: "box", capabilities: { workload } as never }));
+      f.restart();
+      const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+      const at = { cardId: "dev", port: 5173, hostname: "dev.example.com" };
+      const shared = await f.own("kim", "localhost.share", at);
+      expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true });
+      f.reports("localhost", [
+        { kind: "tunnel", cardId: "dev", hostname: at.hostname, service: { kind: "port", port: 5173 } },
+      ]);
+      elsewhere(f);
+      const ports = async () => (await f.view("kim", askId!))!.login!.ports;
+      expect(await ports()).toEqual([{ name: "dev", card: "dev", until: null }]);
+      expect(await f.own("kim", "localhost.stop", { cardId: "dev" })).toMatchObject({ ok: true });
+      expect(await ports()).toBeUndefined();
+      // The person's own port is not one of that login.
+      expect(await f.own("kim", "localhost.share", at)).toMatchObject({ ok: true });
+      expect(await ports()).toBeUndefined();
+      expect(await disown(f, askId)).not.toContain("stays open");
+    },
+  );
+
+  scenario(
+    "the page says that a login on a Site stays, only where a Site asks the person to sign in",
+    async (f) => {
+      f.share(TWO, { who: "kim" });
+      const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+      elsewhere(f);
+      const sites = async () => (await f.view("kim", askId!))!.login!.sites;
+      expect(await sites()).toBeUndefined();
+      const workload = { driver: "site", hostnames: ["wiki.example.com"] };
+      putCard(
+        f.sql,
+        card("wiki", {
+          roomId: "shed",
+          placeId: "place-edge",
+          capabilities: { workload, data: { uploads: { enabled: true } } } as never,
+        }),
+      );
+      f.changed();
+      expect(await sites()).toBeUndefined();
+      f.grant("shed", "kim");
+      f.changed();
+      expect(await sites()).toBe(true);
     },
   );
 

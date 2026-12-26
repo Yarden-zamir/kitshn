@@ -231,9 +231,10 @@ function disowned(
         : `The request is closed. ${login}.`,
     ...(did ? [did] : []),
     ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
-    ...openPorts(sql, outside).map(
-      ({ name, ip, until }) =>
-        `${name} stays open for ${ip} until ${utcTime(until)}, because its machine cannot close that before.`,
+    ...openPorts(sql, outside).map((port) =>
+      port.until === null
+        ? `${port.name} stays open at its address until somebody stops it.`
+        : `${port.name} stays open for ${port.ip} until ${utcTime(port.until)}, because its machine cannot close that before.`,
     ),
     ...(others === 0
       ? []

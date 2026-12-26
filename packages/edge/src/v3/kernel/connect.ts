@@ -1,4 +1,4 @@
-import { noteOutside, openerOf, type Opener } from "./openers.ts";
+import { forgetOutside, NO_END, noteOutside, openerOf, type Opener } from "./openers.ts";
 import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
@@ -2913,6 +2913,16 @@ export class ConnectBridge {
               if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
               if (name === DOOR_OP && !plugin.external && isRecord(done) && isRecord(rawInput))
                 this.noteDoor(context.caller, cardId, String(rawInput["ip"]), done["seconds"]);
+              if (name === LOCAL_PORT_OP && !plugin.external)
+                noteOutside(
+                  this.ctx.storage.sql,
+                  openerOf(context.caller),
+                  { share: cardId },
+                  NO_END,
+                  Date.now(),
+                );
+              if (name === "localhost.stop" && !plugin.external)
+                forgetOutside(this.ctx.storage.sql, { share: cardId });
               const goesOn =
                 !plugin.external && ["service.stop", "service.remove"].includes(name)
                   ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
