@@ -35,7 +35,7 @@ import {
   commandFirst,
   flagsFor,
   isServerUrl,
-  isNumber,
+  isSeconds,
   prefixValueFlag,
   specsNamed,
   specsOf,
@@ -442,7 +442,7 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
       if (flag?.value !== undefined && equals < 0) {
         const next = before[index + 1];
         // The next word is the value of such a flag only if it is a number. The last one can still be either.
-        if (flag.bare === undefined || isNumber(next)) pending = flag;
+        if (flag.bare === undefined || isSeconds(next)) pending = flag;
         else if (next === undefined && /^\d*$/.test(current)) open = flag;
       }
       continue;

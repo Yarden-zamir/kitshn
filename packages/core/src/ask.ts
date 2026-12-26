@@ -54,10 +54,70 @@ export const LINE_KINDS = ["change", "public", "final", "decides", "detail", "di
 /** Whether a line says what the call sends. Any other line says what kitshn found about the change. */
 export const isInputLine = (kind: LineKind | undefined) => kind === "decides" || kind === "detail";
 export type LineKind = (typeof LINE_KINDS)[number];
+/** What a request can be about, which its page shows as one row. */
+export const THING_KINDS = [
+  "files",
+  "settings",
+  "hook",
+  "webhook",
+  "button",
+  "function",
+  "command",
+  "action",
+] as const;
+export type ThingKind = (typeof THING_KINDS)[number];
+/** One of several things that a request is about. */
+export interface AskThing {
+  readonly kind: ThingKind;
+  readonly name: string;
+  /** Who or what starts it and what it does, in one line that is true without the rest. */
+  readonly short: string;
+  /** `runs`: it runs by itself from then on. `now`: the call itself does it. */
+  readonly group: "now" | "runs";
+  /** What differs from the last approvals: `new`, `changed: when it starts`. */
+  readonly news?: string;
+  /** What it runs. The row shows its start, and that there is more. */
+  readonly command?: string;
+}
+/** What the kernel knows of a thing besides its row, so the page can say once what all rows share (`SharedFacts`). */
+export interface ThingFacts extends AskThing {
+  /** The machine that it runs on, and `short` without it. */
+  readonly on?: string;
+  readonly brief?: string;
+  /** Only its code is another one than at the last approvals: the commit. */
+  readonly code?: string;
+}
+/** What the page says above the rows, because it is true for each thing that runs by itself. */
+export interface SharedFacts {
+  readonly on?: string;
+  readonly code?: string;
+}
 export interface AskLine {
   readonly text: string;
   readonly kind: LineKind;
+  /** The thing that it is about. Its row opens it. A line without one always shows, and so does each that `mayFold` refuses. */
+  readonly thing?: ThingFacts;
+  /** The text inside of that row, where nobody has to read the name again. Empty: the row says it without a tap. */
+  readonly row?: string;
+  /** It says the same as another line of this key, so both become one line that names all of them. */
+  readonly same?: SameLine;
 }
+export interface SameLine {
+  readonly key: string;
+  /** `names` are rows of the page, so one word can stand for all of them. */
+  readonly ofRows?: true;
+  readonly names: readonly string[];
+  readonly does?: readonly string[];
+  /** It comes after all other lines. */
+  readonly last?: true;
+  /** The sentence about all of them. */
+  readonly says: (names: readonly string[], does: readonly string[], many: boolean) => string;
+}
+/** What nobody can take back and what opens to strangers never folds, whatever it is about. */
+export const mayFold = (kind: string) => FOLDS.has(kind);
+/** A kind that this version does not know stays open. */
+const FOLDS: ReadonlySet<string> = new Set(["change", "decides", "detail", "differs"] satisfies LineKind[]);
+export const thingKey = ({ kind, name }: Pick<AskThing, "kind" | "name">) => `${kind}:${name}`;
 /** An effect line, made where its text is written. */
 export const line = {
   change: (text: string): AskLine => ({ text, kind: "change" }),
@@ -69,10 +129,18 @@ export const line = {
 };
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
+export interface DecisionLine extends Pick<AskLine, "text" | "kind"> {
+  /** Its place in `things`, and its text in that row. */
+  readonly of?: number;
+  readonly row?: string;
+}
 export interface AskDecision {
   /** What the call does in one sentence, when that says more than its text. */
   readonly headline: string | null;
-  readonly lines: readonly AskLine[];
+  readonly lines: readonly DecisionLine[];
+  /** The rows of the page. Missing: it is about one simple thing, or an older Worker sent it. */
+  readonly things?: readonly AskThing[];
+  readonly shared?: SharedFacts;
   readonly undo: Undo | null;
   readonly access: Access | null;
 }

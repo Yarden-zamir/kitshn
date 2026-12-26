@@ -609,8 +609,10 @@ async function approvedRead(command: ReadCall, io: MachineIo, name: string, inpu
   };
   const first = await send(name, input);
   if (!isRecord(first) || first.ok !== false || !("askId" in first)) return first;
-  const server =
-    command.config.server ?? (io.env["KITSHN_SERVER"] || readMachineServer(command.config.machineFile)) ?? "";
+  const { config, asMachine, argv } = command;
+  // A user that cannot read machine.json learns the server from the daemon.
+  const route = await routeOf(config.server, config, asMachine ? AS_MACHINE : null, heard, "live", argv);
+  const server = config.server ?? route.env["KITSHN_SERVER"] ?? "";
   // A wait reads the request, and an error there is no answer to it.
   const call = (op: string, body: unknown) =>
     send(op, body).catch((error: unknown) => {
@@ -648,16 +650,6 @@ async function readOp<T>(
 
 /** A read command: `kitshn state`, `plugins`, `inspect` or `ops`. */
 type ReadCall = Extract<Command, { cardId: string | null }>;
-
-/** The server of machine.json, or null when this user cannot read it. */
-function readMachineServer(file: string): string | null {
-  try {
-    const read = readMachine(file);
-    return read.ok ? read.machine.server : null;
-  } catch {
-    return null;
-  }
-}
 
 /** `kitshn state`, `kitshn plugins`, `kitshn inspect` and `kitshn ops`: a read, as text or as its JSON answer. */
 async function read(command: ReadCall, io: MachineIo): Promise<number> {

@@ -170,7 +170,7 @@ kitshn whoami
 kitshn check [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -185,7 +185,7 @@ kitshn check --dir apps/web --server https://kitshn.example.com
 kitshn types [--sites] [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--sites`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--sites`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 
@@ -200,7 +200,7 @@ kitshn types --server https://kitshn.example.com
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--upstream <url>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--upstream <url>`, `--no-build`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--upstream <url>`, `--no-build`, `--server <url>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Examples**
 

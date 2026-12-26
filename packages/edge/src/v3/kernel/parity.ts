@@ -38,7 +38,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
-import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { changeDetail, history } from "./history.ts";
 import { placeMachines } from "./connect.ts";
@@ -649,8 +649,8 @@ export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: nu
 
 /**
  * The devices that hear of a failed job or an offline machine: those of each person who did not mute or snooze `kind`
- * and for whom `sees` holds on the cards that they reach (the rule of `GET /api/notifications`). Only a member with a
- * device row is checked, so a map with no devices costs one read.
+ * and for whom `sees` holds on the cards that they reach in `graph` (`pushGraph`). Only a member with a device row is
+ * checked, so a map with no devices costs one read.
  */
 function reachPushTargets(
   sql: SqlStorage,
@@ -836,8 +836,7 @@ export function keyExpiryPush(
     graph,
     "job",
     now,
-    // A push has no session, so it needs a Wire that names the key without a passkey (as `mayNameKey`).
-    (reach, viewer) => reach.has(card.id) && seesKey(graph, viewer, card.id, key, now, false),
+    (reach, viewer) => reach.has(card.id) && seesKey(graph, viewer, card.id, key, now, true),
   );
   if (targets.length === 0) return null;
   const id = `key:${card.id}:${key}`;
@@ -845,13 +844,13 @@ export function keyExpiryPush(
   return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
 }
 
-/**
- * The push of a run of a repository, to each person who controls its card. A passkey counts as given, as nobody can prove
- * one while the run ends, and the share of an owner often needs it. So this reads the whole graph, and not the one of
- * schedules, which leaves such shares out.
- */
-function repoPush(sql: SqlStorage, { deliveryId, subject, name, state }: EndedDelivery, now: number) {
-  const graph = loadGraph(sql);
+/** The push of a run of a repository, to each person who controls its card. */
+function repoPush(
+  sql: SqlStorage,
+  graph: Graph,
+  { deliveryId, subject, name, state }: EndedDelivery,
+  now: number,
+) {
   const card = graph.cards.get(subject);
   if (card === undefined) return null;
   const requirements = [{ ...cardTarget(card.id), level: "control", op: "deliveries.list" }] as const;
@@ -885,7 +884,7 @@ export function deliveryPush(
   const { owner } = ended;
   const subscriber = graph.members.get(owner);
   if (subscriber?.kind === "leaf" && subscriber.verifier === "repo")
-    return ended.asked ? repoPush(sql, ended, now) : null;
+    return ended.asked ? repoPush(sql, graph, ended, now) : null;
   if (activeMutes(readMutes(sql, owner), now).job !== undefined) return null;
   const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
   if (targets.length === 0) return null;

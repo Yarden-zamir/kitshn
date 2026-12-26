@@ -30,10 +30,10 @@ import {
   takeFrames,
 } from "../ssh-agent.ts";
 import { managedKeyPath, writeManagedKey } from "../ssh-key.ts";
-import { withApprovals } from "./approval.ts";
+import { nextOf, withApprovals } from "./approval.ts";
 import type { CallOptions } from "./client.ts";
 import { WAIT_FLAG } from "./commands.ts";
-import { EXIT, askUrlOf, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import { AskedError, EXIT, askUrlOf, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 import { clockTime, exitOf, listen, machineOf, pollAsk, type Place, type Remote } from "./remote.ts";
 import { EACH_ASKS } from "@kitshn/core/client";
 
@@ -259,7 +259,7 @@ async function callWithAsk(
   if (!answer.ok && "askId" in answer) {
     const { askId } = answer;
     io.err(`kitshn: ${op} (${label}) waits for approval: ${askUrlOf(client.server, answer)}`);
-    const { state, problem } = await pollAsk(remote, askId, askTimeoutMs, signal);
+    const { state, data, problem } = await pollAsk(remote, askId, askTimeoutMs, signal);
     if (state !== "approved") {
       if (state === "pending" || state === "aborted") {
         await client.call("ask.cancel", { askId }).catch(() => {});
@@ -271,7 +271,7 @@ async function callWithAsk(
             ? `could not read the Ask of ${label}: ${problem}`
             : state === "pending"
               ? `the Ask of ${label} got no answer in ${askTimeoutMs / 1000} s`
-              : `the Ask of ${label} is ${state}`,
+              : `${label}: ${(isRecord(data) && nextOf(data)) || `the Ask is ${state}`}`,
       );
     }
     if (signal?.aborted) return fail(`cancelled ${label} after approval`);
@@ -281,11 +281,11 @@ async function callWithAsk(
   return dataOf(client, op, answer);
 }
 
-/** The keys that `machine` offers, checked: each blob must be base64 and its fingerprint is computed here. */
+/** The keys that `machine` offers to the agent, which waits for an approval by itself. */
 async function remoteKeys(
   remote: Remote,
   machine: Place,
-  askTimeoutMs: number = ASK_TIMEOUT_MS,
+  askTimeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Listed[]> {
   const data = await callWithAsk(
@@ -296,6 +296,11 @@ async function remoteKeys(
     askTimeoutMs,
     signal,
   );
+  return listedKeys(data);
+}
+
+/** The keys that a machine answered, checked: each blob must be base64 and its fingerprint is computed here. */
+async function listedKeys(data: unknown): Promise<Listed[]> {
   const identities = isRecord(data) ? data["identities"] : undefined;
   if (!Array.isArray(identities)) return fail(`${SSH_IDENTITIES_OP} answered no identities.`);
   return Promise.all(
@@ -311,7 +316,15 @@ async function remoteKeys(
 
 async function listRemote(remote: Remote, target: string, json: boolean): Promise<number> {
   const machine = await machineOf(remote.client, target);
-  await printKeys(remote.io, await remoteKeys(remote, machine), json);
+  const { client } = withApprovals(remote);
+  const data = await callData(client, SSH_IDENTITIES_OP, { cardId: machine.placeId }).catch(
+    (error: unknown) => {
+      // `runCli` does not read the flags of this command, so it does not know about --json.
+      if (json && error instanceof AskedError) remote.io.out(JSON.stringify(error.json));
+      throw error;
+    },
+  );
+  await printKeys(remote.io, await listedKeys(data), json);
   return EXIT.ok;
 }
 

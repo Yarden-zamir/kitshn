@@ -10,6 +10,8 @@ import { ask, fakeKitshn, fakeMachine, refuse, run, type FakeKitshn, type Record
 
 type Decision = "pending" | "once" | "1h" | "24h" | "denied" | "used" | "changed";
 
+/** Stands for the address of the fake server in a command. */
+const SERVER = "<server>";
 let server: FakeKitshn;
 let dir: string;
 let out: string[];
@@ -86,17 +88,6 @@ function answer(call: Recorded) {
       myAsks: [],
       asksToAnswer: [],
     });
-  if (name === "deploy.context")
-    return run({
-      zone: "example.com",
-      zones: ["example.com"],
-      rooms: [],
-      members: [],
-      stores: {},
-      plugins: {},
-      trustedOwners: [],
-    });
-  if (name === "subscriptions.list") return run({ subscriptions: [] });
   if (name === guarded) {
     const body = JSON.stringify({ ...input, key: undefined });
     const approved = asked === body && ["once", "1h", "24h"].includes(decision) && !useless;
@@ -110,6 +101,27 @@ function answer(call: Recorded) {
     }
     if (decision === "once") decision = "used";
   }
+  if (name === "deploy.context")
+    return run({
+      zone: "example.com",
+      zones: ["example.com"],
+      rooms: [],
+      members: [],
+      stores: {},
+      plugins: {},
+      trustedOwners: [],
+    });
+  if (name === "stores.check")
+    return run({
+      cardId: "web",
+      appKey: "web",
+      bindings: {},
+      keys: [],
+      blocksDeploy: [],
+      breaksPreviews: [],
+    });
+  if (name === "subscriptions.list") return run({ subscriptions: [] });
+  if (name === "ssh-agent.identities") return run({ identities: [] });
   if (input["wait"] === true) return run({ kind: "done", exitCode: 0, signal: null, stdout: "", stderr: "" });
   if (input["detach"] === true) return run({ kind: "started", jobId: "j1" });
   if (name === "exec.run") return machine.grant(call);
@@ -129,6 +141,11 @@ beforeEach(async () => {
     join(dir, "kitshn.recipe.ts"),
     'import { defineApps, service } from "kitshn";\nexport default defineApps({ web: service({ card: "web", command: ["web"] }) });\n',
   );
+  mkdirSync(join(dir, "app"));
+  writeFileSync(
+    join(dir, "app/kitshn.recipe.ts"),
+    'import { defineApps, secret, service } from "kitshn";\nexport default defineApps({ web: service({ card: "web", command: ["web"], env: { TOKEN: secret.string() } }) });\n',
+  );
   server = await fakeKitshn(answer);
 });
 afterEach(async () => {
@@ -136,19 +153,23 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const cli = (argv: readonly string[], env: Record<string, string> = {}) =>
-  runCli(argv, {
-    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
-    cwd: dir,
-    out: (line) => out.push(line),
-    err: (line) => err.push(line),
-    write: () => {},
-    writeErr: () => {},
-    stdin: async () => "value",
-    vaultKeychain: null,
-    openSocket: machine.open,
-    sleep: async () => {},
-  });
+const cli = (argv: readonly string[], env: Record<string, string> = {}, io: object = {}) =>
+  runCli(
+    argv.map((word) => (word === SERVER ? server.url : word)),
+    {
+      env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
+      cwd: dir,
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      write: () => {},
+      writeErr: () => {},
+      stdin: async () => "value",
+      vaultKeychain: null,
+      openSocket: machine.open,
+      sleep: async () => {},
+      ...io,
+    },
+  );
 const sent = () => server.calls.filter(({ path }) => path === "/op/" + guarded);
 const bodies = () => sent().map(({ input }) => ({ ...(input as object), key: undefined }));
 
@@ -163,6 +184,10 @@ const COMMANDS: readonly (readonly [name: string, op: string, argv: readonly str
   ["clip", "clipboard.write", ["clip"]],
   ["rollback", "compose.rollback", ["rollback", "web", "--dir", "site"]],
   ["restart", "compose.restart", ["restart", "web"]],
+  ["ssh-agent list", "ssh-agent.identities", ["ssh-agent", "list", "--target", "box", "--json"]],
+  ["check", "stores.check", ["check", "--dir", "app", "--server", SERVER]],
+  ["check, for its first read", "deploy.context", ["check", "--dir", "app", "--server", SERVER]],
+  ["types", "deploy.context", ["types", "--dir", "app", "--server", SERVER]],
 ];
 const waits = (argv: readonly string[], ...flag: string[]) => {
   const at = argv.indexOf("--");
@@ -318,6 +343,10 @@ describe("--wait-for-approval [seconds]", () => {
       ["publish", `${flag}=60`, "2026-report"],
     ],
     [
+      ["publish", flag, "5min-read"],
+      ["publish", `${flag}=300`, "5min-read"],
+    ],
+    [
       ["deploy", flag, "--app", "web"],
       ["deploy", `${flag}=300`, "--app", "web"],
     ],
@@ -346,6 +375,23 @@ describe("--wait-for-approval [seconds]", () => {
     }
   });
 
+  it.each(["5m", "1h", "1h30m", "90s", "10MIN"])(
+    "refuses %s, and never gives it to a remote command",
+    async (time) => {
+      for (const argv of [
+        ["run", "box", "--detach", flag, time, "cmd"],
+        ["run", "box", "--detach", flag, time, "--", "cmd"],
+        ["do", "web", "backup", "--detach", flag, time],
+        ["ssh-agent", "list", "--target", "box", flag, time],
+      ]) {
+        err = [];
+        expect(await cli(argv)).toBe(EXIT.usage);
+        expect(err[0]).toContain("takes positive seconds up to 86400.");
+      }
+      expect(server.calls).toHaveLength(0);
+    },
+  );
+
   it.each(["", "0"])("does not wait with KITSHN_WAIT_FOR_APPROVAL=%j", async (value) => {
     guarded = "card.move";
     expect(await cli(["op", "card.move", "{}"], { KITSHN_WAIT_FOR_APPROVAL: value })).toBe(EXIT.asked);
@@ -359,9 +405,12 @@ describe("--wait-for-approval [seconds]", () => {
     expect(server.calls).toHaveLength(0);
   });
 
-  it("is a flag of every command that calls kitshn, except those that never ask", () => {
-    const calls = COMMAND_SPECS.filter((spec) => spec.scope === "app" && spec.server);
-    const without = calls.filter((spec) => !flagsOf(spec).some(({ name }) => name === WAIT_FLAG));
+  const having = (flag: string) =>
+    COMMAND_SPECS.filter((spec) => flagsOf(spec).some(({ name }) => name === flag));
+
+  it("is a flag of every command that can call a server, except those that never ask", () => {
+    const waiting = new Set(having(WAIT_FLAG));
+    const without = having("server").filter((spec) => !waiting.has(spec));
     expect(without.map(({ name }) => name)).toEqual([
       "ls",
       "show",
@@ -375,6 +424,41 @@ describe("--wait-for-approval [seconds]", () => {
       "mcp",
       "requests",
       "asks",
+      // The daemon binary: a list from this machine, the invite code, and the daemon itself.
+      "ops",
+      "join",
+      "run",
+    ]);
+  });
+
+  it("names each command with the flag that has its cases somewhere else", () => {
+    const here = new Set(COMMANDS.map(([, , argv]) => argv[0]));
+    const elsewhere = [...new Set(having(WAIT_FLAG).map(({ name }) => name))].filter(
+      (name) => !here.has(name),
+    );
+    // A new command belongs into COMMANDS. These call kitshn through the same client (`withApprovals`), or have a test
+    // file of their own.
+    expect(elsewhere).toEqual([
+      "try",
+      "apply",
+      "redeploy",
+      "logs",
+      "stats",
+      "access",
+      "publish",
+      "address",
+      "share",
+      "ssh",
+      "forward",
+      "connect",
+      "send",
+      "jobs",
+      "paste",
+      "git-cred",
+      "tool",
+      "state",
+      "inspect",
+      "plugins",
     ]);
   });
 });
@@ -433,4 +517,68 @@ describe("kitshn asks show and cancel", () => {
       /cannot take back a request of several people yet\. It ends by itself at 20/,
     );
   });
+});
+
+describe("a detached command", () => {
+  it("goes out again when it has input, because its approval does not start it", async () => {
+    [guarded, decision] = ["exec.run", "once"];
+    const input = '{"cardId":"box","argv":["x"],"detach":true,"stdin":true}';
+    expect(await cli(["op", "exec.run", input, "--wait-for-approval"]), err.join("\n")).toBe(EXIT.ok);
+    expect(sent()).toHaveLength(2);
+    [decision, asked] = ["pending", null];
+    expect(await cli(["op", "exec.run", input])).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("Run the same command again");
+    expect(err.join("\n")).not.toContain("starts by itself");
+  });
+});
+
+it.each([
+  ["denied", "The caller cancelled this Ask."],
+  ["expired", "Expired without an answer. Make the call again to make a new Ask."],
+])("says what kitshn says about a request that got no approval (%s)", async (state, next) => {
+  guarded = "card.move";
+  await server.close();
+  server = await fakeKitshn((call) =>
+    call.path === "/op/ask.read"
+      ? run({ ...request(), state, answer: null, next, nextAction: { kind: "stop", reason: "cancelled" } })
+      : answer(call),
+  );
+  expect(await cli(["op", "card.move", "{}", "--wait-for-approval"])).toBe(EXIT.failed);
+  expect(err.join("\n")).toContain(`card.move: ${next}`);
+  expect(err.join("\n")).not.toContain("denied");
+});
+
+it("copies no file from a machine that went away while the other machine waits for its approval", async () => {
+  const source = fakeMachine(() => ({
+    ready(session) {
+      const about = JSON.stringify({ size: 5, mode: 0o600, sha256: "x" });
+      session.send({ channel: "stdout", stream: 0, bytes: Buffer.from(about) });
+      setTimeout(() => session.close(1011, "gone"), 20);
+    },
+  }));
+  await server.close();
+  server = await fakeKitshn((call) => {
+    const { argv } = (call.input ?? {}) as { argv?: readonly string[] };
+    if (call.path === "/op/exec.run") return argv?.[1] === "write" ? ask("ask-1") : source.grant(call);
+    if (call.path !== "/op/state.read") return answer(call);
+    const place = { os: "linux x64", connected: true };
+    return run({
+      viewer: { memberId: "agent", name: "Agent" },
+      places: [
+        { placeId: "box", name: "box", ...place },
+        { placeId: "nas", name: "nas", ...place },
+      ],
+      cards: [],
+      rooms: [],
+      members: [],
+      myAsks: [],
+      asksToAnswer: [],
+    });
+  });
+  guarded = "exec.run";
+  const argv = ["cp", "box:/a.bin", "nas:/srv", "--wait-for-approval", "60"];
+  const io = { openSocket: source.open, sleep: () => new Promise<void>((done) => setTimeout(done, 2)) };
+  expect(await cli(argv, {}, io)).not.toBe(EXIT.asked);
+  expect(err.join("\n")).toContain("Stopped waiting for the approval of exec.run.");
+  expect(sent()).toHaveLength(2);
 });

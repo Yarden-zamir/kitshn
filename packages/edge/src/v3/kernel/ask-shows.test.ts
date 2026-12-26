@@ -52,6 +52,7 @@ const NAMES: AskNames = {
   open: () => true,
   uses: () => false,
   spends: () => false,
+  machineOf: () => null,
   onMachine: () => false,
   icon: () => null,
   config: () => null,
@@ -162,9 +163,11 @@ describe("the page of a request", () => {
       ] as const) {
         const lines = inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled);
         // The same call gives the same request.
-        expect(inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled)).toEqual(lines);
+        const again = inputLines({ shows: op.shows!, ask: op.ask }, value, names, titled);
+        expect(JSON.stringify(again)).toBe(JSON.stringify(lines));
         for (const { text } of lines) {
-          expect(text).toMatch(/^(kitshn|[A-Z])/);
+          // A name in quotes can start a line, because it cannot end them.
+          expect(text).toMatch(/^(kitshn|[A-Z]|"(?:[^"\\]|\\.)*" )/);
           expect(text).not.toContain(PRIVATE);
           const words = text.replace(/"(?:[^"\\]|\\.)*"/g, "TEXT");
           // No text of the caller, no JSON, no switch, no gap.

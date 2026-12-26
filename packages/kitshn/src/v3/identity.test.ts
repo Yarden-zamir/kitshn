@@ -983,3 +983,22 @@ it("an agent goes on with its approvals, and never asks everybody again by itsel
   expect(sent.map(({ headers }) => headers.get("x-kitshn-repeat"))).toEqual([null, "1"]);
   expect(f.err.join(" ")).toContain("Another window used this.");
 });
+
+// Review of #1020: a kind of row that only a newer kitshn knows must not hide every other request.
+it("lists every request, also one with a row that only a newer kitshn knows", async () => {
+  const newer = {
+    ...view,
+    id: "newer",
+    effects: ["Rents a car"],
+    decision: {
+      headline: null,
+      lines: [{ text: "Rents a car", kind: "decides", of: 0, row: "Rents" }],
+      things: [{ kind: "car", name: "Car", short: "Rents a car", group: "later" }],
+      undo: "nothing",
+      access: "none",
+    },
+  };
+  const f = fixture(() => Response.json({ person, requests: [newer, view] }));
+  expect(await f.run(["requests"])).toBe(0);
+  expect(f.out.filter((text) => text.includes("  pending  "))).toHaveLength(2);
+});

@@ -1838,6 +1838,26 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     },
   );
 
+  it.skipIf(isRoot).each([{ flag: [] as string[] }, { flag: ["--wait-for-approval", "1"] }])(
+    "shows the link of a read that asks, for a user that cannot read machine.json (%j)",
+    async ({ flag }) => {
+      const m = await agentUser("unreadable", {
+        "/op/plugins.list": () => Response.json({ ok: false, askId: "ask-9" }, { status: 202 }),
+        "/op/ask.read": () =>
+          Response.json({
+            ok: true,
+            data: { askId: "ask-9", op: "plugins.list", state: "denied", job: null, used: false },
+          }),
+      });
+      const code = await runMachineCommand(
+        m.command(["plugins", "--json", ...flag, "--data", m.folder]),
+        m.io,
+      );
+      expect(m.err.join("\n")).toContain("https://kit.example/ask/ask-9");
+      expect(code).toBe(flag.length === 0 ? 3 : 1);
+    },
+  );
+
   it("kitshn plugins lists the edge plugins, the reason of one that is off, and each machine", async () => {
     const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
     expect(await runMachineCommand(m.command(["plugins"]), m.io)).toBe(0);

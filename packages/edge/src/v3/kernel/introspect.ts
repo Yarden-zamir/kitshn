@@ -716,6 +716,7 @@ const cfView = (
     since: error?.since ?? null,
     quietUntil: error === null ? null : quietUntil(error, row.retryAt),
     holder: holder?.worker ?? null,
+    guard: error?.guard ?? null,
     takeover:
       holder === null
         ? null

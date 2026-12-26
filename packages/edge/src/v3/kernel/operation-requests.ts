@@ -127,15 +127,27 @@ const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
 interface Page {
   readonly effects?: readonly string[] | undefined;
   readonly kinds?: readonly string[] | undefined;
+  readonly things?: unknown;
+  readonly shared?: unknown;
   readonly headline?: unknown;
   readonly access?: unknown;
   readonly passing?: readonly string[] | undefined;
 }
 /** What a page says, whatever the order of its lines: a new share gets another id with each try, and stands elsewhere. */
-export const saysOnPage = ({ effects = [], kinds = [], headline, access, passing = [] }: Page) =>
+export const saysOnPage = ({
+  effects = [],
+  kinds = [],
+  things,
+  shared,
+  headline,
+  access,
+  passing = [],
+}: Page) =>
   canonicalJson([
     headline ?? null,
     access ?? null,
+    things ?? null,
+    shared ?? null,
     effects.flatMap((text, at) => (passing.includes(text) ? [] : [`${kinds[at]} ${text}`])).sort(),
   ]);
 /** The run gave another map than the one that people approved. */
