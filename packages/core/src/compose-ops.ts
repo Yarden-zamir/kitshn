@@ -2,6 +2,7 @@
 // `compose` plugin) and `deploy.redeploy` (a kernel op of the `deploy` plugin), with the release record that a deploy
 // Job keeps (`DeployMetaSchema`) and the state of an app card (`CardDeployStateSchema`, `CardConfigDriftSchema`). The MCP server lists
 // the machine ops as static tools; the CLI and the UI import the types through `@kitshn/core/client`.
+import type { CardAlone } from "./exec-ops.ts";
 import { Schema } from "effect";
 import {
   COMMIT_SHA,
@@ -114,6 +115,7 @@ export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
   readonly level: Level;
+  readonly cardAlone?: CardAlone;
   readonly description: string;
   readonly ask: AskTemplate;
   /** Where each input stands on the page of the request. */
@@ -132,6 +134,7 @@ export const composeOps = {
       releaseTag: Schema.NullOr(ReleaseTagSchema),
     }),
     level: "control",
+    cardAlone: true,
     description:
       "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
     ask: COMPOSE_RESTART_ASK,

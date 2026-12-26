@@ -46,6 +46,7 @@ import {
   PluginError,
   callOp,
   onCard,
+  onCardAlone,
   readCapability,
   stillAllowed,
   type OpContext,
@@ -833,7 +834,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         }),
         output: Schema.Struct({ checkRunId: Schema.Int, url: Schema.String }),
         // A Check Run can satisfy a required check of a pull request, as a push could: `control`, as a write token.
-        ...onCard("control"),
+        ...onCardAlone("control"),
         shows: {
           cardId: TARGET,
           name: decides("Check"),
@@ -918,7 +919,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         }),
         output: Schema.Struct({ repo: Schema.String, branch: Schema.String, url: Schema.String }),
         // A workflow runs with the secrets of the repo: `control`, as a write token.
-        ...onCard("control"),
+        ...onCardAlone("control"),
         shows: {
           cardId: TARGET,
           workflow: decides("Workflow"),
@@ -954,7 +955,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, runId: Schema.Int.check(Schema.isGreaterThan(0)) }),
         output: Schema.Struct({ repo: Schema.String, runId: Schema.Int, changeId: Schema.String }),
         // K-1836: logs are the record of what a run did, so removing them is `control`, as a write token.
-        ...onCard("control"),
+        ...onCardAlone("control"),
         shows: { cardId: TARGET, runId: decides("Deletes the logs of the run") },
         after: lost("GitHub deletes the logs for good."),
         async run(context, input) {
