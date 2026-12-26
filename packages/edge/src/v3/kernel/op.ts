@@ -430,7 +430,6 @@ import {
   endCodes,
   newJoinCode,
   storeJoin,
-  sweepJoins,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -5686,12 +5685,6 @@ function joinMachine(
     const changeId = input.cutOff ? cutOffComputer(sql, graph, placeId, caller.memberId, now) : null;
     const clientId = input.cutOff ? null : (placeMachines(graph).get(placeId)?.clientId ?? null);
     const { roomId } = getCard(graph, placeId);
-    // A Pause ends each code on an approval, so this one would be over already.
-    if (by.request !== undefined && pauseModeOf(sql) !== "off") {
-      sweepJoins(sql, now, placeId);
-      const noCode = "The old computer is cut off. Ask for a join code after Resume.";
-      return { data: { token: null, expiresAt: now, roomId, placeId, noCode }, changeId };
-    }
     const expiresAt = storeJoin(
       sql,
       code,
