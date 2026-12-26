@@ -162,11 +162,14 @@ function since(at: number) {
 /** Asks once, and names the login, because it can be the person's own browser. */
 function Disown({
   device,
+  open,
   shared,
   act,
   onKeep,
 }: {
   readonly device: string;
+  /** The request is still to be closed. */
+  readonly open: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -181,7 +184,7 @@ function Disown({
   return (
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
-        Close this request and sign out <RequestText value={device} />?
+        {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">
@@ -294,9 +297,10 @@ function Review(props: RequestPromptProps) {
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
-  // An open request that another login of this person started, whoever has to answer it.
+  // A request that another login of this person started, whoever has to answer it. It did nothing so far. One that ended
+  // because something changed counts too, because that login still goes on.
   const foreign =
-    ["pending", "ready"].includes(request.state) &&
+    ["pending", "ready", "stale"].includes(request.state) &&
     now < request.expiresAt &&
     onDisown !== undefined &&
     request.login?.current === false;
@@ -563,6 +567,7 @@ function Review(props: RequestPromptProps) {
       {disowning && foreign && (
         <Disown
           device={request.originDevice ?? "that login"}
+          open={request.state !== "stale"}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}
