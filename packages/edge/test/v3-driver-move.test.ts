@@ -19,7 +19,7 @@ import { copiedRows } from "./copy.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   addMemberEdge,
   deleteWire,
@@ -2607,9 +2607,27 @@ describe("a live version whose deployer never comes back", () => {
     const works = kitshn["syncSiteCrons"]!;
     kitshn["syncSiteCrons"] = (...args) => (args[0] === "stuck" ? new Promise(() => {}) : works(...args));
     data.works();
-    await runInDurableObject(stub(object), (each) => each.alarm());
-    await until(async () => (await live(object)).state === "confirmed");
-    expect(await live(object, "stuck")).toMatchObject({ state: "routing", data_ready: 0 });
+    // Only the limit for one Site is shorter here.
+    const real = globalThis.setTimeout;
+    const clock = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        real(run, ms === 10_000 ? 1_000 : ms)) as typeof setTimeout);
+    try {
+      await runInDurableObject(stub(object), (each) => each.alarm());
+      await until(async () => (await live(object)).state === "confirmed");
+      expect(await live(object, "stuck")).toMatchObject({ state: "routing", data_ready: 0 });
+      // It counts as failed after a while, so the alarm tries it again.
+      const failed = (sql: SqlStorage) =>
+        sql
+          .exec<{ at: number | null }>(
+            "SELECT plan->>'$.dataFailed' AS at FROM site_releases WHERE card_id='stuck'",
+          )
+          .one().at;
+      await until(async () => (await inDb(object, failed)) !== null);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("reads little for the words of 60 waiting Sites", async () => {
