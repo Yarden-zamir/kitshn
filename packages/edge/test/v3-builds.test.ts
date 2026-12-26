@@ -103,7 +103,8 @@ beforeEach(async () => {
 
 describe("one request", () => {
   it("asks one person once for everything, and the same deploy then passes with exactly these shares", async () => {
-    const askId = await asks(object, run(2), [build({ files: ["release/*.dmg", "release/feed.yml"] })]);
+    const files = ["release/*.dmg", "release/feed.yml"];
+    const askId = await asks(object, run(2), [build({ files, prerelease: false })]);
     const page = (await view(object, askId))!;
     expect(page).toMatchObject({
       approver: "ana",
@@ -119,6 +120,7 @@ describe("one request", () => {
       "The code of acme/shop runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.",
       "Gets all keys of: mac-signing",
       'Puts these files into the GitHub release of the tag: "release/*.dmg, release/feed.yml"',
+      "If the tag has no release yet, kitshn makes a normal one once all files are there. Installers then get it as the latest.",
     ]);
     expect(await yes(object, askId)).toMatchObject({ ok: true });
     expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
@@ -576,16 +578,17 @@ describe("its own repository", () => {
         deliveryId: string;
         attempt: number;
         files?: string[];
+        prerelease?: boolean;
       };
     const calls = () => runInDurableObject(stub(object), (instance) => [...instance.githubCalls]);
     await runInDurableObject(stub(object), (instance) => void instance.online.add("m-a").add("m-b"));
     await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
     const files = ["release/*.dmg"];
-    const spec = build({ secrets: undefined, runOn: "m-a", files });
+    const spec = build({ secrets: undefined, runOn: "m-a", files, prerelease: false });
     expect(await sync(object, run(2), [spec])).toMatchObject({ ok: true });
     await stub(object).githubWebhook("d-7", tag("777"));
     const { deliveryId, attempt, ...lease } = await claim("m-a");
-    expect(lease.files).toEqual(files);
+    expect(lease).toMatchObject({ files, prerelease: false });
     const held = { deliveryId, attempt };
     expect(await token("m-a", held)).toMatchObject({
       ok: true,
@@ -607,7 +610,11 @@ describe("its own repository", () => {
       outcome: { _tag: "exited", code: 0, signal: null, release: { problem: "No." } },
     });
     expect(await token("m-a", held)).toMatchObject(refused("Fenced"));
-    expect(await sync(object, run(2), [{ ...spec, files: undefined }])).toMatchObject({ ok: true });
+    expect(await sync(object, run(2), [{ ...spec, files: undefined }])).toMatchObject({
+      error: { code: "invalid", message: expect.stringContaining("prerelease") },
+    });
+    const without = { ...spec, files: undefined, prerelease: undefined };
+    expect(await sync(object, run(2), [without])).toMatchObject({ ok: true });
     await stub(object).githubWebhook("d-8", tag("777"));
     const plain = await claim("m-a");
     expect(await token("m-a", { deliveryId: plain.deliveryId, attempt: plain.attempt })).toMatchObject(

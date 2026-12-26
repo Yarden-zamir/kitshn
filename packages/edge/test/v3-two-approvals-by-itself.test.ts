@@ -977,7 +977,7 @@ describe("an event on approvals, step by step", () => {
       const { askId, error } = await replace(f, [
         fn("check", A, { on: "github.pushed", where: { subject: "shop" } }),
         fn("nightly", A, push("main")),
-        fn("release", A, { secrets: ["shop"], files: ["dist/*"], fallback: "release.yml" }),
+        fn("release", A, { secrets: ["shop"], files: ["dist/*"], prerelease: true, fallback: "release.yml" }),
         fn("preview", A, { on: "github.pr_synced", where: { subject: "shop" } }),
         fn("docs", A, push("docs/*")),
         fn("welcome", A, { on: "site.submitted", where: { subject: "form" }, secrets: ["shop"] }),
@@ -996,6 +996,7 @@ describe("an event on approvals, step by step", () => {
         "Function cleanup · Runs when box wakes from sleep, as bot, however often that is.",
         "Function check · Comes from the recipe of shop, commit aaaaaaa.",
         'Command lint · Runs the command "make lint"',
+        "Function release · If the tag has no release yet, kitshn makes a pre-release.",
         '"release" and "welcome" get every key of shop, also new ones. Now: TOKEN',
         "All 10 can do everything on box, and bot could copy its key. That works until an owner connects box again.",
       ])
@@ -1029,23 +1030,30 @@ describe("an event on approvals, step by step", () => {
         expect(askId, JSON.stringify(error)).toBeDefined();
         return marksOf((await f.view("jo", askId!))!);
       };
-      const first = [fn("check"), fn("lint"), fn("docs")];
+      const docs = (revision = A, more = {}) => fn("docs", revision, { files: ["dist/*"], ...more });
+      const first = [fn("check"), fn("lint"), docs()];
       expect(await news(first)).toEqual([]);
       await deployed(f, first);
       const code = "All have new code: bbbbbbb";
-      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual([code]);
-      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual(["check: new code"]);
+      expect(await news([fn("check", B), fn("lint", B), docs(B)])).toEqual([code]);
+      expect(await news([fn("check", B), fn("lint"), docs()])).toEqual(["check: new code"]);
       expect(await news([fn("check", B), fn("lint")])).toEqual([
         "check: new code",
         'Removed: "docs". It runs until everybody approved.',
       ]);
       const any = { on: "github.pushed", where: { subject: "shop" } };
       expect(
-        await news([fn("check", B, any), fn("lint", B, { timeout: HOUR }), fn("docs", B), fn("release", B)]),
+        await news([
+          fn("check", B, any),
+          fn("lint", B, { timeout: HOUR }),
+          docs(B, { prerelease: false }),
+          fn("release", B),
+        ]),
       ).toEqual([
         code,
         "check: changed: when it starts and what it can reach",
         "lint: changed: how it runs",
+        "docs: changed: its files",
         "release: new",
       ]);
     });

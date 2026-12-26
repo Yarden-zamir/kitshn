@@ -159,6 +159,11 @@ export const SubscriptionSpecSchema = Schema.Struct({
     ),
   ),
   /**
+   * With `files`: `true` makes a missing release of the tag a pre-release. `false` makes it a normal one, but only once
+   * all files are there. Without it, a tag with a `-` gets a pre-release. A release that somebody else made stays as it is.
+   */
+  prerelease: Schema.optionalKey(Schema.Boolean),
+  /**
    * When a push says how a run ended: to the subscriber, or for a repository to the people who control the card. Without
    * it, `on-fail` for a person and `never` for a repository.
    */
@@ -544,6 +549,7 @@ export const eventOps = {
           /** How long the run may take before the machine kills it (the subscription's `timeout`, else 15 minutes). */
           timeoutMs: HandlerTimeout,
           files: SubscriptionSpecSchema.fields.files,
+          prerelease: SubscriptionSpecSchema.fields.prerelease,
         }),
       ),
     }),

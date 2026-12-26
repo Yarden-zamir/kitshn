@@ -683,6 +683,11 @@ export interface SubscriptionOptions<E extends EventType> {
    * only builds: it must not make the release, and it gets no GitHub token.
    */
   readonly files?: E extends "github.tagged" ? readonly string[] : never;
+  /**
+   * With `files`, when the tag has no release yet: `true` makes a pre-release, `false` a normal one once all files are
+   * there, which becomes the latest release of the repo. Default: a pre-release if the tag has a `-`.
+   */
+  readonly prerelease?: E extends "github.tagged" ? boolean : never;
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
   /**

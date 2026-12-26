@@ -1749,8 +1749,9 @@ async function run(
             : call.input.lockdown
               ? "Put kitshn in lockdown"
               : "Pause kitshn",
-          beforeAsk: () => {
-            if (!call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
+          // Whoever only has to verify still gets asked for the passkey.
+          beforeAsk: (asks: boolean) => {
+            if (asks && !call.input.paused) throw new OpFailure("refused", ONLY_OWNER_RESUMES);
           },
           ...(call.input.paused
             ? {

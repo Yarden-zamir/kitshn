@@ -13,6 +13,8 @@ export interface ReleaseJob {
   /** The checkout, and the patterns in it (`files` of the subscription). */
   readonly folder: string;
   readonly files: readonly string[];
+  /** How kitshn makes a missing release (`prerelease` of the subscription). */
+  readonly prerelease?: boolean;
   readonly tag: string;
   /** The commit that was built, which the tag must still name. */
   readonly commit: string;
@@ -59,6 +61,15 @@ const releaseName = (name: string) =>
     .replaceAll(/\p{M}+/gu, "")
     .replaceAll(/[^A-Za-z0-9_+@-]+/g, ".")
     .replace(/^\./, "default.");
+
+/**
+ * The text of a release that kitshn made and that becomes normal once all files are there. GitHub does not show it. It
+ * goes in the call that makes the release normal, so the next try knows the release after a break, on any machine. A
+ * release without it belongs to somebody else, or is done.
+ */
+export const UNFINISHED = "<!-- kitshn makes this a normal release once all its files are there. -->";
+/** The part of a tag before its first digit. Two tags with the same one are versions of the same thing. */
+const lineOf = (tag: unknown) => String(tag).split(/\d/, 1)[0];
 
 /** A sentence for a person. */
 class Problem extends Error {}
@@ -161,7 +172,7 @@ export function releasePublisher({
   retryMs = RETRY_MS,
   idleMs = IDLE_MS,
 }: PublishOptions = {}): Publish {
-  return async ({ folder, files, tag, commit, token, holds, signal, says }) => {
+  return async ({ folder, files, prerelease, tag, commit, token, holds, signal, says }) => {
     /** One step, with a few more tries while the fault may pass. */
     const tries = async <T>(step: () => Promise<T>): Promise<T> => {
       for (let tried = 0; ; tried++) {
@@ -304,7 +315,10 @@ export function releasePublisher({
           // For a tag that goes right now: GitHub makes it again, and then on this commit.
           target_commitish: commit,
           name: tag,
-          prerelease: tag.includes("-"),
+          // An installer must not find a normal release without its files.
+          ...(prerelease === false
+            ? { prerelease: true, body: UNFINISHED }
+            : { prerelease: prerelease ?? tag.includes("-") }),
         }).catch(async (error: unknown) => {
           const other = error instanceof GitHubFault && error.status === 422 ? await read() : null;
           if (other === null) throw error;
@@ -375,6 +389,28 @@ export function releasePublisher({
       return { name, size: file.size };
     };
 
+    /** Makes a release normal that kitshn made for that. Somebody can have changed it since, so it reads it again. */
+    const finish = async (id: number) => {
+      const found = await call("GET", `/releases/${id}`);
+      if (!isRecord(found)) throw new GitHubFault("GitHub sent no release", null, true);
+      const { body } = found;
+      if (typeof body !== "string" || !body.includes(UNFINISHED)) return null;
+      const latest = await call("GET", "/releases/latest").catch(missing);
+      // `created_at` of a release is the time of its commit. So an older tag that ends later does not become the latest.
+      const newer =
+        isRecord(latest) &&
+        lineOf(latest["tag_name"]) === lineOf(tag) &&
+        Date.parse(String(latest["created_at"])) > Date.parse(String(found["created_at"]));
+      await call("PATCH", `/releases/${id}`, {
+        prerelease: false,
+        make_latest: newer ? "false" : "true",
+        body: body.replace(UNFINISHED, "").trim(),
+      });
+      return newer
+        ? "It is a normal release now. A newer one stays the latest."
+        : "It is the latest release now.";
+    };
+
     /** What GitHub did not take, for the sentence. */
     let what = "the release";
     try {
@@ -390,6 +426,12 @@ export function releasePublisher({
         done.push(await publish(into, file));
       }
       says(`The release has ${count === "1 file" ? "the file" : `all ${count}`}.`);
+      if (prerelease === false) {
+        what = "the change to a normal release";
+        await held();
+        const now = await tries(() => finish(into.id));
+        if (now !== null) says(now);
+      }
       return { url: into.url, files: done };
     } catch (error) {
       signal.throwIfAborted();

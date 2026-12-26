@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { OpRefused } from "./machine-ops.ts";
-import { type PublishOptions, type ReleaseJob, releasePublisher } from "./release-files.ts";
+import { type PublishOptions, type ReleaseJob, UNFINISHED, releasePublisher } from "./release-files.ts";
 import { tempFolder, until } from "./testkit.ts";
 
 const SHA = "a".repeat(40);
@@ -32,8 +32,15 @@ interface Hub {
     tag_name: string;
     prerelease: boolean;
     target_commitish?: string;
+    body?: string;
+    /** The time of its commit. */
+    created_at?: string;
     assets: Asset[];
   }[];
+  /** The tag of the release that GitHub calls the latest. */
+  latest: string | null;
+  /** The time of the commit of each new release. */
+  committed: string;
   /** The tags, with what each names. */
   tags: Record<string, string>;
   /** `<method> <path>` of each call. */
@@ -44,7 +51,14 @@ interface Hub {
 
 function gitHub(tls?: { readonly key: string; readonly cert: string }) {
   let next = 1;
-  const hub: Hub = { releases: [], tags: { v1: SHA }, calls: [], before: () => null };
+  const hub: Hub = {
+    releases: [],
+    latest: null,
+    committed: "2026-12-26T10:00:00Z",
+    tags: { v1: SHA },
+    calls: [],
+    before: () => null,
+  };
   const base = "/repos/acme/shop";
   const said = (status: number, message: string) => Response.json({ message }, { status });
   const named = (name: string) => name.replaceAll(/[^\w@+-]+/g, ".").replace(/^\./, "default.");
@@ -86,8 +100,22 @@ function gitHub(tls?: { readonly key: string; readonly cert: string }) {
             { message: "Validation Failed", errors: [{ code: "already_exists" }] },
             { status: 422 },
           );
-        hub.releases.push({ ...made, id: next++, assets: [] });
+        hub.releases.push({ ...made, id: next++, created_at: hub.committed, assets: [] });
         return view(hub.releases.at(-1)!);
+      }
+      if (path === "/releases/latest") {
+        const latest = hub.releases.find((each) => each.tag_name === hub.latest);
+        return latest ? view(latest) : said(404, "Not Found");
+      }
+      const whole = hub.releases.find((each) => path === `/releases/${each.id}`);
+      if (whole && request.method === "GET") return view(whole);
+      if (whole) {
+        const { make_latest: latest, ...change } = (await request.json()) as Partial<typeof whole> & {
+          make_latest?: string;
+        };
+        Object.assign(whole, change);
+        if (latest === "true" && !whole.prerelease) hub.latest = whole.tag_name;
+        return view(whole);
       }
       const release = hub.releases.find((each) => path.startsWith(`/releases/${each.id}/assets`));
       if (release && request.method === "GET") {
@@ -217,6 +245,131 @@ describe("the files of a run", () => {
       files: [{ name: "app.dmg" }],
     });
     expect(hub.releases).toMatchObject([{ tag_name: "nightly/v1.2.0-nightly", prerelease: true }]);
+  });
+
+  describe("with prerelease", () => {
+    const [OLD, NEW] = ["fork-v0.19.1-43.0-1111111", "fork-v0.19.1-44.0-abc1234"];
+    const built = (files: Record<string, string> = { "app.dmg": "dmg", "feed.yml": "x" }) => {
+      const made = world(files);
+      Object.assign(made.hub.tags, { [OLD]: SHA, [NEW]: SHA });
+      return {
+        ...made,
+        publish: (job: Partial<ReleaseJob>) => made.run(["*.dmg", "*.yml"], { tag: NEW, ...job }),
+      };
+    };
+    const states = (hub: Hub) =>
+      hub.releases.map(({ tag_name, prerelease, body = "" }) => [tag_name, prerelease, body]);
+
+    it.each([
+      [undefined, true],
+      [true, true],
+      [false, false],
+    ])("%s: a tag with a hyphen gets a release with prerelease %s", async (prerelease, expected) => {
+      const { hub, publish } = built();
+      expect(await publish(prerelease === undefined ? {} : { prerelease })).toMatchObject({
+        files: [{}, {}],
+      });
+      expect(states(hub)).toEqual([[NEW, expected, ""]]);
+      expect(hub.latest).toBe(expected ? null : NEW);
+    });
+
+    it("true: makes a pre-release also for a tag without a hyphen", async () => {
+      const { hub, publish } = built();
+      await publish({ tag: "v1", prerelease: true });
+      expect(states(hub)).toEqual([["v1", true, ""]]);
+    });
+
+    it("false: nobody finds a normal release before all files are there", async () => {
+      const { hub, publish, said } = built();
+      const seen: unknown[] = [];
+      hub.before = (call) => {
+        if (call.startsWith("POST /releases/")) seen.push(states(hub));
+        return null;
+      };
+      await publish({ tag: "v1", prerelease: false });
+      expect(seen).toEqual([[["v1", true, UNFINISHED]], [["v1", true, UNFINISHED]]]);
+      expect(states(hub)).toEqual([["v1", false, ""]]);
+      expect(hub.calls.at(-1)).toMatch(/^PATCH \/releases\/\d+$/);
+      expect(said.at(-1)).toBe("It is the latest release now.");
+    });
+
+    it("false: takes the place of the latest release, also of one that a workflow marked so", async () => {
+      const { hub, publish } = built();
+      const before = { id: 900, tag_name: OLD, prerelease: false, assets: [] };
+      hub.releases = [{ ...before, created_at: "2026-12-25T10:00:00Z" }];
+      hub.latest = OLD;
+      await publish({ prerelease: false });
+      expect(hub.latest).toBe(NEW);
+    });
+
+    it("false: an older tag that ends last becomes normal, but not the latest", async () => {
+      const { hub, publish, said } = built();
+      await publish({ prerelease: false });
+      hub.committed = "2026-12-25T10:00:00Z";
+      await publish({ tag: OLD, prerelease: false });
+      expect(states(hub)).toEqual([
+        [NEW, false, ""],
+        [OLD, false, ""],
+      ]);
+      expect(hub.latest).toBe(NEW);
+      expect(said.at(-1)).toBe("It is a normal release now. A newer one stays the latest.");
+      // The versions of another thing in the same repo do not count.
+      await publish({ tag: "v1", prerelease: false });
+      expect(hub.latest).toBe("v1");
+    });
+
+    it("false: the next try ends the release after a break, on any machine", async () => {
+      const { hub, publish } = built();
+      const lease = new AbortController();
+      hub.before = (call) => {
+        if (call !== "GET /releases/latest") return null;
+        lease.abort();
+        return Response.json({ message: "Server Error" }, { status: 502 });
+      };
+      await expect(publish({ prerelease: false, signal: lease.signal })).rejects.toThrow();
+      expect(states(hub)).toEqual([[NEW, true, UNFINISHED]]);
+      // Somebody writes its notes meanwhile.
+      hub.releases[0]!.body += "\n\nWhat is new";
+      hub.before = () => null;
+      expect(await publish({ prerelease: false })).toMatchObject({ files: [{}, {}] });
+      expect(states(hub)).toEqual([[NEW, false, "What is new"]]);
+      expect(hub.latest).toBe(NEW);
+    });
+
+    it("false: a lost answer to the last step changes nothing more", async () => {
+      const { hub, publish } = built();
+      let lost = false;
+      hub.before = async (call, request) => {
+        if (lost || !/^PATCH \/releases\/\d+$/.test(call)) return null;
+        lost = true;
+        const { make_latest: _latest, ...change } = (await request.json()) as Record<string, unknown>;
+        Object.assign(hub.releases[0]!, change);
+        return Response.json({ message: "Server Error" }, { status: 502 });
+      };
+      expect(await publish({ prerelease: false })).toMatchObject({ files: [{}, {}] });
+      expect(states(hub)).toEqual([[NEW, false, ""]]);
+      expect(hub.calls.filter((call) => /^PATCH \/releases\/\d+$/.test(call))).toHaveLength(1);
+    });
+
+    it("false: says so when GitHub does not take the last step", async () => {
+      const { hub, publish } = built();
+      hub.before = (call) =>
+        /^PATCH \/releases\/\d+$/.test(call) ? Response.json({ message: "No" }, { status: 403 }) : null;
+      expect(await publish({ prerelease: false })).toEqual({
+        problem: "The build passed, but GitHub did not take the change to a normal release: HTTP 403 No.",
+      });
+    });
+
+    it.each([true, false])("leaves a release of somebody else as it is, a pre-release: %s", async (state) => {
+      for (const prerelease of [undefined, true, false]) {
+        const { hub, publish, has } = built();
+        hub.releases = [{ id: 900, tag_name: NEW, prerelease: state, body: "By hand", assets: [] }];
+        await publish(prerelease === undefined ? {} : { prerelease });
+        expect(states(hub)).toEqual([[NEW, state, "By hand"]]);
+        expect(has(NEW)).toHaveLength(2);
+        expect(hub.latest).toBeNull();
+      }
+    });
   });
 
   it("replace a file only once the new one is there, and clear what a broken try left", async () => {
