@@ -585,13 +585,22 @@ export class Requests {
     });
   }
 
-  /** Closes an open request for the person whose login started it. `refuse` can still say no. */
+  /**
+   * Closes a request for the person whose login started it, and gives that login. It closes the request as it is stored,
+   * with no `refresh`, so it works whatever changed around the request. An earlier look can have closed one that lapsed.
+   * That one counts as cancelled from now on, so a repeat finds nothing to do.
+   */
   disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
-    return this.look<StartedBy | null>(id, actor, now, (review) => {
-      if (actor.leaf !== review.origin.caller) return GONE;
+    return this.storage.transactionSync((): Looked<StartedBy | null> => {
+      if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
+      const { review, closed } = this.load(id, now);
+      if (!this.authority.asked(review, actor)) return GONE;
+      const lapsed = closed === "stale" || closed === "expired";
+      if (closed && !lapsed) return { refusal: { reason: "request-closed", state: closed } };
       const refusal = refuse(review);
       if (refusal) return { refusal };
-      this.close(review, "cancelled");
+      if (lapsed) this.sql.exec("UPDATE request_parents SET closed='cancelled' WHERE id=?", id);
+      else this.close(review, "cancelled");
       return { value: review.startedBy ?? null };
     });
   }

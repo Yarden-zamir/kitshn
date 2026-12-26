@@ -499,7 +499,9 @@ export function gateSeveral(
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
-  const outcome = explained(() =>
+  /** A request that the call found and that ended by it. */
+  let ended: string | undefined;
+  const begin = () =>
     s.store.transactionSync(() => {
       const started = adapter.start(
         {
@@ -512,6 +514,7 @@ export function gateSeveral(
         hooks.parentId,
         caller.repeats || caller.ask?.repeats,
       );
+      if (started.state === "stale") ended = started.id;
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
       if (
         started.state === "pending" &&
@@ -524,8 +527,16 @@ export function gateSeveral(
         // Whoever only has to verify needs nobody else.
         throw new OpFailure("approval", call.window ? NO_ASK_MESSAGE : EACH_ASKS);
       return started;
-    }),
-  );
+    });
+  const outcome = explained(() => {
+    try {
+      return begin();
+    } catch (error) {
+      // A call that asks nobody leaves nothing behind. Only this look stays, in a transaction of its own.
+      if (ended !== undefined) adapter.promptView(ended);
+      throw error;
+    }
+  });
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
