@@ -4,6 +4,7 @@ import { demoJob } from "../rooms/demo-exec.ts";
 import {
   EVERYONE_MEMBER_ID,
   type CardId,
+  type ConnectedApp,
   type GraphInput,
   type JobKind,
   type JobView,
@@ -51,6 +52,31 @@ const DAY = 24 * HOUR;
 const DEMO_IDENTITY_START_MS = 8000;
 const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
+
+const connectedApps = (now: number): readonly ConnectedApp[] => {
+  const app = (name: string, host: string | null, more: Partial<ConnectedApp> = {}): ConnectedApp => ({
+    memberId: `app-${host}` as MemberId,
+    name,
+    host,
+    connectedBy: "you",
+    cards: 2,
+    rooms: 0,
+    since: now - 2 * DAY,
+    endsAt: now + 5 * DAY,
+    lastUsedAt: now - 9 * MINUTE,
+    ended: null,
+    ...more,
+  });
+  return [
+    app("Notes assistant", "assistant.example.com"),
+    app("Editor", null, {
+      cards: 1,
+      connectedBy: "dana",
+      lastUsedAt: null,
+      ended: "Its time is over. Connect it again to go on.",
+    }),
+  ];
+};
 
 export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
@@ -420,6 +446,8 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
+  let appsOn = true;
+  let apps = connectedApps(Date.now());
   let identity: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
   const source: PanelsSource = {
     async usage() {
@@ -745,6 +773,28 @@ export function demoPanelsSource({
           state: enabled ? "starting" : "off",
           readyAt: enabled ? Date.now() + DEMO_IDENTITY_START_MS : null,
         };
+      },
+    },
+    apps: {
+      async list() {
+        await wait();
+        return {
+          enabled: appsOn,
+          canSwitch: true,
+          address: appsOn ? "https://home.example.com/oauth/mcp" : null,
+          waits: null,
+          apps,
+        };
+      },
+      async disconnect(memberId) {
+        await wait();
+        apps = apps.filter((app) => app.memberId !== memberId);
+      },
+      async set(enabled) {
+        await wait();
+        appsOn = enabled;
+        if (!enabled)
+          apps = apps.map((app) => ({ ...app, ended: "An owner turned connected apps off meanwhile." }));
       },
     },
     async waitingRuns() {

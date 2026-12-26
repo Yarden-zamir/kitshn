@@ -3,6 +3,7 @@
 // card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
 // `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
+import { publicName } from "../kernel/shown-members.ts";
 import {
   capabilityConfig,
   EVERYONE_MEMBER_ID,
@@ -35,7 +36,6 @@ import {
 } from "../kernel/schedules.ts";
 import type { ReservedTargets } from "../kernel/http-action.ts";
 import { inputsOf } from "../kernel/ask-names.ts";
-import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { standingPage } from "../kernel/standing-page.ts";
 import { approvalSeen, standsFor } from "../kernel/standing.ts";
@@ -212,7 +212,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             return {
               ...standingPage(config.sql, card, placeId, changed, {
                 user: placeId === null ? null : config.userOf(placeId),
-                who: nameOf(config.graph(), memberId),
+                who: publicName(config.graph(), memberId),
                 lines,
                 gone,
               }),

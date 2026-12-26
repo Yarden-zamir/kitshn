@@ -349,11 +349,12 @@ function authStart(request: Request, url: URL, popupHtml: string): Response {
       },
     });
   }
-  const client = url.searchParams.get("client");
-  const path =
-    url.pathname === PASSKEY_START_PATH && client && /^[a-f0-9-]{36}$/.test(client)
-      ? "/ask/client-" + client
-      : "/";
+  // A page that asked for the passkey goes on where it was.
+  const back = ["client", "oauth"].flatMap((kind) => {
+    const id = url.searchParams.get(kind);
+    return id && /^[a-f0-9-]{36}$/.test(id) ? [`/ask/${kind}-${id}`] : [];
+  });
+  const path = (url.pathname === PASSKEY_START_PATH && back[0]) || "/";
   return new Response(null, {
     status: 302,
     headers: { location: new URL(path, url.origin).toString(), "cache-control": "no-store" },

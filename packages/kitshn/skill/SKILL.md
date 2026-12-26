@@ -18,7 +18,7 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 - Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
 - Search with `kitshn ls <query>`. `kitshn show <card>` says the status, machine, live version, addresses and who has access. `kitshn show <card> <action>` has the inputs. Use exact IDs for writes. A visible Action still needs authorization.
 - On ordinary MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on each of `state.read` and `state.readiness` before using it for discovery. Send `_passive: true` and only listed fields. If unsupported, use known IDs or request a selection.
-- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For CLI login, passive checks or calling an op, use `kitshn skill show local-cli`. For Google sign-in setup use `kitshn skill show google-login`.
+- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`: `local-cli` for CLI login, passive checks or calling an op, `google-login` for Google sign-in, `connected-apps` for apps with OAuth.
 
 ## Run on a machine
 
@@ -57,7 +57,7 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 
 - An address that nobody has becomes a guest in the same change. Do not create the person first with `member.set`: that makes a full Member, who can open everything that all people can.
 - Take the level and the end from the request. If it names no end, ask, or choose a short one and say so. Use `--permanent` only when the person asked for access with no end.
-- Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval` the command finishes by itself.
+- Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. The access starts with the approval. For the invitation, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval` the command finishes by itself.
 - When the reply is lost, repeat the command with the `--until <time>` that it printed. The same share again changes nothing and gives the same invitation. A guest approves no request of others, so never name one as `--approver`.
 - A machine goes by `machine:<name>` instead.
 - kitshn sends no message. Hand `people[].invitation` and `until` to the person who asked you.
@@ -88,6 +88,7 @@ Only if the child may receive **every key**, use `kitshn vault run <store> -- <c
 - **Refusal without an Ask.** Nothing is waiting for approval. For bad arguments (exit 2), check command help. For missing access, the error names what you need. If the person wants the action, propose the smallest grant at once: `kitshn access grant <card> <your ID from whoami> --level control --op exec.run --until 1h`. Its Ask is the question to the approver, so do not ask in chat first. If the proposal is refused too, name who can grant it: `kitshn access <card>` shows who has `control`.
 - **Ask link (exit 3).** Nothing ran yet. Share the link, name the operation and run the same command again after the approval. To wait, add `--wait-for-approval` or set `KITSHN_WAIT_FOR_APPROVAL=300`, never write a loop. `kitshn asks show <id>` says what to do next, `asks cancel` takes it back.
 - **Approved.** Follow the `nextAction` of `asks show --json`. One-time consent can create a lasting Wire.
+  - `done`: the approval did it. Nothing is left to send.
   - `retryExact`: run the same command again with the same files.
   - `followJob`: run `kitshn jobs logs <card> <job> --follow`.
   - `returnToClient`: continue in the app or workflow that asked.

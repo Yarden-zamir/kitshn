@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { MAX_PENDING_DROP_BYTES, MAX_PENDING_DROPS } from "kitshn/beam";
 import { beforeEach, describe, expect, it } from "vitest";
-import { putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -235,6 +235,30 @@ describe("files.drop_offline", () => {
 });
 
 describe("/connect/drops", () => {
+  it("names who sent a file without the address in their name", async () => {
+    const box = await machine("drop-named");
+    const id = "sender";
+    await inDb((sql) => {
+      const externalId = "sender@example.com";
+      putMember(sql, { kind: "leaf", id, verifier: "person", externalId, body: { name: externalId } });
+      putWire(sql, {
+        id: "w-sender",
+        targetKind: "card",
+        targetId: box.id,
+        who: id,
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+    const sent = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("x"), "sender@example.com");
+    expect(sent.body).toMatchObject({ ok: true });
+    const { drops } = await (await box.send("/connect/drops")).json<{ drops: { sender: string }[] }>();
+    expect(drops.map(({ sender }) => sender)).toEqual(["sender"]);
+  });
+
   it("lets a machine list, download and ack only its own drops", async () => {
     const a = await machine("drop-a");
     const b = await machine("drop-b");

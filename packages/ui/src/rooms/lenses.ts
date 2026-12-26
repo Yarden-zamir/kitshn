@@ -41,7 +41,6 @@ import { winHeadHeight } from "./FolderWindow.tsx";
 import {
   PRIVATE_ROOM_ID,
   audienceLeaves,
-  mapGrants,
   memberReach,
   type GridItem,
   type Highlight,
@@ -533,7 +532,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         const leaves = audienceLeaves(graph, member.id);
         for (const card of graph.cards.values()) {
           const tier = reach.cards.get(card.id) ?? null;
-          const mine = [...mapGrants(graph, cardTarget(card.id), now)].filter((grant) =>
+          const mine = effectiveAudience(graph, cardTarget(card.id), now).grants.filter((grant) =>
             leaves.has(grant.leafId),
           );
           tiles.set(card.id, {
@@ -546,7 +545,7 @@ export function prepareLens(input: LensInput): PreparedLens {
       } else {
         let open = 0;
         for (const card of graph.cards.values()) {
-          const grants = [...mapGrants(graph, cardTarget(card.id), now)];
+          const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
           const everyone = grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID);
           const danger = everyone.some((grant) => atLeast(grant.level, "use") || !belowTop(grant));
           // An op-scoped or asks-gated view grant is not a public view: the green pill means anyone can open it.

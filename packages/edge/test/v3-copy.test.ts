@@ -176,7 +176,7 @@ it("never copies what lets somebody in or signs for kitshn, whatever else change
     "secrets",
     "passes",
     "asks",
-    "oauth_tokens",
+    "oauth_connections",
     "auth_sessions",
     "verification_keys",
   ] as const)

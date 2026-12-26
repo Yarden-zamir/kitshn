@@ -12,7 +12,7 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
-  isRestrictedVerifier,
+  isStandardVerifier,
   principalOf,
   type JsonValue,
 } from "@kitshn/core";
@@ -118,6 +118,14 @@ const RowPatch = Schema.Union([
 const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
+
+/** The login of this person before a change, if it is another one now. A deleted person takes their apps along anyway. */
+export const movedLogin = (was: Login | null | undefined, is: Login | null | undefined): boolean =>
+  was?.kind === "leaf" &&
+  was.verifier === "person" &&
+  is?.kind === "leaf" &&
+  (is.verifier !== was.verifier || is.externalId !== was.externalId);
+type Login = { readonly kind: string; readonly verifier?: string; readonly externalId?: string };
 
 export function undoMoves(patch: readonly RowPatch[]) {
   const moves: [string, string | null][] = [];
@@ -374,7 +382,9 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       if (row.kind === "leaf") {
         const holder = store.leafIdOf(sql, row.verifier, row.externalId);
         if (holder !== null && holder !== row.id)
-          return `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
+          return row.verifier === "person"
+            ? `Somebody else has the address of ${store.labelOf(row)} now.`
+            : `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
       }
       const gone = memberIds.filter((id) => !member(id));
       if (gone.length > 0) return `The members ${gone.join(", ")} of ${row.kind} ${row.id} are gone.`;
@@ -573,7 +583,7 @@ export function answerable(
   const choices = approvals.map(({ memberId, self }) => ({
     self,
     ids: [...(graph.leavesOf.get(memberId) ?? [])].filter(
-      (id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier),
+      (id) => id !== EVERYONE_MEMBER_ID && isStandardVerifier(getLeaf(graph, id).verifier),
     ),
   }));
   if (recipients.length === 0) return distinctAssignment(choices.map(({ ids }) => ids.map(principal)));

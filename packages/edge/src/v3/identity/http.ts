@@ -429,14 +429,15 @@ export async function identityHttp(
       let access: EndedAccess = NOTHING_ENDED;
       const message = s.store.transactionSync(() => {
         const done = actions.disown(id);
-        access = endAccess(s.sql, done.ends, s.now());
+        access = endAccess(s.store, done.ends, s.now());
         const more =
           done.others +
             access.jobs.length +
             access.closes.length +
             access.looks.length +
             access.codes.length +
-            access.outside.length >
+            access.outside.length +
+            access.apps.length >
           0;
         // Every owner reads History, and only this person may read the name of their login.
         if (done.before === null || done.ended || more)

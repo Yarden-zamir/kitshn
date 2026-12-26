@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
 import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
@@ -98,7 +99,7 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { askState, replacedBy } from "./ask-state.ts";
-import { loadGraph, daemonCaller, nameOf } from "./graph.ts";
+import { loadGraph, daemonCaller } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -1215,8 +1216,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     /** What its request says, for one person and for several. */
     const pageSays = page && {
       askable,
-      page: (graph: Graph) => {
-        const { name } = graph.cards.get(cardId)!;
+      page: (full: Graph, shown: Graph) => {
+        const { name } = full.cards.get(cardId)!;
         const asked = {
           name,
           cardId,
@@ -1227,7 +1228,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           live: approvedBefore,
         };
         return {
-          ...pageAsk(graph, caller.memberId, asked, Date.now()),
+          ...pageAsk(full, shown, caller.memberId, asked, Date.now()),
           text: pageText(name, addresses, !!head),
         };
       },
@@ -1254,7 +1255,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         : null;
     if (consentId) plan.consentId = consentId;
     const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
-    const who = nameOf(graph, caller.memberId);
+    const who = publicName(graph, caller.memberId);
     const after =
       retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =

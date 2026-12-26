@@ -7,6 +7,7 @@ import { deployPlugin } from "../src/v3/kernel/deploy.ts";
 import { devicePlugin } from "../src/v3/kernel/devices.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { identityPlugin } from "../src/v3/kernel/identity-switch.ts";
+import { oauthPlugin } from "../src/v3/oauth/plugin.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { cfAccessPlugin } from "../src/v3/plugins/cf-access.ts";
@@ -39,6 +40,7 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     devicePlugin(inert),
     ...introspectionPlugins(inert),
     identityPlugin(inert),
+    oauthPlugin(inert),
     new Copies({ sql: () => storage.sql } as never).plugin(() => null),
   ]);
   for (const kind of EDGE_BUILT_IN_PLUGINS)

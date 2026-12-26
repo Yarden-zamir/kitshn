@@ -24,6 +24,8 @@ export interface PastPage extends Pick<
   | "endedByPause"
 > {
   readonly caller: string;
+  /** What stands where an address belongs, where its form does not say so (`plainAddresses`). */
+  readonly typed?: readonly string[];
   readonly state: RequestState;
   readonly rows: readonly Pick<RequestView["rows"][number], "id" | "kind" | "label" | "answered">[];
   readonly startedBy?: StartedBy;

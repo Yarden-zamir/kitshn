@@ -1,55 +1,58 @@
-import { buildGraph, DAY_MS, MAX_SHARED_CARDS, type Wire } from "@kitshn/core";
-import { M, world, onCard, wire } from "../../../../core/src/testkit.ts";
+import { APP_DAYS, buildGraph, type Wire } from "@kitshn/core";
 import { expect, it } from "vitest";
-import { consentCards, stageRead } from "./consent.ts";
+import { C, leaf, M, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
+import { appWires, DAY_MS, everyoneSees, mayGive, offeredCards } from "./consent.ts";
 
-const now = 100;
-const request = { initiatorId: M("alice") };
-const owner = wire("owner", onCard("doc"), "alice", { level: "control" });
-const other = wire("other", onCard("app"), "alice", { level: "control", endsAt: now + DAY_MS });
-const graphWith = (...wires: Wire[]) => buildGraph(world(wires));
-const graph = graphWith(owner, other);
-const input = { cardIds: ["doc", "app"], duration: "1d" };
-it("shows only shareable Cards and the durations supported by the grantor", () => {
-  expect(consentCards(graph, M("alice"), now)).toEqual([
-    expect.objectContaining({ cardId: "app", durations: ["1h", "1d"] }),
-    expect.objectContaining({ cardId: "doc", durations: ["1h", "1d", "7d"] }),
+const NOW = 1_000_000;
+const graphOf = (...wires: Wire[]) =>
+  buildGraph(world(wires, { members: [{ ...leaf("visitor", "person"), guest: true }] }));
+const top = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
+const cards = (graph: ReturnType<typeof graphOf>, who: string, several = false) =>
+  offeredCards(graph, M(who), NOW, () => several);
+
+it("makes ordinary Wires of a choice, each with the same end", () => {
+  const choice = { cardIds: [C("doc")], mode: "ask", endsAt: 9 } as const;
+  const wires = appWires(choice, M("alice"));
+  expect(wires).toEqual([
+    { ...onCard("doc"), level: "view", ops: null, asks: null, needsPasskey: false, endsAt: 9 },
+    { ...onCard("doc"), level: "control", ops: ["wire.set"], asks: "alice", needsPasskey: false, endsAt: 9 },
   ]);
-  expect(consentCards(graph, M("bob"), now)).toEqual([]);
-  expect(consentCards(graph, M("unknown"), now)).toEqual([]);
-  expect(
-    consentCards(graphWith({ ...owner, needsPasskey: true }, { ...other, asks: M("bob") }), M("alice"), now),
-  ).toEqual([]);
-});
-it("stages a fixed expiry only for the initiating person and rechecks the whole selection", () => {
-  const approve = (g = graph, person = M("alice"), time = now) => stageRead(g, request, person, input, time);
-  expect(approve()).toEqual({ grantorId: "alice", cardIds: ["app", "doc"], expiresAt: now + DAY_MS });
-  expect(input.cardIds).toEqual(["doc", "app"]);
-  expect(approve(graphWith(owner))).toBeNull();
-  expect(approve(graphWith(owner, { ...other, needsPasskey: true }))).toBeNull();
-  expect(approve(graph, M("alice"), now + 1)).toBeNull();
-  expect(approve(graph, M("bob"))).toBeNull();
-  expect(approve(graph, M("alice"), Number.MAX_SAFE_INTEGER)).toBeNull();
-});
-it("rejects empty, repeated, unknown, overlong or expanded selections", () => {
-  for (const invalid of [
-    null,
-    {},
-    { ...input, expiresAt: now + DAY_MS },
-    { ...input, duration: "7d" },
-    { ...input, duration: "forever" },
-    { ...input, ops: ["card.read"] },
-    ...[
-      [],
-      ["doc", "doc"],
-      ["doc", "missing"],
-      Array.from({ length: MAX_SHARED_CARDS + 1 }, (_, i) => "d" + i),
-    ].map((cardIds) => ({ ...input, cardIds })),
-  ])
-    expect(stageRead(graph, request, M("alice"), invalid, now)).toBeNull();
+  expect(appWires({ ...choice, mode: "see" }, M("alice"))).toEqual(wires.slice(0, 1));
+  expect(mayGive(graphOf(top), M("alice"), wires, false, NOW)).toBe("yes");
+  expect(mayGive(graphOf(top), M("bob"), wires, false, NOW)).toBe("no");
 });
 
-it("never offers a duration for invalid or overflowing timestamps", () => {
-  for (const time of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER])
-    expect(consentCards(graph, M("alice"), time)).toEqual([]);
+it("offers what a person holds, for as long as they hold it", () => {
+  const doc = (more: object) =>
+    graphOf(top, wire("bob", onCard("doc"), "bob", { level: "control", ...more }));
+  const daysOf = (more: object) => cards(doc(more), "bob").map(({ days }) => days);
+  expect(daysOf({})).toEqual([{ see: APP_DAYS, ask: APP_DAYS }]);
+  expect(daysOf({ endsAt: NOW + 8 * DAY_MS })).toEqual([{ see: [1, 7], ask: [1, 7] }]);
+  // Only an operation, only a look, or nothing: there is nothing to give on.
+  expect(daysOf({ ops: ["jobs.list"] })).toEqual([]);
+  expect(daysOf({ level: "view" })).toEqual([]);
+  expect(cards(doc({}), "ci")).toEqual([]);
+  expect(cards(doc({ needsPasskey: true }), "bob")).toMatchObject([{ others: false }]);
+});
+
+it("names a card on which others decide, and offers no choice for it", () => {
+  const asks = graphOf(top, wire("bob", onCard("doc"), "bob", { level: "control", asks: M("alice") }));
+  const none = { days: { see: [], ask: [] }, others: true };
+  expect(cards(asks, "bob")).toMatchObject([{ cardId: "doc", ...none }]);
+  // Combined approvals: the ordinary rule does not see such a Wire at all.
+  expect(cards(graphOf(top), "bob", true).every((card) => card.others && card.days.see.length === 0)).toBe(
+    true,
+  );
+  // Whoever can also give it alone just chooses it.
+  expect(cards(graphOf(top), "alice", true).every((card) => !card.others)).toBe(true);
+});
+
+it("never lets an app ask a guest, who decides nothing for others", () => {
+  const graph = graphOf(top, wire("visitor", onCard("doc"), "visitor", { level: "control" }));
+  expect(cards(graph, "visitor")).toMatchObject([{ days: { see: APP_DAYS, ask: [] } }]);
+});
+
+it("counts the cards that every app sees", () => {
+  expect(everyoneSees(graphOf(top), NOW)).toBe(0);
+  expect(everyoneSees(graphOf(top, wire("all", onCard("doc"), "everyone", { level: "view" })), NOW)).toBe(1);
 });

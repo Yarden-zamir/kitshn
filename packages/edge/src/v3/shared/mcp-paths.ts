@@ -3,6 +3,16 @@ export const MCP_RESPONSE_HEADERS = {
   "x-content-type-options": "nosniff",
 } as const;
 
+/**
+ * The answers of these addresses to an app. A page of any website may read them: an app proves itself with a token in a
+ * header, never with a cookie, so a browser brings nothing along that such a page does not have itself.
+ */
+export const APP_HEADERS = {
+  ...MCP_RESPONSE_HEADERS,
+  "access-control-allow-origin": "*",
+  "access-control-expose-headers": "WWW-Authenticate, Retry-After",
+} as const;
+
 const protectedResource = "/.well-known/oauth-protected-resource";
 const resource = "/oauth/mcp";
 

@@ -1,3 +1,4 @@
+import { publicName } from "./shown-members.ts";
 import { forgetShare, NO_END, noteOutside, openerOf, type Opener } from "./openers.ts";
 import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
@@ -208,7 +209,7 @@ import {
 } from "./passes.ts";
 import { executionContext, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
-import { cardTitle, findLeaf, loadGraph, daemonCaller, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
 import { unattendedGraph } from "./unattended.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -2955,7 +2956,7 @@ export class ConnectBridge {
       return { ...answer, bringsActions: true, ...(stopped.length > 0 ? { stopped } : {}) };
     };
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
-    const who = nameOf(graph, caller.memberId);
+    const who = publicName(graph, caller.memberId);
     /** Why the machine would refuse it, or why nobody could give it. */
     const ready = (memberId: MemberId, asks: boolean) => {
       if (sentEvents !== undefined && recipeEvents === null)

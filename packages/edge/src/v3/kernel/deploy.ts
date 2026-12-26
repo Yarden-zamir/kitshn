@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
@@ -159,7 +160,7 @@ import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
-import { cardTitle, loadGraph, daemonCaller, isProxy, nameOf, proxyLinks } from "./graph.ts";
+import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import { approvedNote, deployWireId, previewWires } from "./preview-access.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
@@ -1246,7 +1247,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
-          const suggestion = resolveSuggest(graph, input.suggest, onEdgeFirst && input.driver === "site");
+          const suggestion = resolveSuggest(
+            graph,
+            input.suggest,
+            { memberId: caller.memberId, now },
+            onEdgeFirst && input.driver === "site",
+          );
           const roomId = suggestion.roomId ?? defaultRoom(graph);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
@@ -1610,6 +1616,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               hash,
               requirements,
               deploys: { cardId, lent, place: placeId },
+              typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
                 ...(asks === null ? [] : [asks]),
@@ -1746,7 +1753,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           if (
             answer?.room === undefined &&
-            (resolveSuggest(current, input.suggest).roomId ?? defaultRoom(current)) !== roomId
+            (resolveSuggest(current, input.suggest, { memberId: caller.memberId, now: writeTime }).roomId ??
+              defaultRoom(current)) !== roomId
           )
             throw new PluginError(
               "invalid",
@@ -1864,7 +1872,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               effectiveAudience(graph, roomTarget(roomId), context.now)
                 .grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID)
                 .every((grant) => withinApp(grant));
-            const suggestion = existing === null ? resolveSuggest(graph, input.suggest) : null;
+            const suggestion =
+              existing === null
+                ? resolveSuggest(graph, input.suggest, {
+                    memberId: context.caller.memberId,
+                    now: context.now,
+                  })
+                : null;
             const requested = suggestion?.roomId ?? null;
             if (suggestion?.missingRoom != null)
               skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
@@ -2088,7 +2102,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const found = actionsOfStart(input, caller);
             const events = eventsOfStart(input, caller);
             if (!found?.needs.length && !events) return null;
-            const who = nameOf(loadGraph(sql), caller.memberId);
+            const who = publicName(loadGraph(sql), caller.memberId);
             const actions =
               found?.needs.length &&
               standingLines(sql, found.card, machinePlace(found.card), found.changed, who);
@@ -2299,7 +2313,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now, passkey)
               ? [...graph.members.values()]
                   .filter((member) => member.kind !== "leaf")
-                  .map((member) => ({ id: member.id, name: member.name ?? member.id }))
+                  .map(({ id }) => ({ id, name: publicName(graph, id) }))
               : []),
           ];
           const values = sqlValues(sql);

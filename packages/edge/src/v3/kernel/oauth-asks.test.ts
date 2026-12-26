@@ -9,13 +9,17 @@ const app = leaf("Calendar", "oauth");
 const graph = buildGraph(
   world([wire("owner", onRoom("kitshn"), "alice", { level: "control" })], { members: [app] }),
 );
-const { wires } = resolveSuggest(graph, {
-  wires: [
-    { who: { kind: "member", name: "calendar" }, level: "view" },
-    { who: { kind: "everyone" }, level: "use", asks: "Calendar" },
-    { who: { kind: "member", name: "bob" }, level: "use", asks: "alice" },
-  ],
-});
+const { wires } = resolveSuggest(
+  graph,
+  {
+    wires: [
+      { who: { kind: "member", name: "calendar" }, level: "view" },
+      { who: { kind: "everyone" }, level: "use", asks: "Calendar" },
+      { who: { kind: "member", name: "bob" }, level: "use", asks: "alice" },
+    ],
+  },
+  { memberId: M("alice"), now: 1 },
+);
 const ask: Ask = {
   id: "ask",
   caller: "gh",
@@ -39,19 +43,18 @@ const ask: Ask = {
   }),
 };
 
-it("skips connected apps in both Wire roles while keeping the names in the review", () => {
-  expect(defaultWires(wires)).toMatchObject([{ who: { memberId: "bob" }, asks: "alice" }]);
+it("gives a connected app what a recipe suggests for it, and skips it as an approver", () => {
+  expect(defaultWires(wires)).toMatchObject([
+    { who: { memberId: app.id }, asks: null },
+    { who: { memberId: "bob" }, asks: "alice" },
+  ]);
   const deploy = askView(ask, graph, 1, { viewer: M("alice") }).deploy!;
-  expect(deploy.wires[0]).toMatchObject({
-    label: "calendar",
-    skipped: expect.stringMatching(/connected app/i),
-  });
+  expect(deploy.wires[0]).toMatchObject({ label: "calendar", skipped: null });
   expect(deploy.wires[1]).toMatchObject({
     asksName: "Calendar",
     skipped: expect.stringMatching(/connected app/i),
   });
-  expect(deploy.members.map((m) => m.id)).toContain("bob");
-  expect(deploy.members.map((m) => m.id)).not.toContain(app.id);
+  expect(deploy.members.map((m) => m.id)).toEqual(expect.arrayContaining(["bob", app.id]));
 });
 
 it("never delivers an Ask to a connected app as an approver", () => {
@@ -75,7 +78,11 @@ it("asks only somebody else when the share says that nobody approves their own r
           }),
         ],
         {
-          members: [leaf("web", "person"), identity("Alice", "alice", "web"), set("Owners", "Alice", "bob")],
+          members: [
+            leaf("web", "person"),
+            identity("Alice", "alice", "web"),
+            { ...set("Owners", "Alice", "bob"), name: "Owners of dana@example.com" },
+          ],
         },
       ),
     );
@@ -90,7 +97,7 @@ it("asks only somebody else when the share says that nobody approves their own r
   expect(seen(share(false), "alice")).toEqual({
     reads: true,
     asked: false,
-    problem: "You can't approve your own request here. Somebody else from Owners has to approve it.",
+    problem: "You can't approve your own request here. Somebody else from Owners of dana has to approve it.",
   });
   expect(seen(share(false), "bob")).toEqual({ reads: true, asked: true, problem: null });
   expect(askedAudience(share(false), own, 1)).toEqual(["web", "bob"]);

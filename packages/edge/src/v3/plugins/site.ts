@@ -1,6 +1,7 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
+import { publicName } from "../kernel/shown-members.ts";
 import {
   PLACE_EDGE_ID,
   atLeast,
@@ -29,7 +30,6 @@ import {
   type JsonObject,
 } from "@kitshn/core";
 import { inputsOf } from "../kernel/ask-names.ts";
-import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { entriesPage, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
 import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
@@ -455,7 +455,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
                   card,
                   next,
                   rests,
-                  nameOf(graph, memberId),
+                  publicName(graph, memberId),
                   names,
                   lines(names, titled),
                 ),

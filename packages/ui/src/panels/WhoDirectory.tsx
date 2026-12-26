@@ -179,7 +179,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
                     row={row}
                     selected={row.member.id === selected}
                     onSelect={() => props.onSelect(row.member.id)}
-                    onDrag={row.kind === "oauth" ? undefined : props.onDragMember}
+                    onDrag={props.onDragMember}
                   />
                 ))}
               </div>

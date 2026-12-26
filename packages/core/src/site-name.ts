@@ -13,14 +13,18 @@ import {
   type MemberId,
 } from "./model.ts";
 
-/** What has the form of an email address. `root@10.0.0.5` has not, so a machine or an agent keeps such a name. */
-const ADDRESS = /([^\s@<>()[\]{}",;:=/\\|`]+)@(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]*/gu;
-/** kitshn also takes a login without a dot, such as `kim@intranet`. */
-const LOGIN = /([^\s@<>()",;:]+)@[^\s@<>()",;:]+/g;
+/**
+ * What has the form of an email address. `left-pad@1.3.0`, `root@10.0.0.5`, `app@sha256:abc` and `git@github.com:a/b`
+ * have not, so a command still says what somebody approved.
+ */
+export const EMAIL_FORM =
+  /(?!')([^\s@<>()[\]{}",;:=/\\|`]{1,64})@((?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]*)(?![\p{L}\p{N}-]|\.\p{L}|:[^\s:]*\/)/gu;
+/** kitshn also takes an address without a dot. */
+export const ANY_LOGIN = /([^\s@<>()",;:]+)@[^\s@<>()",;:]+/g;
 
 /** `dana` for `dana@example.com`: a guest is named by their address until somebody gives them a name. */
 export const withoutAddress = (name: string, isPerson = false): string =>
-  name.replace(isPerson ? LOGIN : ADDRESS, "$1");
+  name.replace(isPerson ? ANY_LOGIN : EMAIL_FORM, "$1");
 
 function publicName(graph: Graph, leafId: MemberId): string {
   const { id, name } = principalOf(graph, leafId);

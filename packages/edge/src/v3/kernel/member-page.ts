@@ -34,8 +34,9 @@ import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
 import { approvalsOf, permission } from "./asks.ts";
-import type { RowPatch } from "./changes.ts";
-import { cardTitle, nameOf, namedGraph, reviewGraph, serviceTokenIdOf, withoutAddresses } from "./graph.ts";
+import { movedLogin, type RowPatch } from "./changes.ts";
+import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
+import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
@@ -99,7 +100,7 @@ export function readsOf(
   return {
     sees: allSee(graph, readers, now),
     shown: (map) =>
-      manages ? map : withoutAddresses(namedGraph(map, askNames(sql, graph, readers, now, caller))),
+      manages ? map : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
@@ -208,6 +209,8 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
       full: null,
     };
   }
+  // Left out, the login stays (`member.set`).
+  const externalId = input.externalId ?? (old?.kind === "leaf" ? old.externalId : "");
   const guest = old?.kind === "leaf" && old.guest === true;
   const stays = guest && input.guest !== false;
   after.set(id, {
@@ -215,18 +218,17 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
     id,
     name: input.name,
     verifier: input.verifier,
-    externalId: input.externalId,
+    externalId,
     ...(stays ? { guest: true } : {}),
   });
-  const auto = new Set(automaticMemberships(sql, input.verifier, input.externalId, stays));
+  const auto = new Set(automaticMemberships(sql, input.verifier, externalId, stays));
   for (const group of before.values())
     if (group.kind === "set" && group.managedBy?.plugin === "kernel")
       after.set(group.id, {
         ...group,
         memberIds: [...group.memberIds.filter((child) => child !== id), ...(auto.has(group.id) ? [id] : [])],
       });
-  const moved =
-    old?.kind === "leaf" && (old.externalId !== input.externalId || old.verifier !== input.verifier);
+  const moved = old?.kind === "leaf" && (old.externalId !== externalId || old.verifier !== input.verifier);
   return {
     graph,
     before,
@@ -236,7 +238,7 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
         ? null
         : {
             who: [id],
-            ...(moved ? { acts: signsIn(id, old, input) } : {}),
+            ...(moved ? { acts: signsIn(id, old, { verifier: input.verifier, externalId }) } : {}),
           },
     leaves: [],
     deletes: null,
@@ -883,6 +885,29 @@ const count = (sql: SqlStorage, query: string, ...values: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...values).one().n;
 const many = (n: number, one: string, more = one + "s") => said`${n} ${oneOf(n === 1 ? one : more)}`;
 
+/** Whether another Member has the login that this change gives. */
+export function loginTaken(graph: Graph, input: OpInput<"member.set">): boolean {
+  if (input.kind !== "leaf" || input.externalId === undefined) return false;
+  const holder = findLeaf(graph, input.verifier, input.externalId);
+  return holder !== null && holder !== input.memberId;
+}
+
+/** The apps that end because their person goes, or signs in with something else from then on (`endAppsOfMovedLogins`). */
+export function appsEnd(sql: SqlStorage, before: Members, after: Members, now: number): readonly AskLine[] {
+  const ids = [...before.values()].filter((was) => {
+    const is = after.get(was.id);
+    return was.kind === "leaf" && (is === undefined || movedLogin(was, is));
+  });
+  if (ids.length === 0) return [];
+  const apps = count(
+    sql,
+    "SELECT count(*) AS n FROM oauth_connections WHERE granted_by IN (SELECT value FROM json_each(?)) AND state='connected' AND expires_at>?",
+    JSON.stringify(ids.map(({ id }) => id)),
+    now,
+  );
+  return apps > 0 ? [line.final(said`Ends for good: ${many(apps, "connected app")} of theirs.`.text)] : [];
+}
+
 export function memberLines(
   sql: SqlStorage,
   graph: Graph,
@@ -895,10 +920,22 @@ export function memberLines(
   const name = nameIn(plan.graph, plan.after);
   const old = nameIn(plan.graph, plan.before);
   const lines: AskLine[] = [];
+  // Its caller may not know it, so nobody told them.
+  if ("kind" in input && loginTaken(graph, input))
+    lines.push(
+      line.power(
+        "Somebody here has this sign-in already, so this change cannot be made. The caller does not know it.",
+      ),
+    );
   if (plan.joins !== null) {
     const { who } = plan.joins;
     if (who.includes(NEW) && "kind" in input && input.kind === "leaf")
-      lines.push(line.change(said`Signs in as ${loginText(input)}`.text));
+      lines.push(
+        line.change(
+          said`Signs in as ${loginText({ verifier: input.verifier, externalId: input.externalId ?? "" })}`
+            .text,
+        ),
+      );
     // Another sign-in for somebody says the new one itself.
     const brought = () => (plan.joins?.acts?.login === undefined ? broughtLines(sql, plan, who, caller) : []);
     lines.push(...joinRows(plan, plan.joins, caller, sees, now, brought));
@@ -953,7 +990,9 @@ export function memberLines(
         ...termsOf(plan.graph, new Set(lose), sees),
       );
     }
-    return lines;
+    // From the whole map: the readers of this page need not see the address before.
+    const { before, after } = planOf(sql, graph, input);
+    return [...lines, ...appsEnd(sql, before, after, now)];
   }
   const id = plan.deletes;
   const member = plan.before.get(id);
@@ -981,12 +1020,6 @@ export function memberLines(
         now,
       )
     : 0;
-  const apps = count(
-    sql,
-    "SELECT count(*) AS n FROM oauth_connections WHERE granted_by=? AND state='connected' AND expires_at>?",
-    id,
-    now,
-  );
   // The logins of one account go on without each other.
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
@@ -998,7 +1031,7 @@ export function memberLines(
         : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
     ),
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
-    ...(apps > 0 ? [line.final(said`Ends for good: ${many(apps, "connected app")} of theirs.`.text)] : []),
+    ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
       ? [line.change(said`Goes on for the same person: ${named(others, old, ["login", "logins"])!}`.text)]
       : []),

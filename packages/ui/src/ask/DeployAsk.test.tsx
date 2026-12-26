@@ -77,25 +77,25 @@ describe("first-deploy Ask", () => {
     expect(summary()).not.toContain("ops-team");
   });
 
-  it("shows skipped connected apps without offering them in the Wire picker", async () => {
+  it("says why a connected app approves nothing, and offers it as the one who gets a Wire", async () => {
     const deploy = missingRoom.deploy!;
     const app = { ...deploy.members[0]!, id: "app" as never, name: "Calendar", verifier: "oauth" as const };
     const skipped = {
       ...deploy.wires[4]!,
       label: app.name,
       memberId: app.id,
-      skipped: "Connected apps cannot receive new Wires",
+      skipped: "A connected app or a proxy token cannot approve requests.",
     };
     renderDeploy({
       ...missingRoom,
       deploy: { ...deploy, members: [...deploy.members, app], wires: [skipped] },
     });
     expect(within(wire(app.name)).getByRole("switch")).toHaveProperty("disabled", true);
-    expect(within(wire(app.name)).getByText(/Connected apps cannot/)).toBeTruthy();
+    expect(within(wire(app.name)).getByText(/cannot approve requests/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Add wire" }));
     await userEvent.click(screen.getByRole("button", { name: "Pick a Member" }));
     expect(screen.getByRole("menuitem", { name: /family/ })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: /Calendar/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /Calendar/ })).toBeTruthy();
   });
 
   it("distinguishes same-name recipients before selecting and granting a Wire", async () => {

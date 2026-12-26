@@ -74,6 +74,8 @@ The second host needs one separate Access path application with an unconditional
 
 ### Connect an external app
 
+This connects an app to T3 on a machine. To connect an app to kitshn itself, see [Connect an app](connected-apps.md).
+
 Use the MCP OAuth address in a compatible app. Sign in to T3. Kitshn shows the client name, the domain that receives the OAuth response and the entry Card. The app supplies its name. Check the domain before you continue.
 
 1. Select the destination Cards. Select the entry Card only if you want to share its own threads too.

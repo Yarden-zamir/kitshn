@@ -149,6 +149,24 @@ export const pages = {
     says,
     steps: [again("Knock again")],
   }),
+  /** The address for apps, when a person opens it. */
+  forApps: (): VisitorPage => ({
+    kind: "for-apps",
+    light: "stone",
+    tag: "For apps",
+    title: "This address is for apps",
+    says: "Add it in an app that speaks MCP. The app then opens a page of kitshn, where you choose what it gets.",
+    steps: [{ label: "Open kitshn", href: "/" }],
+  }),
+  /** An app sent this person here, and it cannot be connected. */
+  noConnection: (says: string): VisitorPage => ({
+    kind: "no-connection",
+    light: "coral",
+    tag: "App access",
+    title: "This app cannot connect",
+    says,
+    steps: [{ label: "Open kitshn", href: "/" }],
+  }),
   /** `start`: the address has a start page. */
   missing: (start: boolean): VisitorPage => ({
     kind: "missing",

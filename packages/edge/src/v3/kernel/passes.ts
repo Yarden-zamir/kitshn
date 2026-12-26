@@ -27,6 +27,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import { lookStops, openLooks } from "./looks.ts";
+import { endAppsOpenedBy } from "../oauth/connections.ts";
 import { endCodes } from "./join.ts";
 import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
@@ -499,14 +500,28 @@ export interface EndedAccess {
   readonly codes: readonly (string | null)[];
   /** Tails that Cloudflare still has to end, and doors that stay open until their time. */
   readonly outside: ReturnType<typeof outsideOf>;
+  /** The names of the apps that they connected. */
+  readonly apps: readonly string[];
 }
-export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], codes: [], outside: [] };
+export const NOTHING_ENDED: EndedAccess = {
+  jobs: [],
+  closes: [],
+  looks: [],
+  codes: [],
+  outside: [],
+  apps: [],
+};
 /**
  * Ends what these logins have open, in the transaction that signs them out: every Pass, so nothing starts any more, each
- * Session, and each hour inside. What runs without a client goes on, and so does a deploy that started, because a stop
+ * Session, each hour inside and each connected app. What runs without a client goes on, and so does a deploy that started, because a stop
  * could leave the app half replaced.
  */
-export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAccess {
+export function endAccess(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  who: SignedOut,
+  now: number,
+): EndedAccess {
+  const { sql } = storage;
   const list = JSON.stringify(who.logins);
   const requests = new Map<string, boolean>();
   /** Whether one of them sent this request, or used its approvals. One that names no login can be theirs. */
@@ -569,7 +584,8 @@ export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAc
   const codes = endCodes(sql, now, (code) => ends({ ...code, caller: code.createdBy })).map(
     ({ request }) => request ?? null,
   );
-  return { jobs, closes, looks, codes, outside: outsideOf(sql, who, now) };
+  const apps = endAppsOpenedBy(storage, who, now);
+  return { jobs, closes, looks, codes, outside: outsideOf(sql, who, now), apps };
 }
 
 const jobsWithSessions = (sql: SqlStorage) =>

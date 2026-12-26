@@ -174,6 +174,7 @@ export function toAskView(ask: Review): AskView {
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
     ...(ask.share && { share: ask.share }),
     caller: { id: ask.caller, name: visibleText(ask.callerName), verifier: ask.callerVerifier },
+    ...(ask.app && { app: ask.app }),
     approver: visibleText(ask.approverName),
     approverId: ask.approver,
     card,

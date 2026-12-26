@@ -21,6 +21,7 @@ import {
 import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
 import { graphEntities } from "../kernel/graph.ts";
+import { shownMembers } from "../kernel/shown-members.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "../kernel/state.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
@@ -68,7 +69,8 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
   const { projection, display, wires, details } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
   const authority = buildGraph({ ...entities, wires: wires.filter((w) => projection.unconditional(w.id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
-  const visible = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
+  const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
+  const visible = { ...seen, members: shownMembers(authority, seen.members, member, now) };
   const ids = new Set(visible.wires.map((w) => w.id));
   // Offer review only. The request evaluates every condition and delegation.
   const leaves = [...callerLeaves(display, member)];

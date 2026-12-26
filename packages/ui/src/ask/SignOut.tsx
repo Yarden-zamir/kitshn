@@ -11,6 +11,7 @@ export function SignOut({
   ahead = false,
   running,
   ports,
+  apps = [],
   sites,
   onMap = false,
   shared,
@@ -30,6 +31,8 @@ export function SignOut({
   readonly running: boolean;
   /** What stays open, because no message closes it. */
   readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
+  /** The names of the apps that lose their access. */
+  readonly apps?: readonly string[] | undefined;
   /** A Site asks this person to sign in. kitshn does not know whether that login did. */
   readonly sites: boolean;
   /** Whether the map is at the address of this page. */
@@ -70,6 +73,11 @@ export function SignOut({
             that this login sent.
           </li>
           <li>The open requests of that login close too, and those that kitshn cannot match to a login.</li>
+          {apps.map((name, n) => (
+            <li key={"app" + n}>
+              The app <RequestText value={name} /> is disconnected. To use it again, connect it from the app.
+            </li>
+          ))}
           <li>
             A command that runs by itself goes on.
             {running && " You can stop this one in the Jobs of its card."}

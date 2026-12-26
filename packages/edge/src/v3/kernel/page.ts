@@ -115,9 +115,13 @@ export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[
   ];
 }
 
-/** What the approval of a page binds and what the approver reads. The caller's own words stay in quotes. */
+/**
+ * What the approval of a page binds, from the whole map, and what the approver reads, in the names of `shown`. The
+ * caller's own words stay in quotes.
+ */
 export function pageAsk(
   graph: Graph,
+  shown: Graph,
   caller: MemberId,
   page: PageRequest,
   now: number,
@@ -145,11 +149,11 @@ export function pageAsk(
         ? line.open("Anyone on the internet can open it.")
         : line.change(
             viewers.size
-              ? `Who can open it: ${namesOf(graph, viewers.values())}.`
+              ? `Who can open it: ${namesOf(shown, viewers.values())}.`
               : "Nobody can open it yet.",
           ),
       ...(added.length
-        ? [line.change(`New since the live version was approved: ${namesOf(graph, added)}.`)]
+        ? [line.change(`New since the live version was approved: ${namesOf(shown, added)}.`)]
         : []),
     ],
     // New files give nobody access. A new page opens to everybody who can open its Room.

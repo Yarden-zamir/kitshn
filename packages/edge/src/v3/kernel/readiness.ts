@@ -14,13 +14,14 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, nameOf } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
 import { OpFailure, askableVerdict, machineMember, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
+import { shownGraph } from "./shown-members.ts";
 import { previewWire } from "./wire-preview.ts";
 
 const card = { cardId: CardIdSchema };
@@ -107,6 +108,7 @@ const reasons = {
   "above-caller": ["refused", "review-wire", "Reduce the grant or shorten its lifetime."],
   "no-approver": ["refused", "review-access", "No eligible approver covers this change."],
   "invalid-wire": ["refused", "review-wire", "Choose an editable Wire and a valid recipient."],
+  "invalid-approver": ["refused", "review-wire", "Choose a person or an agent who can approve requests."],
   "invalid-expiry": ["needs-input", "review-wire", "Choose a future expiry."],
   stale: ["refused", "review-wire", "The Wire changed. Review it again."],
   "owner-lockout": ["refused", "review-wire", "Keep an owner in control."],
@@ -212,7 +214,7 @@ export const readiness = (source: IntrospectSource) =>
           ? graph.members.get(id)
           : visibleGraph(graph, memberId, now).members.find((member) => member.id === id);
         if (!visible) return {};
-        const name = visible.name.trim();
+        const name = nameOf(shownGraph(graph, memberId, now), id).trim();
         return { approverId: id, ...(name && name !== id && { approverName: name }) };
       };
 

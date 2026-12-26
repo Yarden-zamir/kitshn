@@ -171,7 +171,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "github.delete_run_logs": ["delete workflow logs of", "deleted workflow logs of"],
   "github.resolve_repo": REPO,
   "client.grant": ["connect an app to", "connected an app to", "connect an app to"],
-  "wire.set": ["change who can use", "changed who can use", "change who can use"],
+  "wire.set": ["share", "changed who can use", "share"],
   "wire.share": ["share", "shared", "add someone to"],
   "wire.delete": ["remove access to", "removed access to"],
   "room.create": ["create a Room in", "created a Room in"],
@@ -194,6 +194,12 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "copies.keep_on": ["choose the machine for the copies of", "chose the machine for the copies of"],
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
+  "oauth.review": ["read what an app asks for in", "read what an app asked for in"],
+  "oauth.grant": ["connect an app to", "connected an app to"],
+  "oauth.deny": ["say no to an app for", "said no to an app for"],
+  "oauth.list": ["list the connected apps of", "listed the connected apps of"],
+  "oauth.disconnect": ["disconnect an app from", "disconnected an app from"],
+  "oauth.set": ["choose whether apps connect to", "chose whether apps connect to"],
   "pause.set": ["pause or resume", "paused or resumed"],
   "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
   "plugins.list": ["read the plugins of", "read the plugins of"],
@@ -223,13 +229,16 @@ export interface RequestTarget {
   readonly kind: "card" | "room";
   /** The operation acts on something else, and this only takes part, such as the machine of a deploy. */
   readonly part?: boolean | undefined;
+  /** Several people decide. Such a change comes from the sharing editor and can also take access away. */
+  readonly several?: boolean | undefined;
 }
 
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
 const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
 
 /** What a request wants, before the name of its target: `deploy`, or `deploy an app to` for the Room of a new app. */
-export function wantWords(op: string, { kind, part }: RequestTarget): string {
+export function wantWords(op: string, { kind, part, several }: RequestTarget): string {
+  if (op === "wire.set" && several === true) return "change who can use";
   const [want, , into] = opWords(op);
   // Without words for its part, "use" is still true: the operation needs that card, and does not act on it.
   if (part === true) return into ?? "use";

@@ -217,6 +217,7 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       // A guest stays one until `guest: false` makes them a full Member.
       const guest =
         fields.kind === "leaf" && fields.guest !== false && isGuest(graph.members.find((m) => m.id === id));
+      const before = graph.members.find((each) => each.id === id);
       // `serviceTokenId` lives in the kernel only: the graph has no field for it.
       const member: Member =
         fields.kind === "leaf"
@@ -225,7 +226,7 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
               id,
               name: fields.name,
               verifier: fields.verifier,
-              externalId: fields.externalId,
+              externalId: fields.externalId ?? (before?.kind === "leaf" ? before.externalId : ""),
               ...(guest && { guest }),
             }
           : fields.kind === "identity"

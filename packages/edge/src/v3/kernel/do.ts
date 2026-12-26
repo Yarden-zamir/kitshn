@@ -1,3 +1,4 @@
+import { publicName } from "./shown-members.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
@@ -90,6 +91,7 @@ import {
   proxySetupProblem,
   secretReadOp,
   type AskId,
+  type ChangeId,
   type Card,
   type CardId,
   type Graph,
@@ -339,6 +341,7 @@ import {
 import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
+  adminAppId,
   needsAccessRevocation,
   addressWaits,
   reconcileCloudflare,
@@ -470,9 +473,19 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
+import { askingApp } from "../oauth/asking.ts";
+import { AppAddresses } from "../oauth/addresses.ts";
+import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
+import { AppConnections, appsOn, nextConnectionEnd, sweepConnections } from "../oauth/connections.ts";
+import type { TokenAnswer } from "../oauth/connections.ts";
+import type { AppReply, AppsKernel, AppsState } from "../oauth/http.ts";
+import { readAuthorization } from "../oauth/authorization.ts";
+import { oauthPlugin } from "../oauth/plugin.ts";
+import { registrationKey } from "../oauth/tokens.ts";
+import { APP_INSTRUCTIONS, APP_OPS, negotiate } from "../oauth/tools.ts";
 import {
   diagnoseSystem,
   introspectionPlugins,
@@ -718,6 +731,12 @@ function askHint(request: Request): AskHint | string {
   const repeats = request.headers.get(REPEAT_HEADER) === "1";
   return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
+
+/** For a token address that the Worker still held for open. The app tries again, and nothing ends. */
+const APPS_CLOSED: TokenAnswer = {
+  status: 503,
+  body: { error: "temporarily_unavailable", error_description: "No app can connect to this kitshn now." },
+};
 
 /**
  * Who calls `/op`, `/mcp` or an Ask read: the leaf, the labels of an attested subject, and the plugin of a bare
@@ -2543,6 +2562,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Every Access application and policy of the account, for `AppAddresses`. */
+  protected accessInventory(_budget: number): ReturnType<typeof mcpInventory> {
+    return Promise.resolve({ calls: 0, inventory: null });
+  }
+
   /** K-1815: the key of the backup passwords. null turns the `backup.*` ops and the daily run off. */
   protected backupKey(): string | null {
     return null;
@@ -2574,11 +2598,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** The name of a Member for a text that anybody may read. */
+  protected readonly publicName = (id: MemberId) => publicName(loadGraph(this.ctx.storage.sql), id);
+
   /** The queue of `files.drop_offline` for the files plugin of a subclass: SQLite, the sender's name, the wakeup. */
   protected dropQueue(sql: SqlStorage): DropQueue {
     return sqlDropQueue(
       sql,
-      (memberId) => nameOf(loadGraph(sql), memberId),
+      this.publicName,
       (placeId) => void this.bridge()?.wakeDrops(placeId),
       () => this.planInBackground(null),
     );
@@ -3867,7 +3894,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store: this.clipboard,
       cards: sqlCards(sql),
       principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
-      nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
+      nameOf: this.publicName,
     });
     const actions = actionsPlugin({
       sql,
@@ -3882,9 +3909,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     const identity = identityPlugin(this.identitySwitch());
     const backupJobs = this.backups();
+    const oauth = oauthPlugin({
+      storage: this.ctx.storage,
+      connections: this.apps,
+      problem: () =>
+        this.masterKey() === null
+          ? "This kitshn has no KITSHN_STORES_KEY, so it cannot seal a token for an app. Run the installer again."
+          : this.deployment()?.host
+            ? null
+            : "This kitshn does not know its own address.",
+      several: (person, now) => {
+        if (!identitySwitchedOn(sql)) return () => false;
+        const map = policyMap(identitySnapshot(sql), person, now);
+        return (cardId) => map.canReview(cardTarget(cardId), "wire.set");
+      },
+      waits: () => this.appAddresses.waits(),
+      changed: (changeId) => {
+        this.appsRest = false;
+        this.appsChanged(changeId);
+        if (changeId === null) this.ctx.waitUntil(this.reconcileSoon());
+      },
+    });
     const kernel = [
       ...introspection,
       identity,
+      oauth,
       deploy,
       release,
       device,
@@ -5086,7 +5135,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       problem: (cardId, change, now) => this.goBacks.problem(cardId, change, now),
       last: (cardId, now) => {
         const graph = loadGraph(this.ctx.storage.sql);
-        return lastChange(this.goBacks.read(cardId), now, (id) => nameOf(graph, id));
+        return lastChange(this.goBacks.read(cardId), now, (id) => publicName(graph, id));
       },
       start: (cardId, change, memberId) => {
         const sql = this.ctx.storage.sql;
@@ -5719,6 +5768,117 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ),
       ),
     );
+  }
+
+  /** The connected apps (oauth/). */
+  private readonly apps = new AppConnections({
+    storage: this.ctx.storage,
+    issuer: () => `https://${this.deployment()?.host ?? ""}`,
+    masterKey: () => this.masterKey(),
+    changed: (changeId) => this.appsChanged(changeId),
+  });
+  /** Connected apps are off and nothing of them is left, so no alarm asks for them. Only the switch changes that. */
+  private appsRest = false;
+  private nextForApps(sql: SqlStorage): readonly (number | null)[] {
+    if (this.appsRest) return [];
+    const times = [nextConnectionEnd(sql), this.appAddresses.due()];
+    this.appsRest = !appsOn(sql) && times.every((time) => time === null);
+    return times;
+  }
+  private readonly appAddresses = new AppAddresses({
+    sql: this.ctx.storage.sql,
+    config: () => this.cloudflare(),
+    inventory: (budget) => this.accessInventory(budget),
+  });
+  private appsChanged(changeId: ChangeId | null): void {
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    this.ctx.waitUntil(this.scheduleAlarm(null));
+  }
+
+  /** RPC of the Worker: whether the addresses for apps answer. */
+  appsState(): Promise<AppsState> {
+    return this.usage.run("oauth.state", null, async () => this.appsNow());
+  }
+  private appsNow(): AppsState {
+    const { sql } = this.ctx.storage;
+    if (!appsOn(sql) || this.masterKey() === null || awaitsResume(sql) !== null) return "off";
+    return pauseModeOf(sql) === "lockdown" ? "lockdown" : "on";
+  }
+
+  /** RPC of the Worker: notes what an app asks a signed-in person for. The page of that ID shows it. */
+  appAuthorize(...args: Parameters<KitshnV3["appAuthorizeServed"]>) {
+    return this.usage.run("oauth.authorize", null, () => this.appAuthorizeServed(...args));
+  }
+  protected async appAuthorizeServed(
+    forwarded: typeof ForwardedCaller.Type,
+    address: string,
+  ): Promise<{ ok: true; id: string } | { ok: false; status: number; message: string }> {
+    const { sql } = this.ctx.storage;
+    const refuse = (status: number, message: string) => ({ ok: false, status, message }) as const;
+    const state = this.appsNow();
+    if (state === "off") return refuse(404, "No app can connect to this kitshn. An owner can turn it on.");
+    if (state === "lockdown") return refuse(503, "kitshn is in lockdown, so no app connects now.");
+    const admitted = this.admit(sql, forwarded);
+    if (!admitted.ok) return refuse(admitted.status, admitted.message);
+    const issuer = `https://${this.deployment()?.host ?? ""}`;
+    const read = await readAuthorization(address, issuer, await registrationKey(this.masterKey()!));
+    if (!read.ok) return refuse(400, read.message);
+    const person = findLeaf(loadGraph(sql), "person", admitted.caller.externalId);
+    if (admitted.caller.verifier !== "person" || person === null)
+      return refuse(403, "You are no Member of this kitshn, so you can connect nothing to it.");
+    return { ok: true, id: this.apps.start(read.request, person, Date.now()) };
+  }
+
+  /** The state of the switch in the Worker can be a minute old, so each of these asks again. */
+  private async forApps<T>(name: string, closed: T, run: () => Promise<T>): Promise<T> {
+    return this.usage.run(`oauth.${name}`, null, async () =>
+      this.appsNow() === "on" ? await run() : closed,
+    );
+  }
+
+  appExchange(...[claim, code, sent]: Parameters<AppsKernel["appExchange"]>): Promise<TokenAnswer> {
+    return this.forApps("token", APPS_CLOSED, () => this.apps.exchange(claim, code, sent, Date.now()));
+  }
+  appRenew(...[claim, token, clientId]: Parameters<AppsKernel["appRenew"]>): Promise<TokenAnswer> {
+    return this.forApps("token", APPS_CLOSED, () => this.apps.renew(claim, token, clientId, Date.now()));
+  }
+  appRevoke(...[claim, clientId]: Parameters<AppsKernel["appRevoke"]>): Promise<void> {
+    return this.forApps("revoke", undefined, async () => this.apps.revoke(claim, clientId, Date.now()));
+  }
+
+  /** RPC of the Worker: one MCP message of a connected app. The same `runOp` as `/mcp`, for the Member of its token. */
+  appCall(...[claim, message]: Parameters<AppsKernel["appCall"]>): Promise<AppReply> {
+    // A lockdown can be younger than what the Worker believes. It says nothing about the token.
+    const closed = this.appsNow() === "lockdown" ? "closed" : null;
+    return this.forApps<AppReply>("mcp", closed, async () => {
+      const app = this.apps.caller(claim, Date.now());
+      if (app === null) return null;
+      const { memberId, current } = app;
+      const host = this.deployment()?.host ?? null;
+      const tools = mcpTools(this.registry()).filter(({ name }) => APP_OPS.includes(name));
+      return {
+        message: await handleMcp(message, tools, {
+          instructions: APP_INSTRUCTIONS,
+          negotiate,
+          call: (name, input, { requestId, ...hint }) =>
+            this.op(
+              {
+                memberId,
+                current,
+                passkey: false,
+                preview: false,
+                plugin: null,
+                ask: { ...hint, labels: null, noAsk: false },
+              },
+              name,
+              input,
+              null,
+              requestId,
+            ),
+          askUrl: (askId) => askUrl(host, askId),
+        }),
+      };
+    });
   }
 
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
@@ -6731,7 +6891,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
-      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
+      const appOf = (ask: store.Ask) => askingApp(sql, graph, ask.caller as MemberId, memberId, now);
+      return Response.json({
+        asks: asks.map((ask) => askView(ask, graph, now, { ...options, app: appOf(ask) })),
+      });
     }
     if (path === "/api/asks/mine" && request.method === "GET") {
       const asks = callerAsks(sql, graph, memberId, now);
@@ -6750,6 +6913,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const newer = newerRequest(sql, ask);
       return Response.json(
         askView(ask, graph, now, {
+          app: askingApp(sql, graph, ask.caller as MemberId, memberId, now),
           viewer: memberId,
           restart: restartOf(sql, ask.id),
           press: pressed(sql, ask.id),
@@ -8066,6 +8230,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(goBack),
       next(restart),
       next(Number.isFinite(look) ? look : null),
+      ...this.nextForApps(sql).map((time) => next(time)),
       next(pages),
       next(prune),
       due,
@@ -8308,6 +8473,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.githubHook.check();
         if (await this.wakeAgain(owed, now)) return;
       }
+      // A new kitshn first looks for its own login application, which the reconciler does.
+      const isNew = owed === "unknown" && adminAppId(this.ctx.storage.sql) === null;
+      if (!isNew && (this.appAddresses.due() ?? Infinity) <= now) {
+        try {
+          await this.appAddresses.sync(now);
+          if (await this.wakeAgain(owed, now)) return;
+        } catch (error) {
+          // At the daily limit, a share that ended still has to end in this wake.
+          console.error("v3 addresses of connected apps will retry", error);
+        }
+      }
       if (
         (this.checkDue() ?? Infinity) <= now &&
         (await this.tellGitHub()) &&
@@ -8441,6 +8617,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 settings of Sites not handed over", settingsError);
       }
       try {
+        // After the expired Wires went, so an app whose time is over leaves the map with them.
+        const { storage } = this.ctx;
+        if (storage.transactionSync(() => sweepConnections(storage.sql, now))) this.appsChanged(null);
+      } catch (appError) {
+        console.error("v3 connected apps not swept", appError);
+      }
+      try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);
       } catch (purgeError) {
@@ -8507,6 +8690,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
         { completed: true },
       );
+      // It knows its login application from now on, so this cannot come twice.
+      if (isNew && adminAppId(this.ctx.storage.sql) !== null && this.appAddresses.due() !== null)
+        await this.scheduleAlarm(null, { repairBy: now });
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
       this.alarmOwed = "unknown";

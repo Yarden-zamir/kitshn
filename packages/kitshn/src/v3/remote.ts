@@ -320,8 +320,8 @@ export async function readState(
       name: text(member["name"]),
       /** `person`, or what else it is. null: a group. */
       kind: text(member["verifier"]) || null,
-      /** The email address of a person. */
-      address: member["verifier"] === "person" ? text(member["externalId"]) : null,
+      /** The email address of a person. Only that person and whoever manages all Members read it. */
+      address: member["verifier"] === "person" ? text(member["externalId"]) || null : null,
     })),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
@@ -2180,7 +2180,10 @@ function nextCommand(data: Record<string, unknown>): string {
   if (kind === "wait")
     return isRecord(next) && next["onApproval"] === "startJob"
       ? "Share the link with an approver. The last approval starts it, so do not send it again."
-      : "Share the link with an approver. Run the same command again after the approval.";
+      : isRecord(next) && next["onApproval"] === "takesEffect"
+        ? "Share the link with an approver. The access starts with the approval."
+        : "Share the link with an approver. Run the same command again after the approval.";
+  if (kind === "done") return "It is done: the access started with the approval.";
   if (kind === "retryExact") return "Run the same command again now. It runs once.";
   if (kind === "verify" && isRecord(next) && next["reason"] === "grants")
     return "The approval counts for a time. Run the same command again.";

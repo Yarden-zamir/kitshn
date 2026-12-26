@@ -36,29 +36,24 @@
 .client-target .btn {
   margin-left: auto;
 }
-.client-intro,
 .client-section,
 .client-problem {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
-.client-intro {
-  gap: 4px;
-  padding-bottom: 14px;
-  border-bottom: var(--bw) solid var(--hairline);
+.client-title {
+  display: grid;
+  gap: 3px;
 }
-.client-intro h1 {
+.client-inline {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.client-panel h1 {
   font-size: 1.45rem;
   line-height: 1.15;
-  margin-bottom: 5px;
-}
-.client-intro .muted {
-  margin-right: 4px;
-}
-.client-intro .mono {
-  font-weight: 600;
-  font-size: 0.9em;
 }
 .client-cards,
 .client-panel .seg,
@@ -74,10 +69,112 @@
 .client-cards .toggle:has(:checked) {
   background: var(--tint);
 }
+.client-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden auto;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+/* A long list scrolls in its own box. On a phone it is a little lower than four rows, so all
+   choices below it stay in view, and the cut row shows that there are more. */
+.client-list.long {
+  max-height: 24rem;
+}
+@media (max-width: 560px), (max-height: 900px) {
+  .client-list.long {
+    max-height: 9.9rem;
+  }
+}
+@media (max-width: 560px) {
+  .client-panel {
+    gap: 11px;
+  }
+}
+.client-list .toggle {
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 10px;
+}
+.client-list .toggle + .toggle {
+  border-top: 1px solid var(--hairline);
+}
+.client-list .toggle > span {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+.client-list small {
+  font-weight: 400;
+}
+.client-list .toggle:has(:checked) {
+  background: var(--tint);
+}
+.client-list .toggle:has(:disabled) {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.client-list > p {
+  padding: 10px;
+}
+.client-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.client-clear {
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: -14px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+.client-panel .field {
+  min-height: 44px;
+}
+/* The ordinary outline is hardly there in the dark, and here it says what one can touch. */
+.client-panel :is(.field, .check:not(:checked)) {
+  border-color: light-dark(var(--border), var(--muted));
+}
+.client-given {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.client-keeps {
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.client-keeps summary {
+  min-height: 44px;
+  cursor: pointer;
+}
+.client-more > summary {
+  display: flow-root list-item;
+  min-height: 44px;
+  padding-block: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.client-more ul {
+  display: grid;
+  gap: 5px;
+  margin: 4px 0 0;
+  padding-left: 1.15em;
+}
 .client-panel .seg button {
   flex: 1 1 auto;
   white-space: normal;
-  min-height: 40px;
+  min-height: 44px;
 }
 @media (min-width: 560px) {
   .client-panel .seg button {
@@ -93,7 +190,10 @@
   min-height: 44px;
 }
 .client-actions {
-  padding: 10px 0 max(6px, env(safe-area-inset-bottom));
+  position: sticky;
+  bottom: 0;
+  margin-inline: -5px;
+  padding: 10px 5px max(6px, env(safe-area-inset-bottom));
   border-top: var(--bw) solid var(--hairline);
   background: var(--surface);
 }
@@ -102,6 +202,10 @@
   min-height: 48px;
   white-space: normal;
   font-size: 0.9rem;
+}
+/* What the button does stands beside it, also while the page scrolls. */
+.client-actions > p {
+  flex: 1 1 100%;
 }
 .client-actions .primary {
   flex-grow: 3;

@@ -53,6 +53,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
@@ -972,8 +973,9 @@ export const opensFor = (sql: SqlStorage, id: string) =>
 export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
   const graph = loadGraph(sql);
   const names = askNames(sql, reviewGraph(graph), reader, now, reader);
+  const shown = shownGraph(graph, reader, now);
   return ({ caller, target }: Pick<RequestView, "caller" | "target">) => ({
-    caller: nameOf(graph, caller),
+    caller: nameOf(shown, caller),
     target: target
       .split(", ")
       .map((key) => targetText(names, key))
@@ -993,7 +995,7 @@ export function takerOf(sql: SqlStorage, reader: MemberId, by: string, caller: s
     by === reader ||
     by === caller ||
     policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
-  return known ? nameOf(loadGraph(sql), by) : "An owner";
+  return known ? nameOf(shownGraph(loadGraph(sql), reader, now), by) : "An owner";
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
@@ -1076,9 +1078,10 @@ export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | 
 export function requestCommand(
   sql: SqlStorage,
   id: string,
-): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> & Pick<Hides, "typed"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  const typed = stored?.review.spec.typed ?? [];
   // One that somebody took back, or that its person did not send, never tried to start.
   const cancelled = () =>
     sql
@@ -1098,6 +1101,7 @@ export function requestCommand(
       : (press?.ran ?? null);
   return {
     ...("argv" in command ? { command } : {}),
+    ...(typed.length > 0 ? { typed } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
@@ -1122,13 +1126,14 @@ export async function requestStatus(
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
   await sessions.preparePlanning();
   const identity = { memberId: viewer, plugin: null, preview: false };
-  const view = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
-  if (!view) return null;
-  const { op, text, effects, expiresAt } = view;
+  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  if (!page) return null;
   const graph = loadGraph(sessions.sql);
+  const { code, typed = [] } = requestCommand(sessions.sql, id);
+  const view = shownRequest(graph, viewer, sessions.now())({ ...page, typed });
+  const { op, text, effects, expiresAt } = view;
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
-  const { code } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1172,7 +1177,7 @@ export async function requestStatus(
     op,
     text,
     intent: null,
-    callerName: nameOf(graph, view.caller),
+    callerName: nameOf(shownGraph(graph, viewer, sessions.now()), view.caller),
     approverName: byName,
     requestedDuration: "once",
     createdAt: expiresAt - ASK_TTL_MS,

@@ -41,7 +41,7 @@ import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/Entit
 import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
 import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
-import { canJoin, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
+import { canApprove, canJoin, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
@@ -75,6 +75,9 @@ import {
 } from "../rooms/who-model.ts";
 import { useDraftHold, useHold } from "../lib/reload.ts";
 import { plural } from "../lib/format.ts";
+
+/** This viewer may not see the address, so the change leaves it out and the login stays. */
+const shown = (externalId: string) => (externalId === "" ? {} : { externalId });
 
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
@@ -180,15 +183,15 @@ export function WhoInspector(props: WhoInspectorProps) {
   const holder = account ?? group;
   /** An automated set (`all:people`, `place:docker`): its keeper holds its members, so nothing here edits it. */
   const app = isConnectedApp(member);
-  const automated = app || group?.managedBy !== undefined;
-  const dragMember = app ? undefined : props.onDragMember;
+  const automated = group?.managedBy !== undefined;
+  const dragMember = props.onDragMember;
   /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */
   const reported = isSelfReportedSet(group ?? undefined);
   const menu: MenuItem[] = [
-    ...((leaf !== null || account !== null) && !everyone && !app && !guest
+    ...((leaf !== null || account !== null) && !everyone && !guest
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
-    ...(!everyone && !automated
+    ...(!everyone && !automated && !app
       ? [{ id: "edit", label: "Edit identity…", onSelect: () => props.onEditMember(member.id) }]
       : []),
     {
@@ -214,7 +217,13 @@ export function WhoInspector(props: WhoInspectorProps) {
       ? [
           {
             id: "delete",
-            label: group ? "Delete group…" : account ? "Delete account…" : "Delete member…",
+            label: group
+              ? "Delete group…"
+              : account
+                ? "Delete account…"
+                : app
+                  ? "Disconnect app…"
+                  : "Delete member…",
             danger: true,
             onSelect: () => setOpen({ kind: "danger" }),
           },
@@ -224,7 +233,7 @@ export function WhoInspector(props: WhoInspectorProps) {
 
   // `wire.set` needs control on the target, which the composer picks; a Pause refuses it on every target.
   const paused = snapshot.pauseMode !== "off";
-  const grantButton = app ? null : reported ? (
+  const grantButton = reported ? (
     <span className="muted">{`${member.name} picks machines for runOn and holds no Wire.`}</span>
   ) : (
     <Button
@@ -277,7 +286,7 @@ export function WhoInspector(props: WhoInspectorProps) {
             {external === null && (
               <span className="who-ext">
                 {app ? (
-                  "Access follows this app’s connection."
+                  "It signs in with its own connection. Its Wires say what it may do."
                 ) : everyone ? (
                   "Built-in identity"
                 ) : member.id === KERNEL_SETS.signedIn.id ? (
@@ -286,6 +295,8 @@ export function WhoInspector(props: WhoInspectorProps) {
                   `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
                 ) : account ? (
                   `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
+                ) : leaf?.externalId === "" ? (
+                  "Only they and whoever manages all Members see the address."
                 ) : (
                   <>
                     <span className="mono clip">{leaf?.externalId}</span>
@@ -329,7 +340,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <Button size="sm" pressed={props.focused} onClick={props.onToggleFocus}>
             Focus on map
           </Button>
-          {!everyone && !automated && (
+          {!everyone && !automated && !app && (
             <Button size="sm" pressed={open?.kind === "rename"} onClick={() => setOpen({ kind: "rename" })}>
               Rename
             </Button>
@@ -449,11 +460,9 @@ export function WhoInspector(props: WhoInspectorProps) {
         {view.global.length === 0 && view.rooms.length === 0 && open?.kind !== "grant" && (
           <div className="panel-note">
             <p>
-              {app
-                ? "This app has no active grants."
-                : member.kind === "identity"
-                  ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
-                  : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
+              {member.kind === "identity"
+                ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
+                : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
             </p>
             {grantButton}
           </div>
@@ -496,7 +505,14 @@ export function WhoInspector(props: WhoInspectorProps) {
                 void send([
                   {
                     name: "member.set",
-                    input: { memberId, name, kind: "leaf", verifier: "person", externalId, guest: false },
+                    input: {
+                      memberId,
+                      name,
+                      kind: "leaf",
+                      verifier: "person",
+                      ...shown(externalId),
+                      guest: false,
+                    },
                   },
                 ]);
               }}
@@ -510,7 +526,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           </p>
         </section>
       )}
-      {group === null && !everyone && !app && !guest && (
+      {group === null && !everyone && !guest && (
         <LeafGroups
           graph={graph}
           snapshot={snapshot}
@@ -680,7 +696,7 @@ function RenameForm(props: {
         return;
       props.onSave({
         name: "member.set",
-        input: { ...base, kind: "leaf", verifier: member.verifier, externalId: member.externalId },
+        input: { ...base, kind: "leaf", verifier: member.verifier, ...shown(member.externalId) },
       });
       return;
     }
@@ -781,7 +797,7 @@ function GrantComposer(props: {
   useDraftHold([target, level, expiry, ops, asks, needsPasskey]);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
-    .filter((each) => each.id !== EVERYONE_MEMBER_ID && canJoin(each))
+    .filter((each) => each.id !== EVERYONE_MEMBER_ID && canApprove(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   const callAt = (at: number): Call | null => {
     if (target === null) return null;
@@ -1223,7 +1239,6 @@ function DangerZone(props: {
   readonly onRevoke: () => Promise<void>;
 }) {
   const { graph, snapshot, now, member } = props;
-  if (isConnectedApp(member)) return null;
   if (member.id === EVERYONE_MEMBER_ID)
     return (
       <section className="who-section who-danger" aria-label="Danger zone">
@@ -1255,13 +1270,16 @@ function DangerZone(props: {
       </section>
     );
   const token = member.kind === "leaf" && member.verifier === "token";
+  const app = isConnectedApp(member);
   const verb = token
     ? "Revoke device / token"
-    : member.kind === "set"
-      ? "Delete group"
-      : member.kind === "identity"
-        ? "Delete account"
-        : "Delete member";
+    : app
+      ? "Disconnect app"
+      : member.kind === "set"
+        ? "Delete group"
+        : member.kind === "identity"
+          ? "Delete account"
+          : "Delete member";
   if (!props.open)
     return (
       <section className="who-section who-danger" aria-label="Danger zone">
@@ -1282,7 +1300,9 @@ function DangerZone(props: {
         <p role="alert">
           {member.kind === "identity" &&
             "Its sign-ins stay as Members of their own, without the Wires of the account. "}
-          {`${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending requests do not come back.`}
+          {app
+            ? `${member.name} loses its access at once. Undo does not bring it back: connect it again from the app.`
+            : `${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending requests do not come back.`}
           {token && " kitshn also deletes its Cloudflare Access service token when an invite paired it."}
         </p>
         {self && (
@@ -1318,7 +1338,7 @@ function DangerZone(props: {
                 : props.onDelete({ name: "member.delete", input: { memberId: member.id } })
             }
           >
-            {token ? "Revoke for good" : "Delete for good"}
+            {token ? "Revoke for good" : app ? "Disconnect" : "Delete for good"}
           </Button>
           <Button size="sm" onClick={props.onCancel}>
             Keep

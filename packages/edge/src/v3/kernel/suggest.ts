@@ -1,13 +1,14 @@
 // The `suggest` of a recipe on a first deploy (docs/internals/deploys.md K-819): where the new card goes and which
 // Wires it starts with. kitshn resolves each part against this graph, the Ask shows every part, and its approver keeps,
 // changes or drops each one. Only a first deploy reads it; after that the map owns placement and access.
+import { readsAddresses, shownGraph } from "./shown-members.ts";
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
   cardTarget,
   EVERYONE_MEMBER_ID,
-  GUEST_MESSAGE,
-  mayHoldDuty,
+  approverProblem,
+  isGuest,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   type ApprovedRoom,
@@ -32,7 +33,7 @@ import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
-import { oauthMember, oauthRefusal } from "./oauth-members.ts";
+
 import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 
 /** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
@@ -88,14 +89,21 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
 export function resolveSuggest(
   graph: Graph,
   suggest: Suggest | null | undefined,
+  /**
+   * Whose suggestion it is. Whoever may not read addresses learns from no answer whether somebody has one, so a typed
+   * address reads as a new person to them, as in `wire.share`. The Wire still goes to whoever has it.
+   */
+  { memberId, now }: { readonly memberId: MemberId; readonly now: number },
   /** The new card is a Site on Cloudflare (`access/signed-in`). */
   edgeSite = false,
 ): ResolvedSuggest {
+  const reads = readsAddresses(graph, memberId, now);
+  const names = shownGraph(graph, memberId, now);
   const roomName = suggest?.room;
   const roomId = roomName === undefined ? null : findRoom(graph, roomName);
   const wires: SuggestedWireView[] = [];
   for (const [index, wire] of (suggest?.wires ?? []).entries()) {
-    const asks = wire.asks === undefined ? null : memberByName(graph, wire.asks);
+    const asks = wire.asks === undefined ? null : memberByName(names, wire.asks);
     const base = {
       index,
       level: wire.level,
@@ -110,8 +118,7 @@ export function resolveSuggest(
         ...entry,
         skipped:
           entry.skipped ??
-          (oauthMember(graph, entry.memberId) ? "Connected apps cannot receive new Wires" : null) ??
-          (oauthMember(graph, asks) ? "Connected apps cannot approve requests" : null) ??
+          (asks === null ? null : appApproverProblem(graph, asks)) ??
           (wire.asks !== undefined && asks === null
             ? `no Member ${wire.asks} to ask`
             : asks !== null && isSelfReportedSet(graph.members.get(asks))
@@ -132,7 +139,7 @@ export function resolveSuggest(
         });
         break;
       case "member": {
-        const memberId = memberByName(graph, who.name);
+        const memberId = memberByName(names, who.name);
         push({
           label: who.name,
           whoKind: "member",
@@ -149,7 +156,7 @@ export function resolveSuggest(
       }
       case "email": {
         const externalId = who.email.toLowerCase();
-        const memberId = findLeaf(graph, "person", externalId);
+        const memberId = reads ? findLeaf(graph, "person", externalId) : null;
         push({
           label: externalId,
           whoKind: "email",
@@ -226,7 +233,6 @@ export const noMember = (id: string) =>
 export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | null): string | null {
   if ("memberId" in who && !graph.members.has(who.memberId)) return noMember(who.memberId);
   for (const memberId of ["memberId" in who ? who.memberId : null, asks]) {
-    if (oauthMember(graph, memberId)) return oauthRefusal;
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
       return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
   }
@@ -240,13 +246,17 @@ export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | 
 }
 
 /**
- * A guest gives no approvals: that is a duty in the map, not something that somebody shared with them. The text names
- * nobody, because the caller may have sent the id of a Member whom they cannot see.
+ * A guest or an app gives no approvals: that is a duty in the map, not something that somebody shared with them. The
+ * text names nobody, because the caller may have sent the id of a Member whom they cannot see.
  */
 export const guestApproverProblem = (graph: Graph, id: string | null) =>
-  id === null || mayHoldDuty(graph.members.get(id as MemberId))
-    ? null
-    : `The approver ${GUEST_MESSAGE}, so that they can approve.`;
+  id === null ? null : approverProblem(graph.members.get(id as MemberId));
+
+/** The page of a deploy skips such a suggestion with its reason. A guest there is refused with the answer. */
+const appApproverProblem = (graph: Graph, id: string) => {
+  const member = graph.members.get(id as MemberId);
+  return isGuest(member) ? null : approverProblem(member);
+};
 
 /** `access/signed-in`: whether a deploy may give its new Site to anyone who signs in, so its request says so. */
 export const suggestsSignedIn = (wires: readonly { memberId: string | null; skipped: string | null }[]) =>
@@ -386,3 +396,18 @@ export function writeWires(
   }
   return skipped;
 }
+
+/** The suggestions of a request for whoever approves it. Only who reads addresses learns that somebody has one already. */
+export const suggestedFor = (
+  graph: Graph,
+  wires: readonly SuggestedWireView[],
+  viewer: MemberId | undefined,
+  now: number,
+): readonly SuggestedWireView[] =>
+  viewer === undefined || !readsAddresses(graph, viewer, now)
+    ? wires
+    : wires.map((wire) => {
+        const memberId =
+          wire.create?.verifier === "person" ? findLeaf(graph, "person", wire.create.externalId) : null;
+        return memberId === null ? wire : { ...wire, memberId, create: null };
+      });

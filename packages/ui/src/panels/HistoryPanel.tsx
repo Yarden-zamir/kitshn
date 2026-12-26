@@ -130,7 +130,7 @@ function withLive(item: HistoryItem, activities: ReadonlyMap<string, Activity> |
 }
 
 const askWords = (item: HistoryAskItem) =>
-  wantWords(item.op, { kind: item.cardId === null ? "room" : "card" });
+  wantWords(item.op, { kind: item.cardId === null ? "room" : "card", several: item.several });
 /** What a request without a card on this map is about. */
 const askRoom = (item: HistoryAskItem, graph: Graph) => {
   const room = graph.rooms.get(item.roomId as RoomId);

@@ -2430,110 +2430,71 @@ scenario(
   },
 );
 
-for (const verifier of ["oauth", "proxy_token"] as const)
-  scenario(
-    "revoking the last " + verifier + " grant retires the credential atomically",
-    async ({ sql, admin, snapshot, flags }) => {
-      const who = "delegated";
-      putMember(sql, {
-        id: who,
-        kind: "leaf",
-        verifier,
-        externalId: verifier === "oauth" ? "connection" : "app:nonce",
-        body: {},
+scenario(
+  "revoking the last proxy_token grant retires the credential atomically",
+  async ({ sql, admin, snapshot, flags }) => {
+    const verifier = "proxy_token";
+    const who = "delegated";
+    putMember(sql, {
+      id: who,
+      kind: "leaf",
+      verifier,
+      externalId: "app:nonce",
+      body: {},
+    });
+    const wire = {
+      ...owner,
+      id: "restricted",
+      targetKind: "card",
+      targetId: "app",
+      who,
+      level: "use",
+      ops: ["proxy.call"],
+      endsAt: Date.now() + 3600000,
+    } as const;
+    putWire(sql, wire);
+
+    const review = async (edit: unknown) =>
+      admin.post("sharing/review", {
+        viewer: "owner",
+        requestId: crypto.randomUUID(),
+        revision: (await snapshot()).revision,
+        wires: [edit],
       });
-      const wire = {
-        ...owner,
-        id: "restricted",
-        targetKind: "card",
-        targetId: "app",
-        who,
-        level: "use",
-        ops: [verifier === "oauth" ? "card.read" : "proxy.call"],
-        endsAt: Date.now() + 3600000,
-      } as const;
-      putWire(sql, wire);
-      if (verifier === "oauth") {
-        putCard(sql, card("other"));
-        putWire(sql, { ...wire, id: "other-grant", targetId: "other" });
-        sql.exec(`INSERT INTO oauth_clients
-        (client_id,kind,client_name,redirect_uris,token_endpoint_auth_method,allows_refresh,metadata,created_at,last_used_at)
-        VALUES ('client','dcr','Example','["https://app.example/cb"]','none',1,'{}',1,1)`);
-        sql.exec(
-          `INSERT INTO oauth_connections
-        (id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,member_id,granted_by,state,created_at,expires_at)
-        VALUES ('connection','client','Example','app.example','https://home.example','https://home.example/oauth/mcp',
-        'mcp:read',1,'["app","other"]','delegated','owner','connected',1,?)`,
-          wire.endsAt,
-        );
-        for (const kind of ["access", "refresh"])
-          sql.exec(
-            `INSERT INTO oauth_tokens
-          (token_hash,connection_id,kind,family_id,generation,issuer,resource,issued_at,expires_at)
-          VALUES (?,'connection',?,'family',1,'https://home.example','https://home.example/oauth/mcp',1,?)`,
-            (kind === "access" ? "a" : "b").repeat(64),
-            kind,
-            wire.endsAt,
-          );
-      }
-      const review = async (edit: unknown) =>
-        admin.post("sharing/review", {
-          viewer: "owner",
-          requestId: crypto.randomUUID(),
-          revision: (await snapshot()).revision,
-          wires: [edit],
-        });
-      const grant = {
-        who,
-        level: "use",
-        targetKind: "card",
-        targetId: "app",
-        ops: null,
-        endsAt: null,
-        requirements: [],
-      };
-      expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
-      expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
-      if (verifier === "oauth") {
-        const first = await review({ id: "other-grant", delete: true });
-        expect(await (await admin.post("sharing/commit", await first.json())).json()).toEqual({
-          state: "committed",
-        });
-        expect(sql.exec("SELECT id FROM wires WHERE who=?", who).toArray()).toEqual([{ id: wire.id }]);
-        expect(sql.exec("SELECT state FROM oauth_connections").one().state).toBe("connected");
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
-      }
-      const result = await review({ id: wire.id, delete: true });
-      expect(result.status).toBe(200);
-      const body = await result.json();
-      const commit = () => admin.post("sharing/commit", body);
-      flags.fail = true;
-      expect((await commit()).ok).toBe(false);
-      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
-      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
-      if (verifier === "oauth")
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
-      flags.fail = false;
-      expect(await (await commit()).json()).toEqual({ state: "committed" });
-      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
-      // History names the credential, so Undo of an older change cannot miss that it went.
-      const [last] = sql
-        .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
-        .toArray();
-      expect(JSON.parse(last!.patch)).toMatchObject([
-        { table: "wires", id: wire.id, before: { who } },
-        { table: "members", id: who, before: { member: { id: who, verifier } } },
-      ]);
-      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
-      if (verifier === "oauth") {
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(0);
-        expect(sql.exec("SELECT state,member_id FROM oauth_connections").one()).toEqual({
-          state: "revoked",
-          member_id: null,
-        });
-      }
-    },
-  );
+    const grant = {
+      who,
+      level: "use",
+      targetKind: "card",
+      targetId: "app",
+      ops: null,
+      endsAt: null,
+      requirements: [],
+    };
+    expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
+    expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
+
+    const result = await review({ id: wire.id, delete: true });
+    expect(result.status).toBe(200);
+    const body = await result.json();
+    const commit = () => admin.post("sharing/commit", body);
+    flags.fail = true;
+    expect((await commit()).ok).toBe(false);
+    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
+    flags.fail = false;
+    expect(await (await commit()).json()).toEqual({ state: "committed" });
+    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
+    // History names the credential, so Undo of an older change cannot miss that it went.
+    const [last] = sql
+      .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
+      .toArray();
+    expect(JSON.parse(last!.patch)).toMatchObject([
+      { table: "wires", id: wire.id, before: { who } },
+      { table: "members", id: who, before: { member: { id: who, verifier } } },
+    ]);
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
+  },
+);
 
 scenario(
   "enrollment is offered only for immediate member.set on a representable graph",

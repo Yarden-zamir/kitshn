@@ -43,7 +43,15 @@ import { parseGithubRepo } from "./github-repo.ts";
 import { gateOptionsOf, kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
-import { canJoin, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
+import {
+  canApprove,
+  canJoin,
+  LEVEL_MARK,
+  cardsInside,
+  mapRooms,
+  memberRoomCounts,
+  opsLabel,
+} from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
@@ -1339,7 +1347,7 @@ function DraftRow(props: {
   const { graph, draft, passkeyOk } = props;
   const label = targetLabel(graph, draft.target);
   const approvers = [...graph.members.values()]
-    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canJoin(member))
+    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canApprove(member))
     .sort((a, b) => a.name.localeCompare(b.name));
   const summary = [
     ...(draft.expiry === "permanent" ? [] : [draft.expiry]),
