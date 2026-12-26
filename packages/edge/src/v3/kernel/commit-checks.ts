@@ -4,7 +4,7 @@
 // changes the delivery. One call at a time tells GitHub the state of that moment, so an older state never follows a newer
 // one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
-import type { CheckRunRequest, StartedRun, WorkflowRun } from "../plugins/github-app.ts";
+import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
 import { APPROVALS_ENDED } from "./pubsub.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
@@ -20,8 +20,10 @@ interface Workflow {
   readonly url?: string;
   /** Since when kitshn wants it to stop. */
   readonly stop?: number;
-  /** How it ended, in the words of GitHub, `refused`, or `unnamed`. */
+  /** How it ended, in the words of GitHub, `refused`, `unnamed`, `no-machine` or `no-branch`. */
   readonly conclusion?: string;
+  /** With `no-machine`: some of its jobs got one and passed. */
+  readonly partly?: true;
   /** Why GitHub refused to start it. */
   readonly why?: string;
 }
@@ -39,12 +41,15 @@ interface Kept {
   readonly said?: string;
   readonly tries?: number;
   readonly workflow?: Workflow;
+  /** The workflows of the earlier rounds, which got no machine of GitHub, each with the attempt of the run that it was. */
+  readonly rounds?: readonly { readonly attempt: number; readonly url?: string }[];
 }
 type Row = { run: string; record: string; due: number | null };
 type Delivery = {
   state: string;
   target: string;
   attempt: number;
+  attempt_base: number;
   receipt: string | null;
   attempts: string;
   error: string | null;
@@ -57,8 +62,10 @@ const FIRST_WAIT_MS = 30_000;
 const TURN_MS = 5 * 60_000;
 /** About three days, as long as `WORKFLOW_LEASE_MS`. */
 const MAX_TRIES = 80;
-/** The free plan allows 50 calls for each wake. One row makes at most six with a new token. */
+/** The free plan allows 50 calls for each wake. One row makes at most ten, with two new tokens. */
 const MAX_ROWS = 4;
+/** A run goes to the machines and then to GitHub Actions this often, while GitHub has no machine free for it. */
+const ROUNDS = 3;
 
 type Exec = (query: string, ...bindings: (string | number | null)[]) => unknown;
 
@@ -110,6 +117,39 @@ export function oweWorkflow(exec: Exec, run: string, event: EventEnvelope, file:
   );
 }
 
+/** Runs in the transaction that gives the delivery back to the machines, after `attempt` got no machine of GitHub. */
+export function nextRound(sql: SqlStorage, exec: Exec, run: string, attempt: number) {
+  const row = rowOf(sql, run);
+  if (row === null) return;
+  const { workflow, rounds = [], ...kept } = JSON.parse(row.record) as Kept;
+  const ended = { attempt, ...(workflow?.url !== undefined && { url: workflow.url }) };
+  exec(
+    "UPDATE commit_checks SET record = ? WHERE run = ?",
+    JSON.stringify({ ...kept, rounds: [...rounds, ended] }),
+    run,
+  );
+}
+
+/**
+ * Why a workflow run failed. `no-machine`: at least one job got no machine of GitHub, and every other one passed or was
+ * skipped. GitHub cancels such a job after 15 to 20 minutes. A job that failed without a machine is another thing: a
+ * person rejected its environment, for example, and nobody may ask them again. `goes-on`: somebody started the workflow
+ * again since. Whatever kitshn does not know is a failure.
+ */
+export function whyFailed(
+  jobs: readonly WorkflowJob[] | null,
+  attempt: number,
+): "failure" | "no-machine" | "goes-on" {
+  if (jobs === null) return "failure";
+  if (jobs.some((job) => job.attempt > attempt)) return "goes-on";
+  const others = jobs.filter(({ conclusion }) => conclusion !== "success" && conclusion !== "skipped");
+  // A real failure stands, whatever becomes of the other jobs.
+  if (others.some(({ ended, taken, conclusion }) => ended && (taken || conclusion !== "cancelled")))
+    return "failure";
+  if (others.some(({ ended }) => !ended)) return "goes-on";
+  return others.length > 0 ? "no-machine" : "failure";
+}
+
 /** Whether GitHub Actions has this run, and did not say yet that it started. */
 export const workflowWaits = (sql: SqlStorage, run: string) =>
   sql
@@ -154,7 +194,7 @@ const rowOf = (sql: SqlStorage, run: string): Row | null =>
 const deliveryOf = (sql: SqlStorage, run: string): Delivery | null =>
   sql
     .exec<Delivery>(
-      "SELECT state, target, attempt, receipt, attempts, error FROM deliveries WHERE id = ?",
+      "SELECT state, target, attempt, attempt_base, receipt, attempts, error FROM deliveries WHERE id = ?",
       run,
     )
     .toArray()[0] ?? null;
@@ -174,7 +214,7 @@ const ended = (
   summary = "",
 ): Words => ({ status: "completed", conclusion, title, summary });
 
-function workflowWords({ conclusion, why }: Workflow): Words {
+function workflowWords({ conclusion, why, partly }: Workflow, round: number): Words {
   switch (conclusion) {
     case "success":
       return ended("success", "Passed on GitHub Actions");
@@ -186,6 +226,18 @@ function workflowWords({ conclusion, why }: Workflow): Words {
       return ended("failure", "GitHub Actions could not start it", why);
     case "unnamed":
       return ended("failure", "GitHub started it, but did not say which run it is");
+    case "no-machine":
+      return ended(
+        "failure",
+        "No machine was free",
+        `GitHub had none for it${round > 1 ? `, ${round} times` : ""}, so ${partly ? "the build is not complete" : "nothing was built"}.`,
+      );
+    case "no-branch":
+      return ended(
+        "cancelled",
+        "Cancelled",
+        "GitHub had no machine free, and its branch was gone before the next try.",
+      );
     case "skipped":
       return ended("failure", "GitHub Actions skipped it", "The workflow ran none of its jobs.");
     default:
@@ -194,6 +246,7 @@ function workflowWords({ conclusion, why }: Workflow): Words {
 }
 
 interface Tried {
+  readonly attempt: number;
   readonly why?: string;
   readonly gettingCode?: true;
 }
@@ -204,28 +257,36 @@ function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
 }
 
 /** The state of a run, for everybody who sees the commit. It names no machine, vault, card or Member. */
-function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Words {
+function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { state, target, attempt } = delivery;
   const attempts = JSON.parse(delivery.attempts) as Tried[];
+  const round = rounds.length + 1;
+  const which = round > 1 ? ` (${round} of ${ROUNDS})` : "";
+  const before = round > 1 ? "GitHub had no machine free, so kitshn tries again." : "";
+  const now = attempts.filter((each) => each.attempt > delivery.attempt_base);
+  const nobody = gaveBack(now, "No machine could run it.");
   const onGitHub = target === "edge-fallback";
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
   switch (state) {
     case "pending":
       return onGitHub
-        ? goesOn("GitHub Actions takes over", gaveBack(attempts, "No machine could run it."))
+        ? goesOn(`GitHub Actions takes over${which}`, nobody)
         : attempt === 0
           ? waits("Waits for a machine")
-          : goesOn("Waits for the next machine", gaveBack(attempts, ""));
+          : round > 1 && attempt === delivery.attempt_base
+            ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
+            : goesOn(`Waits for the next machine${which}`, gaveBack(now, before));
     case "leased":
-      return !onGitHub
-        ? attempts.at(-1)?.gettingCode === true
-          ? goesOn("Our own machine still gets the code", "The log says how far it is.")
-          : goesOn("Runs on our own machine")
-        : workflow?.id === undefined
-          ? goesOn("GitHub Actions takes over", "No machine could run it.")
-          : goesOn("Runs on GitHub Actions", "No machine could run it.");
+      if (onGitHub)
+        return goesOn(
+          `${workflow?.id === undefined ? "GitHub Actions takes over" : "Runs on GitHub Actions"}${which}`,
+          nobody,
+        );
+      return attempts.at(-1)?.gettingCode === true
+        ? goesOn(`Our own machine still gets the code${which}`, "The log says how far it is.")
+        : goesOn(`Runs on our own machine${which}`, before);
     case "succeeded":
       return onGitHub
         ? ended("success", "Passed on GitHub Actions")
@@ -236,6 +297,7 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
           );
     case "canceled":
     case "dropped":
+      if (onGitHub && workflow?.conclusion === "no-branch") return workflowWords(workflow, round);
       if (delivery.error === APPROVALS_ENDED)
         return ended(
           "cancelled",
@@ -248,7 +310,7 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
   if (onGitHub)
     return workflow?.conclusion === undefined || workflow.conclusion === "success"
       ? ended("cancelled", "Cancelled")
-      : workflowWords(workflow);
+      : workflowWords(workflow, round);
   if (state === "dead")
     return ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
   if (end?._tag !== "exited" || end.code === 75)
@@ -272,12 +334,20 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
     : ended("failure", `Failed with exit code ${end.code}`);
 }
 
-/** The same words for the Events of a card. null: the run builds no commit. */
-export function checkView(sql: SqlStorage, run: string): { title: string; url?: string } | null {
+/** The same words for the Events of a card, or for the Job of one `attempt`. null: the run builds no commit. */
+export function checkView(
+  sql: SqlStorage,
+  run: string,
+  attempt?: number,
+): { title: string; url?: string } | null {
   const row = rowOf(sql, run);
   if (row === null) return null;
-  const { workflow } = JSON.parse(row.record) as Kept;
-  const { title } = wordsOf(deliveryOf(sql, run), workflow);
+  const kept = JSON.parse(row.record) as Kept;
+  const { workflow, rounds = [] } = kept;
+  const earlier = rounds.find((round) => round.attempt === attempt);
+  if (earlier !== undefined)
+    return { title: "GitHub had no machine free", ...(earlier.url !== undefined && { url: earlier.url }) };
+  const { title } = wordsOf(deliveryOf(sql, run), kept);
   return { title, ...(workflow?.url === undefined ? {} : { url: workflow.url }) };
 }
 
@@ -303,7 +373,10 @@ export interface CheckCalls {
     workflow: Pick<Workflow, "file" | "ref" | "inputs">,
     before: () => void,
   ): Promise<StartedRun | null>;
-  run(repoId: string, id: number): Pick<WorkflowRun, "read" | "cancel">;
+  run(
+    repoId: string,
+    id: number,
+  ): Pick<WorkflowRun, "read" | "cancel"> & { jobs(): Promise<readonly WorkflowJob[] | null> };
 }
 
 export interface CheckPorts {
@@ -322,7 +395,10 @@ export interface CheckPorts {
   readonly deliveries: {
     /** Whether its lease still stands. It also ends it when its subscriber may not run it any more. */
     keep(run: string): boolean;
-    end(run: string, state: "succeeded" | "failed" | "canceled", error: string | null): void;
+    /** `built`: whether its workflow got a machine. */
+    end(run: string, state: "succeeded" | "failed" | "canceled", error: string | null, built: boolean): void;
+    /** Gives it back to the machines of `runOn`, for one more round. false: it ended, or it may not start any more. */
+    nextRound(run: string): boolean;
     stopped(run: string): void;
   };
 }
@@ -419,6 +495,15 @@ class Turn {
       } catch (error) {
         // After a lost answer kitshn starts it again. A search could find the run of another commit.
         if (!refuses(error)) throw error;
+        // Somebody merged it, for example. In the first round it is as wrong as any other start.
+        if (
+          this.kept.rounds !== undefined &&
+          error instanceof GitHubError &&
+          /no ref found/i.test(error.said ?? "")
+        ) {
+          this.#note({ conclusion: "no-branch" });
+          return this.#ended();
+        }
         const gone = error instanceof GitHubError && error.status === 404;
         this.#note({
           conclusion: "refused",
@@ -435,7 +520,23 @@ class Turn {
     }
     const state = await this.#read(workflow.id);
     if (state.ended) {
-      this.#note({ conclusion: state.conclusion ?? "failure" });
+      let { conclusion } = state;
+      let partly = false;
+      // Only a run that failed costs one more call.
+      if (conclusion === "failure") {
+        const jobs = await this.ports.calls
+          .run(this.kept.repoId, workflow.id)
+          .jobs()
+          .catch((error: unknown) => {
+            if (!refuses(error)) throw error;
+            return null;
+          });
+        const why = whyFailed(jobs, state.attempt);
+        if (why === "goes-on") return waitAfter(clock() - workflow.since);
+        conclusion = why;
+        partly = why === "no-machine" && jobs!.some((job) => job.conclusion === "success");
+      }
+      this.#note({ conclusion: conclusion ?? "failure", ...(partly && { partly }) });
       return this.#ended();
     }
     deliveries.keep(this.run);
@@ -444,9 +545,14 @@ class Turn {
 
   #ended(): null {
     const workflow = this.kept.workflow!;
-    const { conclusion, title, summary } = workflowWords(workflow);
+    const round = (this.kept.rounds?.length ?? 0) + 1;
+    const nowhere = workflow.conclusion === "no-machine";
+    // It changes the record together with the run, so another turn tells GitHub.
+    if (nowhere && round < ROUNDS && this.ports.deliveries.nextRound(this.run)) throw new Overtaken();
+    const { conclusion, title, summary } = workflowWords(workflow, round);
     const state = conclusion === "success" ? "succeeded" : conclusion === "cancelled" ? "canceled" : "failed";
-    this.ports.deliveries.end(this.run, state, state === "succeeded" ? null : `${title}. ${summary}`.trim());
+    const error = state === "succeeded" ? null : `${title}. ${summary}`.trim();
+    this.ports.deliveries.end(this.run, state, error, !nowhere);
     return null;
   }
 
@@ -507,7 +613,7 @@ class Turn {
     const delivery = deliveryOf(sql, this.run);
     // A run goes a week after its end, and its commit keeps that end.
     if (silent || (delivery === null && toldEnd(this.kept.said))) return void logs.delete(this.run);
-    const words = wordsOf(delivery, workflow);
+    const words = wordsOf(delivery, this.kept);
     const url = workflow?.url ?? page(this.run);
     const { status, conclusion, title, summary } = words;
     const said = JSON.stringify([status, conclusion ?? null, title, url]);

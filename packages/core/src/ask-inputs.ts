@@ -6,7 +6,16 @@
 // reaches a line only through `said`, which escapes it, after words of kitshn: it cannot pose as one of them.
 import { nextPlainTime, scheduleWords } from "./schedule-words.ts";
 import type { ActiveConfig } from "./active-site.ts";
-import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
+import {
+  HIDDEN,
+  line,
+  saysValue,
+  showValue,
+  type AskLine,
+  type ThingFacts,
+  type AskTemplate,
+  type LineKind,
+} from "./ask.ts";
 import { storageText } from "./size.ts";
 import type { MachineName, StartChange } from "./stranger-starts.ts";
 
@@ -131,6 +140,8 @@ export interface AskNames {
   icon(cardId: string, icon: string): string | null;
   /** The Active Site features of the card as kitshn stores them. */
   features(cardId: string): ActiveConfig;
+  /** The machine that the card is on, or null. */
+  machineOf(cardId: string): Said | null;
   /** Whether a machine gets the logins of its visitors: it runs there, and not only for the local network. */
   onMachine(cardId: string): boolean;
   /** Whether people who did not sign in may open the card. */
@@ -179,6 +190,12 @@ export interface AskNames {
 export interface InputLine extends AskLine {
   readonly label?: string;
   readonly items?: readonly string[];
+  /** It gives somebody else power or takes something away, so no row holds it. */
+  readonly open?: true;
+  /** It is new and gives somebody a right. It stands open too, unless its entry has a row of its own. */
+  readonly rights?: true;
+  /** The entry of a set that it is about, such as `Hook contact`. */
+  readonly entry?: string;
   /** The input that it is about. */
   readonly of?: string;
   /** The call leaves this input out, so the app keeps what it has. The line does not say what that is. */
@@ -193,6 +210,8 @@ interface Shown<V, I> {
   lines(value: V, input: I, names: AskNames): Lines;
   /** The placeholder of `ask` that says this input, when it has another name. */
   readonly as?: string;
+  /** The row that holds its lines on a page with rows. */
+  thing?(value: V, input: I, names: AskNames): ThingFacts | null;
 }
 /** The place of one input. */
 export type Place<V = never, I = never> =
@@ -354,6 +373,21 @@ export const parts = <V, I>(
 export const deciding = (each: Said): InputLine => inputLine("decides", "", each);
 export const detail = (each: Said): InputLine => inputLine("detail", "", each);
 
+/** The lines of `place`, in a row of the page. */
+export const asRow = <V, I>(
+  place: Shown<V, I>,
+  thing: { of(value: V, input: I, names: AskNames): ThingFacts | null }["of"],
+): Shown<V, I> => ({ ...place, thing });
+const inRow = (thing: ThingFacts | null, lines: Lines): Lines =>
+  thing === null
+    ? lines
+    : lines.map((each) => ({
+        thing,
+        // The short line can say all of it, such as an address.
+        ...(each.text.endsWith(`: ${thing.short}`) ? { row: "" } : {}),
+        ...each,
+      }));
+
 function linesOf(
   shows: AnyShows,
   input: object,
@@ -365,7 +399,10 @@ function linesOf(
     ...Object.entries(shows).flatMap(([key, place]) =>
       place.at === "target" || place.at === "out" || saidAlready(place.as ?? key, values[key])
         ? []
-        : place.lines(values[key] as never, input as never, names).map((each) => ({ ...each, of: key })),
+        : inRow(
+            place.thing?.(values[key] as never, input as never, names) ?? null,
+            place.lines(values[key] as never, input as never, names),
+          ).map((each) => ({ ...each, of: key })),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
     ...sorted(
@@ -385,8 +422,19 @@ export function inputLines(
   input: unknown,
   names: AskNames,
   titled: boolean,
-): readonly AskLine[] {
-  return labeledLines(contract, input, names, titled).map(({ text, kind }) => ({ text, kind }));
+): readonly InputLine[] {
+  return labeledLines(contract, input, names, titled).map(
+    ({ text, kind, thing, row, entry, open, rights, same }) => ({
+      text,
+      kind,
+      ...(thing ? { thing } : {}),
+      ...(row === undefined ? {} : { row }),
+      ...(entry === undefined ? {} : { entry }),
+      ...(open ? { open } : {}),
+      ...(rights ? { rights } : {}),
+      ...(same ? { same } : {}),
+    }),
+  );
 }
 /** The same lines with what `versionChanges` compares. */
 export function labeledLines(

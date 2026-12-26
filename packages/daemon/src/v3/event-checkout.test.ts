@@ -1,7 +1,17 @@
 // The code of a private repo, from a real `git http-backend` that wants the token: what a build can do to the next one, and
 // what is left when a run stops or a daemon dies.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { type CheckoutOptions, type CheckoutRequest, checkouts } from "./event-checkout.ts";
@@ -105,18 +115,23 @@ function shop(limits: Partial<CheckoutOptions> = {}) {
   });
   /** Each git with the token, and where it ran. */
   const withToken: string[][] = [];
+  let running = 0;
   const runner: Runner = {
     run: (argv, options) => bunRunner.run(argv, here(options)),
-    stream(argv, onChunk, signal, options) {
+    async stream(argv, onChunk, signal, options) {
       if (JSON.stringify(options?.env).includes(BASIC)) withToken.push([...argv]);
-      return bunRunner.stream(argv, onChunk, signal, here(options));
+      running += 1;
+      try {
+        return await bunRunner.stream(argv, onChunk, signal, here(options));
+      } finally {
+        running -= 1;
+      }
     },
   };
-  const open = () =>
-    checkouts({ data, runner, log: () => {}, remoteUrl: () => `${hub.base}shop.git`, ...limits });
-  const checkout = open();
-  const build = (revision: string, line = "cat code", more: Partial<CheckoutRequest> = {}, by = checkout) =>
-    by(
+  const remoteUrl = () => `${hub.base}shop.git`;
+  const checkout = checkouts({ data, runner, log: () => {}, remoteUrl, ...limits });
+  const build = (revision: string, line = "cat code", more: Partial<CheckoutRequest> = {}) =>
+    checkout(
       {
         cardId: "shop",
         repo: { fullName: "acme/shop", token: TOKEN, expiresAt: "x", defaultBranch: "main" },
@@ -131,7 +146,8 @@ function shop(limits: Partial<CheckoutOptions> = {}) {
         return { out, code };
       },
     );
-  return { data, dir, commit, build, open, hub, withToken, mirror: join(data, "repos", "shop.git") };
+  const mirror = join(data, "repos", "shop.git");
+  return { data, dir, commit, build, hub, withToken, mirror, running: () => running };
 }
 
 describe.skipIf(process.platform === "win32")("the code of a private repo", () => {
@@ -143,7 +159,7 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
       const two = commit({ code: "two" });
       const { out, code } = await build(two, "cat code; git log --oneline | wc -l; env; git config --list");
       expect(code).toBe(0);
-      expect(out).toMatch(/^two\s+2\n/);
+      expect(out).toMatch(/^two\s*2\n/);
       for (const text of [out, readFileSync(join(mirror, "config"), "utf8")]) {
         expect(text).not.toContain(BASIC);
         expect(text).not.toContain(TOKEN);
@@ -249,29 +265,115 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
   );
 
   it(
-    "comes after a crash that left a lock, at once or as soon as the git of the old daemon is gone for sure",
+    "comes after a crash that left a lock, once nobody can hold it any more, and says why it waits",
     async () => {
-      const { build, commit, dir, mirror, open } = shop();
+      const { build, commit, dir, mirror } = shop({ lockMs: 1500, slowMs: 50 });
       git(dir, "commit", "--quiet", "--allow-empty", "-m", "first");
       git(dir, "branch", "gone");
       await build(commit({ code: "one" }));
       git(dir, "branch", "-D", "gone");
       const two = commit({ code: "two" });
-      const all = ["packed-refs.lock", "config.lock", "HEAD.lock", "refs/heads/main.lock"];
-      const lock = (secondsAgo: number) => {
-        const at = new Date(Date.now() - secondsAgo * 1000);
-        for (const name of all) {
+      const lock = (at: Date, ...names: string[]) => {
+        for (const name of names) {
           writeFileSync(join(mirror, name), "");
           utimesSync(join(mirror, name), at, at);
         }
       };
-      lock(0);
-      expect(await build(two)).toMatchObject({ out: "two" });
-      // A daemon that just started: the git of the one before may still hold these.
-      lock(58);
-      const begun = Date.now();
-      expect(await build(two, "cat code", {}, open())).toMatchObject({ out: "two" });
-      expect(Date.now() - begun).toBeGreaterThan(1000);
+      const timed = async () => {
+        const [said, begun] = [[] as string[], Date.now()];
+        const got = await build(two, "cat code", { slow: (text) => said.push(text) });
+        expect(got).toMatchObject({ out: "two" });
+        return { said: said.join("\n"), ms: Date.now() - begun };
+      };
+      const all = ["packed-refs.lock", "config.lock", "HEAD.lock", "refs/heads/main.lock"];
+      lock(new Date(Date.now() - 60_000), ...all);
+      expect((await timed()).said).not.toContain("the lock of a git");
+      // Also one from the future ends.
+      lock(new Date(Date.now() + 3_600_000), ...all);
+      const young = await timed();
+      expect(young.said).toContain("It waits until the lock of a git that ended goes");
+      expect(young.ms).toBeGreaterThan(1400);
+      // A clean-up that still works holds this one, and no build waits for it or takes it.
+      lock(new Date(Date.now() - 60_000), "objects/maintenance.lock");
+      expect((await timed()).said).not.toContain("the lock of a git");
+      expect(existsSync(join(mirror, "objects/maintenance.lock"))).toBe(true);
+      lock(new Date(Date.now() - 13 * 3_600_000), "objects/maintenance.lock");
+      await timed();
+      expect(existsSync(join(mirror, "objects/maintenance.lock"))).toBe(false);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "has the settings that git finds out about the file system",
+    async () => {
+      const { build, commit, data } = shop();
+      const one = commit({ Readme: "one" });
+      git(data, "init", "--quiet", "fresh");
+      const about = (text: string) =>
+        text
+          .split("\n")
+          .filter((line) => /^core\.(ignorecase|precomposeunicode|filemode|symlinks)=/.test(line))
+          .toSorted();
+      const { out } = await build(one, "git config --local --list");
+      const fresh = about(git(join(data, "fresh"), "config", "--local", "--list"));
+      expect(fresh.length).toBeGreaterThan(0);
+      expect(about(out)).toEqual(fresh);
+      if (process.platform !== "darwin") return;
+      // Without them, git would track both names of the one file.
+      const renamed = await build(one, "mv Readme readme; git add -A; git ls-files");
+      expect(renamed.out.trim().split("\n")).toHaveLength(1);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "never comes with refs of an old build, and never writes through a link in the mirror",
+    async () => {
+      const { build, commit, data, mirror } = shop();
+      const one = commit({ code: "one" });
+      const two = commit({ code: "two" });
+      await build(two);
+      const refs = () => build(two, "git for-each-ref --format='%(refname)'; git log --format=%H | wc -l");
+      const clean = await refs();
+      for (const packs of [false, true]) {
+        git(mirror, "replace", "-f", two, one);
+        git(mirror, "update-ref", "refs/stash", one);
+        if (packs) git(mirror, "pack-refs", "--all");
+        expect(await refs()).toEqual(clean);
+        expect(git(mirror, "for-each-ref")).not.toMatch(/refs\/(replace|stash)/);
+      }
+      for (const name of ["HEAD", "config", "packed-refs"]) {
+        const outside = join(data, `outside-${name}`);
+        writeFileSync(outside, "mine");
+        rmSync(join(mirror, name));
+        symlinkSync(outside, join(mirror, name));
+        expect(await refs(), name).toEqual(clean);
+        expect(readFileSync(outside, "utf8"), name).toBe("mine");
+        expect(lstatSync(join(mirror, name)).isSymbolicLink(), name).toBe(false);
+      }
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "leaves no git with the token when the daemon stops, and nothing big of a fetch that failed",
+    async () => {
+      const stopping = new AbortController();
+      const { build, commit, hub, mirror, running } = shop({ stopping: stopping.signal });
+      const one = commit({ code: "one" });
+      const go = hub.hold();
+      const first = build(one);
+      await until(() => hub.seen.fetches === 1, "the fetch");
+      expect(running()).toBe(1);
+      writeFileSync(join(mirror, "objects", "pack", "tmp_pack_new"), "what came so far");
+      stopping.abort();
+      await expect(first).rejects.toThrow("the daemon stops");
+      expect(running()).toBe(0);
+      expect(existsSync(join(mirror, "objects", "pack", "tmp_pack_new"))).toBe(false);
+      await expect(build(one)).rejects.toThrow("the daemon stops");
+      go();
+      expect(hub.seen.fetches).toBe(1);
     },
     SHIM.timeout,
   );

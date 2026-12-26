@@ -53,6 +53,7 @@ import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join, relative } from "node:path";
 import { inPath } from "../backup.ts";
+import { holdPorts, withLastingPort } from "../lasting-port.ts";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import { CARD_BUSY, type DeployReport, type Healthcheck, type Service } from "../protocol.ts";
@@ -461,9 +462,21 @@ const projectInUse = (project: string, app: CardId) =>
 
 // ── the TCP proxy of blue/green port apps ────────────────────────────────────
 
+interface Upstream {
+  readonly port: number;
+  /** Whether the container of the slot has the port, and not another program. Null: Docker did not say it in time. */
+  readonly has: () => Promise<boolean | null>;
+  /** The proxy starts to refuse visitors, because `has` said no. */
+  readonly refuses: () => void;
+}
 interface Proxy {
   readonly server: Server;
-  upstream: number;
+  upstream: Upstream;
+  /** Whether `has` said yes for this upstream, and no connection was refused since. */
+  sure: boolean;
+  /** Whether the visitors who wait may go on. */
+  asking: Promise<boolean> | null;
+  refusing: boolean;
 }
 /** What the next version needs to know of a stream (kept.ts). Its slot may be another one than that of new callers. */
 interface ProxyStream {
@@ -475,17 +488,44 @@ const proxyKey = (data: string, cardId: CardId) => `${data}\0${cardId}`;
 /**
  * Listens on `127.0.0.1:<port>` and forwards each connection to the active slot. A cutover changes only the port of
  * new connections; open ones finish on the old slot until it stops.
+ *
+ * `sure`: the slot just passed its health check. Else the first connection asks Docker, because another program can have
+ * the port after a restart of the machine, and Docker can start later than the daemon. A Docker that is too busy to
+ * answer keeps nobody away from an app that runs, and the next connection asks again. Known limit: when the container
+ * stops while the daemon runs, only a refused connection makes the proxy ask again.
  */
-export async function bindProxy(data: string, cardId: CardId, port: number, upstream: number): Promise<void> {
+export async function bindProxy(
+  data: string,
+  cardId: CardId,
+  port: number,
+  upstream: Upstream,
+  sure: boolean,
+): Promise<void> {
   const key = proxyKey(data, cardId);
   const current = proxies.get(key);
   if (current !== undefined) {
-    current.upstream = upstream;
+    Object.assign(current, { upstream, sure, asking: null, refusing: false });
     return;
   }
-  const proxy: Proxy = { server: createServer(), upstream };
-  proxy.server.on("connection", (client: Socket) => {
-    const target = connect({ host: "127.0.0.1", port: proxy.upstream });
+  const proxy: Proxy = { server: createServer(), upstream, sure, asking: null, refusing: false };
+  const ask = () =>
+    (proxy.asking ??= (async (asked) => {
+      const has = await asked.has().catch(() => false);
+      // A cutover meanwhile already answered for its own slot.
+      if (proxy.upstream !== asked) return proxy.sure;
+      if (has === false && !proxy.refusing) asked.refuses();
+      Object.assign(proxy, { sure: has === true, asking: null, refusing: has === false });
+      return has !== false;
+    })(proxy.upstream));
+  proxy.server.on("connection", async (client: Socket) => {
+    client.on("error", () => client.destroy());
+    if (!proxy.sure && !(await ask())) client.destroy();
+    if (client.destroyed) return;
+    const asked = proxy.upstream;
+    const target = connect({ host: "127.0.0.1", port: asked.port });
+    target.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED" && proxy.upstream === asked) proxy.sure = false;
+    });
     stream(proxy.server, { cardId } satisfies ProxyStream, client, target);
   });
   // Who may use the port decides whoever connects to it. But it can belong to another card by now.
@@ -504,19 +544,35 @@ export function stopProxy(data: string, cardId: CardId): void {
 }
 
 export const proxyUpstream = (data: string, cardId: CardId) =>
-  proxies.get(proxyKey(data, cardId))?.upstream ?? null;
+  proxies.get(proxyKey(data, cardId))?.upstream.port ?? null;
 
-/** A loopback port that nothing listens on now, for a new slot of a port app. */
-export async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen({ host: "127.0.0.1", port: 0 }, () => resolve());
-  });
-  const address = server.address();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (address === null || typeof address === "string") throw new Error("no free loopback port");
-  return address.port;
+/**
+ * The slot `project` on this port of the machine. Its running container has the port, or it is in the network of the
+ * machine: that one publishes none, so there kitshn cannot tell. Without a running Docker the answer is no, also when it
+ * left the containers running (`live-restore`), because nobody knows then who has the port.
+ */
+function upstreamOf(
+  runner: Runner,
+  cardId: CardId,
+  project: string,
+  port: number,
+  log: (text: string) => void,
+): Upstream {
+  const has = async () => {
+    const label = `label=com.docker.compose.project=${project}`;
+    for (const filter of [`publish=${port}`, "network=host"]) {
+      const argv = ["docker", "ps", "-q", "--filter", label, "--filter", filter] as const;
+      const listed = await runner.run(argv, { timeoutMs: 10_000 });
+      if (listed.code === 0 && listed.stdout.trim() !== "") return true;
+      if (listed.timedOut) return null;
+    }
+    return false;
+  };
+  const refuses = () =>
+    log(
+      `kitshn: ${cardId} gets no visitors now, because Docker shows no running container of ${project} with the port ${port}. Another program can have it. If the app does not come back, deploy it again.`,
+    );
+  return { port, has, refuses };
 }
 
 // ── the health check ─────────────────────────────────────────────────────────
@@ -815,7 +871,10 @@ export interface RolloutDeps {
   readonly data: string;
   readonly runner: Runner;
   readonly keep: number;
+  /** The output of the deploy. */
   readonly emit: (text: string) => void;
+  /** The log of the daemon. */
+  readonly log: (text: string) => void;
   /** Called once the new record is written, so the exposures go out at once. */
   readonly onRecord?: () => void;
 }
@@ -937,12 +996,20 @@ async function runningProjects(
  * proxy as they were, and removes the new slot (never its volumes).
  */
 export const rollout = (deps: RolloutDeps, plan: RolloutPlan, source: Source): Promise<DeployReport> =>
-  withProjects(deps.data, plan.cardId, (claims) => rolloutIn(claims, deps, plan, source));
+  withProjects(deps.data, plan.cardId, (claims) => {
+    const start = (slotPort: number | null) => rolloutIn(claims, deps, plan, slotPort, source);
+    // A blue/green port app listens on a port of its own, behind the proxy on the recipe port. A recreate app listens on
+    // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up`.
+    return plan.strategy === "blue-green" && plan.port !== null
+      ? withLastingPort(deps.data, start, [plan.port])
+      : holdPorts(plan.port === null ? [] : [plan.port], () => start(plan.port));
+  });
 
 async function rolloutIn(
   claims: ProjectClaims,
   deps: RolloutDeps,
   plan: RolloutPlan,
+  slotPort: number | null,
   source: Source,
 ): Promise<DeployReport> {
   const { data, runner } = deps;
@@ -999,9 +1066,6 @@ async function rolloutIn(
   if (isSymlink(socketDir))
     throw new Error(`kitshn refuses to use symlinked socket folder ${socketDir} (K-818).`);
   mkdirSync(socketDir, { recursive: true });
-  // A blue/green port app listens on a port of its own, behind the proxy on the recipe port. A recreate app listens on
-  // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up` (below).
-  const slotPort = plan.port === null ? null : blueGreen ? await freePort() : plan.port;
   // The card's own mesh socket (mesh.ts): its folder goes read-only into every container at /run/kitshn.
   const meshFolder = process.platform === "win32" ? null : prepareMeshFolder(data, cardId);
   const env = {
@@ -1229,7 +1293,13 @@ async function rolloutIn(
         (previous !== null || others.includes(fromProject))
       )
         await down(runner, fromProject, emit, ["--timeout", "15"]);
-      await bindProxy(data, cardId, plan.port!, slotPort);
+      await bindProxy(
+        data,
+        cardId,
+        plan.port!,
+        upstreamOf(runner, cardId, project, slotPort, deps.log),
+        true,
+      );
     }
   }
 
@@ -1484,8 +1554,11 @@ export async function recoverReleases(
         rmSync(pendingFileOf(data, cardId), { force: true });
       }
       const now = readRecord(data, cardId);
-      if (now?.strategy === "blue-green" && now.port != null && now.activePort != null)
-        await bindProxy(data, cardId, now.port, now.activePort);
+      if (now?.strategy === "blue-green" && now.port != null && now.activePort != null) {
+        const project = slotProject(cardId, now.activeSlot ?? null);
+        const upstream = upstreamOf(runner, cardId, project, now.activePort, log);
+        await bindProxy(data, cardId, now.port, upstream, false);
+      }
     } catch (error) {
       log(`kitshn: could not recover the Compose app ${cardId}: ${errorText(error)}`);
     }

@@ -15,6 +15,7 @@ import {
 } from "@kitshn/core";
 import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { readAllNeed } from "../plugins/stores.ts";
+import { getsKeys } from "./things.ts";
 import { valueKeys } from "../db/store.ts";
 import { httpActionGrants } from "./http-action.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -39,14 +40,12 @@ export function actionRunNeeds(graph: Graph, card: Card, name: string, action: R
 }
 
 /** What a store gives at each run, whatever it holds by then. */
-export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, gets = "It gets"): AskLine {
+export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, it: string): AskLine {
   const held = [...valueKeys(sql, id)].sort();
   const seen = held.every((key) => names.held(id, key, "app") !== undefined);
   const now =
     held.length === 0 ? said`none` : seen ? said`${held}` : said`${held.length} that not everybody here sees`;
-  return line.differs(
-    `${gets} every key of ${names.card(id).text}, also a new one, with what it holds then. Now: ${now.text}`,
-  );
+  return getsKeys(id, it, names.card(id), now.text);
 }
 /** The keys that each run of an Action gets, as they are then. `it`: how the line names the Action. */
 export function keysDiffer(sql: SqlStorage, action: RecipeAction, names: AskNames, it = "It"): AskLine[] {
@@ -59,6 +58,6 @@ export function keysDiffer(sql: SqlStorage, action: RecipeAction, names: AskName
     ...(keys.length === 0
       ? []
       : [line.differs(`${it} ${said`sends the keys ${keys}, with what they hold then.`.text}`)]),
-    ...secrets.map((id) => storeDiffers(sql, id, names, `${it} gets`)),
+    ...secrets.map((id) => storeDiffers(sql, id, names, it)),
   ];
 }

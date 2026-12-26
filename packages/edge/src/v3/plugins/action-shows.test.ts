@@ -18,6 +18,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     open: () => false,
     uses: () => false,
     spends: () => false,
+    machineOf: () => null,
     onMachine: () => false,
     icon: () => null,
     config: (_cardId, capability) => (capability === "actions" ? before : null),
@@ -98,6 +99,8 @@ describe.each(["actions.configure", "deploy.start"])("the Actions of %s", (op) =
     );
     expect(page(op, from("test", "live"), from("live", "test")).first).toEqual([
       "Action sync: it gets every key of: test, live (a later one wins a name that both have) (before: live, test (a later one wins a name that both have))",
+      '"sync" gets every key of test, also new ones.',
+      '"sync" gets every key of live, also new ones.',
     ]);
   });
 

@@ -17,9 +17,9 @@ describe("the page of a release", () => {
     await live(site, PAGE, { active: shared("control") });
     const { view, first } = await asks(site, { ...PAGE, "index.html": "two" }, { active: shared("view") });
     expect(first).toEqual([
+      "Files: 1 changed",
       "Collection entries: whoever may open the app can now read an entry (before: whoever controls the app)",
       "Uploads: whoever may open the app can now read a file (before: whoever controls the app)",
-      "Files: 1 changed",
     ]);
     // The title names the app and its address. The IDs of the release stand in Details.
     expect(view.text).toBe(`release a new version of Report (${site.cardId}) at https://${HOST}`);
@@ -108,10 +108,10 @@ describe("the page of a release", () => {
     const { view, first } = await asks(site, PAGE, { active: { collections: { notes: {} } }, spa: true });
     expect(view.text).toBe(`publish Report (${site.cardId}) at https://${HOST}`);
     expect(first).toEqual([
-      expect.stringMatching(/^Collection notes: .* can read an entry\. .* can delete one\.$/),
-      `Address: ${HOST}`,
-      "An address without a file now shows the page index.html.",
       "Publishes 3 files.",
+      `Address: ${HOST}`,
+      expect.stringMatching(/^Collection notes: .* can read an entry\. .* can delete one\.$/),
+      "An address without a file now shows the page index.html.",
     ]);
   });
 

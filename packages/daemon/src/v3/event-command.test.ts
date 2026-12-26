@@ -2,7 +2,8 @@
 // becomes of it when its daemon or its lease goes.
 import { NO_RECIPE_RUNTIME, type Printed } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -10,6 +11,8 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -488,10 +491,12 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         expect(error).toBeInstanceOf(NoCode);
         expect((error as NoCode).shown).toContain("The fetch of the repository stopped: no data came");
         expect(last - begun).toBeGreaterThan(idleMs * 2);
-        // A git that nobody knows of any more could still write to it, so it goes when it is old.
-        expect(packs(mirror())).toEqual(["tmp_pack_mine"]);
+        // What it got so far goes at once. One that a daemon before left goes when it is old.
+        expect(packs(mirror())).toEqual([]);
+        const old = join(mirror(), "objects", "pack", "tmp_pack_old");
+        writeFileSync(old, "x");
         const hourAgo = new Date(Date.now() - 3_600_000);
-        utimesSync(join(mirror(), "objects", "pack", "tmp_pack_mine"), hourAgo, hourAgo);
+        utimesSync(old, hourAgo, hourAgo);
         const next = world(repo.dir);
         mkdirSync(join(next.data, "repos"));
         renameSync(mirror(), join(next.data, "repos", "shop.git"));
@@ -548,10 +553,10 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const cleanups: string[] = [];
       const runner: Runner = {
         ...bunRunner,
-        async run(argv, options) {
-          const ran = await bunRunner.run(argv, options);
+        async stream(argv, ...rest) {
+          const code = await bunRunner.stream(argv, ...rest);
           if (argv.includes("gc")) cleanups.push(argv.at(-2)!);
-          return ran;
+          return code;
         },
       };
       const limits = { now: () => Date.now() + ahead, manyPacks: 3 };
@@ -572,7 +577,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         const repo = source();
         git(repo.dir, "config", "uploadpack.allowFilter", "true");
         git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
-        const { build, cleanups, data, mirror, pass } = days(repo);
+        const { build, cleanups, data, mirror, pass, start } = days(repo);
         await build();
         git(repo.dir, "checkout", "--quiet", "main");
         const change = (text: string) => {
@@ -589,7 +594,19 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         const before = count(mirror);
         expect(before.packs).toBeGreaterThan(3);
         pass(DAY + 1);
+        // A build that still borrows from the mirror keeps it as it is, also when another one ends.
+        const go = join(data, "go");
+        const long = start(
+          "github.pushed",
+          pushed(forced, "main"),
+          `touch ${go}.in; while [ ! -e ${go} ]; do sleep 0.05; done; git log --oneline | wc -l`,
+        );
+        await until(() => existsSync(`${go}.in`), "the long build", SHIM.waitMs);
         await build(forced);
+        await Bun.sleep(200);
+        expect(cleanups).toEqual([]);
+        writeFileSync(go, "");
+        expect(await long.end).toEqual(passed);
         await until(() => cleanups.length > 0, "the cleanup", SHIM.waitMs);
         expect(cleanups).toEqual(["gc"]);
         expect(count(mirror).packs).toBeLessThan(before.packs);
@@ -605,12 +622,17 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         expect(cleanups).toHaveLength(1);
         const loose = join(data, "loose");
         mkdirSync(loose);
-        const files = Array.from({ length: 9000 }, (_each, n) => join(loose, String(n)));
-        for (const [n, file] of files.entries()) writeFileSync(file, `loose ${n}`);
-        spawnSync("git", ["--git-dir", mirror, "hash-object", "-w", "--stdin-paths"], {
-          input: files.join("\n"),
-        });
-        expect(count(mirror).loose).toBeGreaterThan(8900);
+        // The daemon looks into one of the 256 folders, as git does. These all go there.
+        const files: string[] = [];
+        for (let n = 0; files.length < 30; n++) {
+          const text = `loose ${n}`;
+          const id = createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex");
+          if (!id.startsWith("17")) continue;
+          files.push(join(loose, String(n)));
+          writeFileSync(files.at(-1)!, text);
+        }
+        git(mirror, "hash-object", "-w", ...files);
+        expect(count(mirror).loose).toBeGreaterThanOrEqual(30);
         const longAgo = new Date(Date.now() - 15 * DAY);
         const objects = join(mirror, "objects");
         for (const folder of readdirSync(objects).filter((name) => /^[0-9a-f]{2}$/.test(name)))
@@ -633,6 +655,15 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         const other = join(data, "repos", "gone.git");
         await build();
         git(data, "init", "--quiet", "--bare", other);
+        // A build of an older kitshn could put a link there. Nobody writes through it, and what it names stays.
+        const outside = join(data, "outside");
+        writeFileSync(outside, "mine");
+        rmSync(join(mirror, "kitshn-used"));
+        symlinkSync(outside, join(mirror, "kitshn-used"));
+        await build();
+        expect(readFileSync(outside, "utf8")).toBe("mine");
+        mkdirSync(join(data, "a-folder"));
+        symlinkSync(join(data, "a-folder"), join(data, "repos", "linked.git"));
         const open = (ahead: number) =>
           checkouts({
             data,
@@ -651,6 +682,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         pass(2 * DAY);
         await build();
         await until(() => !existsSync(other), "the end of the other mirror", SHIM.waitMs);
+        expect(existsSync(join(data, "a-folder"))).toBe(true);
         expect(existsSync(mirror)).toBe(true);
         // The daemon looks when it starts too.
         open(62 * DAY);

@@ -7,10 +7,13 @@ import {
   detail,
   said,
   type AskLine,
+  type InputLine,
   type AskNames,
+  type ThingFacts,
   type Said,
   type SiteArtifactFile,
 } from "@kitshn/core";
+import { settingsRow } from "../kernel/site-standing.ts";
 import { MACHINE_VISITORS, visitorsReachKitshn, type ActiveConfig } from "@kitshn/core/active-site";
 import { siteFallback, type SiteSpa } from "@kitshn/core/paths";
 import { some, stays } from "./entry-shows.ts";
@@ -81,7 +84,7 @@ const without = (all: readonly string[], less: readonly string[]) =>
   all.filter((each) => !less.includes(each));
 
 interface Part {
-  readonly lines: readonly AskLine[];
+  readonly lines: readonly InputLine[];
   readonly same: readonly Said[];
 }
 
@@ -99,9 +102,11 @@ function addressChanges({ cardId, hostnames, hostnamesBefore }: ReleaseView, nam
 }
 
 const pageFor = (spa: string | null) => (spa === null ? said`"Not found"` : said`the page ${spa}`);
+/** It takes something away, such as a header that protected the visitors. */
+const opens = (each: Said): InputLine => ({ ...deciding(each), open: true });
 function serveChanges({ before, serves }: ReleaseView): Part {
   const was: Partial<Serves> = before === null ? SERVES_NOTHING : before.serves;
-  const lines: AskLine[] = [];
+  const lines: InputLine[] = [];
   const same: Said[] = [];
   if (serves.spa !== undefined && serves.spa !== was.spa) {
     const old = before === null || was.spa === undefined ? said`` : said` (before: ${pageFor(was.spa)})`;
@@ -123,19 +128,19 @@ function serveChanges({ before, serves }: ReleaseView): Part {
     const now = headers[name];
     if (now === old[name]) same.push(said`the header ${name}`);
     else if (now === undefined)
-      lines.push(deciding(said`The answers no longer have the header ${name} (before: ${old[name]!}).`));
+      lines.push(opens(said`The answers no longer have the header ${name} (before: ${old[name]!}).`));
     else {
       const earlier = old[name] === undefined ? said`` : said` (before: ${old[name]})`;
       lines.push(deciding(said`Each answer now has the header ${name}: ${now}${earlier}`));
     }
   }
   if (was.headers === undefined)
-    lines.push(deciding(said`The answers lose each other header that a release set before.`));
+    lines.push(opens(said`The answers lose each other header that a release set before.`));
   return { lines, same };
 }
 
 /** `_headers` and `_redirects`. kitshn compares their checksums, so the page cannot say what is in them. */
-function ruleChanges({ machine, before, manifest }: ReleaseView): readonly AskLine[] {
+function ruleChanges({ machine, before, manifest }: ReleaseView): readonly InputLine[] {
   if (machine !== null) return [];
   return Object.entries(RULES).flatMap(([name, decides]) => {
     const shaOf = (all: Files | null | undefined) => all?.find(({ path }) => path === name)?.sha256;
@@ -143,7 +148,7 @@ function ruleChanges({ machine, before, manifest }: ReleaseView): readonly AskLi
     const old = shaOf(before?.files);
     const unknown = before !== null && before.files === null;
     if (now === old) return [];
-    if (now === undefined) return [deciding(said`The file ${name} goes. It decided ${decides}.`)];
+    if (now === undefined) return [opens(said`The file ${name} goes. It decided ${decides}.`)];
     const how = unknown
       ? said`comes with this release`
       : before === null
@@ -259,7 +264,8 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   const serves = serveChanges(release);
   const all = fileChanges(release);
   // The features and the addresses can both bring the one line that says that everybody can open the app.
-  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...ruleChanges(release)])];
+  const rules = ruleChanges(release);
+  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...rules])];
   const decides = what.filter(({ kind }) => kind !== "detail");
   const rest = said`What the app does and who can open it stay the same.`;
   const summary =
@@ -270,6 +276,19 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         : all.lines.length > 0
           ? [...all.lines, deciding(rest)]
           : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
+  const files: ThingFacts = {
+    kind: "files",
+    name: manifest.files.length === 1 ? "1 file" : `${manifest.files.length} files`,
+    short:
+      before === null
+        ? "Publishes the app"
+        : all.counts !== null
+          ? all.counts.text
+          : all.lines.length > 0
+            ? "Replaces all files of the app"
+            : "The same files as before",
+    group: "now",
+  };
   const place = machine === null ? said`kitshn itself` : said`the machine ${names.card(machine)}`;
   // Only a machine applies these settings of a recipe. Nobody gets such a header, so its value can be a secret.
   const unused =
@@ -283,10 +302,16 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         ];
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
-    ...decides,
-    ...summary,
-    ...what.filter(({ kind }) => kind === "detail"),
-    ...all.names,
+    ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
+    // Where the app answers and whom that lets in stands open.
+    ...hosts.lines,
+    ...settingsRow(
+      what.filter((each) => !hosts.lines.includes(each)),
+      [
+        ...(serves.lines.some(({ open }) => !open) ? ["how it answers"] : []),
+        ...(rules.length > 0 ? ["its _headers and _redirects"] : []),
+      ],
+    ),
     ...(unused.length === 0
       ? []
       : [detail(said`Has no effect, because the app runs on no machine: ${unused}`)]),
