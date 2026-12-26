@@ -37,6 +37,7 @@ import {
   seed,
   send,
   settled,
+  shown,
   view,
   wireRepo,
   wiresOfRepo,
@@ -50,11 +51,12 @@ describe("who gets the question", () => {
     const request = (await view(object, askId))!;
     expect(request).toMatchObject({ approver: "ana", oneUse: true });
     // Nothing in it reads as access to the Room or the domain.
-    expect(request.effects).toEqual([
+    expect(shown(request)).toEqual([
       'Create Worker app "app" at shop.example.com.',
       "acme/shop has no app here yet. Check that the name is yours. Its GitHub number is 777.",
       "Give the deployer permanent control of the new card.",
     ]);
+    expect(request.effects).toContain("Its recipe is stored for the map");
     expect(await wiresOfRepo(object)).toEqual([]);
     // The answer counts once, whatever the client sends.
     expect(await respond(object, askId, { duration: "forever" })).toMatchObject({

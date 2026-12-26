@@ -110,6 +110,7 @@ import {
   parseWireRequirements,
   decodeExecOpInput,
   decodeOpInput,
+  decodeEventOpInput,
   decodeStatsOpInput,
   isExecOpName,
   effectiveAudience,
@@ -312,8 +313,8 @@ import {
 import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
-import { limitedShare } from "./limited-share.ts";
-import { deployCovers } from "./run-approvals.ts";
+import { limitedShare, passkeyShare } from "./limited-share.ts";
+import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -1066,6 +1067,7 @@ async function lookFirst(
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else if (isEventOp(name)) decodeOr(() => decodeEventOpInput(name, rawInput));
   else plugins.registry.prepare(name, rawInput);
   // The request ID belongs to the call that somebody sent.
   const { requestId: _id, ...rest } = plugins;
@@ -2950,6 +2952,48 @@ async function runPrepared(
     copied !== null ||
     (name === "deploy.preview_remove" && removesPreview(graph, caller, call.input, now)) ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
+  if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
+    const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const rule = evaluateRule(graph, asker, now);
+    // What the caller holds alone says nothing about the share for the rest.
+    const missing = rule.verdict === "refuse" && rule.reason === "missing" ? rule.missing : [];
+    const several = () =>
+      limitedShare(
+        sql,
+        graph,
+        caller.memberId,
+        missing.map(({ requirement }) => requirement),
+        now,
+        name,
+      ) !== null;
+    // One person can still be asked for it alone.
+    if (missing.length > 0 && several()) {
+      const mine = (need: Requirement) => deployCovers(sql, graph, caller, [need], name, now);
+      const { input: part, kept } = call.op.withDeploy(
+        call.input,
+        (cardId) => call.requirements.every((need) => need.targetId !== cardId || mine(need)),
+        caller.oidcRepoId!,
+      );
+      const says = (data: object) => ({ ...data, kept });
+      if (part === null)
+        return {
+          result: { ok: true, data: says({ repoId: caller.oidcRepoId, replaced: false }) },
+          events: [],
+        };
+      const stored = await runPrepared(
+        storage,
+        caller,
+        { ...call, input: part, requirements: call.requirements.filter(mine) },
+        part,
+        now,
+        plugins,
+        deploy,
+      );
+      return stored.result.ok
+        ? { ...stored, result: { ok: true, data: says(stored.result.data as object) } }
+        : stored;
+    }
+  }
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
     unchecked || started || covered
@@ -3191,7 +3235,9 @@ function selfCheckedRefusal(
   );
   // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
-  const limit = limitedShare(sql, graph, caller.memberId, [need], now, call.name);
+  const limit =
+    limitedShare(sql, graph, caller.memberId, [need], now, call.name) ??
+    passkeyShare(graph, caller.memberId, [need], now);
   return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
@@ -3371,15 +3417,9 @@ export function refusal(
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
-  const limit = limitedShare(
-    sql,
-    graph,
-    viewer,
-    verdict.missing.map(({ requirement }) => requirement),
-    now,
-    name,
-    share,
-  );
+  const missing = verdict.missing.map(({ requirement }) => requirement);
+  const limit =
+    limitedShare(sql, graph, viewer, missing, now, name, share) ?? passkeyShare(graph, viewer, missing, now);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 
@@ -3707,7 +3747,8 @@ export function createAsk(
     };
   }
   const finished = ask.tryOut?.();
-  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now, finished);
+  const said = { ...ask, lines: [...(ask.lines ?? []), ...recipeLine(op, ask.repoRun)] };
+  const described = describeAsk(storage.sql, graph, caller, said, approver, argsHash, now, finished);
   const base: AskSpec = {
     ...described,
     pending: ask.pending.map(({ requirement }) => ({
@@ -4259,7 +4300,7 @@ function saysTheSame(
   );
   // `createAsk` leaves out an input that another line says already.
   return (
-    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&
+    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || text === STORES_RECIPE) &&
     [...now].every((text) => effects.includes(text))
   );
 }

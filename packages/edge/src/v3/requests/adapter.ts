@@ -1,4 +1,3 @@
-import type { SignedOut } from "../kernel/openers.ts";
 import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
@@ -10,7 +9,7 @@ import {
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
-import { randomId, type Sessions, allow, Refused, steady } from "../identity/session.ts";
+import { type Ending, randomId, type Sessions, allow, Refused, steady } from "../identity/session.ts";
 import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
@@ -644,7 +643,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     disown: (id: string) =>
       s.store.transactionSync(() => {
         const own = login && s.starter(login.sessionRef).login;
-        let ends: SignedOut = { member: identity.memberId, logins: [], stays: [] };
+        let ends: Ending = { member: identity.memberId, logins: [], stays: [], signIns: [] };
         const result = requests.disown(
           id,
           context().actor,
@@ -652,20 +651,20 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
           (review) => {
             if (current(review)) return { reason: "this-login" };
             const sender = review.startedBy?.login;
-            if (sender !== undefined) ends = s.ending(sender, identity.memberId, own ?? "");
+            if (sender !== undefined) ends = s.ending([sender], identity.memberId, own ?? "");
             return null;
           },
           () => ends.logins,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
         const { startedBy, ...rest } = result.value;
-        const signIns = startedBy ? s.signIns(startedBy.login) : [];
-        const here = login !== null && s.shares(login.sessionRef, signIns);
+        const here = login !== null && s.shares(login.sessionRef, ends.signIns);
         const ended = startedBy !== null && s.lives(startedBy.login);
-        s.end(signIns, ends.logins);
+        if (startedBy !== null) s.end(ends);
         const name = startedBy?.name ?? "The other login";
         return { name, ended, here, ends, ...rest };
       }),
+    endRequests: (logins: readonly string[]) => requests.endOf(identity.memberId, logins, s.now()).length,
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),
     answerRequirements: (response: RequestResponse) =>

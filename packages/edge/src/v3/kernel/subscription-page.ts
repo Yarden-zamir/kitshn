@@ -10,6 +10,7 @@ import {
   resolveRunOnRef,
   said,
   spanText,
+  timeText,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type ThingFacts,
@@ -21,10 +22,20 @@ import {
   type Requirement,
   type SubscriptionSpec,
   type CardId,
+  BY_CALL,
+  lost,
+  type Aftermath,
 } from "@kitshn/core";
 import { concurrencyOf, oneChance } from "@kitshn/core/subscription-rules";
 import { coversNothing } from "./command-page.ts";
-import { DEFAULT_MAX_ATTEMPTS, eventNeeds, keyNeeds, machinesOf, runNeed } from "./pubsub.ts";
+import {
+  DEFAULT_MAX_ATTEMPTS,
+  eventNeeds,
+  keyNeeds,
+  machinesOf,
+  runNeed,
+  type Subscription,
+} from "./pubsub.ts";
 import type { Page } from "./service-page.ts";
 import { storeDiffers } from "./action-needs.ts";
 import {
@@ -431,3 +442,64 @@ const factsOf = (spec: SubscriptionSpec) => [
     : []),
   ...limitsOf(spec),
 ];
+
+export type StopOp = "subscriptions.end" | "subscriptions.delete" | "deliveries.cancel";
+/** The page for somebody who needs approvals to stop what an event starts for somebody else. */
+export function stopPage(
+  op: StopOp,
+  {
+    id,
+    spec,
+    owner,
+    createdAt,
+    request,
+  }: Pick<Subscription, "id" | "spec" | "owner" | "createdAt" | "request">,
+): Page & {
+  readonly headline: string;
+  readonly after: Aftermath;
+} {
+  const what = spec.recipe ? `"${spec.recipe.name}"` : `the work for ${WORDS[spec.on][0]}`;
+  const says: Record<StopOp, readonly [string, readonly string[]]> = {
+    "subscriptions.end": [
+      `Stop ${what}`,
+      [
+        "It starts nothing any more. A run that goes on now ends by itself.",
+        "It stays on its card. Whoever set it up can ask for new approvals.",
+      ],
+    ],
+    "subscriptions.delete": [
+      `Delete ${what}`,
+      [
+        "It starts nothing any more, and its open runs end.",
+        spec.recipe === undefined
+          ? "Only whoever set it up can make it again."
+          : `The next deploy of its recipe brings it back. ${request === undefined ? "To stop it for good, take it out of the recipe." : "To stop it for good, end it instead."}`,
+      ],
+    ],
+    "deliveries.cancel": [
+      `Cancel one run of ${what}`,
+      ["This one run stops. The next event starts another one.", "What the run did until then stays done."],
+    ],
+  };
+  const [headline, lines] = says[op];
+  return {
+    fields: [],
+    headline,
+    after:
+      op === "subscriptions.end" || (op === "subscriptions.delete" && spec.recipe !== undefined)
+        ? BY_CALL
+        : lost("Nothing brings it back."),
+    inputs: (names): AskLine[] => [
+      line.decides(said`Set up by ${names.member(owner)} on ${timeText(createdAt)}`.text),
+      line.decides(`It starts when ${whenOf(spec, names)}.`),
+      ...lines.map((text) => line.decides(text)),
+      line.detail(`Its ID is ${id}.`),
+      // The command can hold something that not every approver may read.
+      line.detail(
+        spec.handler.kind === "op"
+          ? `It starts the operation ${spec.handler.op}.`
+          : `It starts a ${spec.handler.kind === "recipe" ? "function of a recipe" : "command on a machine"}.`,
+      ),
+    ],
+  };
+}

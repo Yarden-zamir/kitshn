@@ -31,6 +31,8 @@ export interface RequestActions {
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
     others: number;
   };
+  /** Closes the open requests of this person that these logins sent, and says how many. */
+  endRequests(logins: readonly string[]): number;
   answer(response: RequestResponse): boolean;
   answerRequirements(
     response: RequestResponse,

@@ -102,6 +102,10 @@ describe("a thousand requests", () => {
     });
     expect(none.rowsRead - alone.rowsRead).toBeLessThan(20);
     for (const each of [all, more, none]) expect(each.rowsWritten).toBe(0);
+    // A search looks at the words of each request that is for the reader.
+    const search = await measured(f, () => jo.history("?q=nothingmatches"));
+    console.log("HISTORY of 1,000 requests, a search without a match, rows read:", search.rowsRead);
+    expect(search.rowsRead).toBeLessThan(12_000);
     // Whoever was asked and may not open them any more is the dearest: each one has to be looked at.
     f.sql.exec("DELETE FROM request_answers");
     f.sql.exec("DELETE FROM wires WHERE who='jo'");
@@ -214,6 +218,22 @@ scenario("Expired is only for time that ran out", async (f) => {
   expect(found.get(other)).toMatchObject({ state: "expired", changed: true });
   expect((await sam.inbox(other))[0]).toMatchObject({ state: "stale" });
   expect(rows(await sam.history("?q=changed")).map(({ askId }) => askId)).toEqual([other]);
+});
+
+scenario("an ordinary request says Changed when another one or the app itself took its place", async (f) => {
+  putWire(f.sql, { ...owner, id: "sams", who: "sam", targetId: "garden", asks: "owner" });
+  const sam = await f.login("sam", true);
+  expect((await sam.op("room.rename", input)).ok).toBe(true);
+  const row = async () => rows(await f.admin.history())[0];
+  expect(await row()).toMatchObject({ state: "pending" });
+  const [{ id }] = f.sql.exec<{ id: string }>("SELECT id FROM asks").toArray() as [{ id: string }];
+  f.sql.exec("UPDATE asks SET state='expired' WHERE id=?", id);
+  expect(await row()).not.toHaveProperty("changed");
+  for (const mark of ["replaced", "exists", "changed"]) {
+    f.sql.exec(`UPDATE asks SET spec=json_set(spec,'$.${mark}',json('true')) WHERE id=?`, id);
+    expect(await row()).toMatchObject({ state: "expired", changed: true });
+    f.sql.exec(`UPDATE asks SET spec=json_remove(spec,'$.${mark}') WHERE id=?`, id);
+  }
 });
 
 scenario("the Room filter finds a request about a card that the person sees", async (f) => {

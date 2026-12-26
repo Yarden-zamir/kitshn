@@ -1686,9 +1686,6 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
   // Only a production deploy stores the recipe and keeps its subscriptions in step: a preview or a skipped branch never
   // changes them, and kitshn refuses event ops to a pull request run.
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
-  // Only the GitHub repo can save its recipe. A local call can raise an Ask that cannot succeed.
-  if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
-    await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
@@ -1700,6 +1697,9 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
         null,
       )
     : "ok";
+  // After the subscriptions, because their approvals cover the recipe too. Only the GitHub repo can save it.
+  if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
+    await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
   if (failed || synced === "failed") return EXIT.failed;
   const done = [...results.values()].filter((result) => result === "done").length;
   if (synced === "ok" && done === results.size) return EXIT.ok;
@@ -1722,6 +1722,10 @@ async function saveRecipe(
   if (!answer.ok)
     io.err(
       `kitshn: warning: the compiled recipe was not stored (${"error" in answer ? answer.error.message : "it waits for approval"}).`,
+    );
+  else if (isRecord(answer.data) && Array.isArray(answer.data["kept"]))
+    io.err(
+      `kitshn: the approvals of this run do not cover the stored recipe of ${answer.data["kept"].join(", ")}. The map goes on with the one from before, if there is one.`,
     );
 }
 

@@ -494,7 +494,9 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <span className="label">
           Call · <span className="mono">{item.op}</span>
         </span>
-        <pre className="history-code mono">{item.text}</pre>
+        <pre className="history-code mono">
+          <RequestText value={item.text} />
+        </pre>
         <Review item={item} />
       </section>
       {item.intent !== null && (

@@ -35,6 +35,8 @@ export interface CardEventsProps {
   readonly source: EventsSource;
   /** Changes when the map changes (a subscription made or deleted elsewhere), so the section loads again. */
   readonly refreshKey: string;
+  /** The viewer looks inside this card on approvals now, and the look shows its events. */
+  readonly looks?: boolean | undefined;
 }
 
 /** The deliveries that one card shows at once; the CLI lists more (`deliveries.list`). */
@@ -42,10 +44,10 @@ const SHOWN_DELIVERIES = 20;
 
 /** Events: nothing for a card that no subscription the viewer sees is about. */
 export function CardEvents(props: CardEventsProps) {
-  const { card, graph, viewer, source, refreshKey } = props;
+  const { card, graph, viewer, source, refreshKey, looks = false } = props;
   const loaded = useLoad(
-    (call) => source.list(call),
-    `${card.id} ${refreshKey}`,
+    (call) => source.list(call, looks ? card.id : undefined),
+    `${card.id} ${refreshKey} ${looks}`,
     0,
     (data) => (data.locked ? (data.refusal ?? "") : null),
   );

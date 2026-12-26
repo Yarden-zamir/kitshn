@@ -91,6 +91,7 @@ export async function fixture(state: DurableObjectState) {
         preparePolicy: async () => {
           if (flags.outage) throw new Refused({ reason: "provider-unreachable" });
         },
+        authorizeKey: () => true,
         runtime,
       };
     }

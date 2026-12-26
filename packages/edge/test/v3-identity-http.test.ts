@@ -65,6 +65,7 @@ async function fixture(state: DurableObjectState) {
       return {
         answer: (r) => r.action === "approve" && r.nonce === "row-nonce",
         answerRequirements: () => [],
+        endRequests: () => 0,
         issueProof: (r, m) => issue(sessions, binding(r), m === "access" ? "access" : `key:${m.keyId}`),
         submitProof: async (r, nonce, e) =>
           prove(
@@ -141,8 +142,8 @@ async function fixture(state: DurableObjectState) {
     });
     return worker.fetch(request, bindings);
   };
-  const login = async () => {
-    const r = await call("capabilities", { version: 1 });
+  const login = async (jwt = token) => {
+    const r = await call("capabilities", { version: 1 }, {}, jwt);
     expect(r.status).toBe(200);
     return { "Kitshn-Login": (await r.json<{ handle: string }>()).handle };
   };
@@ -331,15 +332,18 @@ scenario(
   "the inbox never returns private session IDs and scoped revocation excludes the caller",
   async ({ login, call, sql }) => {
     const h = await login();
-    const other = await login();
+    // Signed in at another moment, so it is another sign-in at Cloudflare.
+    const now = Math.floor(Date.now() / 1000);
+    const elsewhere = await accessToken("admin", { email }, { issuedAt: now - 60, expiresAt: now + 200 });
+    const other = await login(elsewhere);
     const inbox = await (await call("inbox", {}, h)).json<{ sessions: { id: string }[] }>();
     expect(inbox.sessions.length).toBe(1);
     for (const row of sql.exec<{ id: string }>("SELECT id FROM auth_sessions"))
       expect(JSON.stringify(inbox)).not.toContain(row.id);
     const data = { kind: "sessions", target: inbox.sessions[0]!.id };
-    expect((await call("revoke", data, other)).ok).toBe(false);
+    expect((await call("revoke", data, other, elsewhere)).ok).toBe(false);
     expect((await call("revoke", data, h)).ok).toBe(true);
-    expect((await call("refresh", {}, other)).ok).toBe(false);
+    expect((await call("refresh", {}, other, elsewhere)).ok).toBe(false);
     expect((await call("refresh", {}, h)).ok).toBe(true);
   },
 );

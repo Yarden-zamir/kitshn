@@ -360,8 +360,15 @@ interface OpBase<I extends Schema.Top> {
   }>;
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
-  /** It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). */
-  readonly withDeploy?: true;
+  /**
+   * It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). It asks nobody: `input`
+   * is the part that people approved, or null, and `kept` names what stays as it was.
+   */
+  withDeploy?(
+    input: I["Type"],
+    approved: (cardId: string) => boolean,
+    repoId: string,
+  ): { readonly input: I["Type"] | null; readonly kept: readonly string[] };
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
    * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and

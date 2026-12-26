@@ -18,14 +18,13 @@ import {
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
-import { signsInToSites } from "../kernel/content.ts";
-import { openPorts, outsideOf } from "../kernel/openers.ts";
 import { onceSql } from "../db/cost.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
+import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -184,7 +183,7 @@ export function runtimeRequests(
     },
     list(actor, opened) {
       /** Asked before the person signs that login out. */
-      let sites: boolean | undefined;
+      const leaves = leftOpen(s, actor.member);
       const keepsOpen = (id: string, { login }: RequestView) => {
         if (!login || login.current || login.ended) return {};
         const [by] = s.sql
@@ -193,10 +192,7 @@ export function runtimeRequests(
             id,
           )
           .toArray();
-        const who = s.ending(by!.login, actor.member, s.starter(actor.id).login);
-        const ports = openPorts(s.sql, outsideOf(s.sql, who, s.now()));
-        sites ??= signsInToSites(s.sql, actor.member as MemberId, s.now());
-        return { ...(ports.length > 0 ? { ports } : {}), ...(sites ? { sites } : {}) };
+        return leaves(s.ending([by!.login], actor.member, s.starter(actor.id).login));
       };
       const api = actions(actor);
       const names = requestNames(s.sql, actor.member as MemberId, s.now());

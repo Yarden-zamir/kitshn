@@ -71,6 +71,44 @@ type Login = {
 export type Session = Pick<Login, "id" | "member" | "expires" | "device">;
 const publicSession = ({ id, member, expires, device }: Login): Session => ({ id, member, expires, device });
 
+/** Every login that ends, and every sign-in at Cloudflare that ends with them. */
+export interface Ending extends SignedOut {
+  readonly signIns: readonly Login[];
+}
+/** What `auth_signouts` holds for the passkey sign-ins of a person: when it says that they ran out, all of them did. */
+const passkeysOf = (member: string) => digest("passkeys:" + member);
+/**
+ * Whether a passkey sign-in is from before this person last signed a login out. It names no login, so nobody can say
+ * whose it is. One that comes with a login that goes on still counts: Cloudflare gives that browser no newer one before
+ * the old one runs out, ten minutes after it began.
+ */
+export function passkeyEnded(
+  sql: SqlStorage,
+  { member, issued, handle }: { member: string; issued: number; handle: string | undefined },
+  now: number,
+): boolean {
+  const [ended] = sql
+    .exec<{ expires: number }>(
+      "SELECT expires FROM auth_signouts WHERE digest=? AND expires>?",
+      passkeysOf(member),
+      now,
+    )
+    .toArray();
+  // Cloudflare says it in whole seconds, by a clock that can be a second ahead.
+  if (ended === undefined || issued > ended.expires - accessWindow) return false;
+  return (
+    handle === undefined ||
+    sql
+      .exec(
+        `SELECT 1 FROM auth_sessions WHERE handle_hash=? AND active=1 AND member=?
+          AND digest NOT IN (SELECT digest FROM auth_signouts)`,
+        digest(handle),
+        member,
+      )
+      .toArray().length === 0
+  );
+}
+
 export class Sessions {
   constructor(
     readonly store: IdentityStore,
@@ -379,34 +417,72 @@ export class Sessions {
       .toArray();
     return [login, ...others.map((each) => each.login)];
   }
-  /** What ends when somebody signs this login out. `own`: the login that says it, which ends only with a shared sign-in. */
-  ending(login: string, member: string, own: string): SignedOut {
-    const logins = this.endsWith(login).filter((each) => each !== own);
-    const over = new Set(this.signIns(login).map((each) => each.digest));
-    const others = this.sql
+  /**
+   * What ends when somebody signs these logins out. `own`: the login that says it. It is among them only when its own
+   * device goes, and then its sign-in stays. With another one that shares its sign-in it ends as well (`shares`).
+   */
+  ending(signedOut: readonly string[], member: string, own: string): Ending {
+    const out = signedOut.filter((login) => login !== own);
+    const signIns = out.flatMap((login) => this.signIns(login));
+    const logins = [...new Set(out.flatMap((login) => this.endsWith(login)))].filter((each) => each !== own);
+    if (out.length < signedOut.length) logins.push(own);
+    const over = new Set(signIns.map(({ digest }) => digest));
+    const stays = this.sql
       .exec<{ login: string }>(
         "SELECT handle_hash AS login FROM auth_sessions WHERE member=? AND active=1 AND expires>?",
         member,
         this.now(),
       )
       .toArray()
-      .filter((each) => !logins.includes(each.login) && each.login !== login);
-    const stays = others
+      .filter((each) => !logins.includes(each.login))
       .flatMap((each) => this.signIns(each.login).map((row) => row.digest))
       .filter((each) => !over.has(each));
-    return { member, logins, stays };
+    return { member, logins, stays, signIns };
   }
   /**
-   * Ends sign-ins, and keeps their Access assertions from starting a new login. `logins` never renew with another
-   * sign-in either, also one whose last assertion ran out.
+   * Ends them, and keeps their Access assertions from starting a new login. The logins never renew with another sign-in
+   * either, also one whose last assertion ran out. The passkey sign-ins of this person end too (`passkeyEnded`).
    */
-  end(signIns: readonly Login[], logins: readonly string[]) {
-    for (const { digest, expires } of signIns)
-      this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
-    this.sql.exec(
+  end({ member, logins, signIns }: Pick<Ending, "member" | "logins" | "signIns">) {
+    let ended = this.sql.exec(
       "UPDATE auth_sessions SET active=0 WHERE active=1 AND handle_hash IN (SELECT value FROM json_each(?))",
       JSON.stringify(logins),
-    );
+    ).rowsWritten;
+    for (const { digest, expires } of signIns)
+      ended += this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
+        digest,
+        expires,
+      ).rowsWritten;
+    // A sign-out that ends nothing more leaves the passkey sign-ins from after the first one.
+    if (ended > 0)
+      this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
+        passkeysOf(member),
+        this.now() + accessWindow,
+      );
+  }
+  /** What these logins call themselves, in this order. */
+  namesOf(logins: readonly string[]): readonly string[] {
+    return this.sql
+      .exec<{ name: string }>(
+        `SELECT s.name FROM json_each(?) j JOIN auth_sessions s ON s.handle_hash=j.value AND s.active=1
+          ORDER BY j.key`,
+        JSON.stringify(logins),
+      )
+      .toArray()
+      .map(({ name }) => name);
+  }
+  /** The logins that verify with this device, and end when somebody removes it. */
+  loginsOf(device: string, member: string): readonly string[] {
+    return this.sql
+      .exec<{ login: string }>(
+        "SELECT handle_hash AS login FROM auth_sessions WHERE active=1 AND device=? AND member=? ORDER BY rowid",
+        device,
+        member,
+      )
+      .toArray()
+      .map(({ login }) => login);
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

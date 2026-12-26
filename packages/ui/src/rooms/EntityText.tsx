@@ -387,6 +387,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "sharing.update":
     case "identity.trust":
+    case "login.sign_out":
+    case "login.untrust_device":
     case "request.disown":
       return [CHANGE_WORDS[op]!];
     case "request.cancel":

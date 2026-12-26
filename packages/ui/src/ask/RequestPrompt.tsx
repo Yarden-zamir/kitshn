@@ -14,6 +14,7 @@ import {
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
+import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -166,98 +167,6 @@ function since(at: number) {
   return date.toDateString() === new Date().toDateString()
     ? "today at " + time
     : "on " + date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " at " + time;
-}
-
-/** Asks once, and names the login, because it can be the person's own browser. */
-function Disown({
-  device,
-  open,
-  ahead,
-  running,
-  ports,
-  sites,
-  onMap,
-  shared,
-  act,
-  onKeep,
-}: {
-  readonly device: string;
-  readonly open: boolean;
-  /** It did something, which stays. */
-  readonly ahead: boolean;
-  /** Its command did not end yet. */
-  readonly running: boolean;
-  /** What stays open, because no message closes it. */
-  readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
-  /** A Site asks this person to sign in. kitshn does not know whether that login did. */
-  readonly sites: boolean;
-  readonly onMap: boolean;
-  /** Both logins use one Cloudflare sign-in. */
-  readonly shared: boolean;
-  readonly act: () => Promise<void>;
-  readonly onKeep: () => void;
-}) {
-  const [busy, wait] = useState(false);
-  // On a phone it opens below the fold.
-  const question = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    question.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-  return (
-    <div role="group" aria-label="This wasn’t me" ref={question}>
-      <p>
-        {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-      </p>
-      <ul className="request-ends">
-        <li>
-          This also closes what it has open, such as a terminal. Also what kitshn cannot match to a login.
-        </li>
-        <li>
-          A terminal that it joined closes too, also one of yours. Yours closes too if it runs on a request
-          that this login sent.
-        </li>
-        <li>
-          A command that runs by itself goes on.
-          {running && " You can stop this one in the Jobs of its card."}
-        </li>
-        {ports.map(({ name, card, ip, until }) => (
-          <li key={card + ip}>
-            {onMap ? (
-              <a href={"/#card/" + encodeURIComponent(card)}>
-                <RequestText value={name} />
-              </a>
-            ) : (
-              <RequestText value={name} />
-            )}
-            {until === null
-              ? " stays open at its address until somebody stops it."
-              : ` stays open for ${ip} until ${new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because its machine cannot close that before.`}
-          </li>
-        ))}
-        {sites && <li>If that login signed in to a Site, it stays signed in there.</li>}
-        {ahead && <li>This does not take back what the request did.</li>}
-        {shared && <li>This signs you out here too, because both use the same Cloudflare sign-in.</li>}
-      </ul>
-      <div className="request-actions">
-        <Button size="sm" disabled={busy} onClick={onKeep}>
-          Keep it
-        </Button>
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={busy}
-          onClick={() => {
-            wait(true);
-            void act()
-              .catch(() => {})
-              .finally(() => wait(false));
-          }}
-        >
-          Sign it out
-        </Button>
-      </div>
-    </div>
-  );
 }
 
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
@@ -624,9 +533,14 @@ function Review(props: RequestPromptProps) {
         </p>
       )}
       {disowning && disownable && (
-        <Disown
-          device={request.originDevice ?? "that login"}
-          open={open}
+        <SignOut
+          label="This wasn’t me"
+          question={
+            <>
+              {open ? "Close this request and sign out" : "Sign out"}{" "}
+              <RequestText value={request.originDevice ?? "that login"} />?
+            </>
+          }
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
           ports={request.login?.ports ?? []}

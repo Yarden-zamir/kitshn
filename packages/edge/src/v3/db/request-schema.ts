@@ -30,7 +30,8 @@ export const REQUEST_HISTORY_ADDITION = {
   run: REQUEST_HISTORY,
 } as const;
 export const REQUEST_HISTORY_REPAIR = {
-  when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history'",
+  when: `SELECT 1 WHERE 2=(SELECT count(*) FROM sqlite_master
+    WHERE type='table' AND name IN ('request_parents','request_history'))`,
   run: [REQUEST_HISTORY_ROWS],
 } as const;
 

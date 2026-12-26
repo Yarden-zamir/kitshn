@@ -576,7 +576,9 @@ function askItems(
       const approverName = mine?.approver ?? nameOf(graph, ask.approver);
       const state = ask.state === "pending" ? askState(sql, graph, ask, now) : ask.state;
       const canceled = state === "denied" && spec.answer === null;
-      const changed = state === "expired" && endOf(sql, graph, ask, spec, now) === "changed";
+      // A newer request took its place, or the app that it asked for exists now.
+      const instead = spec.exists === true || spec.replaced === true;
+      const changed = state === "expired" && (instead || endOf(sql, graph, ask, spec, now) === "changed");
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
         canceled ? "canceled" : changed ? "changed" : state,
