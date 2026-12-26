@@ -853,7 +853,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         : runView(
             ask,
             spec,
-            options?.restart,
+            // kitshn starts no run for an approval that a Pause ended.
+            options?.ended === "paused" ? undefined : options?.restart,
             now,
             options?.ended === "changed" || options?.ended === "paused",
           ),
