@@ -6,6 +6,7 @@ import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { MemberId } from "@kitshn/core";
 import type { SignedOut } from "../kernel/openers.ts";
+import type { PastPage } from "../requests/past.ts";
 import type { Evidence } from "./proof.ts";
 import type { CheckChallenge } from "../plugins/signed-check.ts";
 import { Sessions, type Session, type Authority, steady } from "./session.ts";
@@ -30,6 +31,8 @@ export interface RequestActions {
     before: RequestView["state"] | null;
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
     others: number;
+    /** Of a request that kitshn keeps only for its page: the Job that it started, and how it ran. */
+    past?: Pick<PastPage, "job" | "ran">;
   };
   /** Closes the open requests of this person that these logins sent, and says how many. */
   endRequests(logins: readonly string[]): number;

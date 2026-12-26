@@ -19,7 +19,7 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { requestCommand } from "../kernel/operation-requests.ts";
+import { howItEnded, requestCommand } from "../kernel/operation-requests.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -194,7 +194,7 @@ function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body
 function disowned(
   sql: SqlStorage,
   id: string,
-  { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
+  { name, ended, here, before, undo, others, past }: ReturnType<RequestActions["disown"]>,
   access: EndedAccess,
 ) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
@@ -208,8 +208,8 @@ function disowned(
           : undo === "call"
             ? "Undo it by hand."
             : "";
-  const { ran } = requestCommand(sql, id);
-  const job = operationReference(sql, id)?.job ?? "";
+  const job = (past ?? operationReference(sql, id))?.job ?? "";
+  const ran = past ? howItEnded(sql, past) : requestCommand(sql, id).ran;
   const { jobs, closes, looks, codes } = access;
   /** The hour of a terminal or a port did nothing else than to open it. */
   const opens = looks.includes(id) || closes.includes(job);

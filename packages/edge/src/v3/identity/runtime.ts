@@ -4,23 +4,34 @@ import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { EVERYONE_MEMBER_ID, INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
-import { trustSettings } from "../db/identity-store.ts";
+import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
 import { encodePatch, sharingPatch } from "../kernel/changes.ts";
 import { isSharing } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
+  howItEnded,
   opensFor,
   requestCommand,
   requestNames,
   takenBack,
+  takerOf,
   requestRun,
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
 import { onceSql } from "../db/cost.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
-import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
+import {
+  requestAdapter,
+  requestMaintenance,
+  senderOf,
+  type Authenticated,
+  type Kernel,
+} from "../requests/adapter.ts";
+import { STORED_REQUEST } from "../requests/lifecycle.ts";
+import { pastPage, withoutLines } from "../requests/past.ts";
+import { policyMap } from "../sharing/map.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
@@ -93,6 +104,47 @@ function once<A extends readonly unknown[], R>(ask: (...given: A) => R): (...giv
     const key = JSON.stringify(given);
     if (!known.has(key)) known.set(key, ask(...given));
     return known.get(key)!;
+  };
+}
+
+/** The pages of requests that are only there to be read any more (`requests/past.ts`), as this Member may see them. */
+function pastView(s: Sessions, member: MemberId, session: string | null) {
+  /** The ordinary map leaves out the shares that need several people. */
+  const map = once(() => {
+    const { visible } = policyMap(identitySnapshot(s.sql), member, s.now());
+    return new Set([
+      ...visible.cards.map(({ id }) => "card:" + id),
+      ...visible.rooms.map(({ id }) => "room:" + id),
+    ]);
+  });
+  const sees = (targets: string) => map().has(targets.split(", ")[0]!);
+  return (id: string): (RequestView & { readonly sender: string | undefined }) | null => {
+    const page = pastPage(s, id, member, sees);
+    if (!page) return null;
+    const { caller, rows, startedBy, callerDecides, takenBackBy, job, effects, decision, ran, ...shown } =
+      page;
+    const mine = caller === member;
+    const all = !mine || callerDecides;
+    const how = howItEnded(s.sql, {
+      ...(job === undefined ? {} : { job }),
+      ...(ran === undefined ? {} : { ran }),
+    });
+    return {
+      ...shown,
+      id,
+      installation: s.auth.installation,
+      caller,
+      sender: startedBy?.login,
+      originDevice: mine ? (startedBy?.name ?? null) : null,
+      ...(mine && startedBy && session !== null ? { login: senderOf(s, session, startedBy) } : {}),
+      effects: all ? effects : [],
+      ...(decision ? { decision: all ? decision : withoutLines(decision) } : {}),
+      ...(how ? { ran: how } : {}),
+      ...(takenBackBy === undefined
+        ? {}
+        : { takenBackBy: takerOf(s.sql, member, takenBackBy, caller, s.now()) }),
+      rows: rows.map((row) => ({ ...row, validUntil: null, actions: [], nonce: null })),
+    };
   };
 }
 
@@ -184,16 +236,17 @@ export function runtimeRequests(
     list(actor, opened) {
       /** Asked before the person signs that login out. */
       const leaves = leftOpen(s, actor.member);
-      const keepsOpen = (id: string, { login }: RequestView) => {
-        if (!login || login.current || login.ended) return {};
-        const [by] = s.sql
+      const keepsOpen = ({ login }: RequestView, sender: () => string) =>
+        !login || login.current || login.ended
+          ? {}
+          : leaves(s.ending([sender()], actor.member, s.starter(actor.id).login));
+      const senderOfOpen = (id: string) =>
+        s.sql
           .exec<{ login: string }>(
             "SELECT json_extract(frozen,'$.startedBy.login') AS login FROM request_parents WHERE id=?",
             id,
           )
-          .toArray();
-        return leaves(s.ending([by!.login], actor.member, s.starter(actor.id).login));
-      };
+          .one().login;
       const api = actions(actor);
       const names = requestNames(s.sql, actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
@@ -216,23 +269,47 @@ export function runtimeRequests(
           return null;
         }
       };
-      return parents.flatMap(({ id }) => {
-        const view = read(id);
-        return view && (id === opened || view.state === "pending" || view.state === "ready")
-          ? [
-              {
-                ...view,
-                names: names(view),
-                ...requestRun(s.sql, view),
-                ...requestCommand(s.sql, id),
-                ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
-                ...(view.login
-                  ? { login: { ...view.login, ...opensFor(s.sql, id), ...keepsOpen(id, view) } }
-                  : {}),
-              },
-            ]
-          : [];
-      });
+      const past =
+        opened === undefined || parents.some(({ id }) => id === opened)
+          ? null
+          : pastView(s, actor.member as MemberId, actor.id)(opened);
+      if (past) {
+        const { sender, ...view } = past;
+        return [
+          {
+            ...view,
+            names: names(view),
+            ...(view.login ? { login: { ...view.login, ...keepsOpen(view, () => sender!) } } : {}),
+          },
+          ...waiting(),
+        ];
+      }
+      return waiting();
+      function waiting() {
+        return parents.flatMap(({ id }) => {
+          const view = read(id);
+          return view && (id === opened || view.state === "pending" || view.state === "ready")
+            ? [
+                {
+                  ...view,
+                  names: names(view),
+                  ...requestRun(s.sql, view),
+                  ...requestCommand(s.sql, id),
+                  ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
+                  ...(view.login
+                    ? {
+                        login: {
+                          ...view.login,
+                          ...opensFor(s.sql, id),
+                          ...keepsOpen(view, () => senderOfOpen(id)),
+                        },
+                      }
+                    : {}),
+                },
+              ]
+            : [];
+        });
+      }
     },
     shown(memberId, session) {
       if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
@@ -255,15 +332,20 @@ export function runtimeRequests(
         },
         true,
       );
+      const before = pastView(still, memberId, session);
       return (id) => {
-        // kitshn forgets a request some days after its end, and History can still name it.
-        if (!still.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
+        const named = (view: RequestView) => {
+          names ??= requestNames(still.sql, memberId, s.now());
+          return { ...view, names: names(view) };
+        };
+        if (!still.sql.exec(STORED_REQUEST, id).toArray().length) {
+          const { sender: _, ...view } = before(id) ?? { sender: undefined };
+          return "id" in view ? named(view) : null;
+        }
         const view = session === null ? look.promptView(id) : look.read(id);
         if (!view) return null;
-        names ??= requestNames(still.sql, memberId, s.now());
         return {
-          ...view,
-          names: names(view),
+          ...named(view),
           ...requestCommand(still.sql, id),
           ...takenBack(still.sql, memberId, id, s.now()),
         };

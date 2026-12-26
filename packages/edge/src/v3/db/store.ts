@@ -1078,10 +1078,31 @@ export function pruneHistory(sql: SqlStorage, now: number) {
   );
   const jobs = pruneJobs(sql, now);
   const changes = pruneChanges(sql, now);
-  if (jobs === BATCH || changes === BATCH) deferRetention(sql, now);
+  const requests = identityEnabled(sql) ? prunePastRequests(sql, now) : 0;
+  if (jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
   else putMeta(sql, RETENTION, String(now + DAY));
   return { jobs, changes };
 }
+
+/** The people of requests that kitshn forgot (`requests/history-index.ts`). */
+export const forgetAudiences = (sql: SqlStorage) =>
+  sql.exec(
+    `DELETE FROM request_audiences WHERE NOT EXISTS
+      (SELECT 1 FROM request_history h WHERE h.audience=request_audiences.audience)`,
+  );
+/** The pages of requests of several people go as old changes do (`requests/past.ts`). */
+const prunePastRequests = (sql: SqlStorage, now: number): number => {
+  const gone = sql
+    .exec(
+      `DELETE FROM past_requests WHERE id IN
+        (SELECT id FROM past_requests WHERE closed_at < ? ORDER BY closed_at LIMIT ?) RETURNING 1`,
+      now - CHANGES_KEPT_DAYS * DAY,
+      BATCH,
+    )
+    .toArray().length;
+  if (gone > 0) forgetAudiences(sql);
+  return gone;
+};
 
 /** K-1503: deletes changes older than 90 days and beyond the newest 5,000; returns how many went. */
 export const pruneChanges = (sql: SqlStorage, now: number): number =>

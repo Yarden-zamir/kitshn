@@ -1,3 +1,4 @@
+import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -231,6 +232,17 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     kept: () => standingRequests(s.sql),
+    past(id) {
+      const { takenBackBy, job, review } = stored(id) ?? {};
+      const place =
+        review?.op === MAKES_APP && review.spec.requirements.find((need) => need.targetKind === "room");
+      return {
+        ...(place ? { room: targetKey(place) } : {}),
+        ...requestCommand(s.sql, id),
+        ...(takenBackBy === undefined ? {} : { takenBackBy }),
+        ...(job === undefined ? {} : { job }),
+      };
+    },
     stage(change) {
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
@@ -243,7 +255,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         ? currentIdentity(s.sql, projection.identity)
         : null;
     },
-    operation({ id, op, origin, scope, started, needs }) {
+    operation({ id, op, origin, scope, started, needs, paused }) {
       const saved = stored(id);
       const projection = saved ?? start?.projection;
       if (
@@ -252,7 +264,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
-        (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
+        (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
@@ -922,13 +934,16 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
 /** Who took a request back, for this reader. Everybody knows who asked, and an owner stays unnamed where the map hides them. */
 export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: number) {
   const stored = operationReference(sql, id);
-  const by = stored?.takenBackBy;
-  if (by === undefined) return {};
+  return stored?.takenBackBy === undefined
+    ? {}
+    : { takenBackBy: takerOf(sql, reader, stored.takenBackBy, stored.identity.memberId, now) };
+}
+export function takerOf(sql: SqlStorage, reader: MemberId, by: string, caller: string, now: number): string {
   const known =
     by === reader ||
-    by === stored!.identity.memberId ||
+    by === caller ||
     policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
-  return { takenBackBy: known ? nameOf(loadGraph(sql), by) : "An owner" };
+  return known ? nameOf(loadGraph(sql), by) : "An owner";
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
@@ -976,6 +991,11 @@ export const requestedAt = (sql: SqlStorage, id: string): number | null => {
   const [row] = sql.exec<{ end: number }>("SELECT expires_at AS end FROM request_parents WHERE id=?", id);
   return row === undefined ? null : row.end - ASK_TTL_MS;
 };
+
+/** How a request ran whose Job kitshn may have deleted since. Then nobody can say how one ended that ran on until then. */
+export const howItEnded = (sql: SqlStorage, { job, ran }: Pick<PastPage, "job" | "ran">) =>
+  (job === undefined ? null : howItRan(sql, job)) ??
+  (ran === "runs" || ran === "starts" || ran === "waits" ? "unsure" : ran);
 
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
 export function requestCommand(

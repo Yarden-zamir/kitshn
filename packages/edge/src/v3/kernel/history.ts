@@ -187,8 +187,10 @@ interface Scope {
   readonly shownAsChange: (askId: string) => boolean;
   /** The audiences of requests of several people that the viewer belongs to. */
   readonly audiences: () => readonly string[];
+  /** What `request` found. `all`: a page went through every one of them, so a count needs no other look. */
+  readonly looked: { readonly items: ReadonlyMap<string, HistoryAskItem | null>; all: boolean };
   /** The row of a request of several people, when it is in this scope. That row also says what became of it. */
-  readonly request: (id: string) => HistoryAskItem | null;
+  readonly request: (id: string, listed?: true) => HistoryAskItem | null;
 }
 
 function scopeRooms(graph: Graph, roomId: string | null): ReadonlySet<string> | null {
@@ -231,7 +233,7 @@ function touchesOf(
 }
 
 function inScope(
-  scope: Omit<Scope, "request" | "shownAsChange" | "audiences">,
+  scope: Omit<Scope, "request" | "shownAsChange" | "audiences" | "looked">,
   actorId: string,
   touches: Touches,
   text: string,
@@ -632,7 +634,7 @@ const joined = (names: readonly string[]) => new Intl.ListFormat("en", { type: "
 /** A request of several people as a row: never more than its page shows this viewer. */
 function requestItem(
   { viewer }: HistoryContext,
-  scope: Omit<Scope, "request" | "shownAsChange" | "audiences">,
+  scope: Omit<Scope, "request" | "shownAsChange" | "audiences" | "looked">,
   view: RequestView,
   /** null: the viewer does not see the card. */
   roomOf: (card: CardId) => string | null,
@@ -701,16 +703,21 @@ function requestItems(
   cursor: Cursor | null,
 ) {
   if (!context.requests) return [];
+  if (scope.looked.all && cursor === null)
+    return [...scope.looked.items.values()]
+      .filter((item) => item !== null)
+      .filter((item) => inCategory(item, filter.category) && hasStatus(item, filter.status));
   const which = filter.status === "running" ? "open" : filter.status === "failed" ? "failed" : "all";
   // Its page and `ask.read` count the time from the end as well.
   const bound = boundFor("ask", cursor);
   const [where, args] = boundSql("expires_at", "id", bound && { ...bound, at: bound.at + ASK_TTL_MS });
   const out: HistoryItem[] = [];
   for (const { id } of requestsFor(context.sql, scope.audiences(), which, [where, args])) {
-    const item = scope.request(id);
+    const item = scope.request(id, true);
     if (item !== null && inCategory(item, filter.category) && hasStatus(item, filter.status)) out.push(item);
-    if (out.length >= need) break;
+    if (out.length >= need) return out;
   }
+  if (which === "all" && cursor === null) scope.looked.all = true;
   return out;
 }
 
@@ -780,13 +787,15 @@ export function history(request: Request, source: HistoryContext): Response {
     const scope: Scope = {
       ...about,
       audiences,
-      request: (id) => {
+      looked: { items: requests, all: false },
+      request: (id, listed) => {
         const known = requests.get(id);
         if (known !== undefined) return known;
         const item = safely(
           () => {
             // Whoever it is not for costs one row, also where a change names it.
-            const view = context.requests && isFor(sql, id, audiences()) ? context.requests(id) : null;
+            const view =
+              context.requests && (listed || isFor(sql, id, audiences())) ? context.requests(id) : null;
             return view && requestItem(context, about, view, roomOf);
           },
           null,

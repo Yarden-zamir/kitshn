@@ -29,6 +29,28 @@ export const REQUEST_HISTORY_ADDITION = {
     AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history')`,
   run: REQUEST_HISTORY,
 } as const;
+/**
+ * A request some days after its end: only what its page and its row in History show (`requests/past.ts`). It keeps its row
+ * in `request_history`, so that one does not go with `request_parents` any more.
+ */
+const PAST_REQUESTS = [
+  `CREATE TABLE past_requests (
+    id TEXT PRIMARY KEY, audience TEXT NOT NULL, expires_at INTEGER NOT NULL, closed_at INTEGER NOT NULL,
+    page TEXT NOT NULL CHECK (json_valid(page))
+  ) STRICT, WITHOUT ROWID`,
+  "CREATE INDEX past_request_retention ON past_requests(closed_at)",
+  `CREATE TRIGGER past_request_delete AFTER DELETE ON past_requests BEGIN DELETE FROM request_history
+      WHERE audience=OLD.audience AND expires_at=OLD.expires_at AND id=OLD.id; END`,
+  "DROP TRIGGER request_history_delete",
+  `CREATE TRIGGER request_history_delete AFTER DELETE ON request_parents
+    WHEN NOT EXISTS (SELECT 1 FROM past_requests WHERE id=OLD.id) BEGIN DELETE FROM request_history
+      WHERE audience=${AUDIENCE("OLD")} AND expires_at=OLD.expires_at AND id=OLD.id; END`,
+] as const;
+export const PAST_REQUESTS_ADDITION = {
+  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history'
+    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='past_requests')`,
+  run: PAST_REQUESTS,
+} as const;
 export const REQUEST_HISTORY_REPAIR = {
   when: `SELECT 1 WHERE 2=(SELECT count(*) FROM sqlite_master
     WHERE type='table' AND name IN ('request_parents','request_history'))`,
@@ -78,4 +100,5 @@ export const REQUEST_SCHEMA = [
     outcome TEXT NOT NULL CHECK (outcome IN ('committed','confirmed'))
   ) STRICT`,
   ...REQUEST_HISTORY,
+  ...PAST_REQUESTS,
 ] as const;
