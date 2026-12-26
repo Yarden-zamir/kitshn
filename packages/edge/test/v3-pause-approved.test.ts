@@ -105,3 +105,44 @@ scenario("a code that waits for its computer ends with a Pause that several peop
   const read = await f.op("bot", "ask.read", { askId: asked.askId });
   expect(JSON.stringify(read.data)).toContain("gives no way in any more");
 });
+
+describe("an owner whose share needs a passkey", () => {
+  const ana = (f: Fixture, input: object, passkey: boolean) =>
+    f.as(
+      { verifier: "person", externalId: "jo@example.com", passkey, issuedAt: Math.floor(Date.now() / 1000) },
+      "pause.set",
+      input,
+    );
+  const start = (f: Fixture) => {
+    f.grant("kitshn", "jo", { needsPasskey: true });
+    f.changed();
+  };
+  for (const [what, before, input, after] of [
+    ["starts a Pause", null, { paused: true }, "pause"],
+    ["starts a lockdown", null, { paused: true, lockdown: true }, "lockdown"],
+    ["resumes a Pause", { paused: true }, { paused: false }, "off"],
+    ["resumes a lockdown", { paused: true, lockdown: true }, { paused: false }, "off"],
+  ] as const)
+    scenario(`${what}: first the passkey, then it happens`, async (f) => {
+      start(f);
+      if (before) expect(await f.op("owner", "pause.set", before)).toMatchObject({ ok: true });
+      const was = mode(f);
+      expect(await ana(f, input, false)).toMatchObject({
+        ok: false,
+        error: { code: "passkey" },
+      });
+      expect(mode(f)).toBe(was);
+      const done = await ana(f, input, true);
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+      expect(mode(f)).toBe(after);
+    });
+  scenario("somebody who needs an approval after the passkey too makes no request to resume", async (f) => {
+    f.grant("kitshn", "jo", { needsPasskey: true, asks: "owner" });
+    f.changed();
+    for (const passkey of [false, true]) {
+      const { ok, askId } = await ana(f, { paused: false }, passkey);
+      expect({ ok, askId }).toEqual({ ok: false, askId: undefined });
+    }
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+  });
+});
