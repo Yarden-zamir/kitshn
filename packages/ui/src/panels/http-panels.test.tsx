@@ -273,6 +273,53 @@ describe("over the Worker", () => {
     expect(screen.getByRole("button", { name: "Access & Wires" })).toBeTruthy();
   });
 
+  it("History shows a request of several people in the same row, with its own page", async () => {
+    const request = {
+      kind: "ask",
+      key: "ask:r1",
+      at: NOW,
+      actorId: "claude-laptop",
+      actorName: "claude-laptop",
+      cardId: "riffle",
+      roomId: "home-lab",
+      askId: "r1",
+      state: "denied",
+      canceled: true,
+      readable: true,
+      several: true,
+      from: "Chrome on a Mac",
+      takenBackBy: "Dana",
+      disowned: true,
+      op: "compose.restart",
+      text: "restart riffle",
+      intent: null,
+      approverId: "",
+      approverName: "Dana and Sam",
+      answeredBy: "",
+      answeredByName: "Sam",
+      requestedDuration: "once",
+      chosenDuration: null,
+      expiresAt: NOW + 60_000,
+    };
+    worker({
+      "GET /api/history?limit=50": {
+        items: [request],
+        next: null,
+        includeChanges: false,
+        counts: { running: 0, failed: 0 },
+      },
+    });
+    render(<HistoryPanel {...historyProps} />);
+    const row = await screen.findByRole("listitem");
+    for (const text of ["from Chrome on a Mac", "taken back by Dana", "not sent by them", "CANCELED"])
+      within(row).getByText(text);
+    await userEvent.click(within(row).getByRole("button", { name: /^Details of/ }));
+    within(row).getByText("Dana and Sam");
+    within(row).getByText("Sam");
+    const page = within(row).getByRole("link", { name: "Open request ↗" });
+    expect(page.getAttribute("href")).toBe("/ask/r1?request=1");
+  });
+
   it("History links the Approval page of an Ask only for a viewer who can open it", async () => {
     const ask = (id: string, readable: boolean) => ({
       kind: "ask",

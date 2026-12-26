@@ -19,7 +19,7 @@ import {
   type HistoryQuery,
   type HistoryStatus,
 } from "@kitshn/core/history";
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { roomPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";

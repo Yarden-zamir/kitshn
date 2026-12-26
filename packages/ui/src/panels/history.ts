@@ -14,7 +14,13 @@ import {
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
+import {
+  categoriesOf,
+  matchesWords,
+  type ChangeDetail,
+  type HistoryAskItem,
+  type HistoryItem,
+} from "@kitshn/core/history";
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { formatChangeText } from "../rooms/EntityText.tsx";

@@ -148,8 +148,8 @@ export function runtimeRequests(
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
     async prepare() {
-      await s.preparePlanning();
       askKey = await key();
+      await s.preparePlanning();
     },
     actions,
     deliveries(budget) {
@@ -197,7 +197,7 @@ export function runtimeRequests(
       if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;
       let source: ReturnType<Kernel["source"]> | undefined;
       let names: ReturnType<typeof requestNames> | undefined;
-      const { read, promptView } = requestAdapter(
+      const look = requestAdapter(
         s,
         { ...kernel, source: () => (source ??= kernel.source()) },
         {
@@ -209,7 +209,7 @@ export function runtimeRequests(
       return (id) => {
         // kitshn forgets a request some days after its end, and History can still name it.
         if (!s.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
-        const view = session === null ? promptView(id) : read(id);
+        const view = session === null ? look.promptView(id) : look.read(id);
         if (!view) return null;
         names ??= requestNames(s.sql, memberId, s.now());
         return {

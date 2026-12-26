@@ -890,13 +890,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
-  /** What History reads of the requests of several people. null: combined approvals are off, or there are none. */
-  private shownRequests(request: Request, { preview }: { readonly preview: boolean }, member: MemberId) {
-    const combined = preview ? null : this.combined("any");
+  /**
+   * For what History reads of the requests of several people. null: combined approvals are off, or there are none. It
+   * comes before the map is read, because it can wait for the login settings.
+   */
+  private async requestPages() {
+    const combined = this.combined("any");
     if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_parents LIMIT 1").toArray().length)
       return null;
-    const { sessions, requests } = combined.runtime;
-    return requests?.shown?.(member, readingSession(request, sessions, member)) ?? null;
+    await inTime(combined.runtime.requests?.prepare?.());
+    return combined.runtime;
   }
   /** Counts each change of a request, whoever made it. */
   private requestChanges = 0;
@@ -5897,6 +5900,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (parentId !== undefined && !uuid(parentId)))
     )
       return error(403, "refused", "Unsupported automated request.");
+    const pages =
+      path === "/api/history" && request.method === "GET" && !forwardedCaller.preview
+        ? await this.requestPages()
+        : null;
     const graph =
       automated || machineEvent
         ? unattendedGraph(sql)
@@ -6274,7 +6281,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
         capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
-        requests: () => this.shownRequests(request, forwardedCaller, memberId),
+        requests: () =>
+          pages?.requests?.shown?.(memberId, readingSession(request, pages.sessions, memberId)) ?? null,
       });
     return error(404, "not-found", "No such kernel route.");
   }

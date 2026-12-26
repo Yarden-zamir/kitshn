@@ -115,8 +115,39 @@ const pastAsk = (
   ...fields,
 });
 
-/** The Asks of the demo History: the two pending ones of the Inbox and three that ended. */
+/** The Asks of the demo History: the two pending ones of the Inbox and five that ended, two of them of several people. */
 const demoHistoryAsks = (now: number): HistoryAskItem[] => [
+  pastAsk("request-ran", now - 20 * MINUTE, {
+    actorId: "you",
+    actorName: "you",
+    cardId: "riffle",
+    roomId: "home-lab",
+    op: "exec.run",
+    text: "run a command on Riffle",
+    intent: null,
+    state: "approved",
+    several: true,
+    from: "Chrome on a Mac",
+    approverId: "",
+    approverName: "Dana and Sam",
+    answeredBy: "",
+    answeredByName: "Dana and Sam",
+  }),
+  pastAsk("request-back", now - 50 * MINUTE, {
+    actorId: "claude-laptop",
+    actorName: "claude-laptop",
+    cardId: "riffle",
+    roomId: "home-lab",
+    op: "compose.restart",
+    text: "restart Riffle",
+    intent: "Load the new settings.",
+    state: "denied",
+    canceled: true,
+    several: true,
+    takenBackBy: "Dana",
+    approverId: "",
+    approverName: "Dana and you",
+  }),
   pastAsk("ask-deploy", now - 5 * MINUTE, {
     actorId: "claude-laptop",
     actorName: "claude-laptop",

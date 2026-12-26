@@ -4,6 +4,7 @@ import {
   type MemberId,
   type RequestAction,
   type RequestResponse,
+  type RequestView,
 } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
@@ -277,9 +278,10 @@ class Authority implements RequestAuthority {
     );
   }
   visible(review: Review, actor: Actor) {
+    // Also after an owner grouped their sign-ins into another account, or the caller has nothing any more.
+    if (this.asked(review, actor)) return true;
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;
-    if (actor.leaf === review.origin.caller && actor.principal === review.origin.principal) return true;
     // Whoever answered may read the end of it, also after its effects changed what it was about.
     if (review.rows.some((row) => row.answer?.leaf === actor.leaf)) return true;
     if (!this.plans.has(review.origin) && !this.current(review)) return false;
@@ -361,6 +363,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     if ("refusal" in result) throw new Refused(result.refusal);
     return result.value;
   }
+  /** For many requests in one look: what the page says of each login that sent some of them. */
+  const logins = new Map<string, NonNullable<RequestView["login"]>>();
   /** Whether the login in use started this request. */
   const current = (review: Review) =>
     login !== null && review.startedBy?.login === s.starter(login.sessionRef).login;
@@ -599,18 +603,20 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       return actor ? requests.read(id, actor, s.now()) : null;
     },
     read: (id: string) =>
-      requests.read(id, context().actor, s.now(), (review) => {
-        if (!login || !review.startedBy) return {};
-        const mine = current(review);
-        const signIns = mine ? [] : s.signIns(review.startedBy.login);
-        return {
-          login: {
-            since: review.startedBy.since,
-            current: mine,
-            shared: !mine && s.shares(login.sessionRef, signIns),
-            ...(mine || signIns.length ? {} : { ended: true as const }),
-          },
+      requests.read(id, context().actor, s.now(), ({ startedBy }) => {
+        if (!login || !startedBy) return {};
+        const known = still ? logins.get(startedBy.login) : undefined;
+        if (known) return { login: known };
+        const mine = startedBy.login === s.starter(login.sessionRef).login;
+        const signIns = mine ? [] : s.signIns(startedBy.login);
+        const view = {
+          since: startedBy.since,
+          current: mine,
+          shared: !mine && s.shares(login.sessionRef, signIns),
+          ...(mine || signIns.length ? {} : { ended: true as const }),
         };
+        logins.set(startedBy.login, view);
+        return { login: view };
       }),
     /** The person did not start this request: close it if it is open, and end the login that did if it still lives. */
     disown: (id: string) =>
