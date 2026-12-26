@@ -452,14 +452,8 @@ describe("the identity of the machine (K-602, K-1708)", () => {
 
 describe("the external plugins that may register", () => {
   it("adds the names of KITSHN_ALLOWED_PLUGINS and machine.json to the defaults, and stops on a bad name", () => {
-    expect([...allowedPlugins(undefined, undefined)]).toEqual(["t3", "claude-proxy"]);
-    expect([...allowedPlugins(" nix, ,deployer", ["ops-bot"])]).toEqual([
-      "t3",
-      "claude-proxy",
-      "nix",
-      "deployer",
-      "ops-bot",
-    ]);
+    expect([...allowedPlugins(undefined, undefined)]).toEqual(["t3"]);
+    expect([...allowedPlugins(" nix, ,deployer", ["ops-bot"])]).toEqual(["t3", "nix", "deployer", "ops-bot"]);
     expect(() => allowedPlugins("Bad Name", undefined)).toThrow(/no plugin name/);
     expect(() => allowedPlugins(undefined, "t3")).toThrow(/list of plugin names/);
   });

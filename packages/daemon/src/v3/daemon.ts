@@ -525,7 +525,7 @@ function canonicalSocketPath(path: string): string {
 
 /**
  * Where the link proxy (K-1609) listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
- * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
+ * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 can reach peers.
  */
 export function linkSocketPath(
   data: string,

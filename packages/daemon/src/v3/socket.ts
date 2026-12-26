@@ -1,5 +1,5 @@
-// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`,
-// `claude-proxy` or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
+// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`
+// or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
 // a Unix socket (macOS, Linux) or a named pipe (Windows).
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
@@ -80,7 +80,7 @@ import { errorText } from "./run.ts";
 export const MAX_LINE_BYTES = 1024 * 1024;
 
 /** The external plugins that may register when the machine names none (`KITSHN_ALLOWED_PLUGINS`, `allowedPlugins`). */
-export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"];
+export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3"];
 
 /** The attestation of one `call-op` lives this long: it proves one call, not a session. */
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
