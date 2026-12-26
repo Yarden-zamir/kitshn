@@ -858,6 +858,8 @@ function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: str
     );
 }
 
+/** The reconciler runs again after this time with the next alarm, also when nothing changed here. */
+const RECONCILE_AGAIN_MS = 60 * 60_000;
 /** So long after its connection a card may say that the address of its machine is on its way. */
 const SESSION_OPENING_MS = 10 * 60_000;
 const SESSION_OPENING: AddressWait = {
@@ -1167,10 +1169,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected readonly usage = new UsageMeter();
   private readonly operationUsage = new OperationUsage();
   /**
-   * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. `unknown` until
-   * this instance ran one, so a wake after a restart always runs the full alarm.
+   * The earliest run of the reconciler that `scheduleAlarm` was asked for since the last one; null: none. It stands in
+   * the row of the promised alarm, so it survives a sleep. `unknown` after a new version, a change of the settings, a
+   * stop in the middle of a run, or a change of the map that no run saw: then the next alarm runs the reconciler.
    */
   private alarmOwed: number | null | "unknown" = "unknown";
+  /** When the reconciler last ran through, and the revision of the map that it read. */
+  private reconciled = { at: 0, revision: "" };
+  /** A full alarm serves what is owed. If it stops in the middle, nobody knows what is left. */
+  private serving = false;
   /** An alarm run is under way. `getAlarm` reads null until it sets the next time. */
   private alarmRuns = false;
   /**
@@ -3335,15 +3342,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Whether this wake is only for the usage tick, so the alarm skips the reconciler and the sweeps: this instance
-   * knows every retry that it owes (`alarmOwed`), none is due, no graph change waits, and nothing else is due now.
+   * Whether the reconciler has to run now: a run or a retry is due, nobody knows what is owed, the map changed since the
+   * last run, or that run is an hour old. The last one finds what changed at Cloudflare alone.
+   */
+  private reconcilerDue(now: number, owed = this.alarmOwed): boolean {
+    const { sql } = this.ctx.storage;
+    return (
+      owed === "unknown" ||
+      (owed !== null && owed <= now) ||
+      this.reconcileAgain ||
+      now - this.reconciled.at >= RECONCILE_AGAIN_MS ||
+      store.getMeta(sql, "graph_revision") !== this.reconciled.revision ||
+      sql.exec("SELECT 1 FROM cf_objects WHERE retry_at IS NOT NULL AND retry_at<=? LIMIT 1", now).toArray()
+        .length > 0
+    );
+  }
+
+  /**
+   * Whether this wake is only for the usage tick, so the alarm skips the reconciler and the sweeps: the reconciler has
+   * nothing to do, and nothing else is due now.
    */
   private usageOnlyWake(now: number): boolean {
     const owed = this.alarmOwed;
-    if (owed === "unknown" || (owed !== null && owed <= now) || this.reconcileAgain) return false;
     const sql = this.ctx.storage.sql;
     const usage = this.usageDue(sql);
-    if (usage === null || usage > now) return false;
+    if (usage === null || usage > now || owed === "unknown" || this.reconcilerDue(now)) return false;
     const regular = this.nextAlarm(sql, now, owed, false, now);
     return regular === null || regular > now;
   }
@@ -7583,10 +7606,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   // Keep the earliest promised time through a sweep, even when a concurrent request
   // arms a later alarm. Only the completed sweep can retire the old deadline.
   private promiseAlarm(by: number, completed = false) {
-    if (by === this.alarmBy || (!completed && by > this.alarmBy)) return;
-    store.putMeta(this.ctx.storage.sql, store.ALARM_SETTINGS_KEY, this.alarmSettings + ":" + by);
-    this.alarmBy = by;
+    if (completed || by < this.alarmBy) this.alarmBy = by;
+    const { at, revision } = this.reconciled;
+    const owed = this.serving || this.alarmOwed === "unknown" ? [] : [this.alarmOwed ?? "", at, revision];
+    const promise = [this.alarmSettings, this.alarmBy, ...owed].join(":");
+    if (promise === this.promised) return;
+    store.putMeta(this.ctx.storage.sql, store.ALARM_SETTINGS_KEY, promise);
+    this.promised = promise;
   }
+  /** The row of the promised alarm, as this instance wrote or read it. */
+  private promised = "";
 
   private async repairAlarm(before: number) {
     const { sql } = this.ctx.storage;
@@ -7609,10 +7638,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.zones(),
       ]),
     );
-    const [settings, time] = (store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "").split(":");
+    const promised = store.getMeta(sql, store.ALARM_SETTINGS_KEY) ?? "";
+    const [settings, time, owed, at, revision] = promised.split(":");
     const by = Number(time);
     if (settings === this.alarmSettings && Number.isFinite(by)) {
       this.alarmBy = by;
+      this.promised = promised;
+      // A change of the map plans its run in the same step. If the object stopped between the two, the revision says so.
+      if (revision !== undefined && revision === store.getMeta(sql, "graph_revision")) {
+        this.alarmOwed = owed === "" ? null : Number(owed);
+        this.reconciled = { at: Number(at), revision };
+      }
       const armed = await this.ctx.storage.getAlarm();
       if (armed !== null && unchanged && (!this.releaseBucket() || armed <= (nextPage(sql) ?? Infinity))) {
         const expiry = store.nextWireExpiry(sql);
@@ -7949,6 +7985,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async fullAlarm(): Promise<void> {
+    const owed = this.alarmOwed;
+    this.serving = true;
+    try {
+      await this.serveAlarm(owed);
+    } finally {
+      this.serving = false;
+    }
+  }
+
+  /** Ends a wake that spent its calls on something else. The next one comes at once, and still owes the same. */
+  private async wakeAgain(owed: number | null | "unknown", now: number): Promise<void> {
+    this.alarmOwed = owed;
+    this.serving = false;
+    await this.scheduleAlarm(null, { repairBy: now });
+  }
+
+  private async serveAlarm(owed: number | null | "unknown"): Promise<void> {
     // This run serves every retry that was owed; `scheduleAlarm` records the next ones.
     this.alarmOwed = null;
     try {
@@ -7958,13 +8011,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
-        await this.scheduleAlarm(now);
-        return;
+        return await this.wakeAgain(owed, now);
       }
-      if ((this.checkDue() ?? Infinity) <= now && (await this.tellGitHub())) {
-        await this.scheduleAlarm(now);
-        return;
-      }
+      if ((this.checkDue() ?? Infinity) <= now && (await this.tellGitHub()))
+        return await this.wakeAgain(owed, now);
       try {
         await this.syncPages();
       } catch (error) {
@@ -8007,7 +8057,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             (nextPromptDue(this.ctx.storage.sql) ?? Infinity) <= now
           ) {
             await storage.put(resume, true);
-            await this.scheduleAlarm(now);
+            await this.wakeAgain(owed, now);
             try {
               await this.pushRequests(identity);
             } catch {
@@ -8043,22 +8093,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sharingSync = store.identityEnabled(this.ctx.storage.sql)
         ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
         : null;
-      this.reconcileAgain = false;
-      this.tokenRetryAt = null;
-      let due: number | null;
-      try {
-        // The K-409 run reconciles the whole map too, so one run serves both.
-        due = expired.length > 0 ? await this.expire(expired, now) : await this.reconcile(now, []);
-        if (sharingSync !== null && due === null)
-          this.ctx.storage.sql.exec(
-            "DELETE FROM meta WHERE key=? AND value=?",
-            SHARING_SYNC_KEY,
-            sharingSync,
-          );
-      } catch (stepError) {
-        console.error("v3 alarm step failed; it runs again", stepError);
-        due = now + ALARM_RETRY_MS;
-      }
+      const live = unconfirmed(this.ctx.storage.sql).length > 0;
+      // A run that comes only for a clean-up of its own, such as an old Pass, changes nothing at Cloudflare.
+      const reconciles = expired.length > 0 || sharingSync !== null || live || this.reconcilerDue(now, owed);
+      let due = typeof owed === "number" ? owed : null;
+      const { revision } = this.reconciled;
+      if (reconciles) {
+        this.reconcileAgain = false;
+        this.tokenRetryAt = null;
+        this.reconciled.revision = store.getMeta(this.ctx.storage.sql, "graph_revision") ?? "";
+        try {
+          // The K-409 run reconciles the whole map too, so one run serves both.
+          due = expired.length > 0 ? await this.expire(expired, now) : await this.reconcile(now, []);
+          this.reconciled.at = now;
+          if (sharingSync !== null && due === null)
+            this.ctx.storage.sql.exec(
+              "DELETE FROM meta WHERE key=? AND value=?",
+              SHARING_SYNC_KEY,
+              sharingSync,
+            );
+        } catch (stepError) {
+          console.error("v3 alarm step failed; it runs again", stepError);
+          this.reconciled.revision = revision;
+          due = now + ALARM_RETRY_MS;
+        }
+      } else this.unconfirmedLive = false;
       try {
         await this.pushOfflineMachines(now);
       } catch (offlineError) {
@@ -8138,12 +8197,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       // A missing token is no part of `due`, which says whether Cloudflare holds the current access.
+      this.serving = false;
       await this.scheduleAlarm(
         this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
         { completed: true },
       );
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
+      this.alarmOwed = "unknown";
     }
   }
 
