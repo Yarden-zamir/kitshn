@@ -16,7 +16,7 @@ updates:
       include: scope
     groups:
       # wrangler, the Vitest plugin and miniflare each pin one workerd, so they move together. The
-      # `workerd lockstep` step of edge.yml fails a PR that leaves two workerd versions in the lockfile.
+      # part `static` of scripts/checks.ts fails a PR that leaves two workerd versions in the lockfile.
       cloudflare:
         patterns: ["wrangler", "miniflare", "workerd", "@cloudflare/*"]
       # react and react-dom must have the same version, so this group also takes a major update.
