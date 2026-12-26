@@ -87,6 +87,15 @@ export const awaitsRetry = (sql: SqlStorage, id: string, now: number) =>
     .toArray().length > 0;
 
 /** One synchronous SQLite transaction per transition. No network effects or secret results cross this boundary. */
+/** Ends what is open, one request or all of them, where nobody can read or tell more about it. */
+export const endUnread = (sql: SqlStorage, now: number, id: string | null = null) =>
+  void sql.exec(
+    `UPDATE request_parents SET closed='stale', closed_at=?1, attempt=NULL,
+      frozen=json_set(frozen,'$.endedByPause',json('true')) WHERE closed IS NULL AND (?2 IS NULL OR id=?2)`,
+    now,
+    id,
+  );
+
 export class Requests {
   private readonly sql: SqlStorage;
   constructor(
@@ -305,10 +314,14 @@ export class Requests {
 
   private close(review: Review, closed: Closed): Snapshot {
     const { id, now, attempt } = review;
-    if (this.still) return { review: { ...review, attempt: null }, closed, closedAt: now };
+    const byPause = closed === "stale" && this.authority.paused?.() === true;
+    const ended: Review = { ...review, attempt: null, ...(byPause ? { endedByPause: true } : {}) };
+    if (this.still) return { review: ended, closed, closedAt: now };
     check(
       this.sql.exec(
-        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
+        `UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?${
+          byPause ? ",'$.endedByPause',json('true')" : ""
+        }) WHERE id=? AND closed IS NULL`,
         closed,
         now,
         review.scopeDigest,
@@ -317,7 +330,7 @@ export class Requests {
     );
     if (attempt) this.authority.invalidate(review, attempt);
     this.authority.stage({ requestId: id, dismiss: review.rows.map((r) => r.id), prompt: [] }, review, true);
-    return { review: { ...review, attempt: null }, closed, closedAt: now };
+    return { review: ended, closed, closedAt: now };
   }
 
   private setAttempt(review: Review, attempt: Attempt | null) {
@@ -462,6 +475,7 @@ export class Requests {
         target: review.target,
         text: review.text,
         ...(review.disowned ? { disowned: true as const } : {}),
+        ...(review.endedByPause ? { endedByPause: true as const } : {}),
         effects: decides ? review.effects : [],
         ...(decision
           ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
@@ -698,6 +712,23 @@ export class Requests {
   /** Its call would do something else now than what people read about. */
   stale(id: string, now: number) {
     this.storage.transactionSync(() => this.close(this.load(id, now).review, "stale"));
+  }
+
+  /**
+   * Ends all that is open, as part of a Resume. One that cannot be read ends too: it must not keep kitshn paused.
+   */
+  endOpen(now: number) {
+    const open = this.sql
+      .exec<{ id: string }>("SELECT id FROM request_parents WHERE closed IS NULL")
+      .toArray();
+    for (const { id } of open)
+      try {
+        this.stale(id, now);
+      } catch (error) {
+        if (dailyLimit(error)) throw error;
+        console.error(`v3 request ${id} ended without its messages`, error);
+        endUnread(this.sql, now, id);
+      }
   }
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */

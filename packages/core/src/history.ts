@@ -298,6 +298,8 @@ export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly canceled: boolean;
   /** `expired`, and not because its time ran out: something that it decides on changed. */
   readonly changed?: true;
+  /** `changed`, because a Pause ended it. */
+  readonly endedByPause?: true;
   /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
   readonly readable: boolean;
   readonly op: string;

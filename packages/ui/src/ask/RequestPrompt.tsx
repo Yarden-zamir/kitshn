@@ -215,9 +215,11 @@ function Review(props: RequestPromptProps) {
             ? `${request.takenBackBy} took it back, so nothing happened.`
             : request.disowned && request.state === "cancelled"
               ? `${NOT_THEIRS}, so nothing happened.`
-              : request.code
-                ? codeText(request.op, request.code)
-                : outcomes[request.state]
+              : request.endedByPause
+                ? "kitshn was paused, which ended it, so nothing happened. It can be asked again."
+                : request.code
+                  ? codeText(request.op, request.code)
+                  : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))

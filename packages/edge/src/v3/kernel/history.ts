@@ -580,7 +580,8 @@ function askItems(
       const canceled = state === "denied" && spec.answer === null;
       // A newer request took its place, or the app that it asked for exists now.
       const instead = spec.exists === true || spec.replaced === true;
-      const changed = state === "expired" && (instead || endOf(sql, graph, ask, spec, now) === "changed");
+      const ended = state === "expired" ? endOf(sql, graph, ask, spec, now) : null;
+      const changed = state === "expired" && (instead || ended === "changed" || ended === "paused");
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
         canceled ? "canceled" : changed ? "changed" : state,
@@ -600,6 +601,7 @@ function askItems(
         state,
         canceled,
         ...(changed ? { changed } : {}),
+        ...(ended === "paused" ? { endedByPause: true } : {}),
         readable,
         op: spec.op,
         text,
@@ -675,6 +677,7 @@ function requestItem(
     state,
     canceled,
     ...(changed ? { changed } : {}),
+    ...(view.endedByPause ? { endedByPause: true } : {}),
     readable: true,
     op: view.op,
     text: view.text,

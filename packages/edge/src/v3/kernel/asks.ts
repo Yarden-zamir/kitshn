@@ -211,6 +211,8 @@ const AskSpec = Schema.Struct({
   sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */
   changed: Schema.optionalKey(Schema.Boolean),
+  /** A Pause ended it, or its approval that nobody had used yet. */
+  endedByPause: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
   answerable: Schema.optionalKey(Schema.Boolean),
   /** Lines among `effects` that may be different when the call runs (`Ready.now`). */
@@ -661,7 +663,7 @@ export interface AskViewOptions {
   /** How kitshn starts the workflow run again (`restartOf`). Missing: it does not, or this is a list. */
   readonly restart?: Restart | undefined;
   /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
-  readonly ended?: "changed" | "time" | null;
+  readonly ended?: "changed" | "paused" | "time" | null;
 }
 
 export interface AskPlaceChoice {
@@ -834,7 +836,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     chosenDuration: spec.answer?.duration ?? null,
     state: options?.ended ? ("expired" as const) : ask.state,
     /** What it decides on changed, so nobody can approve it, or use its approval, any more. */
-    changed: options?.ended === "changed",
+    changed: options?.ended === "changed" || options?.ended === "paused",
+    endedByPause: options?.ended === "paused",
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     /** A newer request for the same app took the place of this one. */
@@ -847,7 +850,13 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     run:
       viewer === undefined || viewer === ask.caller
         ? null
-        : runView(ask, spec, options?.restart, now, options?.ended === "changed"),
+        : runView(
+            ask,
+            spec,
+            options?.restart,
+            now,
+            options?.ended === "changed" || options?.ended === "paused",
+          ),
   };
   const own = ownRequest(ask, spec, viewer);
   // A repository that asks learns nothing about the map from its own request.

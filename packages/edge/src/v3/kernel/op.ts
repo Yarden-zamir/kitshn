@@ -315,6 +315,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
+import { endOpen } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
 import { endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
@@ -1803,6 +1804,9 @@ async function run(
       const summary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
+    // Only while the mode still says it.
+    if (call.op === "pause.set" && !call.input.paused && isPaused(sql))
+      endOpen(sql, plugins.combined?.("any") ?? null, now);
     const data = execute(
       sql,
       graph,
@@ -2651,7 +2655,10 @@ function askOne(
   const approval =
     anonymous && !retry
       ? null
-      : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
+      : // A Pause ends each approval that nobody used, also for what still runs during it.
+        paused
+        ? null
+        : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (
     approval &&
     approval.id !== ended &&
@@ -4118,7 +4125,8 @@ export const refused = (refusal: Refusal, code: "refused" | "invalid" = "refused
 
 /** Why nobody can answer or cancel this request any more. */
 function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
-  const { answer, usedAt } = decodeSpec(spec);
+  const { answer, usedAt, endedByPause } = decodeSpec(spec);
+  if (endedByPause) return refused({ reason: "request-closed", state: "paused" }, "invalid");
   if (state === "approved" && usedAt === null) return refused({ reason: "already-answered" }, "invalid");
   const how = {
     approved: "consumed",
@@ -4272,7 +4280,9 @@ export async function gateDeployEnsure(
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
     : null;
   if (options.noAsk && changed) throw new OpFailure("approval", NO_ASK_MESSAGE);
-  const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
+  const approval = paused
+    ? null
+    : unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&
     !options.noAsk &&
@@ -4753,11 +4763,8 @@ async function answer(
   const asked = store.getAsk(sql, input.askId);
   if (asked && readsAsk(graph, asked, caller.memberId, now)) {
     if (appExists(graph, asked)) throw refused({ reason: "app-exists" }, "invalid");
-    if (
-      asked.state === "pending" &&
-      endOf(sql, graph, asked, decodeSpec(asked.spec), now, true) === "changed"
-    )
-      throw refused({ reason: "request-closed", state: "stale" });
+    const ended = asked.state === "pending" && endOf(sql, graph, asked, decodeSpec(asked.spec), now, true);
+    if (ended === "changed") throw refused({ reason: "request-closed", state: "stale" });
   }
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
@@ -5193,6 +5200,11 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     next,
     nextAction,
   });
+  if (endOf(sql, graph, ask, spec, now, true) === "paused")
+    return step(refusalSentence({ reason: "request-closed", state: "paused" }), {
+      kind: "stop",
+      reason: "changed",
+    });
   // The ways of a first deploy to end have words of their own below.
   if (!spec.exists && !spec.replaced && endOf(sql, graph, ask, spec, now, true) === "changed") {
     const newer = followed(sql, spec);

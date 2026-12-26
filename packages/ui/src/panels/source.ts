@@ -307,6 +307,7 @@ const HISTORY_ITEM: Readonly<Record<HistoryItem["kind"], Readonly<Record<string,
     from: orMissing(str),
     takenBackBy: orMissing(str),
     disowned: orMissing(bool),
+    endedByPause: orMissing(bool),
   },
 };
 
