@@ -34,6 +34,9 @@ const AddressHolder = Schema.Struct({
   offer: Schema.optionalKey(Schema.Literal(true)),
 });
 type AddressHolder = typeof AddressHolder.Type;
+/** An Access application that kitshn did not make, on an address of a card. `alone`: it guards no other address. */
+export const ForeignGuard = Schema.Struct({ name: Schema.String, alone: Schema.Boolean });
+type ForeignGuard = typeof ForeignGuard.Type;
 
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
 export class CfApiError extends Error {
@@ -43,6 +46,7 @@ export class CfApiError extends Error {
     message: string,
     readonly retry: "normal" | "soon" | "resume" = "normal",
     readonly holder?: AddressHolder,
+    readonly guard?: ForeignGuard,
   ) {
     super(message);
   }
@@ -157,6 +161,7 @@ const RowError = Schema.fromJsonString(
     since: Schema.optionalKey(Schema.Number),
     effect: Schema.optionalKey(Schema.Literals(PROBLEM_EFFECTS)),
     holder: Schema.optionalKey(AddressHolder),
+    guard: Schema.optionalKey(ForeignGuard),
     /** Cloudflare says that the object of `applied` is gone. Only for the effect: `applied` still decides each write. */
     gone: Schema.optionalKey(Schema.Literal(true)),
   }),
@@ -306,11 +311,31 @@ export interface ReconcileResult {
   readonly nextRetryAt: number | null;
   /** Every object equals its plan and no revoke waits. */
   readonly settled: boolean;
-  /** DNS and Worker routes belong to individual hosts. Access revocation and tunnel changes still block all moves. */
+  /**
+   * DNS, Worker routes and an application that Cloudflare refused to make belong to individual hosts. Access revocation
+   * and tunnel changes still block all moves.
+   */
   readonly routesSettled: (hosts: readonly string[]) => boolean;
+  /**
+   * The keys of the applications that Cloudflare refused to make, when nothing else waits: every card without one is
+   * complete. null: something else waits too.
+   */
+  readonly unguarded: readonly string[] | null;
 }
 
 class OutOfCalls extends Error {}
+
+/** Cloudflare refuses a second application for one address. */
+const isTaken = (error: unknown): error is CfApiError =>
+  error instanceof CfApiError && /\b11010\b|application_already_exists/.test(error.message);
+/** The lowercase addresses that a listed application guards. Cloudflare answers null for an empty list. */
+const listedHosts = ({ domain, self_hosted_domains, destinations }: AccessAppListing): string[] => [
+  ...new Set(
+    [domain, ...(self_hosted_domains ?? []), ...(destinations ?? []).map(({ uri, type }) => uri ?? type)]
+      .filter((host) => host !== "")
+      .map((host) => host.toLowerCase()),
+  ),
+];
 
 /** Brings Cloudflare to the plan. Transient failures go into `error` and `retry_at`; the run itself never throws them. */
 export async function reconcile({
@@ -512,9 +537,11 @@ export async function reconcile({
         message: error.message,
         attempts,
         ...(refused ? { refused: true as const } : {}),
-        ...(row.error?.unclear || (writes && !refused) ? { unclear: true as const } : {}),
+        // An application of somebody else has the address, so no lost answer made one of kitshn there.
+        ...(!error.guard && (row.error?.unclear || (writes && !refused)) ? { unclear: true as const } : {}),
         ...began(row),
         ...(holder ? { holder } : {}),
+        ...(error.guard ? { guard: error.guard } : {}),
         ...(row.gone ? { gone: true as const } : {}),
       };
       row.retryAt =
@@ -523,6 +550,46 @@ export async function reconcile({
           : now + (error.retry === "soon" ? BACKOFF_BASE_MS : backoffMs(error.status, attempts));
       row.dirty = true;
     }
+  };
+  /**
+   * Cloudflare has an application on this address already. One with a kitshn name is ours: the answer to its create got
+   * lost, or an owner gave it that name. Its rules become those of the map in one write, so the address is guarded the
+   * whole time. Nobody knows whom it let in before, so their sessions end before kitshn opens the address. An
+   * application with more addresses stays as it is, because that write would open the others.
+   */
+  const takeListed = async (
+    { domain }: ResolvedAppBody,
+    taken: CfApiError,
+    write: (id: string) => Promise<{ readonly id: string; readonly aud: string }>,
+  ) => {
+    const listed = await call(() => client.listAccessApps(), true).catch((error: unknown) => {
+      if (error instanceof CfApiError) throw taken;
+      throw error;
+    });
+    const same = listed.flatMap((app) => {
+      const hosts = listedHosts(app);
+      return hosts.includes(domain.toLowerCase()) ? [{ ...app, alone: hosts.length === 1 }] : [];
+    });
+    const owned = new Set([...rows.values()].map(({ applied }) => applied?.id));
+    const ours = same.find(
+      ({ id, name, alone }) => alone && id && name.startsWith(ACCESS_NAME_PREFIX) && !owned.has(id),
+    );
+    if (ours?.id) {
+      const { id } = ours;
+      const result = await write(id);
+      await call(() => client.revokeSessions(id));
+      return { id, aud: ours.aud || result.aud };
+    }
+    const theirs = same.find(({ name }) => !name.startsWith(ACCESS_NAME_PREFIX));
+    if (!theirs) throw taken;
+    const { name, alone } = theirs;
+    throw new CfApiError(
+      taken.status,
+      `The Access application ${JSON.stringify(name)} guards ${domain}, and kitshn did not make it.`,
+      "normal",
+      undefined,
+      { name, alone },
+    );
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (row: Row, request: CfRequest) => {
@@ -544,7 +611,15 @@ export async function reconcile({
         });
       });
     };
-    if (id === null) return write(null);
+    const create = async () => {
+      try {
+        return await write(null);
+      } catch (error) {
+        if (request.kind !== "access_app" || beforeCreate || !isTaken(error)) throw error;
+        return takeListed(request.body, error, write);
+      }
+    };
+    if (id === null) return create();
     try {
       return await write(id);
     } catch (error) {
@@ -553,7 +628,7 @@ export async function reconcile({
       row.gone = true;
       // Somebody made it again since, for example before an older copy of kitshn came back. Two on one domain fail.
       const again = request.kind === "access_app" ? listedApp(request.body, kitshnApps, rows) : undefined;
-      return write(again?.id ?? null);
+      return again ? write(again.id) : create();
     }
   };
   const remove = async (row: Row, applied: Applied) => {
@@ -933,8 +1008,34 @@ export async function reconcile({
   }
 
   let nextRetryAt: number | null = outOfCalls ? now : null;
-  const pendingHosts = new Set<string>();
+  /**
+   * An application that Cloudflare refused to make. It guards nothing, so nobody can get in through it, and it only keeps
+   * its own addresses closed. After an unclear answer it may be there with rules that the map has changed since.
+   */
+  const refusedApp = (row: Row) =>
+    row.kind === "access_app" && row.desired !== null && !row.applied && !row.broken && !row.error?.unclear;
+  /** A policy that only such applications want and that no application in Cloudflare has. */
+  const refusedPolicy = (row: Row) => {
+    if (row.kind !== "access_policy" || !row.desired || row.broken || row.error?.unclear) return false;
+    const { applied } = row;
+    const wanted = ofKind("access_app").filter(
+      ({ desired: want }) => want?.kind === "access_app" && want.body.policyKeys.includes(row.key),
+    );
+    return (
+      wanted.length > 0 &&
+      wanted.every(refusedApp) &&
+      (applied === null || appsUsing(applied.id).length === 0)
+    );
+  };
+  const refusedApps = ofKind("access_app").filter(refusedApp);
+  const closedHosts = new Set(
+    refusedApps.flatMap(({ desired: want }) =>
+      appHostnames(asJson(want?.body ?? null)).map((address) => address.split("/")[0]!),
+    ),
+  );
+  const pendingHosts = new Set(closedHosts);
   let sharedReady = !outOfCalls;
+  let onlyRefused = !outOfCalls;
   for (const row of rows.values()) {
     // A held row waits for what holds it, and the caller knows when to look again.
     if (row.retryAt !== null && !row.held)
@@ -947,7 +1048,9 @@ export async function reconcile({
     ) {
       if (row.kind === "dns" || row.kind === "worker_route" || row.kind === "page_worker")
         pendingHosts.add(row.key);
-      else sharedReady = false;
+      else if (!refusedApp(row) && !refusedPolicy(row)) sharedReady = false;
+      const waitsForApp = row.desired !== null && row.applied === null && closedHosts.has(row.key);
+      if (!waitsForApp && !refusedApp(row) && !refusedPolicy(row)) onlyRefused = false;
     }
     if (!row.dirty) continue;
     if (row.desired === null && row.applied === null && row.error === null) store.remove(row.kind, row.key);
@@ -967,6 +1070,7 @@ export async function reconcile({
     nextRetryAt,
     settled: sharedReady && !pendingHosts.size,
     routesSettled: (hosts) => sharedReady && hosts.every((host) => !pendingHosts.has(host)),
+    unguarded: onlyRefused ? refusedApps.map(({ key }) => key) : null,
   };
 }
 

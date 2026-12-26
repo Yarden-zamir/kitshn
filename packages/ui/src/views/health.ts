@@ -566,8 +566,14 @@ function cloudflareIssues(input: HealthInput): Issue[] {
     const { holder } = worst;
     const offered = holder != null && worst.takeover === "offer";
     const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
-    const text =
-      worst.takeover === "approved"
+    const { guard } = worst;
+    const guarded = worst.key.slice(worst.key.indexOf(":") + 1);
+    const text = guard
+      ? `The Access application “${guard.name}” guards ${guarded} already, so kitshn cannot${effect === "down" ? " and keeps the page closed" : ""}. kitshn did not make that one and never changes it. ` +
+        (guard.alone
+          ? `Give the card another address. Or rename that application to “kitshn ${guarded}” in Cloudflare: then kitshn takes it over, only the people on the map get in, and everybody signs in again.`
+          : "It guards other addresses too, so give the card another address.")
+      : worst.takeover === "approved"
         ? `Takes its address over from the Worker ${holder}.`
         : {
             exposed: "More people may get in than the map says.",

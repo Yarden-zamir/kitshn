@@ -390,6 +390,8 @@ export const CfObjectView = Schema.Struct({
   quietUntil: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   /** The Worker that holds the address in place of kitshn. */
   holder: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The Access application that guards the address and that kitshn did not make. `alone`: it guards no other one. */
+  guard: Schema.optionalKey(Schema.NullOr(Schema.Struct({ name: Schema.String, alone: Schema.Boolean }))),
   /** `offer`: an owner may let kitshn take the address over from the holder. `approved`: one did, and it waits. */
   takeover: Schema.optionalKey(Schema.NullOr(Schema.Literals(["offer", "approved"]))),
 });

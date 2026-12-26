@@ -121,6 +121,36 @@ describe("what counts as Fix now", () => {
     expect(at([])).toEqual([]);
   });
 
+  it("names the Access application that has the address, and what an owner can do", () => {
+    const at = (alone: boolean) =>
+      only(
+        "cloudflare_problem",
+        healthIssues(
+          input({
+            diagnostics: diagnostics([
+              problem({
+                kind: "access_app",
+                effect: "down",
+                holder: null,
+                guard: { name: "Old portal", alone },
+              }),
+            ]),
+          }),
+        ),
+      )[0];
+    const says =
+      "The Access application “Old portal” guards docs.example.com already, so kitshn cannot and keeps the page closed. kitshn did not make that one and never changes it. ";
+    expect(at(true)).toMatchObject({
+      when: "now",
+      text: `${says}Give the card another address. Or rename that application to “kitshn docs.example.com” in Cloudflare: then kitshn takes it over, only the people on the map get in, and everybody signs in again. kitshn tries again in 1 hour.`,
+      fix: { kind: "card", cardId: "docs" },
+    });
+    // That rename would open its other addresses.
+    expect(at(false)?.text).toBe(
+      `${says}It guards other addresses too, so give the card another address. kitshn tries again in 1 hour.`,
+    );
+  });
+
   it("names each app that is not on the new computer of its machine, and the button that brings it back", () => {
     const missing = { lastDeploy: null, deployed: false, busy: false, missing: true };
     const placements = {
