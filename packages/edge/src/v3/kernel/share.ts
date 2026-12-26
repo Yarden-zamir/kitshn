@@ -49,7 +49,7 @@ import {
   type WireId,
 } from "@kitshn/core";
 import { canText } from "./asks.ts";
-import { cardTitle, combinedRequirements, nameOf } from "./graph.ts";
+import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
 import { canAnswer, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
