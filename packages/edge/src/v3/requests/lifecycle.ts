@@ -53,6 +53,15 @@ function exactOrigin({ installation, caller, principal, identity, argsHash, refe
   };
 }
 
+/** The open requests of one kitshn. Nobody may fill it so far that a person cannot ask, or nobody can pause it. */
+const OPEN_REQUESTS = 256;
+/** The last places are for people. An agent, a token or a repository never takes one. */
+const FOR_PEOPLE = 16;
+/** And the last of all are for a Pause. */
+const FOR_A_PAUSE = 8;
+/** The open requests of one caller. A Pause gets one more place. */
+const OPEN_FOR_ONE = 32;
+
 /** How long a clean-up tries to keep the page of a request (`past.ts`), and when it tries again. */
 const KEEP_TRIES_MS = 3 * 24 * 60 * 60_000;
 const KEEP_AGAIN_MS = 6 * 60 * 60_000;
@@ -172,13 +181,17 @@ export class Requests {
         ].every(Boolean),
       );
       check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
+      const holder = this.authority.holder?.(origin.caller);
       const { full } = this.sql
         .exec<{ full: number }>(
           `SELECT
-        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL LIMIT 1 OFFSET 255)
-        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=? LIMIT 1 OFFSET 31)
+        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND expires_at>?1 LIMIT 1 OFFSET ?2)
+        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND expires_at>?1 LIMIT 1 OFFSET ?4)
         AS full`,
+          now,
+          OPEN_REQUESTS - (holder ? 0 : FOR_PEOPLE) - (ask.op === "pause.set" ? 0 : FOR_A_PAUSE) - 1,
           origin.caller,
+          ask.op === "pause.set" ? OPEN_FOR_ONE : OPEN_FOR_ONE - 1,
         )
         .one();
       allow(full === 0, { reason: "too-many-requests" });
@@ -231,7 +244,6 @@ export class Requests {
       );
       const readers = this.authority.readers?.(review) ?? null;
       const audience = readers && audienceOf(readers);
-      const holder = this.authority.holder?.(origin.caller);
       this.sql.exec(
         "INSERT INTO request_parents(id,caller,frozen,attempt,expires_at) VALUES(?,?,?,?,?)",
         ask.id,

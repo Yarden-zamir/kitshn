@@ -19,6 +19,7 @@ import type { CopyState } from "../src/panels/demo-copies.ts";
 import type { ReturnState } from "../src/rooms/demo-returned.ts";
 import type { VisitorState } from "../src/rooms/demo-visitors.ts";
 import { build, preview } from "vite";
+import { OFFLINE, offline } from "./offline.ts";
 
 type Theme = "light" | "dark";
 interface Viewport {
@@ -1249,7 +1250,7 @@ try {
   });
   try {
     const url = server.resolvedUrls!.local[0]!;
-    const browser = await chromium.launch();
+    const browser = await chromium.launch(OFFLINE);
     try {
       const jobs = VIEWPORTS.flatMap((viewport) =>
         themes.flatMap((theme) =>
@@ -1270,16 +1271,20 @@ try {
           await context.addInitScript((value) => {
             if (window === window.top) localStorage.setItem("kitshn-theme", value);
           }, theme);
+          const stayingHere = await offline(context);
           const page = await context.newPage();
           const label = `${viewport.name} ${theme} ${check.name}`;
           try {
-            await page.goto(`${url}${check.path}`);
-            if (check.path.startsWith("?"))
-              await page.getByRole("application", { name: "Rooms map" }).waitFor();
-            await check.open(page);
-            // Panels and pan ease in; let the last frame settle.
-            await page.waitForTimeout(350);
-            const found = await page.evaluate(measure);
+            const show = async () => {
+              await page.goto(`${url}${check.path}`);
+              if (check.path.startsWith("?"))
+                await page.getByRole("application", { name: "Rooms map" }).waitFor();
+              await check.open(page);
+              // Panels and pan ease in; let the last frame settle.
+              await page.waitForTimeout(350);
+              return page.evaluate(measure);
+            };
+            const found = await stayingHere(show());
             checked += 1;
             if (found.length > 0) failures.push(`${label}\n  ${found.join("\n  ")}`);
             if (out !== null)
