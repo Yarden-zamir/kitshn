@@ -258,6 +258,11 @@ export default defineApps({
   }
 
   beforeAll(async () => {
+    // The daemon asks the login shell of this person when it starts.
+    const tools = join(home, "tools");
+    mkdirSync(tools);
+    writeFileSync(join(tools, "only-in-my-shell"), '#!/bin/sh\necho "found by $1"\n', { mode: 0o755 });
+    for (const file of [".profile", ".zprofile"]) writeFileSync(join(home, file), `PATH="$PATH:${tools}"\n`);
     // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
     buildRelease(release, (worker) => {
       const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
