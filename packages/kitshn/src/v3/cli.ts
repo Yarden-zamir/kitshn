@@ -5,6 +5,7 @@ import {
   OVER_FREE_LIMIT,
   causeLabel,
   estimateNote,
+  overFreeLimit,
   spaceLabel,
   unexplainedRows,
   type UsageSummary,
@@ -2372,7 +2373,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
               `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
             );
           }
-          if (report.quotas.some((quota) => quota.daily && quota.tier === 100)) io.out(OVER_FREE_LIMIT);
+          if (overFreeLimit(report)) io.out(OVER_FREE_LIMIT);
           io.out("Top causes counted by kitshn");
           if (!report.causes.length) io.out("Nothing counted yet today.");
           for (const row of report.causes) {

@@ -1,7 +1,14 @@
 // The Cloudflare free plan of this kitshn in the Health view: one bar per quota, the anomalies with their culprit, and
 // the busiest cards and operations of today. The Worker measures it (`GET /api/usage`); the view only shows it.
 import type { CardId, Graph } from "@kitshn/core/client";
-import { causeLabel, estimateNote, spaceLabel, unexplainedRows } from "@kitshn/core/usage";
+import {
+  OVER_FREE_LIMIT,
+  causeLabel,
+  estimateNote,
+  overFreeLimit,
+  spaceLabel,
+  unexplainedRows,
+} from "@kitshn/core/usage";
 import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSummary } from "@kitshn/core/usage";
 import { useId, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -74,6 +81,7 @@ export function UsageSection(props: {
             <QuotaBar key={quota.key} quota={quota} />
           ))}
       </ul>
+      {overFreeLimit(usage) && <p className="usage-note">{OVER_FREE_LIMIT}</p>}
       {usage.quotas.some(isLowerBound) && (
         <span className="muted usage-source">≥ Counted by kitshn itself. The account may use more.</span>
       )}

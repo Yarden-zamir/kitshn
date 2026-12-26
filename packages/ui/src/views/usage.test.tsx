@@ -71,6 +71,19 @@ describe("UsageSection", () => {
     expect(within(quotaItem("R2 storage")).getByText("0 B / 10 GB")).toBeTruthy();
   });
 
+  it("says what is known once a daily limit is passed, and nothing for storage or seats", () => {
+    const shown = (used: Parameters<typeof usageWith>[0]) => {
+      const { unmount } = render(<UsageSection usage={usageWith(used)} graph={graph} nav={{}} />);
+      const found = screen.queryByText(
+        /^Over the free plan's limit\. On the free plan, .* kitshn still answers now\.$/,
+      );
+      unmount();
+      return found !== null;
+    };
+    expect(shown({ sqlRowsRead: 5_317_462 })).toBe(true);
+    expect(shown({ sqlRowsRead: 4_990_000, r2Bytes: 11_000_000_000, accessSeats: 50 })).toBe(false);
+  });
+
   it("never turns storage coral, since passing the free 10 GB stops nothing", () => {
     render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
     expect(within(quotaItem("R2 storage")).getByText("97.9%")).toBeTruthy();
