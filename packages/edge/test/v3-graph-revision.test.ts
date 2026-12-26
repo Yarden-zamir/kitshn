@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { storageKey } from "../src/v3/db/cost.ts";
 import { GRAPH_TABLES, type GraphTable, sameRows } from "../src/v3/db/graph-revision.ts";
-import { ADDITIONS, migrateV3 } from "../src/v3/db/schema.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { forgetGraph } from "../src/v3/kernel/closed.ts";
