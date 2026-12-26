@@ -17368,3 +17368,96 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     expect({ runs: data.delivery !== null, says: LINE.test(said) }).toEqual({ runs: true, says: true });
   });
 });
+
+describe("a deploy of a Site brings what runs by itself", () => {
+  const cardId = "site";
+  const active = {
+    collections: { notes: {} },
+    hooks: {
+      contact: {
+        target: { kind: "external", urlStore: { storeId: "vault", key: "URL" } },
+        delivery: "queue",
+      },
+    },
+    inbound: {
+      ci: {
+        auth: { secretStore: { storeId: "vault", key: "CI" } },
+        target: { kind: "collection", collection: "notes" },
+      },
+    },
+    ops: { restart: { cardId: "app", op: "action.restart", fixedInput: { detach: true } } },
+  };
+  const welcome = {
+    on: "place.wake",
+    where: { subject: "box" },
+    runOn: "studio",
+    handler: { kind: "recipe", repo: "shop", export: "welcome", revision: "a".repeat(40) },
+    recipe: { source: "acme/shop", name: "welcome" },
+  };
+  const subscriptions = { source: "acme/shop", specs: [welcome] };
+  const ready = async (f: Fixture) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+    machineOf(f);
+    const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+    putCard(f.sql, card("shop", { roomId: "garden", capabilities: { repo } as never }));
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    const restart = { title: "Restart", level: "use", run: ["restart"], grantedBy: "owner" };
+    const all = { workload: { driver: "compose", hostname: "app.example.com" }, actions: { restart } };
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: all as never }));
+    f.awake.add("box");
+    f.restart();
+    for (const [key, value] of Object.entries({ URL: "https://hooks.example.org/x", CI: "ci-token" }))
+      expect(
+        await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false }),
+      ).toMatchObject({ ok: true });
+    f.changed();
+  };
+  const manifest = (config: object = active) => manifestOf(FILES, { hostnames: [], active: config as never });
+  const start = async (f: Fixture, more: object = { subscriptions }, config: object = active, who = "bot") =>
+    f.op(who, "release.deploy", { cardId, manifest: await manifest(config), ...more });
+  const goLive = async (f: Fixture, revision: string, config: object = active, who = "bot") => {
+    expect((await f.upload(revision, FILES, who)).every(({ ok }) => ok)).toBe(true);
+    return f.op(who, "release.activate", { cardId, revision, manifest: await manifest(config) });
+  };
+  const deployed = async (f: Fixture, more: object = { subscriptions }, config: object = active) => {
+    const asked = await start(f, more, config);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const started = await start(f, more, config);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    const live = await goLive(f, started.data.revision, config);
+    expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  const views = async (f: Fixture) => {
+    const { data } = await f.op("owner", "site.approvals", { cardId });
+    const list = (await f.op("owner", "subscriptions.list", {})).data.subscriptions;
+    return Object.fromEntries([
+      ...data.approvals.map((each: any) => [each.name, each.approval.ended?.why ?? null]),
+      ...list.map((each: any) => [each.spec.recipe.name, each.approval?.ended?.why ?? null]),
+    ]);
+  };
+
+  scenario("one request covers all of them, and they run once the app is live", async (f) => {
+    await ready(f);
+    const asked = await start(f);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const started = await start(f);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({});
+    const live = await goLive(f, started.data.revision);
+    expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+    expect(await views(f)).toEqual({
+      "hook:contact": null,
+      "webhook:ci": null,
+      "button:restart": null,
+      welcome: null,
+    });
+    expect(await f.site().resolveHook(cardId, "contact", false)).toMatchObject({ ok: true });
+    expect(await f.site().inboundSecretMatches(cardId, "ci", "ci-token")).toBe(true);
+    // The same deploy again asks nobody.
+    expect(await start(f)).toMatchObject({ ok: true });
+  });
+});

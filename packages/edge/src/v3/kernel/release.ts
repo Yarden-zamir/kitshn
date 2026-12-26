@@ -1077,10 +1077,10 @@ export function releasePlugin(
         : null;
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought = (combined && subscriptions && config.brought?.(caller.memberId, subscriptions)) || null;
-    const known = new Set(requirements.map((each) => canonicalJson(each)));
+    const listed = new Set(requirements.map((each) => canonicalJson(each)));
     for (const each of [...[...rests.values()].flat(), ...(brought?.needs ?? [])])
-      if (!known.has(canonicalJson(each))) {
-        known.add(canonicalJson(each));
+      if (!listed.has(canonicalJson(each))) {
+        listed.add(canonicalJson(each));
         requirements.push(each);
       }
     brought?.check();
@@ -1339,7 +1339,8 @@ export function releasePlugin(
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
         ...(brought ? { found: RUNS_STAY } : {}),
-        ...(rests.size > 0 || brought ? { restartsRun: true } : {}),
+        // Going live changes the app, and may not end what it brought. Until then `before` compares the app.
+        ...(rests.size > 0 || brought ? { fields: [] } : {}),
         inputs: (names, titled, sees) => [
           ...(transition
             ? moveLines(
@@ -1358,7 +1359,8 @@ export function releasePlugin(
             releaseLines(view, names),
           ),
           ...(brought?.adds(names, titled, sees) ?? []),
-          ...eachEnds(rests.size > 0 && brought ? rests.size + brought.count : (brought?.count ?? 0)),
+          // `withEntries` says it for several of its own.
+          ...eachEnds(rests.size > 1 ? 0 : rests.size + (brought?.count ?? 0)),
         ],
         ...pageSays,
       });

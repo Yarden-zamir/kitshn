@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   cardTarget,
   secretReadOp,
   workloadIngress,

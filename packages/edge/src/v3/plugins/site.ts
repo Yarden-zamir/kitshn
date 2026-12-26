@@ -458,6 +458,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
                   nameOf(graph, memberId),
                   names,
                   lines(names, titled),
+                  true,
                 ),
             };
           },

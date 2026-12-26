@@ -349,7 +349,10 @@ function buttonLines(
       : []),
   ];
 }
-/** The lines of a page with those of `rests` first. The other lines about these say it again, so they become details. */
+/**
+ * The lines of a page with what it says about `rests`. A deploy says first what it changes, and a change of the settings
+ * says these first (`first`). The other lines about them say it again, so they become details.
+ */
 export function withEntries(
   sql: SqlStorage,
   graph: Graph,
@@ -359,20 +362,26 @@ export function withEntries(
   who: string,
   names: AskNames,
   lines: readonly AskLine[],
+  first = false,
 ): readonly AskLine[] {
   const entries = [...siteEntries(active)].flatMap(([key, entry]) => (rests.has(key) ? [entry] : []));
   if (entries.length === 0) return lines;
-  const about = ({ text }: AskLine) =>
-    entries.some(({ kind, name }) => text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `));
-  // On approvals it works although whoever set it up may not do it.
-  const untrue = ({ text }: AskLine) =>
-    entries.some(
-      ({ kind, name }) => kind === "button" && text.startsWith(`Button ${name} · Works only while`),
+  const about = ({ text }: AskLine, after: string) =>
+    entries.some(({ kind, name }) =>
+      text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}${after}`),
     );
-  return [
+  const others = lines.filter((each) => !about(each, ": ") && !about(each, " · "));
+  const own = [
     ...entryLines(sql, graph, card, active, entries, who, names),
-    ...lines.flatMap((each) => (untrue(each) ? [] : [about(each) ? line.detail(each.text) : each])),
+    ...lines
+      // On approvals it works although whoever set it up may not do it.
+      .filter(
+        (each) =>
+          about(each, " · ") && !(each.text.startsWith("Button") && about(each, " · Works only while")),
+      )
+      .concat(lines.filter((each) => about(each, ": ")).map(({ text }) => line.detail(text))),
   ];
+  return first ? [...own, ...others] : [...others, ...own];
 }
 /** What the page says before anything else: where data goes, and who can start it. */
 function entryLines(
@@ -391,8 +400,9 @@ function entryLines(
         ? buttonLines(sql, graph, entry as SiteEntry & { config: OpButtonConfig }, names)
         : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
   );
-  const presses = resting.filter(({ kind }) => kind === "button").length;
-  const it = presses === 1 ? "it" : "them";
+  const buttons = resting.filter(({ kind }) => kind === "button");
+  const presses = buttons.length;
+  const it = presses === 1 ? said`"${buttons[0]!.name}"`.text : "these buttons";
   const calls = resting.some(({ kind }) => kind !== "button");
   const decides = each.filter(({ kind }) => kind === "decides");
   const rest = each.filter(({ kind }) => kind !== "decides");
