@@ -252,7 +252,14 @@ describe("the site plugin (a site on a machine)", () => {
       ["/app.js", 404, "Not found."],
     ] as const)
       for (const accept of ["text/html", "*/*"])
-        expect(await get(data, "docs", path, accept)).toMatchObject({ status, text });
+        // A person reads a page where a program reads the short text.
+        expect(await get(data, "docs", path, accept)).toMatchObject({
+          status,
+          text:
+            status === 404 && accept === "text/html"
+              ? expect.stringContaining("There is no page here")
+              : text,
+        });
     const failed = await deploy(host, "docs", settings, await bundle({ "index.html": "other" }));
     expect(failed.status.code).not.toBe(0);
     expect(await get(data, "docs", "/deep")).toMatchObject({ status: 200, text: "shell" });

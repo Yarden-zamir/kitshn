@@ -1457,10 +1457,12 @@ export async function serveHost(
       ),
       old
         ? pages.oldLogin(url, account)
-        : pages.private(url, account, {
-            how: library === null ? "site" : "none",
-            stale: account === null && tokens.length > 0,
-          }),
+        : answer.moves === true
+          ? pages.moving("This Site moves to a machine. Your passkey opens it once it is there.")
+          : pages.private(url, account, {
+              how: library === null ? "site" : "none",
+              stale: account === null && tokens.length > 0,
+            }),
     );
     denied.headers.set("cache-control", "private, no-store");
     return denied;

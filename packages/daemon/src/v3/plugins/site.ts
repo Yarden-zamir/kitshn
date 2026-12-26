@@ -45,7 +45,7 @@ import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
-import { atKitshn } from "@kitshn/edge/site-router";
+import { atKitshn, readerLoginRoute } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
 import { forVisitor, pages } from "@kitshn/edge/visitor-page";
 import { snapshotDigest, type MovingData } from "@kitshn/edge/site-data";
@@ -562,7 +562,11 @@ export function sitePlugin({
     // Without a word from kitshn for two minutes this machine cannot know who still has access.
     if (!grants.authority()) return siteAway();
     const config = activeConfigOfGrants(grants, cardId);
-    if (config === null) return null;
+    if (config === null)
+      // Whoever reaches a private Site here passed its login at the gate already.
+      return grants.get(cardId)?.public
+        ? null
+        : readerLoginRoute(request, new URL(request.url), { reads: true, passkeyLogin: false }, null);
     const visible = visitorRequest(request);
     // kitshn reads who calls. This machine neither checks the login nor its level for these.
     if (calls && visitorsReachKitshn(config) && (await atKitshn(visible)))
