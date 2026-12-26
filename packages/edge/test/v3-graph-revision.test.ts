@@ -321,6 +321,15 @@ it("everything is read again after an update, a Resume and a revision from befor
       forgetGraph(sql);
     });
     again(() => store.putMeta(sql, "graph_revision", "0123456789ABCDEF0123456789ABCDEF"));
+    // Two of them in a row have no part to compare, so they never count as the same rows.
+    forgetGraph(sql);
+    const short = revisionOf(sql);
+    map.rows();
+    map.read();
+    forgetGraph(sql);
+    expect(changedParts(short, revisionOf(sql))).toEqual(all);
+    map.rows();
+    expect(map.read()).toEqual(all);
     // The change after it knows no single table either.
     const old = revisionOf(sql);
     sql.exec("UPDATE rooms SET name='Q' WHERE id='r'");
