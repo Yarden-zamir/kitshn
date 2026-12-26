@@ -240,7 +240,8 @@ it("does not count the first lines of a command as all of it when the screen get
     act(() => turned.forEach((report) => report()));
     await act(async () => screenOf.scroll());
     expect(screen.queryByText("more")).toBeNull();
-    expect(screen.getByRole("button", { name: "Approve" }).matches(":disabled")).toBe(true);
+    // Approve also rests for a moment after each change, so only the notice tells.
+    expect(screen.getByText("This does not fit here. Read it all to approve.")).toBeTruthy();
     screenOf.shows = () => true;
     act(() => screenOf.scroll());
     await enabled("Approve");
