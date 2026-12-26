@@ -1,4 +1,4 @@
-import { EmptySites, SiteReleases } from "../rooms/site-face.ts";
+import { EmptySites, SiteReleases, checksAddress } from "../rooms/site-face.ts";
 import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
@@ -2341,7 +2341,7 @@ function CardPanel({
   const recipeSite = release
     ? !release.page
     : empty && Object.hasOwn(card.capabilities.workload?.config ?? {}, "appKey");
-  const routing = site && release?.state === "routing";
+  const routing = site && checksAddress(release);
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;

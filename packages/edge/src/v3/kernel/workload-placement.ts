@@ -251,10 +251,15 @@ export function releaseRows(sql: SqlStorage) {
       current: number;
       place: string | null;
       page: number;
+      known: number;
     }>(`SELECT r.card_id,r.revision,r.state,r.current,NULLIF(h.revision,'') AS active,
       CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.placeId') END AS place,
       CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.page') IS NOT NULL ELSE 0 END
-        OR r.card_id IN (SELECT card_id FROM site_drops WHERE card_id IS NOT NULL) AS page
+        OR r.card_id IN (SELECT card_id FROM site_drops WHERE card_id IS NOT NULL) AS page,
+      -- Somebody can have given the card another address since.
+      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.known') IS 1 AND json_extract(r.plan,'$.hostnames') IS
+        (SELECT json_extract(c.config,'$.hostnames') FROM card_capabilities c
+          WHERE c.card_id=r.card_id AND c.capability='workload') ELSE 0 END AS known
       FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
       WHERE (r.current=1 OR r.state IN ('staging','activating'))
         AND (r.current=1 OR NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL)

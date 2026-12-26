@@ -20,6 +20,7 @@ import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
+import { checksAddress } from "./site-face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { WireEditor } from "./WireEditor.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
@@ -823,8 +824,11 @@ export function useSharing(props: Props) {
               {snapshot.pauseMode === "off" ? "Control is required to invite someone." : "Sharing is paused."}
             </p>
           )}
-          {target.targetKind === "card" && snapshot.siteReleases[target.targetId]?.state === "routing" ? (
-            <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>
+          {target.targetKind === "card" && checksAddress(snapshot.siteReleases[target.targetId]) ? (
+            <p className="share-note">
+              {snapshot.waits?.address?.[target.targetId]?.text ?? "Kitshn is checking this Site’s address."}{" "}
+              You can share access now.
+            </p>
           ) : (
             <Address graph={graph} target={target} committed={committed !== null} />
           )}

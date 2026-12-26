@@ -27,6 +27,8 @@ export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0
 
 export interface PlaceRuntimeInfo {
   readonly online: boolean;
+  /** Offline, because it says nothing on a connection that is still open. */
+  readonly silent?: true;
   readonly version: string | null;
   readonly os?: string | null;
   readonly composeGuard?: boolean;

@@ -10,6 +10,7 @@ import {
   type PauseMode,
   type ProblemEffect,
 } from "@kitshn/core/client";
+import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { LoginMethods } from "./login-methods.ts";
@@ -411,7 +412,7 @@ export async function reconcile({
         held: false,
       };
       rows.set(id, row);
-      if (object.kind === "access_app") {
+      if (object.kind === "access_app" && !provesPasskey(object.body.domain)) {
         adopt(store, row);
         if (row.applied === null) adoptListed(row, object.body, kitshnApps, rows);
       }
@@ -571,6 +572,19 @@ export async function reconcile({
       }
     return taken;
   };
+  /**
+   * Whoever has a token of the application on the passkey path has shown a passkey (`accessAudiences`). An application
+   * that no row owns may have let people in without one, and its audience stays when its policies change. So kitshn
+   * removes it, only by its own name, and the new one gets another audience.
+   */
+  const removeUnowned = async (body: ResolvedAppBody) => {
+    const listed = (await call(() => client.listAccessApps(), true)).flatMap(({ id, ...app }) =>
+      id === undefined ? [] : [{ ...app, id }],
+    );
+    const app = listedApp(body, listed, rows);
+    if (app) await call(() => client.remove("access_app", app.id, null));
+    return app !== undefined;
+  };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (row: Row, request: CfRequest) => {
     const id = row.applied?.id ?? null;
@@ -596,6 +610,7 @@ export async function reconcile({
         return await write(null);
       } catch (error) {
         if (request.kind !== "access_app" || beforeCreate || !isTaken(error)) throw error;
+        if (provesPasskey(request.body.domain) && (await removeUnowned(request.body))) return write(null);
         throw await namesGuard(request.body, error);
       }
     };
@@ -607,7 +622,10 @@ export async function reconcile({
       if (beforeCreate) throw new OutOfCalls();
       row.gone = true;
       // Somebody made it again since, for example before an older copy of kitshn came back. Two on one domain fail.
-      const again = request.kind === "access_app" ? listedApp(request.body, kitshnApps, rows) : undefined;
+      const again =
+        request.kind === "access_app" && !provesPasskey(request.body.domain)
+          ? listedApp(request.body, kitshnApps, rows)
+          : undefined;
       return again ? write(again.id) : create();
     }
   };
@@ -974,8 +992,9 @@ export async function reconcile({
         if (heldBody(app) !== null) return wider(app) ? open : "stale";
         if (app.desired?.kind !== "access_app") return "stale";
         const { domain } = app.desired.body;
-        // The application of a path (`/public/op`) guards no page of its own: its host answers without it.
-        return !domain.includes("/") && answers(domain) === false ? "down" : open;
+        // The application of a path guards no page of its own: without it, the one of the host counts there.
+        if (domain.includes("/")) return "stale";
+        return answers(domain) === false ? "down" : open;
       }),
     );
   };
@@ -1010,7 +1029,8 @@ export async function reconcile({
   const refusedApps = ofKind("access_app").filter(refusedApp);
   const closedHosts = new Set(
     refusedApps.flatMap(({ desired: want }) =>
-      appHostnames(asJson(want?.body ?? null)).map((address) => address.split("/")[0]!),
+      // A host keeps its own guard without the application of one of its paths.
+      appHostnames(asJson(want?.body ?? null)).filter((address) => !address.includes("/")),
     ),
   );
   const pendingHosts = new Set(closedHosts);
@@ -1048,7 +1068,7 @@ export async function reconcile({
     calls,
     effects,
     nextRetryAt,
-    settled: sharedReady && !pendingHosts.size,
+    settled: sharedReady && !pendingHosts.size && refusedApps.length === 0,
     routesSettled: (hosts) => sharedReady && hosts.every((host) => !pendingHosts.has(host)),
     unguarded: onlyRefused ? refusedApps.map(({ key }) => key) : null,
   };
@@ -1081,6 +1101,9 @@ function adoptListed(row: Row, ...search: Parameters<typeof listedApp>) {
   if (app === undefined) return;
   row.applied = { id: app.id, aud: app.aud, body: { name: app.name, domain: app.domain }, revoke: false };
 }
+
+/** Whether a token of this application counts as a passkey. */
+const provesPasskey = (domain: string) => domain.endsWith(LOGIN_PASSKEY_PATH);
 
 /** The application of a domain that no row owns. */
 function listedApp(

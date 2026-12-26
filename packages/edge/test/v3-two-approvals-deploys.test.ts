@@ -1121,6 +1121,51 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(claimed.data.delivery).toMatchObject({ handler: { revision: A } });
       });
 
+      scenario(
+        "a deploy that edits a build starts it again when the app is live, and else leaves it alone",
+        async (f) => {
+          prepared(f);
+          const build = (run: string) => ({
+            on: "github.tagged",
+            where: { subject: "app" },
+            runOn: "studio",
+            handler: { kind: "command", run },
+            recipe: { source: "acme/shop", name: "release" },
+          });
+          const claims = async () =>
+            (
+              await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+                pinnedRecipes: true,
+              })
+            ).data.delivery;
+          const beats = async ({ deliveryId, attempt }: { deliveryId: string; attempt: number }) =>
+            (
+              await f.as({ verifier: "place", externalId: "box" }, "deliveries.heartbeat", {
+                deliveryId,
+                attempt,
+              })
+            ).data.status;
+          const first = await deployed(f, [build("make one")]);
+          await lands(f, first.data);
+          const data = { repo: "acme/shop", repoId: "777", tag: "v1", sha: "a".repeat(40) };
+          f.hears({ id: "t1", type: "github.tagged", subject: "app", data });
+          const run = await claims();
+          const same = await send(f, [build("make one")], {}, "b");
+          const second = same.askId ? await deployed(f, [build("make one")], {}, "b") : same;
+          await lands(f, second.data);
+          expect(await beats(run)).toBe("ok");
+          f.awake.add("box");
+          const third = await deployed(f, [build("make two")], {}, "c");
+          // The app is not live yet.
+          expect(await beats(run)).toBe("ok");
+          await lands(f, third.data);
+          expect(await beats(run)).toBe("canceled");
+          const { deliveryId, attempt } = run;
+          await f.as({ verifier: "place", externalId: "box" }, "deliveries.stopped", { deliveryId, attempt });
+          expect(await claims()).toMatchObject({ attempt: 1, handler: { run: "make two" }, event: { data } });
+        },
+      );
+
       scenario("each of a deploy ends for itself, and what stays goes on running", async (f) => {
         prepared(f);
         putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });

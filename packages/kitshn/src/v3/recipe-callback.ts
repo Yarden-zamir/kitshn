@@ -84,9 +84,23 @@ process.exit(code);
  * The child, for `bun -e` and `node --input-type=module --eval`; its folder is the checkout. It talks to the daemon over
  * IPC only, so what the recipe prints never mixes with it: it sends `ready`, gets `start` (with the `kitshn` module),
  * asks for heartbeats and sends what the function returned (`ack` for nothing). A callback that throws, or a recipe
- * that has no such function, sends `failed` without the error text because it may contain a secret.
+ * that has no such function, sends `failed` without the error text because it may contain a secret. A daemon that dies
+ * cannot end it, so it ends itself and its process group when the channel closes. Known limit: a function that never
+ * lets go of the thread hears nothing.
  */
 export const RECIPE_CHILD = String.raw`
+const { spawnSync } = await import("node:child_process");
+let finished = false;
+const orphaned = () => {
+  if (finished) return;
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(process.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    else process.kill(-process.pid, "SIGKILL");
+  } catch {}
+  process.exit(1);
+};
+process.once("disconnect", orphaned);
+if (!process.connected) orphaned();
 ${LOAD}
 const post = (message) => new Promise((resolve) => process.send(message, undefined, undefined, () => resolve()));
 const waiting = new Map();
@@ -104,6 +118,7 @@ const start = await new Promise((resolve) => {
 let end = { type: "failed" };
 const finish = async () => {
   await post(end);
+  finished = true;
   process.disconnect();
   // A leftover timer in the recipe must not keep the delivery open.
   process.exit(0);

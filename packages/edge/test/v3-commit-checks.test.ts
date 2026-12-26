@@ -1,7 +1,7 @@
 // What a commit shows on GitHub for a run of kitshn, and the run on GitHub Actions that takes its place
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { Printed } from "@kitshn/core";
+import type { CardId, Printed } from "@kitshn/core";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
@@ -423,6 +423,23 @@ describe("the check of a commit", () => {
     expect(github.checks.at(-1)!.output.summary).not.toMatch(/\bmac\b/);
     const [job] = await jobs(object);
     expect(job).toMatchObject({ state: "canceled", summary: `release: it did not start. ${shown}` });
+  });
+
+  it("says what a waiting run waits for, also when only that changes", async () => {
+    const object = await seed({ catchUp: true });
+    await tag(object);
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine");
+    await claim(object);
+    await tag(object, "v2", "b".repeat(40));
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine: all of them build something else");
+    const writes = github.count(/check-runs/);
+    await passes(object, 31_000);
+    expect(github.count(/check-runs/)).toBe(writes);
+    await runInDurableObject(stub(object), (instance) => void instance.online.delete("mac"));
+    await passes(object, 2 * MINUTE);
+    const { output } = github.checks.find((check) => check.head_sha === "b".repeat(40))!;
+    expect(output.title).toBe("Waits for a machine: none is there");
+    expect(JSON.stringify(output)).not.toMatch(/\bmac\b/);
   });
 
   it("says why no machine built it, and names none", async () => {
@@ -1998,7 +2015,8 @@ describe("GitHub Actions without a free machine", () => {
         );
       });
     const [waits, onMachine, onGitHub] = [
-      [FALLBACK_AFTER_MS / 1000, null],
+      // Why it waits can change, so kitshn looks again.
+      [FALLBACK_AFTER_MS / 1000, 30],
       [120, null],
       [3 * 24 * 60 * 60, 30],
     ];
@@ -2016,7 +2034,7 @@ describe("GitHub Actions without a free machine", () => {
     expect(await seconds(object)).toEqual([null, null]);
   });
 
-  it.each(["update", "delete", "card", "machine"])("ends a waiting round with its %s", async (how) => {
+  it.each(["delete", "card", "machine"])("ends a waiting round with its %s", async (how) => {
     const object = await seed(FALLBACK);
     await tag(object);
     await complete(object, (await claim(object))!, 75);
@@ -2024,10 +2042,6 @@ describe("GitHub Actions without a free machine", () => {
     await passes(object, 20 * MINUTE);
     const { data } = await op(object, ana, "subscriptions.list", {});
     const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
-    if (how === "update") {
-      const spec = { ...release, ...FALLBACK, timeout: 60_000 };
-      await op(object, ana, "subscriptions.update", { subscriptionId, spec });
-    }
     if (how === "delete") await op(object, ana, "subscriptions.delete", { subscriptionId });
     if (how === "card") await op(object, ana, "card.delete", { cardId: "shop" });
     if (how === "machine") await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'mac'"));
@@ -2040,6 +2054,28 @@ describe("GitHub Actions without a free machine", () => {
       sql.exec("SELECT 1 FROM jobs WHERE state IN ('queued', 'running')").toArray(),
     );
     expect(open).toEqual([]);
+  });
+
+  it("goes to GitHub at once when the machine that is left fell silent, but not while it starts again", async () => {
+    const object = await seed(FALLBACK);
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => void instance.online.add("pi"));
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
+    const spec = { ...release, ...FALLBACK, runOn: ["mac", "pi"] };
+    await op(object, ana, "subscriptions.update", { subscriptionId, spec });
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    expect(github.said.at(-1)).toBe("in_progress: Waits for the next machine");
+    const leaves = (silent: boolean) =>
+      runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+        instance.online.delete("pi");
+        if (silent) instance.machineFellSilent();
+        else instance.machineWentOffline("pi" as CardId, Date.now());
+        return sql.exec("SELECT target FROM deliveries").toArray();
+      });
+    expect(await leaves(false)).toEqual([{ target: "machine" }]);
+    expect(await leaves(true)).toEqual([{ target: "edge-fallback" }]);
   });
 
   it("gives each of two machines one chance in a round", async () => {
@@ -2090,4 +2126,675 @@ describe("GitHub Actions without a free machine", () => {
     await passes(object, MINUTE);
     expect(github.runs).toHaveLength(2);
   });
+});
+
+describe("an edit of a build", () => {
+  const FALLBACK = { fallback: "build.yml" };
+  const QUEUE = { on: "github.pushed", concurrency: { mode: "queue" } };
+  const OTHER = { handler: { kind: "command", run: "make other" } };
+  const AGAIN = "in_progress: The settings of this build changed, so it starts again";
+  const listOf = async (object: string) => {
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    return data!["subscriptions"] as { id: string; version: number; spec: object }[];
+  };
+  /** Changes the only subscription, as its owner does. */
+  async function edits(object: string, more: object) {
+    const [{ id: subscriptionId, spec }] = (await listOf(object)) as unknown as [
+      { id: string; spec: object },
+    ];
+    const { error } = await op(object, ana, "subscriptions.update", {
+      subscriptionId,
+      spec: { ...spec, ...more },
+    });
+    expect(error?.message).toBeUndefined();
+    await settle(object);
+  }
+  type Open = { id: string; state: string; error: string | null; attempt: number; version: number };
+  const runs = (object: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<Open>(
+          "SELECT id, state, error, attempt, subscription_version AS version FROM deliveries ORDER BY subscription_version, created_at",
+        )
+        .toArray(),
+    );
+  const ended = async (object: string) => {
+    expect((await checksDue(object)).every((due) => due === null)).toBe(true);
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM jobs WHERE state IN ('queued','running')").toArray(),
+      ),
+    ).toEqual([]);
+  };
+
+  /** Brings a build into each state that it can have while it goes on. */
+  const STATES: Record<string, { online: boolean; reach(object: string): Promise<Lease | null> }> = {
+    "waits for a machine": { online: true, reach: async () => null },
+    "runs on a machine": { online: true, reach: (object) => claim(object) },
+    "waits for the next machine": {
+      online: true,
+      async reach(object) {
+        await complete(object, (await claim(object))!, 75);
+        github.nobody();
+        await passes(object, 20 * MINUTE);
+        return null;
+      },
+    },
+    "runs on GitHub Actions": { online: false, reach: async () => null },
+  };
+
+  it.each(Object.entries(STATES))(
+    "goes on in the same check with the new settings when it %s",
+    async (_name, { online, reach }) => {
+      const object = await seed(FALLBACK, online);
+      await tag(object);
+      const lease = await reach(object);
+      const before = github.runs.length;
+      await edits(object, OTHER);
+      if (online) expect(github.said).toContain(AGAIN);
+      else
+        expect(github.checks[0]!.output.summary).toContain(
+          "The settings of this build changed, so it started again.",
+        );
+      if (lease !== null) {
+        // Nothing of the old version counts any more.
+        expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+          data: { status: "canceled" },
+        });
+        expect(await complete(object, lease, 0)).toBe("fenced");
+        expect(github.said.at(-1)).toBe(AGAIN);
+      }
+      if (online) {
+        const next = (await claim(object))!;
+        expect(next).toMatchObject({ handler: OTHER.handler });
+        expect(await complete(object, next, 0)).toBe("ok");
+      } else {
+        await passes(object, 5 * MINUTE);
+        expect(github.runs.map(({ conclusion }) => conclusion)).toEqual(["cancelled", null]);
+        github.end("success");
+      }
+      for (let turn = 0; turn < 3; turn++) await passes(object, 20 * MINUTE);
+      expect(github.checks).toHaveLength(1);
+      expect(github.said.at(-1)).toBe(online ? "success: Passed" : "success: Passed on GitHub Actions");
+      expect(github.said.filter((said) => said.startsWith("cancelled"))).toEqual([]);
+      expect(github.runs).toHaveLength(before + (online ? 0 : 1));
+      const old = ["canceled", "The settings of this build changed, and a new run took its place."];
+      // What only waited is still the same run.
+      const ran = lease !== null || !online;
+      expect((await runs(object)).map(({ state, error }) => [state, error])).toEqual([
+        ...(ran ? [old] : []),
+        ["succeeded", null],
+      ]);
+      await ended(object);
+    },
+  );
+
+  it.each(Object.entries(STATES))(
+    "leaves it alone when only a limit changed and it %s",
+    async (_name, { online, reach }) => {
+      const object = await seed(FALLBACK, online);
+      await tag(object);
+      const lease = await reach(object);
+      const [said, [before]] = [[...github.said], await runs(object)];
+      await edits(object, { timeout: 1_800_000, notify: "always" });
+      expect(github.said).toEqual(said);
+      expect(await runs(object)).toEqual([{ ...before, version: 2 }]);
+      if (online) expect(await complete(object, lease ?? (await claim(object))!, 0)).toBe("ok");
+      else github.end("success");
+      await passes(object, 20 * MINUTE);
+      expect(github.said.at(-1)).toMatch(/^success/);
+      await ended(object);
+    },
+  );
+
+  it("counts its rounds from the start again", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    for (let round = 0; round < 2; round++) {
+      github.nobody();
+      await passes(object, 20 * MINUTE);
+    }
+    await edits(object, OTHER);
+    for (let round = 0; round < 3; round++) {
+      await passes(object, 20 * MINUTE);
+      github.nobody();
+    }
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(6);
+    expect(github.said.at(-1)).toBe("failure: No machine was free");
+    expect(github.checks).toHaveLength(1);
+  });
+
+  it("ends with the reason when it does not take the commit any more", async () => {
+    const object = await seed({ ...FALLBACK, on: "github.pushed" }, false);
+    await push(object, "main");
+    await edits(object, { where: { subject: "shop", match: { branch: "release" } } });
+    await passes(object, 5 * MINUTE);
+    expect(github.said.at(-1)).toBe("cancelled: The settings of this build changed");
+    expect(github.checks[0]!.output.summary).toContain("it does not take this commit any more");
+    expect(github.runs.map(({ conclusion }) => conclusion)).toEqual(["cancelled"]);
+    expect(await runs(object)).toHaveLength(1);
+    await ended(object);
+  });
+
+  it("starts nothing that a new event would not start either, and names no reason on the commit", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await inDb(object, relink);
+    await edits(object, OTHER);
+    expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+      data: { status: "canceled" },
+    });
+    expect(await claim(object)).toBeNull();
+    expect(github.said.at(-1)).toBe("cancelled: The settings of this build changed");
+    expect(github.checks[0]!.output.summary).toContain("It did not start again.");
+    expect(github.checks[0]!.output.summary).not.toContain("another repository");
+    expect((await runs(object)).map(({ error }) => error)).toEqual([
+      expect.stringContaining("another repository"),
+    ]);
+  });
+
+  it("ends a run with its right also after an edit that left it alone", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await edits(object, { timeout: 1_800_000 });
+    const beat = async () => (await op(object, mac, "deliveries.heartbeat", lease)).data;
+    expect(await beat()).toMatchObject({ status: "ok" });
+    await inDb(object, relink);
+    expect(await beat()).toMatchObject({ status: "canceled" });
+  });
+
+  it("stops at once on a machine that the new version does not name", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    await tag(object);
+    const lease = (await claim(object))!;
+    await edits(object, { runOn: "pi" });
+    expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+      data: { status: "canceled" },
+    });
+    await op(object, mac, "deliveries.stopped", lease);
+    expect(await claim(object)).toBeNull();
+    const pi = { verifier: "place", externalId: "pi" };
+    const { data } = await op(object, pi, "deliveries.claim", { pinnedRecipes: true });
+    expect(data).toMatchObject({ delivery: { attempt: 1 } });
+  });
+
+  it("keeps the order of a queue", async () => {
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" } });
+    for (const letter of ["a", "b", "c"]) {
+      offset += 1000;
+      const more = { after: letter.repeat(40), pusher: { name: "ann" } };
+      await sends(object, "push", { ref: "refs/heads/main", ...more });
+    }
+    await edits(object, OTHER);
+    const order: string[] = [];
+    for (let turn = 0; turn < 3; turn++) {
+      const lease = (await claim(object)) as Lease & { event: { data: { sha: string } } };
+      order.push(lease.event.data.sha[0]!);
+      await complete(object, lease, 0);
+    }
+    expect(order).toEqual(["a", "b", "c"]);
+    expect(github.checks).toHaveLength(3);
+  });
+
+  it("keeps a commit that ran in front of the newer ones in a queue", async () => {
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" } });
+    for (const letter of ["a", "b"]) await pushes(object, letter);
+    const old = (await claim(object))!;
+    await edits(object, OTHER);
+    // The old run of the first one may still go on, so the second one does not start either.
+    expect(await claim(object)).toBeNull();
+    await op(object, mac, "deliveries.stopped", old);
+    const order: string[] = [];
+    for (let turn = 0; turn < 2; turn++) {
+      const lease = (await claim(object)) as Lease & { event: { data: { sha: string } } };
+      order.push(lease.event.data.sha[0]!);
+      expect(await claim(object)).toBeNull();
+      await complete(object, lease, 0);
+    }
+    expect(order).toEqual(["a", "b"]);
+  });
+
+  it("finds its check when the answer to the first one got lost, and Re-run on GitHub finds the run", async () => {
+    const object = await seed();
+    github.loses = /POST .*check-runs/;
+    await tag(object);
+    await edits(object, OTHER);
+    await passes(object, 5 * MINUTE);
+    await edits(object, { handler: { kind: "command", run: "make third" } });
+    await passes(object, 5 * MINUTE);
+    await complete(object, (await claim(object))!, 1);
+    expect(github.checks).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("failure: Failed with exit code 1");
+    const check = { external_id: github.checks[0]!.external_id, head_sha: SHA };
+    expect(await sends(object, "check_run", { action: "rerequested", check_run: check })).toBe(1);
+    expect(await claim(object)).toMatchObject({ handler: { run: "make third" } });
+  });
+
+  it("does not touch it with a deploy that changes nothing, or only the code of the function", async () => {
+    const REVISION = "c".repeat(40);
+    const fn = (revision: string) => ({
+      handler: { kind: "recipe", repo: "shop", path: "kitshn.recipe.ts", export: "release", revision },
+    });
+    for (const [first, second, changed] of [
+      [{}, {}, 0],
+      [fn(SHA), fn(SHA), 0],
+      [fn(SHA), fn(REVISION), 1],
+    ] as const) {
+      const recipe = { source: "acme/shop", name: "release" };
+      const deploys = async (object: string, more: object) => {
+        const expected = (await listOf(object)).map(({ id, version }) => ({ id, version }));
+        const input = { source: "acme/shop", expected, keep: [], specs: [{ ...release, recipe, ...more }] };
+        const { data, error } = await op(object, ana, "subscriptions.replace", input);
+        expect(error?.message).toBeUndefined();
+        await settle(object);
+        return data!["changed"];
+      };
+      github = new GitHub();
+      vi.stubGlobal("fetch", github.fetch);
+      const object = await seed();
+      const [{ id: subscriptionId }] = (await listOf(object)) as unknown as [{ id: string }];
+      await op(object, ana, "subscriptions.delete", { subscriptionId });
+      expect(await deploys(object, first)).toBe(1);
+      await tag(object);
+      const lease = (await claim(object))!;
+      const said = [...github.said];
+      expect(await deploys(object, second)).toBe(changed);
+      expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({ data: { status: "ok" } });
+      expect(github.said).toEqual(said);
+      expect(await complete(object, lease, 0)).toBe("ok");
+      expect(github.said.at(-1)).toBe("success: Passed");
+      expect(await runs(object)).toHaveLength(1);
+    }
+  });
+
+  /** An edit without the wait for the background, so that it can come during a call of GitHub. */
+  async function edit(object: string, more: object) {
+    const [{ id: subscriptionId, spec }] = (await listOf(object)) as unknown as [
+      { id: string; spec: object },
+    ];
+    const input = { subscriptionId, spec: { ...spec, ...more } };
+    const { error } = await op(object, ana, "subscriptions.update", input);
+    expect(error?.message).toBeUndefined();
+  }
+  const rows = (object: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<{ state: string; error: string | null; at: string; sha: string }>(
+          `SELECT state, error, json_extract(attempts,'$[#-1].state') AS at, json_extract(event,'$.data.sha') AS sha
+           FROM deliveries ORDER BY subscription_version, created_at, id`,
+        )
+        .toArray(),
+    );
+  const pushes = async (object: string, letter: string, branch = "main") => {
+    offset += 1000;
+    await sends(object, "push", {
+      ref: `refs/heads/${branch}`,
+      after: letter.repeat(40),
+      pusher: { name: "ann" },
+    });
+  };
+
+  it.each([{}, { concurrency: { mode: "queue" } }])(
+    "never builds one commit twice at the same time on machines: %j",
+    async (more) => {
+      const object = await seed(more);
+      await tag(object);
+      const old = (await claim(object))!;
+      await edit(object, OTHER);
+      await settle(object);
+      // The old process still runs: its machine did not ask or answer yet.
+      expect((await rows(object))[0]).toMatchObject({ state: "canceled", at: "stopping" });
+      expect(await claim(object)).toBeNull();
+      await op(object, mac, "deliveries.stopped", old);
+      await settle(object);
+      expect(await claim(object)).toMatchObject({ attempt: 1 });
+    },
+  );
+
+  it("cancels the old workflow before it starts the new one", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.calls.length = 0;
+    await edit(object, OTHER);
+    await settle(object);
+    await passes(object, 5 * MINUTE);
+    const calls = github.calls.filter((each) => /dispatches|cancel/.test(each));
+    expect(calls.map((each) => (each.includes("cancel") ? "cancel" : "dispatch"))).toEqual([
+      "cancel",
+      "dispatch",
+    ]);
+  });
+
+  it.each(["edit", "stop"])("cancels the workflow when an %s comes while GitHub starts it", async (how) => {
+    const object = await seed(FALLBACK, false);
+    const came = meanwhile(
+      (path) => path.includes("/dispatches"),
+      async () => {
+        if (how === "edit") return edit(object, OTHER);
+        const [{ id: deliveryId }] = (await deliveries(object)) as unknown as [{ id: string }];
+        return op(object, ana, "deliveries.cancel", { deliveryId });
+      },
+    );
+    await tag(object);
+    for (let turn = 0; turn < 3; turn++) await passes(object, 5 * MINUTE);
+    expect(came()).toBe(true);
+    expect(github.runs[0]!.conclusion).toBe("cancelled");
+  });
+
+  it("leaves one workflow for the release of a tag when an edit comes while GitHub starts it", async () => {
+    const files = { files: ["dist/*"] };
+    const object = await seed({ ...FALLBACK, ...files }, false);
+    meanwhile(
+      (path) => path.includes("/dispatches"),
+      () => edit(object, OTHER),
+    );
+    await tag(object);
+    for (let turn = 0; turn < 3; turn++) await passes(object, 5 * MINUTE);
+    expect(github.runs.filter(({ conclusion }) => conclusion === null)).toHaveLength(1);
+  });
+
+  it("keeps one check when an edit comes while GitHub makes it", async () => {
+    const object = await seed();
+    const came = meanwhile(
+      (path) => path.endsWith("/check-runs"),
+      () => edit(object, OTHER),
+    );
+    await tag(object);
+    for (let turn = 0; turn < 3; turn++) await passes(object, 5 * MINUTE);
+    expect(came()).toBe(true);
+    await complete(object, (await claim(object))!, 0);
+    await passes(object, 5 * MINUTE);
+    expect(github.checks).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("success: Passed");
+  });
+
+  it("ends a build that edits its own subscription each time, and a person can start it again", async () => {
+    const object = await seed();
+    await tag(object);
+    let started = 0;
+    for (; started < 25; started++) {
+      const lease = await claim(object);
+      if (lease === null) break;
+      await edit(object, { handler: { kind: "command", run: `make ${started}` } });
+      await settle(object);
+      await op(object, mac, "deliveries.stopped", lease);
+      await settle(object);
+    }
+    // The first run, and three times again.
+    expect(started).toBe(4);
+    expect(github.said.at(-1)).toBe("cancelled: The settings of this build changed");
+    expect(github.checks[0]!.output.summary).toContain("does not start again by itself");
+    const [last] = (await deliveries(object)) as unknown as [{ id: string }];
+    await again(object, last.id);
+    expect(await claim(object)).toMatchObject({ attempt: 1 });
+  });
+
+  it.each([{ catchUp: true }, {}])(
+    "keeps each commit that waits while the machine is away: %j",
+    async (more) => {
+      const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" }, ...more });
+      for (const letter of ["a", "b", "c"]) await pushes(object, letter);
+      await runInDurableObject(stub(object), (instance) => void instance.online.delete("mac"));
+      await passes(object, MINUTE);
+      // Without an edit all three wait on.
+      expect((await rows(object)).map(({ state }) => state)).toEqual(["pending", "pending", "pending"]);
+      await edit(object, OTHER);
+      await settle(object);
+      const open = (await rows(object)).filter(({ state }) => state === "pending");
+      expect(open.map(({ sha }) => sha[0])).toEqual(["a", "b", "c"]);
+    },
+  );
+
+  it("says that the event of the build changed", async () => {
+    const object = await seed();
+    const [{ id: first, spec: made }] = (await listOf(object)) as unknown as [{ id: string; spec: object }];
+    await op(object, ana, "subscriptions.delete", { subscriptionId: first });
+    const spec = { ...made, recipe: { source: "acme/shop", name: "release" } };
+    const input = { source: "acme/shop", expected: [], keep: [], specs: [spec] };
+    expect((await op(object, ana, "subscriptions.replace", input)).error?.message).toBeUndefined();
+    const [{ id, version }] = (await listOf(object)) as unknown as [{ id: string; version: number }];
+    await tag(object);
+    const { error } = await op(object, ana, "subscriptions.replace", {
+      source: "acme/shop",
+      expected: [{ id, version }],
+      keep: [],
+      specs: [{ ...spec, on: "github.pushed" }],
+    });
+    expect(error?.message).toBeUndefined();
+    await settle(object);
+    expect(github.said.at(-1)).toMatch(/^cancelled/);
+    expect(github.checks[0]!.output.summary).toContain("it waits for another event now");
+  });
+
+  it("waits until the old run let go of the release", async () => {
+    const object = await seed({ files: ["dist/*"] });
+    await tag(object);
+    const old = (await claim(object))!;
+    await edit(object, OTHER);
+    await settle(object);
+    expect(await claim(object)).toBeNull();
+    await op(object, mac, "deliveries.stopped", old);
+    expect(await claim(object)).toMatchObject({ attempt: 1 });
+  });
+
+  it("goes with cancel-previous", async () => {
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "cancel-previous" } });
+    await pushes(object, "a");
+    await claim(object);
+    await edit(object, OTHER);
+    await pushes(object, "b");
+    await edit(object, { handler: { kind: "command", run: "make third" } });
+    await settle(object);
+    const open = (await rows(object)).filter(({ state }) => state === "pending" || state === "leased");
+    expect(open.map(({ sha }) => sha[0])).toEqual(["b"]);
+    expect(github.checks).toHaveLength(2);
+    expect(github.checks[0]!.conclusion).toBe("cancelled");
+  });
+
+  it("waits for a machine when the edit takes the fallback away", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const [{ id: subscriptionId, spec }] = (await listOf(object)) as unknown as [
+      { id: string; spec: object },
+    ];
+    const { fallback: _gone, ...without } = spec as { fallback?: string };
+    await op(object, ana, "subscriptions.update", { subscriptionId, spec: without });
+    await settle(object);
+    for (let turn = 0; turn < 2; turn++) await passes(object, 5 * MINUTE);
+    expect(github.runs.map(({ conclusion }) => conclusion)).toEqual(["cancelled"]);
+    expect(github.said.at(-1)).toBe(AGAIN);
+    await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+    expect(await claim(object)).toMatchObject({ handler: { run: "make release" } });
+  });
+
+  it.each([{}, { concurrency: { mode: "queue" } }, { files: ["dist/*"] }])(
+    "waits for the end of a workflow that GitHub needs a while to cancel: %j",
+    async (more) => {
+      const object = await seed({ ...FALLBACK, ...more }, false);
+      await tag(object);
+      vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) =>
+        input.endsWith("/cancel") ? new Response(null, { status: 202 }) : github.fetch(input, init),
+      );
+      await edit(object, OTHER);
+      await settle(object);
+      for (let turn = 0; turn < 2; turn++) await passes(object, MINUTE);
+      expect(github.runs.map(({ conclusion }) => conclusion)).toEqual([null]);
+      github.end("cancelled", github.runs[0]);
+      for (let turn = 0; turn < 2; turn++) await passes(object, 5 * MINUTE);
+      expect(github.runs).toHaveLength(2);
+    },
+  );
+
+  it.each([true, false])("does the same for two Re-runs with and without an edit: %s", async (edited) => {
+    const object = await seed();
+    await tag(object);
+    if (edited) await edit(object, OTHER);
+    await settle(object);
+    await complete(object, (await claim(object))!, 1);
+    const check = { external_id: github.checks[0]!.external_id, head_sha: SHA };
+    expect(await sends(object, "check_run", { action: "rerequested", check_run: check })).toBe(1);
+    expect(await sends(object, "check_run", { action: "rerequested", check_run: check })).toBe(1);
+    expect(github.checks).toHaveLength(3);
+  });
+
+  it("does not wait for a machine that went away with the old run longer than its lease", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    await tag(object);
+    await claim(object);
+    await edits(object, { ...OTHER, runOn: "pi" });
+    const claims = async () => {
+      const pi = { verifier: "place", externalId: "pi" };
+      return (await op(object, pi, "deliveries.claim", { pinnedRecipes: true })).data!["delivery"];
+    };
+    expect(await claims()).toBeNull();
+    // Nobody hears of the old machine again.
+    await passes(object, 2 * MINUTE);
+    expect(await claims()).toMatchObject({ attempt: 1 });
+  });
+
+  it("writes few rows for what waits, and starts nothing over the daily limit until midnight", async () => {
+    const spent = (object: string) =>
+      inDb(object, (sql) =>
+        Number(
+          sql.exec<{ v: string }>("SELECT value AS v FROM meta WHERE key LIKE 'event_rows:%'").toArray()[0]
+            ?.v ?? 0,
+        ),
+      );
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" } });
+    for (const letter of "0123456789") await pushes(object, letter);
+    const before = await spent(object);
+    await edit(object, OTHER);
+    expect((await spent(object)) - before).toBeLessThan(10 * 10);
+    await settle(object);
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    await inDb(object, (sql) => putMeta(sql, `event_rows:${day}`, "50000"));
+    await edit(object, { handler: { kind: "command", run: "make third" } });
+    await settle(object);
+    expect(await claim(object)).toBeNull();
+    await passes(object, 24 * 60 * MINUTE);
+    expect(await claim(object)).toMatchObject({ handler: { run: "make third" } });
+  });
+
+  it.each(["filter", "too often"])(
+    "keeps the room of a queue until the stopped build is gone: %s",
+    async (how) => {
+      const object = await seed(QUEUE);
+      await pushes(object, "a", "release");
+      if (how === "too often")
+        for (let each = 0; each < 3; each++) {
+          const lease = (await claim(object))!;
+          await edit(object, { handler: { kind: "command", run: `make ${each}` } });
+          await op(object, mac, "deliveries.stopped", lease);
+        }
+      await pushes(object, "b");
+      const old = (await claim(object))!;
+      expect(old).toMatchObject({ event: { data: { branch: "release" } } });
+      if (how === "filter") await edit(object, { where: { subject: "shop", match: { branch: "main" } } });
+      else await edit(object, OTHER);
+      // The process of the first one can still write.
+      expect(await claim(object)).toBeNull();
+      await op(object, mac, "deliveries.stopped", old);
+      expect(await claim(object)).toMatchObject({ event: { data: { branch: "main" } } });
+    },
+  );
+
+  it("keeps the room also when a second edit changes the key", async () => {
+    const object = await seed(QUEUE);
+    await pushes(object, "a");
+    await pushes(object, "b");
+    const old = (await claim(object))!;
+    await edit(object, OTHER);
+    expect(await claim(object)).toBeNull();
+    await edit(object, { concurrency: { mode: "queue", key: "branch" } });
+    expect(await claim(object)).toBeNull();
+    await op(object, mac, "deliveries.stopped", old);
+    expect(await claim(object)).not.toBeNull();
+  });
+
+  it.each(["down", "refuses"])(
+    "waits an hour at most for a GitHub that does not end the workflow: %s",
+    async (how) => {
+      const object = await seed({ ...QUEUE, ...FALLBACK }, false);
+      await pushes(object, "a");
+      expect(github.runs).toHaveLength(1);
+      if (how === "down") github.down = true;
+      else
+        github.refuses = {
+          path: /actions\/runs/,
+          status: 403,
+          message: "Resource not accessible by integration",
+        };
+      await edit(object, OTHER);
+      await pushes(object, "b");
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      let hours = 0;
+      for (; hours < 100; hours++) {
+        const open = await inDb(object, (sql) =>
+          sql.exec("SELECT 1 FROM deliveries WHERE state = 'canceled' AND next_at IS NOT NULL").toArray(),
+        );
+        if (open.length === 0) break;
+        await passes(object, 60 * MINUTE);
+      }
+      expect(hours).toBeGreaterThan(0);
+      expect(hours).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it("waits for a machine that is away when an edit names it, also after another one gave it back", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await addMachine(object, "nas");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    await edit(object, { runOn: ["mac", "pi"] });
+    await tag(object);
+    await complete(object, (await claim(object))!, 75);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+    await edit(object, { runOn: "nas" });
+    await passes(object, MINUTE);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+  });
+
+  it("waits for it as one that never started", async () => {
+    const object = await seed();
+    await addMachine(object, "nas");
+    await tag(object);
+    await edit(object, { runOn: "nas" });
+    await passes(object, MINUTE);
+    expect((await rows(object))[0]).toMatchObject({ state: "pending" });
+  });
+
+  it.each(["a Stop of the new run", "an edit without the queue"])(
+    "gives the room free while GitHub does not end the old workflow: %s",
+    async (how) => {
+      const object = await seed({ ...QUEUE, ...FALLBACK }, false);
+      await pushes(object, "a");
+      const message = "Resource not accessible by integration";
+      github.refuses = { path: /actions\/runs/, status: 403, message };
+      await edits(object, OTHER);
+      await runInDurableObject(stub(object), (instance) => void instance.online.add("mac"));
+      await pushes(object, "b");
+      if (how === "a Stop of the new run") {
+        const { id } = (await runs(object)).find(
+          ({ state, version }) => state === "pending" && version === 2,
+        )!;
+        await stop(object, id);
+        // The old workflow can still write, for an hour at most.
+        expect(await claim(object)).toBeNull();
+        expect(github.runs).toHaveLength(1);
+        await passes(object, 61 * MINUTE);
+        // No machine took it for five minutes, so GitHub builds it.
+        expect(github.runs[1]!.inputs["sha"]).toBe("b".repeat(40));
+      } else {
+        await edits(object, { concurrency: undefined });
+        expect(await claim(object)).toMatchObject({ event: { data: { sha: "b".repeat(40) } } });
+      }
+    },
+  );
 });

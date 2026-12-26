@@ -33,6 +33,7 @@ import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
 import { open, seal, storeKey } from "../plugins/stores.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
+import { PLAN_JSON } from "./release-store.ts";
 
 /** The form of the document. A change of it needs a new number here, and a stored copy of the old one in the tests. */
 export const COPY_FORM = 1;
@@ -120,7 +121,7 @@ const WHERE: Partial<Record<CopiedTable, string>> = {
   // The version that is live belongs to its row in `site_heads`, also while its routes are not confirmed yet. An older
   // one that is not confirmed counts only while it knows what its move left (`openMoves`).
   site_releases: `WHERE state = 'confirmed' OR current = 1
-    OR (state IN ('routing', 'cleanup') AND json_extract(plan, '$.retire') IS NOT NULL)`,
+    OR (state IN ('routing', 'cleanup') AND json_extract(${PLAN_JSON}, '$.retire') IS NOT NULL)`,
 };
 
 type Row = Record<string, SqlStorageValue>;

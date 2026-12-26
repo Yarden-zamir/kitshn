@@ -265,6 +265,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       )
         return null;
       const graph = loadGraph(s.sql);
+      // Somebody who read it left kitshn, so nobody can answer it as it was asked.
+      if (!started && !readers.every((id) => graph.members.has(id))) return null;
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;

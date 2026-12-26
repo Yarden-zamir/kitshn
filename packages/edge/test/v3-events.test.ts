@@ -44,6 +44,7 @@ import {
 import { NEEDS_ASK, opHandlerOutcome, runEventOp, subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
 import { syncPlaceSets } from "../src/v3/kernel/place-sets.ts";
+import { runWait } from "../src/v3/kernel/run-waits.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** The deliveries engine (pubsub.ts) on a real SQLite Durable Object: leases, fencing, policies and the row budget. */
@@ -137,7 +138,7 @@ const withWorld = <R>(body: (world: World) => R) =>
           handler: { kind: "command", run: "notify" },
           ...spec,
         };
-        engine.putSubscription(
+        const open = engine.putSubscription(
           id,
           owner,
           Object.fromEntries(
@@ -146,6 +147,7 @@ const withWorld = <R>(body: (world: World) => R) =>
           NOW,
           NOW,
         );
+        engine.carryOver(loadGraph(sql), id, open, NOW, isOnline);
         return id;
       },
       publish(event, now = NOW) {
@@ -979,11 +981,11 @@ describe("the review fixes of the engine", () => {
       expect(world.row(id)["state"]).toBe("pending");
     }));
 
-  it("fences waiting work when runOn changes, before the next alarm", () =>
+  it("gives waiting work to the machine that an edit names, also when another one had it", () =>
     withWorld((world) => {
       world.subscribe({ runOn: ["mac", "pi"] }, "s");
-      world.publish({ id: "a" });
-      world.publish({ id: "b" });
+      world.publish({ id: "a" }, NOW - 2);
+      world.publish({ id: "b" }, NOW - 1);
       claim(world, MAC);
       claim(world, MAC);
       world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
@@ -992,8 +994,8 @@ describe("the review fixes of the engine", () => {
         ["pending", MAC],
       ]);
       world.subscribe({ runOn: "pi" }, "s");
-      expect(world.rows().map((row) => row["state"])).toEqual(["canceled", "canceled"]);
-      expect(claim(world, PI, NOW + LEASE_MS + 1)).toBeNull();
+      expect(claim(world, MAC, NOW + LEASE_MS + 1)).toBeNull();
+      expect(claim(world, PI, NOW + LEASE_MS + 1)?.row).toMatchObject({ event_id: "a", attempt: 2 });
     }));
 
   it("gives a delivery whose lease ran out under retry-elsewhere to another machine first", () =>
@@ -1770,7 +1772,7 @@ describe("a command as a Job", () => {
       expect(world.engine.replay(run.row.id, NOW + LEASE_MS)).toBe(true);
       // A revoked right and an edit stop a run the same way.
       const second = claim(world, MAC, NOW + LEASE_MS)!;
-      world.subscribe({}, "s1");
+      world.subscribe({ handler: { kind: "command", run: "other" } }, "s1");
       expect(world.engine.nextDue(NOW + LEASE_MS)).toBe(second.leaseUntil);
       world.publish({}, NOW + LEASE_MS);
       const third = claim(world, MAC, NOW + LEASE_MS)!;
@@ -2269,6 +2271,204 @@ describe("a command as a Job", () => {
     }));
 });
 
+describe("an edit of a subscription that builds no commit", () => {
+  const fn = (revision: string) => ({ kind: "recipe", repo: "app", export: "sweep", revision });
+  const [A, B] = ["a", "b"].map((each) => fn(each.repeat(40)));
+  const OTHER = { handler: { kind: "command", run: "other" } };
+  const beat = (world: World, lease: NonNullable<ReturnType<typeof claim>>, checkpoint?: unknown) =>
+    world.engine.heartbeat(
+      loadGraph(world.sql),
+      MAC,
+      { ...leaseOf(lease), ...(checkpoint ? { checkpoint } : {}) },
+      NOW,
+    );
+  /** One run goes on, and one waits. */
+  const open = (world: World, spec: Readonly<Record<string, unknown>> = {}) => {
+    const id = world.subscribe(spec);
+    world.publish({}, NOW - 2);
+    world.publish({}, NOW - 1);
+    const lease = claim(world, MAC)!;
+    const waits = world.rows().find((row) => row.id !== lease.row.id)!.id;
+    return { lease, waits, edit: (more: object) => world.subscribe({ ...spec, ...more }, id) };
+  };
+
+  it("lets a run finish with the code and the limits that it started with, and what waits gets the new ones", () =>
+    withWorld((world) => {
+      const { lease, waits, edit } = open(world, { handler: A });
+      edit({ handler: B, timeout: 60_000 });
+      expect(beat(world, lease, { done: 3 })).toBe("ok");
+      expect(claim(world, MAC)).toMatchObject({ row: { id: waits, attempt: 1 }, target: { handler: B } });
+      // The next try runs the new code, which may not know what the old one kept.
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      expect(claim(world, MAC, NOW + 1000)).toMatchObject({
+        row: { id: lease.row.id, attempt: 2, checkpoint: null },
+        target: { handler: B },
+      });
+    }));
+
+  it("keeps the checkpoint when only a limit changed", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world, { handler: A });
+      expect(beat(world, lease, { done: 3 })).toBe("ok");
+      edit({ timeout: 60_000, retry: { maxAttempts: 9 }, notify: "never" });
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      claim(world, MAC);
+      expect(claim(world, MAC, NOW + 1000)?.row).toMatchObject({ attempt: 2, checkpoint: '{"done":3}' });
+    }));
+
+  it.each<[string, object]>([
+    ["another command", OTHER],
+    ["other keys", { secrets: ["vault"] }],
+    ["another kind of handler", { handler: A }],
+    ["another machine", { runOn: "pi" }],
+  ])("ends what runs and moves what waits: %s", (_what, more) =>
+    withWorld((world) => {
+      store.putCard(world.sql, fixture("vault", { roomId: "team" }));
+      const { lease, waits, edit } = open(world);
+      edit(more);
+      const error = "The settings of this subscription changed.";
+      expect(world.row(lease.row.id)).toMatchObject({ state: "canceled", error });
+      expect(beat(world, lease)).toBe("canceled");
+      expect(world.row(waits)).toMatchObject({ state: "pending", error: null, subscription_version: 2 });
+      const place = "runOn" in more ? PI : MAC;
+      if (place === PI) expect(claim(world, MAC)).toBeNull();
+      const next = claim(world, place)!;
+      expect(next.row.id).toBe(waits);
+      if ("handler" in more) expect(next.target).toMatchObject({ handler: more.handler });
+    }),
+  );
+
+  it("moves a run between a machine and kitshn itself", () =>
+    withWorld((world) => {
+      const { waits, edit } = open(world);
+      edit({ runOn: undefined, handler: { kind: "op", op: "card.get", input: { cardId: "app" } } });
+      expect(claim(world, MAC)).toBeNull();
+      expect(claim(world, PLACE_EDGE_ID as CardId)?.row).toMatchObject({ id: waits, target: "edge-op" });
+    }));
+
+  it("counts the tries on, also for a run between two of them", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world, { retry: { maxAttempts: 2 } });
+      world.engine.complete(MAC, leaseOf(lease), { _tag: "retry", delay: 1000 }, NOW);
+      edit(OTHER);
+      claim(world, MAC);
+      const second = claim(world, MAC, NOW + 1000)!;
+      expect(second.row).toMatchObject({ id: lease.row.id, attempt: 2 });
+      world.engine.complete(MAC, leaseOf(second), { _tag: "retry", delay: 1000 }, NOW + 1000);
+      expect(world.row(lease.row.id)["state"]).toBe("failed");
+    }));
+
+  it("ends what waits when the filter does not take it any more, and says so", () =>
+    withWorld((world) => {
+      const { waits, edit } = open(world);
+      edit({ where: { subject: "app", match: { state: "succeeded" } } });
+      expect(world.row(waits)).toMatchObject({
+        state: "canceled",
+        error: "The settings of this subscription changed, and it does not take this event any more.",
+      });
+      expect(claim(world, MAC)).toBeNull();
+    }));
+
+  it("asks for the rights of the new version, at the next heartbeat and at the claim", () =>
+    withWorld((world) => {
+      const { lease, waits, edit } = open(world);
+      edit({ timeout: 60_000 });
+      expect(beat(world, lease)).toBe("ok");
+      store.deleteWire(world.sql, "w-ana");
+      expect(beat(world, lease)).toBe("canceled");
+      expect(claim(world, MAC)).toBeNull();
+      expect(world.row(waits)["state"]).toBe("dead");
+    }));
+
+  it("ends all of it with the subscription", () =>
+    withWorld((world) => {
+      const { lease, edit } = open(world);
+      const id = edit({ timeout: 60_000 });
+      world.engine.deleteSubscription(id, NOW);
+      expect(world.rows().map(({ state }) => state)).toEqual(["canceled", "canceled"]);
+      expect(beat(world, lease)).toBe("canceled");
+    }));
+
+  it("never runs two at once in a queue of one", () =>
+    withWorld((world) => {
+      const id = world.subscribe({ concurrency: { mode: "queue" } });
+      world.publish({}, NOW - 2);
+      world.publish({}, NOW - 1);
+      const old = claim(world, MAC)!;
+      expect(claim(world, MAC)).toBeNull();
+      world.subscribe({ concurrency: { mode: "queue" }, ...OTHER }, id);
+      expect(claim(world, MAC)).toBeNull();
+      world.engine.stopped(MAC, leaseOf(old), NOW);
+      expect(claim(world, MAC)).not.toBeNull();
+    }));
+
+  it.each([false, true])("leaves a try to the machine that it waits for, edited: %s", (edited) =>
+    withWorld((world) => {
+      const id = world.subscribe({ runOn: ["mac", "pi"] });
+      world.publish({});
+      claim(world, MAC);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      world.online.delete(MAC);
+      expect(claim(world, PI, NOW + LEASE_MS)).toBeNull();
+      if (edited) world.subscribe({ runOn: ["mac", "pi"], concurrency: { mode: "queue" } }, id);
+      expect(claim(world, PI, NOW + LEASE_MS)).toBeNull();
+    }),
+  );
+
+  it.each([{ timeout: 60_000 }, { concurrency: { mode: "queue" } }, { startTimeout: 60_000 }])(
+    "keeps the checkpoint while the handler is the same: %j",
+    (more) =>
+      withWorld((world) => {
+        const id = world.subscribe({ handler: A });
+        world.publish({});
+        const lease = claim(world, MAC)!;
+        world.engine.complete(
+          MAC,
+          { ...leaseOf(lease), checkpoint: { done: 3 } },
+          { _tag: "retry", delay: 1000 },
+          NOW,
+        );
+        world.subscribe({ handler: A, ...more }, id);
+        expect(claim(world, MAC, NOW + 1000)?.row.checkpoint).toBe('{"done":3}');
+      }),
+  );
+
+  it.each([false, true])("starts nothing for a card that left the Room, edited: %s", (edited) =>
+    withWorld((world) => {
+      const spec = { where: { subject: { room: "team" } } };
+      const id = world.subscribe(spec);
+      world.publish({});
+      store.putRoom(world.sql, { id: "attic", parentRoomId: null, name: "attic" });
+      store.putCard(
+        world.sql,
+        fixture("app", {
+          roomId: "attic",
+          placeId: MAC,
+          capabilities: { workload: { driver: "compose", repoId: "42" } },
+        }),
+      );
+      expect(world.publish({})).toMatchObject({ deliveries: 0 });
+      if (edited) world.subscribe({ ...spec, ...OTHER }, id);
+      expect(claim(world, MAC)).toBeNull();
+    }),
+  );
+
+  it("counts what moved for the new concurrency", () =>
+    withWorld((world) => {
+      const id = world.subscribe({ concurrency: { mode: "queue" } });
+      for (const [at, state] of ["failed", "failed", "succeeded"].entries()) {
+        const data = { jobId: "j", kind: "deploy", state, exitCode: 1, placeId: MAC };
+        world.publish({ data: data as never }, NOW - 3 + at);
+      }
+      world.subscribe({ concurrency: { mode: "cancel-previous", key: "state" } }, id);
+      const states = () => world.rows().map(({ state }) => state);
+      // The older one of the two with the same key makes room.
+      expect(states()).toEqual(["canceled", "pending", "pending"]);
+      world.publish({});
+      expect(states()).toEqual(["canceled", "canceled", "pending", "pending"]);
+    }));
+});
+
 describe("a run that no machine takes", () => {
   const tagged = (id = "t-1", tag = "v1"): Partial<EventEnvelope> => ({
     id,
@@ -2337,6 +2537,49 @@ describe("a run that no machine takes", () => {
       world.engine.endWorkflow(id, "failed", "Failed on GitHub Actions.", NOW + 5000);
       expect(only(world)).toMatchObject({ state: "failed", error: "Failed on GitHub Actions." });
       expect(store.getJob(world.sql, `${id}_1`)).toMatchObject({ state: "failed", endedAt: NOW + 5000 });
+    }));
+
+  it("knows why nobody took it yet", () =>
+    withWorld((world) => {
+      build(world);
+      world.publish(tagged());
+      const { id } = only(world);
+      const heard = new Map<CardId, number>([
+        [MAC, NOW],
+        [PI, NOW],
+      ]);
+      const why = (now = NOW) =>
+        runWait(
+          world.sql,
+          loadGraph(world.sql),
+          world.engine,
+          id,
+          now,
+          world.isOnline,
+          (place) => heard.get(place) ?? null,
+        );
+      expect(why()).toBeNull();
+      // One ping is late.
+      expect(why(NOW + 50_000)).toBe("silent");
+      // Nobody knows when it last spoke.
+      heard.delete(MAC);
+      expect(why(NOW + 50_000)).toBeNull();
+      const lease = (place: CardId) =>
+        world.sql.exec(
+          `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, lease_until, target, place_id, depth, created_at, updated_at)
+           SELECT ?1, subscription_id, 'other', ?1, event, 'leased', 9e12, target, ?2, 0, 1, 1 FROM deliveries WHERE id = ?3`,
+          `busy-${place}`,
+          place,
+          id,
+        );
+      lease(MAC);
+      expect(why()).toBeNull();
+      lease(PI);
+      expect(why()).toBe("busy");
+      world.online.clear();
+      expect(why()).toBe("nobody");
+      world.engine.cancel(id, NOW, "x");
+      expect(why()).toBeNull();
     }));
 
   it("ends as failed without a fallback, with a check that says why", () =>
@@ -3004,12 +3247,13 @@ describe("subscription versions and executions", () => {
         state: "succeeded",
         subscriptionVersion: 1,
       });
-      expect(restart.claim(loadGraph(world.sql), MAC, NOW, world.isOnline)).toBeNull();
       world.publish({});
-      expect(claim(world, MAC)).toMatchObject({
-        target: { handler: { run: "two" } },
-        row: { subscription_version: 2 },
-      });
+      // The one that waited, and then the new one.
+      for (let each = 0; each < 2; each++)
+        expect(claim(world, MAC)).toMatchObject({
+          target: { handler: { run: "two" } },
+          row: { subscription_version: 2 },
+        });
       await call("subscriptions.replace", { ...scope, keep: [], expected: [{ id, version: 2 }], specs: [] });
       expect(world.engine.allSubscriptions()).toEqual([]);
       const listed = await call("deliveries.list", { subscriptionId: id });
