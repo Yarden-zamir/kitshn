@@ -18440,88 +18440,6 @@ describe("what the page of a request shows without a tap", () => {
   });
 });
 
-for (const looked of [false, true])
-  scenario(
-    `"This wasn't me" during a Pause ends a command that waits (page open before: ${!looked})`,
-    async (f) => {
-      const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
-      const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
-      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-      f.share(TWO, { who: "kim" });
-      const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
-      f.sites.offline = true;
-      await both(f, askId);
-      await expect.poll(() => f.view("owner", askId!)).toMatchObject({ state: "ready" });
-      f.pause(true);
-      if (looked) await f.view("owner", askId!);
-      const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
-      const { handle } = await login.json<{ handle: string }>();
-      const body = JSON.stringify({ requestId: askId });
-      expect((await f.post("kim", "/api/identity/disown", body, { "Kitshn-Login": handle })).status).toBe(
-        200,
-      );
-      f.pause(false);
-      const page = await f.view("owner", askId!);
-      expect(page).toMatchObject({ state: "cancelled", disowned: true });
-      expect(page).not.toHaveProperty("ran");
-      f.sites.offline = false;
-      for (const later of [60_000, 5 * 60_000]) {
-        f.advance(later);
-        await f.settle();
-      }
-      expect(sent).not.toHaveBeenCalled();
-      expect(f.requests()).toEqual(["cancelled"]);
-      expect(restartOf(f.sql, askId!)?.due).toBeUndefined();
-    },
-  );
-
-scenario('"This wasn\'t me" also ends the request that kitshn made anew for the same command', async (f) => {
-  const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
-  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
-  const box = card("box", { roomId: "garden", capabilities: { place: {} } });
-  putCard(f.sql, box);
-  f.share(TWO, { who: "kim" });
-  const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
-  f.sites.offline = true;
-  await both(f, askId);
-  await expect.poll(() => f.view("owner", askId!)).toMatchObject({ state: "ready" });
-  // Something changed before the start, so kitshn asks again.
-  putCard(f.sql, { ...box, name: "Other name" });
-  f.sites.offline = false;
-  f.advance(60_000);
-  await f.settle();
-  await expect.poll(() => f.requests().length).toBe(2);
-  const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
-  const { handle } = await login.json<{ handle: string }>();
-  const body = JSON.stringify({ requestId: askId });
-  expect((await f.post("kim", "/api/identity/disown", body, { "Kitshn-Login": handle })).status).toBe(200);
-  f.advance(60_000);
-  await f.settle();
-  expect(f.requests()).toEqual(["cancelled", "cancelled"]);
-  expect(sent).not.toHaveBeenCalled();
-});
-
-scenario("a call that asks nobody and finds a changed request closes it for good", async (f) => {
-  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-  f.share(TWO, { who: "kim" });
-  const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
-  const { handle } = await login.json<{ handle: string }>();
-  // Without `f.own`, which reads the Inbox first and closes it there.
-  const call = async (more: Record<string, string> = {}) => {
-    const headers = { "Kitshn-Login": handle, "Kitshn-Identity": "1", ...more };
-    const body = JSON.stringify({ cardId: "box", argv: ["ls"], wait: true });
-    return (await f.post("kim", "/op/exec.run", body, headers)).json<Answer>();
-  };
-  const noAsk = { "X-Kitshn-No-Ask": "1" };
-  expect((await call()).askId).toBeTruthy();
-  // Nothing changed, so it stays.
-  expect((await call(noAsk)).ok).toBe(false);
-  expect(f.requests()).toEqual([null]);
-  f.share([approval("owner")], { who: "kim" });
-  expect((await call(noAsk)).ok).toBe(false);
-  expect(f.requests()).toEqual(["stale"]);
-});
-
 describe("a request that somebody takes back is closed for ever", () => {
   /** Everybody approved a command, and its machine is offline. */
   const waiting = async (f: Fixture) => {
@@ -18772,4 +18690,86 @@ describe("who may take a request back", () => {
     const entries = f.sql.exec("SELECT 1 FROM changes WHERE summary LIKE 'request.cancel%'").toArray();
     expect(entries).toHaveLength(1);
   });
+});
+
+for (const looked of [false, true])
+  scenario(
+    `"This wasn't me" during a Pause ends a command that waits (page open before: ${!looked})`,
+    async (f) => {
+      const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+      const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.share(TWO, { who: "kim" });
+      const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
+      f.sites.offline = true;
+      await both(f, askId);
+      await expect.poll(() => f.view("owner", askId!)).toMatchObject({ state: "ready" });
+      f.pause(true);
+      if (looked) await f.view("owner", askId!);
+      const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+      const { handle } = await login.json<{ handle: string }>();
+      const body = JSON.stringify({ requestId: askId });
+      expect((await f.post("kim", "/api/identity/disown", body, { "Kitshn-Login": handle })).status).toBe(
+        200,
+      );
+      f.pause(false);
+      const page = await f.view("owner", askId!);
+      expect(page).toMatchObject({ state: "cancelled", disowned: true });
+      expect(page).not.toHaveProperty("ran");
+      f.sites.offline = false;
+      for (const later of [60_000, 5 * 60_000]) {
+        f.advance(later);
+        await f.settle();
+      }
+      expect(sent).not.toHaveBeenCalled();
+      expect(f.requests()).toEqual(["cancelled"]);
+      expect(restartOf(f.sql, askId!)?.due).toBeUndefined();
+    },
+  );
+
+scenario('"This wasn\'t me" also ends the request that kitshn made anew for the same command', async (f) => {
+  const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+  const box = card("box", { roomId: "garden", capabilities: { place: {} } });
+  putCard(f.sql, box);
+  f.share(TWO, { who: "kim" });
+  const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
+  f.sites.offline = true;
+  await both(f, askId);
+  await expect.poll(() => f.view("owner", askId!)).toMatchObject({ state: "ready" });
+  // Something changed before the start, so kitshn asks again.
+  putCard(f.sql, { ...box, name: "Other name" });
+  f.sites.offline = false;
+  f.advance(60_000);
+  await f.settle();
+  await expect.poll(() => f.requests().length).toBe(2);
+  const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+  const { handle } = await login.json<{ handle: string }>();
+  const body = JSON.stringify({ requestId: askId });
+  expect((await f.post("kim", "/api/identity/disown", body, { "Kitshn-Login": handle })).status).toBe(200);
+  f.advance(60_000);
+  await f.settle();
+  expect(f.requests()).toEqual(["cancelled", "cancelled"]);
+  expect(sent).not.toHaveBeenCalled();
+});
+
+scenario("a call that asks nobody and finds a changed request closes it for good", async (f) => {
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  f.share(TWO, { who: "kim" });
+  const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+  const { handle } = await login.json<{ handle: string }>();
+  // Without `f.own`, which reads the Inbox first and closes it there.
+  const call = async (more: Record<string, string> = {}) => {
+    const headers = { "Kitshn-Login": handle, "Kitshn-Identity": "1", ...more };
+    const body = JSON.stringify({ cardId: "box", argv: ["ls"], wait: true });
+    return (await f.post("kim", "/op/exec.run", body, headers)).json<Answer>();
+  };
+  const noAsk = { "X-Kitshn-No-Ask": "1" };
+  expect((await call()).askId).toBeTruthy();
+  // Nothing changed, so it stays.
+  expect((await call(noAsk)).ok).toBe(false);
+  expect(f.requests()).toEqual([null]);
+  f.share([approval("owner")], { who: "kim" });
+  expect((await call(noAsk)).ok).toBe(false);
+  expect(f.requests()).toEqual(["stale"]);
 });

@@ -1,29 +1,16 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { fingerprint } from "../src/v3/identity/enrollment.ts";
-// The Worker loads this module at the first passkey. Loaded here, its time does not count for one test.
-import "../src/v3/identity/browser-ceremony.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { Refused, Sessions } from "../src/v3/identity/session.ts";
+import { Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
-import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
+import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import {
-  COMBINED_LIMIT,
-  KERNEL_SETS,
-  KITSHN_ROOM_ID,
-  PRIVATE_ROOM_ID,
-  type AskId,
-  type RequestView,
-} from "@kitshn/core";
-import type { HistoryAskItem, HistoryItem, HistoryResponse } from "@kitshn/core/history";
-import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { COMBINED_LIMIT, KERNEL_SETS, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
+import { describe, expect, vi } from "vitest";
 import { samples } from "../../core/src/op-samples.ts";
 import { contracts } from "../scripts/operations.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import { accessToken } from "./access.ts";
 import { opensToStrangers, SAYS } from "./stranger-site.ts";
-import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
   addMemberEdge,
   deleteWire,
@@ -39,230 +26,22 @@ import {
   putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
-import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
-import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
-import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-
-const settings = {
-  ...(env as unknown as V3Env),
-  KITSHN_HOST: "home.example.com",
-  ACCESS_ADMIN_AUD: "admin",
-  ACCESS_TEAM_DOMAIN: "team.example.com",
-  ACCESS_PASSKEY_AUD: "step",
-};
-const origin = "https://" + settings.KITSHN_HOST;
-const input = { roomId: "garden", name: "Orchard" };
-const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
-const approval = { kind: "approval", memberId: "owner", self: true };
-const second = { kind: "approval", memberId: "jo", self: true };
-const owner = {
-  id: "admin",
-  targetKind: "room",
-  targetId: KITSHN_ROOM_ID,
-  level: "control",
-  who: "owner",
-  ops: null,
-  endsAt: null,
-  asks: null,
-  needsPasskey: false,
-} as const;
-
-async function fixture(state: DurableObjectState) {
-  stubAccessCerts();
-  migrateV3(state.storage, "activate-identity");
-  const sql = state.storage.sql;
-  beginProjectionDrain(sql, 0, true);
-  for (const id of ["owner", "sam", "jo"])
-    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
-  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
-  putCard(sql, card("app"));
-  putWire(sql, owner);
-  sql.exec("CREATE TABLE staged(payload TEXT)");
-  const flags = {
-    enabled: true,
-    fail: false,
-    writes: true,
-    confirmed: true,
-    outage: false,
-  };
-  const runtime: RuntimePolicy = {
-    enabled: () => flags.enabled,
-    stage(change) {
-      sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
-      if (flags.fail) throw Error("outbox unavailable");
-      return undefined;
-    },
-    sharing: {
-      extendedWrites: () => flags.writes,
-      changed(before, after, member) {
-        sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify([member, before.revision, after.revision]));
-        if (flags.fail) throw Error("audit unavailable");
-        return undefined;
-      },
-    },
-  };
-  const pushes: { endpoint: string; message: object }[] = [];
-  class Integrated extends ProductionKitshnV3 {
-    protected override sendPush(target: PushTarget, message: object) {
-      pushes.push({ endpoint: target.endpoint, message });
-      return Promise.resolve("delivered" as const);
-    }
-    protected override identityActivation() {
-      return {
-        installation: "home",
-        passkeyPolicyPossible: () => flags.confirmed,
-        passkeyPolicyConfirmed: () => {
-          if (flags.outage) throw Error("inconclusive");
-          return flags.confirmed;
-        },
-        preparePolicy: async () => {
-          if (flags.outage) throw new Refused({ reason: "provider-unreachable" });
-        },
-        runtime,
-      };
-    }
-  }
-  let map = new Integrated(state, settings);
-  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  /** `at`: when Cloudflare signed the person in. Two logins of one moment share that sign-in. */
-  async function login(id: string, browser = false, minutes = 5, at = Date.now()) {
-    const email = id + "@example.com";
-    const issuedAt = Math.floor(at / 1000);
-    const token = await accessToken("admin", { email }, { issuedAt, expiresAt: issuedAt + minutes * 60 });
-    const proof = await accessToken("step", { email });
-    const headers: Record<string, string> = browser ? { origin } : {};
-    async function post(
-      path: string,
-      body: unknown = {},
-      extra: Record<string, string> = {},
-      withLogin = true,
-    ) {
-      const url = origin + (path.startsWith("/") ? path : "/api/identity/" + path);
-      return worker.fetch(
-        new Request(url, {
-          method: "POST",
-          body: JSON.stringify(body),
-          headers: {
-            "content-type": "application/json",
-            "cf-access-jwt-assertion": path.startsWith("/op/passkey/") ? proof : token,
-            ...(withLogin ? headers : {}),
-            ...extra,
-          },
-        }),
-        bindings,
-      );
-    }
-    const r = await post("capabilities", { version: 1 });
-    expect(r.status).toBe(200);
-    if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
-    else headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
-    const op = (name: string, body: unknown, parent?: string, request = "first") =>
-      post("/op/" + name, body, {
-        "Kitshn-Identity": "1",
-        "x-kitshn-request-id": request,
-        ...(parent ? { "x-kitshn-request-parent": parent } : {}),
-      });
-    const inbox = async (opened?: string) =>
-      (await (await post("inbox", { opened })).json<{ requests: RequestView[] }>()).requests;
-    async function action(requestId: string, action: "approve" | "deny" | "verify") {
-      const view = (await inbox(requestId)).find((v) => v.id === requestId)!;
-      const row = view.rows.find((r) => r.actions.includes(action))!;
-      return { requestId, rowId: row.id, nonce: row.nonce!, action };
-    }
-    const legacy = (path: string, body: unknown) => post(path, body, {}, false);
-    const state = (marked = true) =>
-      worker.fetch(
-        new Request(origin + "/api/state", {
-          headers: {
-            "cf-access-jwt-assertion": token,
-            ...(browser && { cookie: headers.cookie! }),
-            ...(marked && { "Kitshn-Identity": "1" }),
-          },
-        }),
-        bindings,
-      );
-    async function listen() {
-      const { cookie, ...login } = headers;
-      const reply = await worker.fetch(
-        new Request(origin + "/api/identity/events", {
-          headers: {
-            upgrade: "websocket",
-            "cf-access-jwt-assertion": token,
-            ...login,
-            ...(cookie ? { cookie } : {}),
-          },
-        }),
-        bindings,
-      );
-      const socket = reply.webSocket!;
-      socket.accept();
-      return socket;
-    }
-    /** `GET /api/history`, as the map reads it. */
-    const historyText = async (query = "") => {
-      const { cookie } = headers;
-      const request = new Request(origin + "/api/history" + query, {
-        headers: { "cf-access-jwt-assertion": token, ...(cookie ? { cookie } : {}) },
-      });
-      return (await worker.fetch(request, bindings)).text();
-    };
-    const history = async (query?: string) => JSON.parse(await historyText(query)) as HistoryResponse;
-    return { post, op, inbox, action, legacy, state, listen, history, historyText };
-  }
-  const admin = await login("owner");
-  const snapshot = async () =>
-    (await admin.post("sharing/snapshot")).json<{ revision: string; extendedWrites: boolean }>();
-  async function grant(requirements: unknown[], who = "sam") {
-    const proposal = {
-      viewer: "owner",
-      revision: (await snapshot()).revision,
-      requestId: crypto.randomUUID(),
-      wires: [
-        {
-          id: crypto.randomUUID(),
-          targetKind: "room",
-          targetId: "garden",
-          level: "control",
-          who,
-          ops: null,
-          endsAt: null,
-          requirements,
-        },
-      ],
-    };
-    const review = await admin.post("sharing/review", proposal);
-    expect(review.status).toBe(200);
-    const body = await review.json();
-    expect(await (await admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
-    return { body, requestId: proposal.requestId };
-  }
-  return {
-    bindings,
-    storage: state.storage,
-    pushes,
-    sql,
-    map,
-    admin,
-    login,
-    grant,
-    snapshot,
-    flags,
-    room: () => getRoom(sql, "garden")!.name,
-    restart: () => {
-      map = new Integrated(state, settings);
-    },
-  };
-}
-function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-  it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
-      test(await fixture(state)),
-    ),
-  );
-}
+import worker, { type V3Env } from "../src/v3/worker.ts";
+import {
+  approval,
+  disown,
+  fixture,
+  input,
+  named,
+  origin,
+  owner,
+  scenario,
+  second,
+  settings,
+  verification,
+} from "./identity-login.ts";
 
 scenario(
   "map env checks use the signed viewer and never borrow a conditional grant",
@@ -1795,12 +1574,6 @@ describe("a request of several people that somebody takes back", () => {
   });
 });
 
-const named = (f: { sql: SqlStorage }) =>
-  f.sql.exec("UPDATE auth_sessions SET name='Chrome on a Mac' WHERE member='sam'");
-async function disown(from: { post(path: string, body: unknown): Promise<Response> }, requestId: string) {
-  const response = await from.post("disown", { requestId });
-  return [response.status, await response.json()];
-}
 // The button does not depend on who has to answer: with only an approval, nothing ever verifies.
 for (const requirements of [[approval], [approval, verification]])
   scenario(
@@ -1949,58 +1722,6 @@ describe("a request stays closed, whatever changed around it", () => {
   });
 });
 
-describe("a request that ended, under the name of a person who did not send it", () => {
-  const signedOut = "Chrome on a Mac is signed out.";
-  type F = Awaited<ReturnType<typeof fixture>>;
-  type Login = Awaited<ReturnType<F["login"]>>;
-  const close = (state: string) => async (f: F, askId: string) =>
-    void f.sql.exec("UPDATE request_parents SET closed=?,closed_at=1 WHERE id=?", state, askId);
-  const answers = (action: "approve" | "deny") => async (f: F, askId: string, other: Login) => {
-    await f.admin.post("respond", { response: await f.admin.action(askId, action) });
-    if (action === "approve") expect((await other.op("room.rename", input, askId)).status).toBe(200);
-  };
-  const ways: Record<string, [(f: F, askId: string, other: Login) => Promise<void>, string, string]> = {
-    "somebody denied": [answers("deny"), "Garden", signedOut],
-    "somebody took back": [close("cancelled"), "Garden", signedOut],
-    "nobody answered": [close("expired"), "Garden", signedOut],
-    ran: [
-      answers("approve"),
-      "Orchard",
-      `${signedOut} What the request did stays. What kitshn can undo is in History.`,
-    ],
-  };
-  for (const [what, [end, room, message]] of Object.entries(ways))
-    scenario(`that ${what}: they sign its login out`, async (f) => {
-      await f.grant([approval]);
-      const other = await f.login("sam", false, 9);
-      const sam = await f.login("sam", true);
-      named(f);
-      const { askId } = await (await other.op("room.rename", input)).json<{ askId: string }>();
-      await end(f, askId, other);
-      const [{ state, login }] = (await sam.inbox(askId)) as [RequestView];
-      expect(login).toMatchObject({ current: false });
-      expect(login).not.toHaveProperty("ended");
-      expect(await disown(f.admin, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
-      expect(await disown(other, askId)).toMatchObject([409, { error: { reason: "this-login" } }]);
-      expect(await disown(sam, askId)).toEqual([200, { message }]);
-      expect((await other.post("inbox")).status).toBe(403);
-      // It ended as it did, and nothing that it did is taken back.
-      const after = state === "expired" ? "cancelled" : state;
-      for (const who of [sam, f.admin])
-        expect(await who.inbox(askId)).toMatchObject([{ state: after, disowned: true }]);
-      expect(await sam.inbox(askId)).toMatchObject([{ login: { ended: true } }]);
-      expect(f.room()).toBe(room);
-      const entries = () =>
-        f.sql.exec("SELECT id FROM changes WHERE summary LIKE 'request.disown %'").toArray();
-      expect(entries()).toHaveLength(1);
-      expect(await disown(sam, askId)).toEqual([
-        200,
-        { message: message.replace("is signed out", "was signed out already") },
-      ]);
-      expect(entries()).toHaveLength(1);
-    });
-});
-
 describe('who "This wasn\'t me" signs out', () => {
   type F = Awaited<ReturnType<typeof fixture>>;
   type Login = Awaited<ReturnType<F["login"]>>;
@@ -2143,33 +1864,6 @@ describe('who "This wasn\'t me" signs out', () => {
       { message: expect.stringContaining("You are signed out here too.") },
     ]);
     expect(await over(sam)).toBe(true);
-  });
-
-  scenario("ends the other open requests of that login too, and says why", async (f) => {
-    const { other, sam, askId } = await sent(f);
-    const ask = async (who: Login, name: string) =>
-      (await (await who.op("room.rename", { ...input, name }, undefined, name)).json<{ askId: string }>())
-        .askId;
-    const [second, own] = [await ask(other, "Meadow"), await ask(sam, "Field")];
-    await f.admin.post("respond", { response: await f.admin.action(second, "approve") });
-    expect(await disown(sam, askId)).toEqual([
-      200,
-      {
-        message:
-          "Chrome on a Mac is signed out, and the request is closed. Its other open request is closed too.",
-      },
-    ]);
-    const why = "The person whose name this request has did not send it, so nothing ran.";
-    for (const id of [askId, second]) {
-      expect(await f.admin.inbox(id)).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id, state: "cancelled", disowned: true })]),
-      );
-      const read = await sam.op("ask.read", { askId: id });
-      expect(await read.json()).toMatchObject({ data: { state: "denied", next: why } });
-    }
-    // Nobody is asked for nothing, and the person goes on with a request of their own.
-    expect((await f.admin.inbox()).map(({ id }) => id)).toEqual([own]);
-    expect(f.room()).toBe("Garden");
   });
 
   scenario("once, when two tabs press and somebody approves at the same moment", async (f) => {
@@ -3305,253 +2999,5 @@ describe("a person whose share needs a passkey, at a command line", () => {
     expect(await f.call("jobs.list", { cardId: "app" }, id, again)).toMatchObject({ ok: true });
     await again.post("logout");
     expect([401, 403]).toContain((await again.op("values.set", values("PORT"))).status);
-  });
-});
-
-describe("History lists the requests that several people decide", () => {
-  type F = Awaited<ReturnType<typeof fixture>>;
-  type Login = Awaited<ReturnType<F["login"]>>;
-  const isAsk = (item: HistoryItem): item is HistoryAskItem => item.kind === "ask";
-  const asks = async (who: Login, query?: string) => (await who.history(query)).items.filter(isAsk);
-  /** Sam asks from a login at the terminal, and reads in a browser. The owner and Jo decide. */
-  const start = async (f: F) => {
-    const ops = ["room.rename", "wire.set", "wire.delete"];
-    putWire(f.sql, { ...owner, id: "second", who: "jo", targetId: "garden", ops });
-    await f.grant([second, approval]);
-    const terminal = await f.login("sam", false, 9);
-    named(f);
-    const [sam, jo] = [await f.login("sam", true), await f.login("jo", true)];
-    f.sql.exec("UPDATE auth_sessions SET name='Safari' WHERE name<>'Chrome on a Mac' AND member='sam'");
-    let count = 0;
-    const ask = async (from = terminal) => {
-      const name = "Name" + ++count;
-      const reply = await from.op("room.rename", { ...input, name }, undefined, name);
-      const said = await reply.json<{ askId: string }>();
-      expect(said).toMatchObject({ askId: expect.any(String) });
-      return said.askId;
-    };
-    const answer = async (who: Login, id: string, action: "approve" | "deny") =>
-      expect((await who.post("respond", { response: await who.action(id, action) })).status).toBe(200);
-    return { terminal, sam, jo, ask, answer };
-  };
-
-  scenario("in the rows of the ordinary ones, to exactly those who may open its page", async (f) => {
-    const { sam, jo, ask, answer } = await start(f);
-    const askId = await ask();
-    await answer(jo, askId, "approve");
-    putMember(f.sql, {
-      kind: "leaf",
-      id: "kim",
-      verifier: "person",
-      externalId: "kim@example.com",
-      body: {},
-    });
-    putWire(f.sql, { ...owner, id: "kims", who: "kim" });
-    const kim = await f.login("kim", true);
-    const all = { sam, jo, owner: f.admin, kim };
-    for (const [name, who] of Object.entries(all)) {
-      const [page] = await who.inbox(askId);
-      const [row, ...more] = await asks(who);
-      expect(more).toEqual([]);
-      // Kim owns everything, and still does not see this page.
-      expect([name, row?.askId ?? null]).toEqual([name, page ? askId : null]);
-      if (!page || !row) continue;
-      expect(row).toMatchObject({
-        several: true,
-        readable: true,
-        state: "pending",
-        op: page.op,
-        text: page.text,
-        effects: page.effects,
-        actorId: "sam",
-        actorName: page.names!.caller,
-        approverName: "jo and owner",
-        answeredByName: "jo",
-        roomId: "garden",
-        at: page.expiresAt - 24 * 60 * 60 * 1000,
-        expiresAt: page.expiresAt,
-      });
-    }
-    expect((await asks(kim)).length).toBe(0);
-    // Only Sam reads which login of theirs it was.
-    expect((await asks(sam))[0]!.from).toBe("Chrome on a Mac");
-    for (const who of [jo, f.admin]) expect((await asks(who))[0]).not.toHaveProperty("from");
-    const own = await ask(sam);
-    expect((await asks(sam)).find((row) => row.askId === own)).not.toHaveProperty("from");
-  });
-
-  scenario("with how each ended, under the same filters and counts", async (f) => {
-    const { terminal, sam, jo, ask, answer } = await start(f);
-    const denied = await ask();
-    await answer(jo, denied, "approve");
-    await answer(f.admin, denied, "deny");
-    const ran = await ask();
-    for (const who of [jo, f.admin]) await answer(who, ran, "approve");
-    expect((await terminal.op("room.rename", { ...input, name: "Name2" }, ran, "Name2")).status).toBe(200);
-    const [open, back, gone] = [await ask(), await ask(), await ask()];
-    await sam.op("ask.cancel", { askId: back }, undefined, "back");
-    f.sql.exec("UPDATE request_parents SET closed='stale',closed_at=? WHERE id=?", Date.now(), gone);
-    const rows = await asks(f.admin);
-    const of = (id: string) => rows.find((row) => row.askId === id);
-    // The page does not say who denied it, so neither does the row.
-    expect(of(denied)).toMatchObject({ state: "denied", canceled: false, answeredByName: null });
-    expect(of(ran)).toMatchObject({ state: "approved", answeredByName: "jo and owner" });
-    expect(of(open)).toMatchObject({ state: "pending", answeredByName: null });
-    expect(of(back)).toMatchObject({ state: "denied", canceled: true, takenBackBy: "sam" });
-    expect(of(gone)).toMatchObject({ state: "expired" });
-    const ids = async (query: string) => new Set((await asks(f.admin, query)).map(({ askId }) => askId));
-    const every = new Set([denied, ran, open, back, gone]);
-    expect(await ids("?status=running")).toEqual(new Set([open]));
-    expect(await ids("?status=failed")).toEqual(new Set([denied, gone]));
-    expect(await ids("?category=failures")).toEqual(new Set([denied, gone]));
-    expect(await ids("?category=access")).toEqual(every);
-    expect(await ids("?category=map")).toEqual(new Set());
-    expect(await ids("?roomId=garden")).toEqual(every);
-    expect(await ids("?roomId=private")).toEqual(new Set());
-    expect(await ids("?actor=sam")).toEqual(every);
-    expect(await ids("?actor=jo")).toEqual(new Set());
-    expect(await ids("?q=canceled")).toEqual(new Set([back]));
-    expect((await f.admin.history()).counts).toEqual({ running: 1, failed: 2 });
-    // One line for one request, page by page, in the order of the whole.
-    const { items } = await f.admin.history("?limit=200");
-    const paged: string[] = [];
-    for (let next: string | null = ""; next !== null;) {
-      const page: HistoryResponse = await f.admin.history("?limit=2" + (next && "&before=" + next));
-      paged.push(...page.items.map(({ key }) => key));
-      next = page.next;
-    }
-    expect(paged).toEqual(items.map(({ key }) => key));
-    expect(new Set(paged).size).toBe(paged.length);
-  });
-
-  scenario("also a change of shares", async (f) => {
-    await f.grant([approval]);
-    const id = identitySnapshot(f.sql).wires.find(({ who }) => who === "sam")!.id;
-    const sam = await f.login("sam", true);
-    const { revision } = await (await sam.post("sharing/snapshot")).json<{ revision: string }>();
-    const proposal = {
-      viewer: "sam",
-      revision,
-      requestId: crypto.randomUUID(),
-      wires: [{ id, delete: true }],
-    };
-    const review = await (await sam.post("sharing/review", proposal)).json();
-    const { parent } = await (await sam.post("sharing/commit", review)).json<{ parent: string }>();
-    // Another object of the same kitshn has nothing loaded yet.
-    f.restart();
-    for (const who of [sam, f.admin]) {
-      const [page] = await who.inbox(parent);
-      expect(await asks(who)).toMatchObject([
-        { askId: parent, state: "pending", op: page!.op, text: page!.text },
-      ]);
-    }
-  });
-
-  scenario("and never tells the same thing twice", async (f) => {
-    const { sam, ask } = await start(f);
-    const [back, theirs] = [await ask(sam), await ask()];
-    await f.admin.op("ask.cancel", { askId: back }, undefined, "back");
-    expect((await disown(sam, theirs))[0]).toBe(200);
-    const lines = async (who: Login) =>
-      (await who.history()).items.flatMap((item) =>
-        item.kind === "change"
-          ? item.op.startsWith("request.")
-            ? [item.op]
-            : []
-          : isAsk(item)
-            ? [item.askId]
-            : [],
-      );
-    expect((await lines(f.admin)).toSorted()).toEqual([back, theirs].toSorted());
-    const rows = await asks(f.admin);
-    expect(rows.find((row) => row.askId === theirs)).toMatchObject({ canceled: true, disowned: true });
-    expect(rows.find((row) => row.askId === back)).toMatchObject({ canceled: true, takenBackBy: "owner" });
-    // An owner who may not open the page still reads what happened, and so does everybody once the page is gone.
-    putMember(f.sql, {
-      kind: "leaf",
-      id: "kim",
-      verifier: "person",
-      externalId: "kim@example.com",
-      body: {},
-    });
-    putWire(f.sql, { ...owner, id: "kims", who: "kim" });
-    const both = ["request.cancel", "request.disown"];
-    expect((await lines(await f.login("kim", true))).toSorted()).toEqual(both);
-    f.sql.exec("DELETE FROM request_parents");
-    expect((await lines(f.admin)).toSorted()).toEqual(both);
-  });
-
-  scenario("without a write, also where a look at the page would end the request", async (f) => {
-    const { jo, sam, ask } = await start(f);
-    const askId = await ask();
-    putMeta(f.sql, "pause_mode", "pause");
-    const stored = () =>
-      ["request_parents", "request_rows", "request_answers", "request_prompts", "staged"].map((table) =>
-        f.sql.exec(`SELECT * FROM ${table}`).toArray(),
-      );
-    const before = stored();
-    // It says what the page would say.
-    expect(await asks(sam)).toMatchObject([{ askId, state: "expired" }]);
-    expect(await asks(jo)).toEqual([]);
-    expect(stored()).toEqual(before);
-    putMeta(f.sql, "pause_mode", "off");
-    expect(await asks(sam)).toMatchObject([{ askId, state: "pending" }]);
-    expect(await sam.inbox(askId)).toMatchObject([{ state: "pending" }]);
-  });
-
-  scenario("with the map read once for all of them", async (f) => {
-    const { terminal, sam, jo, ask, answer } = await start(f);
-    const id = await ask();
-    for (const who of [jo, f.admin]) await answer(who, id, "approve");
-    expect((await terminal.op("room.rename", { ...input, name: "Name1" }, id, "Name1")).status).toBe(200);
-    const more = 40;
-    for (let n = 1; n <= more; n++) {
-      const next = crypto.randomUUID();
-      f.sql.exec(
-        `INSERT INTO request_parents SELECT ?, caller, json_set(frozen,'$.id',?,'$.expiresAt',expires_at-?), attempt,
-          expires_at-?, closed, closed_at FROM request_parents WHERE id=?`,
-        next,
-        next,
-        n,
-        n,
-        id,
-      );
-      for (const [table, columns] of [
-        ["request_rows", "id, requirement, nonce"],
-        ["request_answers", "row_id, principal, decision"],
-        ["request_operation_refs", "projection"],
-      ])
-        f.sql.exec(`INSERT INTO ${table} SELECT ?, ${columns} FROM ${table} WHERE parent=?`, next, id);
-    }
-    const { storage } = (f.map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
-    for (const who of [sam, f.admin]) {
-      expect(await asks(who)).toHaveLength(more + 1);
-      const plain = Object.getOwnPropertyDescriptor(storage, "sql");
-      const { sql: value, cost } = trackSql(storage.sql);
-      Object.defineProperty(storage, "sql", { value, configurable: true });
-      try {
-        await who.history();
-      } finally {
-        if (plain) Object.defineProperty(storage, "sql", plain);
-        else Reflect.deleteProperty(storage, "sql");
-      }
-      const { rowsRead, rowsWritten } = cost();
-      expect(rowsWritten).toBe(0);
-      expect(rowsRead).toBeLessThan(100 + 30 * more);
-    }
-  });
-
-  scenario("not at all while combined approvals are off", async (f) => {
-    const { sam, ask } = await start(f);
-    await sam.op("ask.cancel", { askId: await ask(sam) }, undefined, "back");
-    await ask();
-    f.flags.enabled = false;
-    const off = await f.admin.historyText();
-    expect(off).toContain("request.cancel");
-    expect(off).not.toContain("several");
-    f.flags.enabled = true;
-    expect(await f.admin.historyText()).toContain("several");
-    f.sql.exec("DELETE FROM request_parents");
-    expect(await f.admin.historyText()).toBe(off);
   });
 });
