@@ -33,9 +33,11 @@ import {
   fullAccess,
   joinsLater,
   keyUse,
+  logsShow,
   listed,
   onApprovals,
   quoted,
+  runsAtGitHub,
   staysDone,
 } from "./things.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
@@ -347,21 +349,7 @@ function entryLines(
       ...(namesGroup(graph, spec)
         ? [line.differs(`Also runs on another machine of the group once ${as} holds that one alone.`)]
         : []),
-      ...(fallback
-        ? [
-            line.decides(
-              `If no machine can run it, GitHub Actions runs the workflow ${said`${fallback}`.text}, with the keys of that repository.`,
-            ),
-          ]
-        : []),
       ...(later ? [line.decides("If every machine is offline, it runs later, when one is back.")] : []),
-      ...(tells
-        ? [
-            line.decides(
-              "Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
-            ),
-          ]
-        : []),
       ...(files
         ? [line.decides(`Puts these files into the release of the tag: ${said`${files}`.text}`)]
         : []),
@@ -378,6 +366,16 @@ function entryLines(
       ? []
       : [joinsLater(subject.room, said`Room ${names.room(subject.room)}`, commit)]),
     ...secrets.map((id) => storeDiffers(sql, id, names, called)),
+    ...(tells ? [logsShow(called)] : []),
+    ...(fallback
+      ? [
+          runsAtGitHub(
+            called,
+            said`${fallback}`,
+            typeof subject === "string" ? names.card(subject) : said`that repository`,
+          ),
+        ]
+      : []),
     ...places.map((id) => fullAccess(id, called, names.card(id), as)),
   ];
 }

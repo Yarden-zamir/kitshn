@@ -86,7 +86,7 @@ import {
   isFullGrant,
   type Inherited,
 } from "@kitshn/core";
-import { oneForAll, rowsOf } from "./things.ts";
+import { oneForAll, quoted, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
@@ -423,7 +423,12 @@ export function classified(
   },
 ) {
   const { things, shared, at } = rowsOf(lines);
-  const texts = new Map(oneForAll(lines, things.length).map((each) => [each.text, each]));
+  const texts = new Map(
+    oneForAll(
+      lines,
+      things.flatMap(({ kind, name }) => (["files", "settings"].includes(kind) ? [] : [quoted(name)])),
+    ).map((each) => [each.text, each]),
+  );
   const all = [...texts.values()];
   return {
     effects: [...texts.keys()],

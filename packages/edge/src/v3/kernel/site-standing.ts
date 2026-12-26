@@ -46,6 +46,7 @@ import {
   onApprovals,
   opensLater,
   quoted,
+  readsAnswer,
   staysDone,
 } from "./things.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
@@ -276,10 +277,11 @@ function hookLines(
 ): AskLine[] {
   const { name, config } = entry;
   const { target, level = "use", turnstile } = config;
+  const everybody = level !== "control" && names.uses(site);
   const who =
     level === "control"
       ? "Whoever controls the app"
-      : names.uses(site)
+      : everybody
         ? "Everybody on the internet"
         : "Whoever may use the app";
   const answers = target.kind === "card" ? names.card(target.cardId) : said`that address`;
@@ -302,7 +304,7 @@ function hookLines(
         line.differs(
           `Sends what the page puts in. That can be anything that the visitor types or the page reads.${sender ? " With it goes who sent it: their name and their groups." : ""}`,
         ),
-        ...(config.delivery === "queue"
+        ...(config.delivery === "queue" || everybody
           ? []
           : [line.decides(`Whoever sends it reads the answer of ${answers.text}.`)]),
         ...(crons.length === 0
@@ -326,6 +328,7 @@ function hookLines(
     target.kind === "card"
       ? controlPower(target.cardId, answers, `give ${answers.text} another address`)
       : keyPower(target.urlStore.storeId, target.urlStore.key, names.card(target.urlStore.storeId), goes),
+    ...(config.delivery !== "queue" && everybody ? [readsAnswer(name, answers)] : []),
     staysDone("a call sent"),
   ];
 }

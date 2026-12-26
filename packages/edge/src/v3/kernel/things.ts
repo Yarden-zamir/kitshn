@@ -43,6 +43,8 @@ export const about = (thing: ThingFacts, lines: readonly AskLine[]): AskLine[] =
     text: `${calledIn(thing)} · ${each.text}`,
   }));
 
+/** The same words in the middle of a sentence. */
+const inside = (who: string) => who.replace(/^(All|Both|This)/, (first) => first.toLowerCase());
 const same = (kind: "differs" | "final", how: SameLine): AskLine => ({
   ...line[kind](how.says(how.names, how.does ?? [], how.names.length > 1)),
   same: how,
@@ -87,7 +89,7 @@ export const codePower = (id: string, it: string, repository: Said): AskLine =>
     key: `code:${id}`,
     names: [it],
     says: (names) =>
-      `Whoever can push to ${repository.text} writes the code of ${listed(names).replace(/^(All|Both|This)/, (first) => first.toLowerCase())}. So can another repository, if an owner links it.`,
+      `Whoever can push to ${repository.text} writes the code of ${inside(listed(names))}. So can another repository, if an owner links it.`,
   });
 export const joinsLater = (id: string, room: Said, code: boolean): AskLine =>
   same("differs", {
@@ -104,6 +106,29 @@ export const getsKeys = (id: string, it: string, store: Said, now: string): AskL
     says: (names, _does, many) =>
       `${listed(names)} ${many ? "get" : "gets"} every key of ${store.text}, also new ones. Now: ${now}`,
   });
+/** GitHub shows a commit to everybody who can see its repository, with the run and what it wrote last. */
+export const logsShow = (it: string): AskLine =>
+  same("differs", {
+    key: "logs",
+    names: [it],
+    says: (names) =>
+      `Whoever sees the commit on GitHub reads the end of the log of ${inside(listed(names))}.`,
+  });
+/** Another place runs the code, with other keys. */
+export const runsAtGitHub = (it: string, workflow: Said, repository: Said): AskLine =>
+  same("differs", {
+    key: `github:${repository.text}:${workflow.text}`,
+    names: [it],
+    says: (names) =>
+      `If no machine can run ${inside(listed(names))}, GitHub Actions runs the workflow ${workflow.text}, with the keys of ${repository.text}.`,
+  });
+export const readsAnswer = (name: string, answers: Said): AskLine =>
+  same("differs", {
+    key: `answer:${answers.text}`,
+    names: [quoted(name)],
+    says: (names) =>
+      `Everybody on the internet who sends ${listed(names)} reads the answer of ${answers.text}.`,
+  });
 export const opensLater = line.differs(
   "Who may use the app can change later, also to everybody on the internet.",
 );
@@ -116,11 +141,22 @@ export const keyUse = (machine: Said, who: string) =>
     `With the key of ${machine.text}, ${said`${who}`.text} can act as ${machine.text} until an owner connects it again.`,
   );
 
+/** A list of so many names reads slower than what is missing from it. */
+const LONG_LIST = 5;
+function shortly(names: readonly string[], rows: readonly string[]): readonly string[] {
+  const others = rows.filter((name) => !names.includes(name));
+  if (names.length < 2 || !names.every((name) => rows.includes(name))) return names;
+  if (others.length === 0) return [names.length === 2 ? "Both" : `All ${names.length}`];
+  return names.length >= LONG_LIST && others.length <= 2
+    ? [`${names.length} of the ${rows.length} (all but ${listed(others)})`]
+    : names;
+}
+
 /**
  * Lines that say the same about several things become one that names all of them, where the first of them stood.
- * `count`: the rows of the page, so it says "All" only when it is true for each of them.
+ * `rows`: the names of all that runs something, so it says "All" only when it is true for each of them.
  */
-export function oneForAll(lines: readonly AskLine[], count: number): readonly AskLine[] {
+export function oneForAll(lines: readonly AskLine[], rows: readonly string[]): readonly AskLine[] {
   const groups = Map.groupBy(
     lines.filter(({ same }) => same),
     ({ same }) => same!.key,
@@ -133,9 +169,8 @@ export function oneForAll(lines: readonly AskLine[], count: number): readonly As
       ...new Set(group.flatMap((one) => of(one) ?? [])),
     ];
     const names = union(({ same }) => same!.names);
-    const whole = names.length > 1 && names.length === count;
     const text = each.same.says(
-      whole ? [count === 2 ? "Both" : `All ${count}`] : names,
+      shortly(names, rows),
       union(({ same }) => same!.does),
       names.length > 1,
     );
