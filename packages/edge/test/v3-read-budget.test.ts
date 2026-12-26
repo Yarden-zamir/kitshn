@@ -2261,19 +2261,25 @@ it("reads nothing more for guests in a change that ends no share, and two rows b
     };
     const rename = (name: string) =>
       change((writer) => writer.cardRow("app0", { ...store.getCard(sql, "app0")!, name }));
+    // The second of each kind: after the seed, the first change reads the whole map.
+    rename("The first change");
     const before = rename("Without guests");
+    const end = (id: string) => {
+      expect(store.getWire(sql, id)).not.toBeNull();
+      return change((writer) => writer.wire(id, null));
+    };
+    const endedBefore = end("app2");
     const guests = Array.from({ length: 20 }, (_each, i) => "guest" + i);
     for (const id of guests) {
       const externalId = id + "@example.com";
       store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId, body: { guest: true } });
       store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: "app0", level: "view" }));
     }
-    // Every change loads the new graph: three rows for the Member and the Wire of each guest, however many Wires exist.
+    // A change loads the tables that it changed: at most three rows for the Member and the Wire of each guest.
     const loaded = 3 * guests.length;
     expect(rename("With guests") - before).toBeLessThanOrEqual(loaded + 5);
-    const ended = change((writer) => writer.wire("app1", null));
-    expect(ended - before).toBeLessThanOrEqual(loaded + 10);
-    change((writer) => writer.wire("guest0", null));
+    expect(end("app1") - endedBefore).toBeLessThanOrEqual(loaded + 10);
+    end("guest0");
     expect(store.getMember(sql, "guest0")).toBeNull();
     expect(store.getMember(sql, "guest1")).not.toBeNull();
   });
