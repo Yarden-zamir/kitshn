@@ -29,7 +29,7 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
       `pnpm --filter @kitshn/ui overflow --shard ${shard}` +
       (shard.startsWith("1/") ? " && pnpm --filter @kitshn/ui site-worker" : ""),
   ),
-  ...shards("workers", 5, 1.5, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
+  ...shards("workers", 5, 2, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
   // Vitest starts a process for each processor, and then all of them wait for each other.
   [
     "packages",
@@ -44,7 +44,7 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
   [
     "edge",
     {
-      takes: 2,
+      takes: 3,
       run: "KITSHN_INSTALLER_TESTS=0 pnpm --filter @kitshn/edge run test --project node --maxWorkers=2",
     },
   ],
@@ -61,9 +61,13 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
   ],
 ]);
 
-/** The failed tests in the output of `bun test` and of Vitest, each with the first line of its error. */
+/**
+ * The failed tests in the output of `bun test` and of Vitest, each with the first line of its error. Both print another
+ * format in the checks, with colors and lines for GitHub, than for an agent.
+ */
 export function failedTests(log: string) {
   const failed: { test: string; error: string }[] = [];
+  /** Empty in the list that `bun test` prints once more at the end. */
   let file = "";
   let error = "";
   /** Vitest names all tests with the same error first, and then the error. */
@@ -73,32 +77,29 @@ export function failedTests(log: string) {
     .replaceAll(/\u001B\[[0-9;]*m/g, "")
     .split("\n")
     .map((each) => each.trim())) {
-    const vitest = /^FAIL\s+(?:\|\S+\|\s+)?(\S+\.test\.tsx?.*)$/.exec(line);
-    const bun = /^\(fail\) (.+?)(?: \[[\d.]+ms\])?$/.exec(line);
+    const vitest = /^FAIL\s+(?:\S+\s+)?(\S+\.test\.tsx?\b.*)$/.exec(line);
+    const bun = /^\((fail|pass|skip|todo)\) (.+?)(?: \[[\d.]+ms\])?$/.exec(line);
+    const header = /^(?:::group::)?(\S+\.test\.tsx?):$/.exec(line);
+    const forGitHub = /^::error .*?title=(.*?)::/.exec(line);
     if (vitest || /^\W*Unhandled errors?\b/i.test(line)) {
       open.push({ test: vitest?.[1] ?? "An error outside of the tests", error: "" });
       failed.push(open.at(-1)!);
-    } else if (open.length > 0 && /\w/.test(line)) {
+    } else if (open.length > 0) {
+      if (!/\w/.test(line)) continue;
       for (const each of open) each.error = line;
       open = [];
-    } else if (bun) {
-      failed.push({ test: `${file} > ${bun[1]}`, error });
+    } else if (header) [file, error] = [header[1]!, ""];
+    else if (/^\d+ tests? failed:$/.test(line)) file = "";
+    else if (bun) {
+      if (bun[1] === "fail" && file !== "") failed.push({ test: `${file} > ${bun[2]}`, error });
       error = "";
-    } else if (line.startsWith("^ this test timed out")) failed.at(-1)!.error = line.slice(2);
-    else if (/^\S+\.test\.tsx?:$/.test(line)) [file, error] = [line.slice(0, -1), ""];
-    else if (error === "" && line.startsWith("error: ")) error = line;
+    } else if (line.startsWith("^ this test timed out") && file !== "") failed.at(-1)!.error = line.slice(2);
+    else if (forGitHub)
+      error = forGitHub[1]!.replaceAll("%2C", ",").replaceAll("%3A", ":").replaceAll("%25", "%");
+    else if (error === "" && /^(error|\w*Error): /.test(line)) error = line;
   }
   return failed;
 }
-/** Whether tests failed, and only because they took too long. */
-export const onlySlow = (log: string) => {
-  const failed = failedTests(log);
-  return (
-    failed.length > 0 &&
-    failed.every(({ error }) => /timed out/i.test(error)) &&
-    !log.includes("Test process ended with")
-  );
-};
 const MOST_NAMES = 40;
 const clip = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text);
 function nameFailed(failed: ReturnType<typeof failedTests>) {
@@ -112,7 +113,10 @@ function nameFailed(failed: ReturnType<typeof failedTests>) {
 const NOT_HERE = 75;
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
 
-/** Runs the parts side by side on at most half of the processors, because people and agents work on the same Mac. */
+/**
+ * Runs the parts side by side on the processors that are free now, and on at most half of them, because people and agents
+ * work on the same Mac.
+ */
 export async function runAll(
   names: readonly string[],
   all = parts,
@@ -122,7 +126,11 @@ export async function runAll(
   const waiting = [...names];
   const alone = names.length === 1;
   const failed: { name: string; end: string; log: string }[] = [];
-  let free = Math.max(2, Math.floor(availableParallelism() / 2));
+  const start = machine();
+  let free = Math.max(
+    ...names.map((name) => all[name]!.takes),
+    Math.min(Math.floor(start.processors / 2), start.processors - start.load),
+  );
 
   const run = (name: string, { takes, run: command }: Part) =>
     new Promise<void>((resolve) => {
@@ -173,17 +181,22 @@ export async function runAll(
     return failed.length === 0 ? 0 : 1;
   }
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
-  // Tests that ran out of time at a high load say more about the Mac than about the commit.
+  // At a high load a failure can say more about the Mac than about the commit, in too many words to know them all. So the
+  // next machine decides, and in the end GitHub. The static checks wait for nothing, so their failure is one.
   const { load, processors } = machine();
-  const busy = failed.length > 0 && load > processors && failed.every(({ log }) => onlySlow(log));
+  const busy = failed.length > 0 && load > processors && failed.every(({ name }) => name !== "static");
   const says = busy
     ? `This Mac got too busy (load ${load}, ${processors} processors).`
     : failed.length === 0
       ? ""
       : `These parts failed: ${failed.map(({ name }) => name).join(", ")}.`;
-  // kitshn shows it beside the check.
-  if (says !== "" && process.env.KITSHN_WHY) writeFileSync(process.env.KITSHN_WHY, says);
-  console.log(`\n${seconds(began)}, load ${load}. ${says || "All parts passed."}`);
+  // kitshn shows the start of it beside the check.
+  const which =
+    busy || tests.length === 0 ? "" : ` Failed tests: ${tests.map(({ test }) => test).join("; ")}`;
+  if (says !== "" && process.env.KITSHN_WHY) writeFileSync(process.env.KITSHN_WHY, says + which);
+  console.log(
+    `\n${seconds(began)}, load ${start.load} at the start and ${load} at the end. ${says || "All parts passed."}`,
+  );
   nameFailed(tests);
   return busy ? NOT_HERE : failed.length === 0 ? 0 : 1;
 }

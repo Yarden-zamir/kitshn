@@ -18,7 +18,6 @@ import { staticRules } from "./static-rules.ts";
 // that it replaced in place.
 import { contentSecurityPolicy } from "./kernel/library.ts";
 import { forgetPublished, siteFilePrefix } from "./kernel/site-file.ts";
-import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import { holdsMembers } from "./db/store.ts";
 import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
@@ -42,6 +41,7 @@ import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph, nameOf } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
+import { forVisitor, pages } from "./shared/visitor-page.ts";
 import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ActiveSiteAnswer, type ContentAnswer } from "./kernel/content.ts";
@@ -870,35 +870,20 @@ function unavailable(reason: Unavailable, response: Response, originStatus?: num
   return response;
 }
 
-/**
- * K-1108: the offline page of a site whose origin does not answer, for a browser that asks for HTML. A probe or a
- * preflight gets plain text without an assets fetch. Known limit: it names no reason and no last seen time, as v3
- * keeps no offline routes yet. Revisit when the reconciler writes offline fallbacks.
- */
-async function offlinePage(request: Request, hostname: string, env: V3Env): Promise<Response> {
-  const headers = { "retry-after": "60", "cache-control": "no-store" };
-  const html =
-    (request.method === "GET" || request.method === "HEAD") &&
-    (request.headers.get("accept") ?? "").includes("text/html");
-  const page = html
-    ? await env.ASSETS?.fetch(new Request(new URL("/offline.html", `https://${env.KITSHN_HOST}`)))
-    : undefined;
-  if (page === undefined || !page.ok) {
-    await page?.body?.cancel();
-    return new Response(`${hostname} does not answer.`, {
+/** K-1108: a site whose origin does not answer. It names no reason, as v3 keeps no machine state for a host yet. */
+const offlinePage = (request: Request, hostname: string) =>
+  forVisitor(
+    request,
+    new Response(`${hostname} does not answer.`, {
       status: 503,
-      headers: { ...headers, "content-type": "text/plain; charset=utf-8" },
-    });
-  }
-  const body = (await page.text())
-    .replaceAll("{{site}}", escapeHtml(hostname))
-    .replaceAll("{{reason}}", "The machine of this site does not answer.")
-    .replaceAll("{{seen}}", "at an unknown time");
-  return new Response(body, {
-    status: 503,
-    headers: { ...headers, "content-type": "text/html; charset=utf-8" },
-  });
-}
+      headers: {
+        "retry-after": "60",
+        "cache-control": "no-store",
+        "content-type": "text/plain; charset=utf-8",
+      },
+    }),
+    pages.offline(),
+  );
 
 const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 
@@ -1114,11 +1099,10 @@ async function fromBucket(
   ctx?: SiteContext,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
-  if (env.BUCKET === undefined)
-    return unavailable(
-      "config",
-      text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503),
-    );
+  if (env.BUCKET === undefined) {
+    const repair = "Open Settings → Infrastructure to check Site storage and the R2 binding.";
+    return unavailable("config", forVisitor(request, text(repair, 503), pages.broken(repair)));
+  }
   const url = new URL(request.url);
   const fallback =
     answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
@@ -1209,7 +1193,13 @@ async function fromBucket(
     return response;
   }
   // A file card without a release has one object. When that is missing, its file never arrived.
-  const miss = text(answer.fileName !== null && !answer.revision && !v2 ? NO_FILE : "Not found.", 404);
+  const never = answer.fileName !== null && !answer.revision && !v2;
+  const plain = text(never ? NO_FILE : "Not found.", 404);
+  const miss = forVisitor(
+    request,
+    plain,
+    never ? pages.empty(null) : pages.missing(!v2 && url.pathname !== "/"),
+  );
   revisionHeaders(miss.headers);
   miss.headers.set("cache-control", answer.public && !v2 ? "no-store" : "private, no-store");
   return miss;
@@ -1264,18 +1254,19 @@ const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>)
   });
 
 /** Pages try again after a 503, and so does whoever sends a webhook. */
-const siteClosed = (error?: unknown) =>
-  Response.json(
-    {
-      error: {
-        code: "closed",
-        message: isSiteMoving(error)
-          ? MOVES_NOW
-          : "The app goes back to an earlier time. Try again in a moment.",
-      },
-    },
-    { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
+const siteClosed = (request: Request, error?: unknown) => {
+  const message = isSiteMoving(error)
+    ? MOVES_NOW
+    : "The app goes back to an earlier time. Try again in a moment.";
+  return forVisitor(
+    request,
+    Response.json(
+      { error: { code: "closed", message } },
+      { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
+    ),
+    pages.moving(message),
   );
+};
 
 const toHttps = (request: Request) => Response.redirect(request.url.replace(/^http:/, "https:"), 308);
 
@@ -1326,7 +1317,7 @@ export async function serveHost(
     const response = await unlessStopped(() =>
       fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache, ctx),
     );
-    if (response === null) return stoppedPage();
+    if (response === null) return stoppedPage(request);
     if (
       cache.restarts() !== restarts ||
       cache.now() >= Math.min(host.recheck ?? Infinity, host.endsAt ?? Infinity)
@@ -1339,11 +1330,12 @@ export async function serveHost(
       )
         return serveHost(request, env, stub, ctx, cache);
     }
-    if (host.endsAt !== undefined && cache.now() >= host.endsAt) return text("This address is private.", 403);
+    if (host.endsAt !== undefined && cache.now() >= host.endsAt)
+      return forVisitor(request, text("This address is private.", 403), pages.private(url, null));
     return response;
   }
 
-  if (host?.kind === "none") return serveOrigin(request, url.hostname, env);
+  if (host?.kind === "none") return serveOrigin(request, url.hostname);
 
   const tokens = contentTokens(request);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
@@ -1385,13 +1377,16 @@ export async function serveHost(
     const { site } = admission;
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
-      return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
+      return unavailable(
+        "broken",
+        forVisitor(request, text(`kitshn cannot serve ${url.hostname} now.`, 503), pages.broken()),
+      );
     }
-    if (site.kind === "closed") return siteClosed();
+    if (site.kind === "closed") return siteClosed(request);
     if (site.kind === "site") {
       // The lookup above can be some seconds old and not know a new Site yet.
       if (url.protocol === "http:") return toHttps(request);
-      if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage();
+      if (site.everyoneLevel !== null && (await cache.stopped(env.BUCKET, ctx))) return stoppedPage(request);
       if (cache.restarts() !== restarts) return serveHost(request, env, stub, ctx, cache);
       const sites = env.SITE_DO;
       let { at } = admission;
@@ -1415,7 +1410,7 @@ export async function serveHost(
       });
       return await answered.catch((error: unknown) => {
         // The app closed after the kernel answered who calls it.
-        if (isSiteClosed(error)) return siteClosed(error);
+        if (isSiteClosed(error)) return siteClosed(request, error);
         throw error;
       });
     }
@@ -1443,18 +1438,33 @@ export async function serveHost(
   }
   if (answer.kind === "objects") {
     const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
-    return answer.public ? ((await unlessStopped(read)) ?? stoppedPage()) : read();
+    return answer.public ? ((await unlessStopped(read)) ?? stoppedPage(request)) : read();
   }
   if (answer.kind === "private") {
     if (unchecked !== null) throw unchecked;
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD"))
       return toPasskeyLogin(safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/");
-    const denied = text(
-      answer.unprovenLogin === true
-        ? `Your passkey login is older than the access rules of this address. Sign out at ${url.origin}${LOGOUT_PATH}, then open it again.`
-        : "This address is private. Sign in with an account that holds it.",
-      403,
+    const old = answer.unprovenLogin === true;
+    const account = viewer?.email ?? null;
+    const denied = forVisitor(
+      request,
+      text(
+        old
+          ? `Your passkey login is older than the access rules of this address. Sign out at ${url.origin}${LOGOUT_PATH}, then open it again.`
+          : "This address is private. Sign in with an account that holds it.",
+        403,
+      ),
+      old
+        ? pages.oldLogin(url, account)
+        : answer.closed === true
+          ? pages.notNow()
+          : answer.moves === true
+            ? pages.moving("This Site moves to a machine. Your passkey opens it once it is there.")
+            : pages.private(url, account, {
+                how: library === null ? "site" : "none",
+                stale: account === null && tokens.length > 0,
+              }),
     );
     denied.headers.set("cache-control", "private, no-store");
     return denied;
@@ -1462,27 +1472,35 @@ export async function serveHost(
   if (answer.kind === "broken") {
     console.error(`v3 content of ${url.hostname} is broken: ${answer.reason}`);
     // The reason names cards, so only the log gets it.
-    return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
+    return unavailable(
+      "broken",
+      forVisitor(request, text(`kitshn cannot serve ${url.hostname} now.`, 503), pages.broken()),
+    );
   }
   if (answer.kind === "empty")
-    return answer.public && (await cache.stopped(env.BUCKET, ctx)) ? stoppedPage() : noFile(answer.how);
-  if (library !== null) return text(`kitshn has no ${library} here.`, 404);
-  return serveOrigin(request, url.hostname, env);
+    return answer.public && (await cache.stopped(env.BUCKET, ctx))
+      ? stoppedPage(request)
+      : noFile(request, answer.how);
+  if (library !== null)
+    return forVisitor(request, text(`kitshn has no ${library} here.`, 404), pages.missing(false));
+  return serveOrigin(request, url.hostname);
 }
 
-function noFile(how: string | null) {
-  const answer = text(how === null ? NO_FILE : `${NO_FILE}\n${how}`, 404);
+function noFile(request: Request, how: string | null) {
+  const plain = text(how === null ? NO_FILE : `${NO_FILE}\n${how}`, 404);
+  const answer = forVisitor(request, plain, pages.empty(how));
   answer.headers.set("cache-control", "private, no-store");
   return answer;
 }
 
-async function serveOrigin(request: Request, hostname: string, env: V3Env) {
+async function serveOrigin(request: Request, hostname: string) {
   // The Worker of a page sent the visit here, so nothing else answers at this address.
-  if (isIncluded(hostname)) return text("There is no page here.", 404);
+  if (isIncluded(hostname))
+    return forVisitor(request, text("There is no page here.", 404), pages.missing(false));
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
   await origin?.body?.cancel();
-  return unavailable("origin-offline", await offlinePage(request, hostname, env), origin?.status);
+  return unavailable("origin-offline", offlinePage(request, hostname), origin?.status);
 }
 
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */

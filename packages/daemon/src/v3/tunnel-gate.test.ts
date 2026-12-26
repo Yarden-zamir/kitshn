@@ -755,3 +755,126 @@ it("takes the headers of one connection off in both directions, and none that th
   expect(head).toMatch(/\nconnection: upgrade\r\n/);
   expect(head).toContain("upgrade: websocket");
 });
+
+describe("the page of a shared dev server, which gets another host than its visitor asked for", () => {
+  const shared = async () => {
+    const app = createServer((socket) => void socket.on("error", () => {}));
+    app.listen({ port: 0, host: "127.0.0.1" });
+    await once(app, "listening");
+    onTestFinished(() => void app.close());
+    const service = { kind: "port" as const, port: (app.address() as { port: number }).port };
+    const grants = new GrantTable();
+    const set = (open: boolean) =>
+      grants.replace([{ cardId, public: open, tunnelHosts: [hostname], rows: [] } as never], "h");
+    set(true);
+    const gate = await tunnelGate(
+      grants,
+      new AccessTable(),
+      () => [{ plugin: "localhost", kind: "tunnel", cardId, hostname, service, httpHostHeader: "localhost" }],
+      0,
+      () => jwks,
+    );
+    onTestFinished(() => gate.stop());
+    const client = caller(gate.port);
+    const page = async () => {
+      await until(() => client.text().includes("</html>"), "the page");
+      return client.text();
+    };
+    return { app, set, client, page };
+  };
+  const get = `GET /a HTTP/1.1\r\naccept: text/html\r\n${ACCESS_TOKEN_HEADER}: x`;
+
+  it("names the address of the visitor when nothing listens", async () => {
+    const { app, client, page } = await shared();
+    app.close();
+    await once(app, "close");
+    client.send(get);
+    expect(await client.status()).toBe(502);
+    expect(await page()).toContain(`<p class="host">${hostname}</p>`);
+  });
+
+  it("comes back to that address when the access ends in the middle of a request", async () => {
+    const { app, set, client, page } = await shared();
+    const reached = new Promise<string>((resolve) =>
+      app.once("connection", (socket: Socket) => socket.once("data", (data) => resolve(String(data)))),
+    );
+    client.send(get);
+    // The app itself still gets the host that it asks for, and the public one beside it.
+    const head = (await reached).toLowerCase();
+    expect(head).toContain("\r\nhost: localhost\r\n");
+    expect(head).toContain(`\r\nx-forwarded-host: ${hostname}\r\n`);
+    set(false);
+    expect(await client.status()).toBe(403);
+    expect(await page()).toContain(`returnTo=${encodeURIComponent(`https://${hostname}/a`)}`);
+  });
+});
+
+it("asks for a new login, and not for another account, when a passkey login is too old", async () => {
+  const { access, open, set } = await setup((socket) => socket.write(OK), { public: false });
+  set([{ ...owner, externalId: "ann@x.io", level: "view", needsPasskey: true }]);
+  const paths = [{ hostname, path: "/own", aud: "own" }];
+  access.replace(team, [{ cardId, audiences: [proof as never], paths }]);
+  const client = open();
+  const page = async (path: string, email: string, at: number) => {
+    const token = await new SignJWT({ email })
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer(`https://${team}`)
+      .setAudience("app")
+      .setIssuedAt(at)
+      .setExpirationTime(now + 300)
+      .sign(privateKey);
+    client.send(`GET ${path} HTTP/1.1\r\naccept: text/html\r\n${ACCESS_TOKEN_HEADER}: ${token}`);
+    const status = await client.status();
+    if (status === 200) return [status];
+    await until(() => client.text().includes("</html>"), "the page");
+    const kind = /x-kitshn-page: (\S+)/.exec(client.text())?.[1];
+    return [status, kind, client.text().includes("/cdn-cgi/access/logout?returnTo=")];
+  };
+  expect(await page("/", "ann@x.io", now - 50)).toEqual([200]);
+  expect(await page("/", "ann@x.io", now - 500)).toEqual([403, "old-login", true]);
+  expect(await page("/", "eve@x.io", now - 500)).toEqual([403, "private", true]);
+  // A path with a login of its own: a login that does not count there gets the button too.
+  expect(await page("/own", "ann@x.io", now - 50)).toEqual([403, "private", true]);
+});
+
+it("gives a refused browser a page that names only its own account, and a program the bare status", async () => {
+  const { access, app, open, set } = await setup((socket) => socket.write(OK), { public: false });
+  set([{ ...owner, externalId: "ann@x.io", level: "view", needsPasskey: false }]);
+  access.replace(team, [{ cardId, audiences: [proof as never], paths: [] }]);
+  const login = (email: string) =>
+    new SignJWT({ email })
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer(`https://${team}`)
+      .setAudience("app")
+      .setIssuedAt(now - 10)
+      .setExpirationTime(now + 300)
+      .sign(privateKey);
+  const client = open();
+  const page = async (path: string, ...headers: string[]) => {
+    client.send([`GET ${path} HTTP/1.1`, "accept: text/html,*/*;q=0.8", ...headers].join("\r\n"));
+    const status = await client.status();
+    await until(() => client.text().includes("</html>"), "the page");
+    return [status, client.text()] as const;
+  };
+  const back = (path: string) => `returnTo=${encodeURIComponent(`https://${hostname}${path}`)}`;
+  const eve = `${ACCESS_TOKEN_HEADER}: ${await login("eve@x.io")}`;
+
+  const [status, text] = await page("/a?b=1", eve);
+  expect(status).toBe(403);
+  expect(text).toContain("x-kitshn-page: private");
+  expect(text).toContain("Signed in as <b>eve@x.io</b>");
+  expect(text).toContain(back("/a?b=1"));
+  expect(text).not.toContain("ann@");
+  // Two slashes name no other host.
+  expect((await page("//evil.example/", eve))[1]).toContain(back("/evil.example/"));
+  expect((await page("/"))[1]).not.toMatch(/Signed in as|logout/);
+
+  client.send(`GET / HTTP/1.1\r\n${eve}`);
+  expect(await client.status()).toBe(403);
+  expect(client.text()).not.toContain("html");
+
+  app.close();
+  await once(app, "close");
+  const ann = `${ACCESS_TOKEN_HEADER}: ${await login("ann@x.io")}`;
+  expect(await page("/", ann)).toEqual([502, expect.stringContaining("The kitchen is closed")]);
+});

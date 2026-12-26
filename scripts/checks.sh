@@ -122,8 +122,7 @@ fenced() {
     "$@"
 }
 
-# Only checks.ts gives the commit back in here, when tests ran out of time because the Mac got too busy. Any other failure
-# is 1. The next commit uses the same packages and the same browser, so the tests cannot write to them.
+# Only checks.ts gives the commit back in here, when a part failed and the Mac got too busy. Any other failure is 1. The next commit uses the same packages and the same browser, so the tests cannot write to them.
 code=0
 if fenced "$cache/pnpm" "$cache/browsers" bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
     pnpm --filter @kitshn/ui exec playwright install --only-shell chromium'; then
