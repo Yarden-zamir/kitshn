@@ -227,7 +227,11 @@ export class FakeCloudflare implements CfApiClient {
     // As Cloudflare does, whoever made the first one.
     if (
       request.kind === "access_app" &&
-      this.accessApps.some((app) => app.id !== id && appHostnames(app as never).includes(request.body.domain))
+      this.accessApps.some((app) =>
+        appHostnames(app as never).some(
+          (host) => app.id !== id && appHostnames(request.body as Json).includes(host),
+        ),
+      )
     )
       throw new CfApiError(409, "POST /access/apps: 11010: access.api.error.application_already_exists");
     if (request.kind === "tunnel_ingress")

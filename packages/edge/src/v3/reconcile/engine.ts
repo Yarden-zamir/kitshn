@@ -34,8 +34,12 @@ const AddressHolder = Schema.Struct({
   offer: Schema.optionalKey(Schema.Literal(true)),
 });
 type AddressHolder = typeof AddressHolder.Type;
-/** An Access application that kitshn did not make, on an address of a card. `alone`: it guards no other address. */
-export const ForeignGuard = Schema.Struct({ name: Schema.String, alone: Schema.Boolean });
+/** An Access application that kitshn did not make, on an address that kitshn wants to guard. `alone`: it has no other one. */
+export const ForeignGuard = Schema.Struct({
+  name: Schema.String,
+  address: Schema.String,
+  alone: Schema.Boolean,
+});
 type ForeignGuard = typeof ForeignGuard.Type;
 
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
@@ -551,45 +555,21 @@ export async function reconcile({
       row.dirty = true;
     }
   };
-  /**
-   * Cloudflare has an application on this address already. One with a kitshn name is ours: the answer to its create got
-   * lost, or an owner gave it that name. Its rules become those of the map in one write, so the address is guarded the
-   * whole time. Nobody knows whom it let in before, so their sessions end before kitshn opens the address. An
-   * application with more addresses stays as it is, because that write would open the others.
-   */
-  const takeListed = async (
-    { domain }: ResolvedAppBody,
-    taken: CfApiError,
-    write: (id: string) => Promise<{ readonly id: string; readonly aud: string }>,
-  ) => {
+  /** The refusal, with the name of the application that has the address, if kitshn did not make it. */
+  const namesGuard = async (body: ResolvedAppBody, taken: CfApiError) => {
     const listed = await call(() => client.listAccessApps(), true).catch((error: unknown) => {
-      if (error instanceof CfApiError) throw taken;
+      if (error instanceof CfApiError) return [];
       throw error;
     });
-    const same = listed.flatMap((app) => {
-      const hosts = listedHosts(app);
-      return hosts.includes(domain.toLowerCase()) ? [{ ...app, alone: hosts.length === 1 }] : [];
-    });
-    const owned = new Set([...rows.values()].map(({ applied }) => applied?.id));
-    const ours = same.find(
-      ({ id, name, alone }) => alone && id && name.startsWith(ACCESS_NAME_PREFIX) && !owned.has(id),
-    );
-    if (ours?.id) {
-      const { id } = ours;
-      const result = await write(id);
-      await call(() => client.revokeSessions(id));
-      return { id, aud: ours.aud || result.aud };
-    }
-    const theirs = same.find(({ name }) => !name.startsWith(ACCESS_NAME_PREFIX));
-    if (!theirs) throw taken;
-    const { name, alone } = theirs;
-    throw new CfApiError(
-      taken.status,
-      `The Access application ${JSON.stringify(name)} guards ${domain}, and kitshn did not make it.`,
-      "normal",
-      undefined,
-      { name, alone },
-    );
+    for (const address of appHostnames(asJson(body)))
+      for (const app of listed) {
+        const hosts = listedHosts(app);
+        if (app.name.startsWith(ACCESS_NAME_PREFIX) || !hosts.includes(address.toLowerCase())) continue;
+        const text = `The Access application ${JSON.stringify(app.name)} guards ${address}, and kitshn did not make it.`;
+        const guard = { name: app.name, address, alone: hosts.length === 1 };
+        return new CfApiError(taken.status, text, "normal", undefined, guard);
+      }
+    return taken;
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (row: Row, request: CfRequest) => {
@@ -616,7 +596,7 @@ export async function reconcile({
         return await write(null);
       } catch (error) {
         if (request.kind !== "access_app" || beforeCreate || !isTaken(error)) throw error;
-        return takeListed(request.body, error, write);
+        throw await namesGuard(request.body, error);
       }
     };
     if (id === null) return create();

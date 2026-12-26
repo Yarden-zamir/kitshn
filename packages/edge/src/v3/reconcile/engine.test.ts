@@ -177,7 +177,7 @@ describe("reconcile", () => {
       expect(error(store)).toMatchObject({
         message: 'The Access application "Old portal" guards site.example.com, and kitshn did not make it.',
         effect: "down",
-        guard: { name: "Old portal", alone: true },
+        guard: { name: "Old portal", address: "site.example.com", alone: true },
       });
       expect(blocked).toMatchObject({ settled: false, unguarded: [KEY], nextRetryAt: T0 + HOUR });
       expect(blocked.routesSettled(["other.example.com"])).toBe(true);
@@ -194,60 +194,64 @@ describe("reconcile", () => {
       expect(done).toMatchObject({ settled: true, unguarded: [] });
     });
 
-    it("becomes the one of the map after an owner renames it, and its sessions end before the address opens", async () => {
+    it("gets its guard, its route and its record in this order, once that application is gone", async () => {
+      const { cf, run } = setup();
+      const edge = [exposure({ kind: "r2" })];
+      cf.accessApps = [theirs];
+      await run(undefined, edge);
+      cf.take();
+      cf.accessApps = [];
+      expect((await run(undefined, edge, T0 + HOUR)).settled).toBe(true);
+      expect(cf.take()).toEqual(["put access_app", "put worker_route", "put dns"]);
+    });
+
+    it("never takes over that application, whatever its name is by then", async () => {
       const { store, cf, run } = setup();
       cf.accessApps = [theirs];
       await run();
-      cf.take();
       cf.accessApps = [{ ...theirs, name: "kitshn site.example.com" }];
-      cf.fail((call) => call.op === "revoke", 503);
-      const half = await run(undefined, undefined, T0 + HOUR);
-      expect(cf.take()).toEqual(["put access_app", "put access_app", "revoke"]);
-      expect(store.get("dns", "site.example.com")?.applied).toBeNull();
-      expect(half.settled).toBe(false);
-      cf.heal();
-      const done = await run(undefined, undefined, half.nextRetryAt!);
-      const app = cf.calls.flatMap((call) => (call.op === "put" && call.id === "theirs" ? [call.body] : []));
-      expect(app).toEqual([
-        expect.objectContaining({ policies: [{ id: "access_policy-1", precedence: 1 }] }),
-      ]);
-      expect(cf.take()).toEqual([
-        "put access_app",
-        "put access_app",
-        "revoke",
-        "put tunnel_ingress",
-        "put dns",
-      ]);
-      expect(applied(store, "access_app", KEY)).toMatchObject({ id: "theirs", aud: "aud-theirs" });
-      expect(done.settled).toBe(true);
+      cf.take();
+      const next = await run(undefined, undefined, T0 + HOUR);
+      expect(cf.take()).toEqual(["put access_app"]);
+      expect(row(store).applied).toBeNull();
+      expect(error(store)["guard"]).toBeUndefined();
+      expect(next.routesSettled(["other.example.com"])).toBe(true);
     });
 
     it.each([
       ["another domain", { self_hosted_domains: ["site.example.com", "wiki.example.com"] }],
       ["a destination", { destinations: [{ type: "public", uri: "wiki.example.com" }] }],
       ["all Workers", { destinations: [{ type: "all_workers" }] }],
-    ])("never takes over an application that also guards %s", async (_, more) => {
+    ])("says that the application also guards %s", async (_, more) => {
       const { store, cf, run } = setup();
       cf.accessApps = [{ ...theirs, ...more } as never];
       await run();
-      expect(error(store)["guard"]).toEqual({ name: "Old portal", alone: false });
-      cf.accessApps = [{ ...theirs, ...more, name: "kitshn site.example.com" } as never];
-      await run(undefined, undefined, T0 + HOUR);
-      expect(cf.calls.some((call) => call.op === "put" && call.id === "theirs")).toBe(false);
-      expect(row(store).applied).toBeNull();
+      expect(error(store)["guard"]).toMatchObject({ name: "Old portal", alone: false });
     });
 
-    it("finds its own application again after the answer to its create got lost", async () => {
+    it.each([0, 1])("names the application that has session host %i", async (at) => {
+      const { store, cf } = setup();
+      const hosts = ["kitshn-s-mac.example.com", "kitshn-s-pi.example.com"];
+      cf.accessApps = [{ ...theirs, domain: hosts[at]! }];
+      const sessions = { hostnames: hosts, people: ["alice@example.com"], tokenIds: [] };
+      const exposures = hosts.map((host) => exposure(undefined, host));
+      const { objects } = plan(world([]), exposures, T0, "off", { sessions });
+      const result = await reconcile({ desired: objects, store, client: cf, now: T0 });
+      const { guard } = JSON.parse(store.get("access_app", ":sessions")!.error!) as { guard: unknown };
+      expect(guard).toEqual({ name: "Old portal", address: hosts[at], alone: true });
+      expect(result.unguarded).toEqual([":sessions"]);
+    });
+
+    it("says that the page is open when its own application went and another one has the address", async () => {
       const { store, cf, run } = setup();
-      cf.fail((call) => call.op === "put" && call.kind === "access_app", 0);
-      const lost = await run();
-      // It may be there, so everybody waits.
-      expect(lost.routesSettled(["other.example.com"])).toBe(false);
-      expect(lost.unguarded).toBeNull();
-      cf.heal();
-      cf.accessApps = [{ ...theirs, id: "mine", name: "kitshn site.example.com" }];
-      expect((await run(undefined, undefined, lost.nextRetryAt!)).settled).toBe(true);
-      expect(applied(store, "access_app", KEY)?.id).toBe("mine");
+      const edge = [exposure({ kind: "r2" })];
+      await run(undefined, edge);
+      cf.accessApps = [theirs];
+      cf.fail((call) => call.op === "put" && call.kind === "access_app" && call.id !== null, 404);
+      const shorter = world([wire("a", { room: "work" }, "alice", { endsAt: T0 + HOUR })]);
+      const result = await run(shorter, edge);
+      expect(error(store)).toMatchObject({ effect: "exposed", guard: { name: "Old portal" } });
+      expect(result.routesSettled(["other.example.com"])).toBe(false);
     });
 
     it("forgets a lost answer once somebody else has the address", async () => {

@@ -121,34 +121,29 @@ describe("what counts as Fix now", () => {
     expect(at([])).toEqual([]);
   });
 
-  it("names the Access application that has the address, and what an owner can do", () => {
-    const at = (alone: boolean) =>
-      only(
-        "cloudflare_problem",
-        healthIssues(
-          input({
-            diagnostics: diagnostics([
-              problem({
-                kind: "access_app",
-                effect: "down",
-                holder: null,
-                guard: { name: "Old portal", alone },
-              }),
-            ]),
-          }),
-        ),
-      )[0];
-    const says =
-      "The Access application “Old portal” guards docs.example.com already, so kitshn cannot and keeps the page closed. kitshn did not make that one and never changes it. ";
-    expect(at(true)).toMatchObject({
-      when: "now",
-      text: `${says}Give the card another address. Or rename that application to “kitshn docs.example.com” in Cloudflare: then kitshn takes it over, only the people on the map get in, and everybody signs in again. kitshn tries again in 1 hour.`,
-      fix: { kind: "card", cardId: "docs" },
-    });
-    // That rename would open its other addresses.
-    expect(at(false)?.text).toBe(
-      `${says}It guards other addresses too, so give the card another address. kitshn tries again in 1 hour.`,
+  it("names the Access application that has the address, and never a way that opens it in between", () => {
+    const says = (effect: "down" | "exposed", alone = true, cardId: string | null = "docs") => {
+      const guard = { name: "Old portal", address: "docs.example.com", alone };
+      const row = problem({ kind: "access_app", effect, holder: null, guard, cardId, retryAt: null });
+      const [found] = only("cloudflare_problem", healthIssues(input({ diagnostics: diagnostics([row]) })));
+      expect(found).toMatchObject({ when: "now", fix: { kind: cardId === null ? "settings" : "card" } });
+      return found!.text;
+    };
+    const closed =
+      "The Access application “Old portal” guards docs.example.com, so kitshn does not open that address. kitshn did not make that one and never changes it. ";
+    expect(says("down")).toBe(
+      `${closed}Give the card another address. Or first remove the address from what serves it now. Then remove that application. kitshn makes its own guard within an hour.`,
     );
+    expect(says("down", false)).toContain("Then take the address out of that application.");
+    // The sessions of the machines have no other address.
+    expect(says("down", true, null)).toBe(
+      `${closed}First remove the address from what serves it now. Then remove that application. kitshn makes its own guard within an hour.`,
+    );
+    // kitshn serves the address already, so the card leaves it first.
+    expect(says("exposed")).toBe(
+      "The Access application “Old portal” decides who gets in at docs.example.com, not the map. kitshn did not make that one and never changes it. Give the card another address. To use this one again, remove that application after that, and then give it back to the card.",
+    );
+    expect(says("exposed", true, null)).not.toContain("another address");
   });
 
   it("names each app that is not on the new computer of its machine, and the button that brings it back", () => {

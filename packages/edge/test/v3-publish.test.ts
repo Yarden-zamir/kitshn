@@ -651,7 +651,12 @@ describe("another address for a page", () => {
     expect(await connecting("blocked")).toBe("failed");
     const { problems } = (await op(object, ana, "diagnostics.read", {})).data.cloudflare;
     expect(problems).toMatchObject([
-      { kind: "access_app", cardId: "blocked", effect: "down", guard: { name: "Old portal", alone: true } },
+      {
+        kind: "access_app",
+        cardId: "blocked",
+        effect: "down",
+        guard: { name: "Old portal", address: "portal.example.com", alone: true },
+      },
     ]);
   });
 
