@@ -7206,7 +7206,7 @@ describe("looking at the events of a card", () => {
       expect(asked, JSON.stringify(asked)).toMatchObject(asks);
       const page = (await f.view("jo", asked.askId!))!.decision!;
       expect(JSON.stringify(page)).not.toContain("SECRET-COMMAND");
-      expect(page.lines[0]!.text).toContain("Set up by");
+      expect(page.lines[0]!.text).toMatch(/^Set up by .+ on \d+ [A-Z][a-z]{2} \d{4}, [\d:]{8} UTC$/);
       const list = async () => (await f.own("kim", "subscriptions.list", {})).data.subscriptions;
       expect(await list()).toHaveLength(1);
       await both(f, asked.askId);

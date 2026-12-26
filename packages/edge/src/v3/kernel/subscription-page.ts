@@ -10,6 +10,7 @@ import {
   resolveRunOnRef,
   said,
   spanText,
+  timeText,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type ThingFacts,
@@ -489,10 +490,7 @@ export function stopPage(
         ? BY_CALL
         : lost("Nothing brings it back."),
     inputs: (names): AskLine[] => [
-      line.decides(
-        said`Set up by ${names.member(owner)} on ${new Date(createdAt).toISOString().slice(0, 16).replace("T", " ")} UTC`
-          .text,
-      ),
+      line.decides(said`Set up by ${names.member(owner)} on ${timeText(createdAt)}`.text),
       line.decides(`It starts when ${whenOf(spec, names)}.`),
       ...lines.map((text) => line.decides(text)),
       line.detail(`Its ID is ${id}.`),
