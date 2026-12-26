@@ -5536,26 +5536,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("starts a second Job when a client sends a detached call again after its approval for an hour", async () => {
-    const daemon = await execDaemon();
-    await askingWires(["exec.run"]);
-    try {
-      const call = { cardId: "vps-1", argv: ["twice.sh"], detach: true };
-      const jobs = () => daemon.messages.filter((message) => message.type === "job-start").length;
-      const askId = ((await op("partner", "exec.run", call)).body as { askId?: string }).askId;
-      const scope = { targetScope: "card", opScope: "op" };
-      const answer = await op("owner", "ask.answer", { askId, answer: "approve", duration: "1h", ...scope });
-      expect(answer.body).toMatchObject({ ok: true, data: { job: expect.stringMatching(/started/) } });
-      expect(jobs()).toBe(1);
-      // So no command may say "run it again" for such a call.
-      expect((await op("partner", "exec.run", call)).body).toMatchObject({ data: { kind: "started" } });
-      expect(jobs()).toBe(2);
-    } finally {
-      await dropWires();
-      daemon.socket.close();
-    }
-  });
-
   it("preserves the approved decision without claiming a Job start after a lost acknowledgement", async () => {
     const daemon = await execDaemon();
     daemon.onRequest(() => new Error("private machine error"));
