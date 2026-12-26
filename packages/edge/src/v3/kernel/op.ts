@@ -314,7 +314,7 @@ import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare, passkeyShare } from "./limited-share.ts";
-import { deployCovers, recipeLine } from "./run-approvals.ts";
+import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -4300,7 +4300,7 @@ function saysTheSame(
   );
   // `createAsk` leaves out an input that another line says already.
   return (
-    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&
+    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || text === STORES_RECIPE) &&
     [...now].every((text) => effects.includes(text))
   );
 }

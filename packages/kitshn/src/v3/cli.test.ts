@@ -1242,10 +1242,13 @@ describe("kitshn deploy", () => {
 
   it("says which recipe the approvals of this run do not cover", async () => {
     files(repo);
-    await cli(["deploy", "--app", "web"], (call) =>
-      call.path === "/op/deploy.recipe_save"
-        ? run({ repoId: "1", replaced: false, kept: ["web"] })
-        : answer(call),
+    await cli(
+      ["deploy", "--app", "web"],
+      (call) =>
+        call.path === "/op/deploy.recipe_save"
+          ? run({ repoId: "1", replaced: false, kept: ["web"] })
+          : answer(call),
+      { GITHUB_ACTIONS: "true" },
     );
     expect(op("deploy.recipe_save")).toBeDefined();
     expect(err.join("\n")).toContain(

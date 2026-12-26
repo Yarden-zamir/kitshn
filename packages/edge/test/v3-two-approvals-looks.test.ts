@@ -633,6 +633,48 @@ describe("the recipe in part", () => {
   });
 });
 
+scenario("one person is asked once for a deploy and its recipe", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { asks: "owner" });
+  f.changed();
+  const asked = await f.run("1");
+  f.restart();
+  expect((await f.run("1")).askId).toBe(asked.askId);
+  const answer = {
+    askId: asked.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+  expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+  expect(await f.run("1")).toMatchObject({ ok: true });
+  expect(await save(f, "1", { app: "site" })).toMatchObject({ ok: true });
+  expect(f.asks()).toHaveLength(1);
+});
+
+scenario("one person is asked once for the Actions of a workflow run", async (f) => {
+  f.unshare();
+  f.grant("garden", "shop", { asks: "owner" });
+  machineOf(f);
+  f.changed();
+  const tidy = { kind: "http", title: "Tidy", level: "use", url: "https://up.example.org/", method: "GET" };
+  const send = () =>
+    f.run("1", FILES, { name: "actions.configure", input: { cardId: "app", append: { tidy } } });
+  const asked = await send();
+  expect(asked.askId, JSON.stringify(asked)).toBeDefined();
+  expect(JSON.stringify(f.asks())).toContain("Its recipe is stored for the map");
+  const answer = {
+    askId: asked.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+  expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+  expect(await send()).toMatchObject({ ok: true });
+});
+
 describe("one read of a workflow run", () => {
   scenario("counts once, for this run, and tells nothing about an unseen card", async (f) => {
     hidden(f);
