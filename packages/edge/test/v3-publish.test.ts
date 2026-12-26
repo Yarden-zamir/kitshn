@@ -1884,7 +1884,7 @@ describe("new versions of a page, and a Pause", () => {
   }
   it("a day approval of new versions that a version already used goes on", async () => {
     const object = await seed();
-    const { cardId, update, askId } = await versions(object);
+    const { cardId, update } = await versions(object);
     const live = await update.finish((await update.deploy()).data);
     expect(live.data.page.version).toBe(2);
     await cycle(object);
