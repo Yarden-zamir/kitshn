@@ -87,9 +87,16 @@ const share = (id: string, minutes: number, who = "everyone") =>
       endsAt: Date.now() + minutes * MINUTE,
     } as Wire),
   );
-/** Every write is refused, as after the 100,000 rows of a day. */
+/** Every write is refused, as after the 100,000 rows of a day. An alarm is one too. */
 const refuseWrites = (on: boolean) =>
-  inKernel((_, { sql }) => {
+  inKernel((_, storage) => {
+    const { sql } = storage;
+    if (on)
+      Object.defineProperty(storage, "setAlarm", {
+        configurable: true,
+        value: () => Promise.reject(new Error("daily limit")),
+      });
+    else Reflect.deleteProperty(storage, "setAlarm");
     const tables = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'
@@ -262,6 +269,62 @@ it.each([false, true])(
   },
 );
 
+/** What can want to write between the start of the alarm and Cloudflare. */
+const inTheWay: Record<string, (instance: any, sql: SqlStorage) => void> = {
+  "a count of the seats": (instance, sql) => {
+    sql.exec("DELETE FROM meta WHERE key='access_seats'");
+    instance.accountApi = () => ({ accountId: "acc", call: async () => [] });
+  },
+  "a service token that cannot be made": (instance) => {
+    instance.storedToken = async () => null;
+    instance.accountApi = () => ({
+      accountId: "acc",
+      call: async () => {
+        throw new CloudflareError(500, "broken");
+      },
+    });
+  },
+  "a check of the GitHub webhook": (instance) => {
+    let due = true;
+    instance.githubHook.nextDue = () => (due ? 0 : null);
+    instance.githubHook.check = async () => void (due = false);
+  },
+  "news for GitHub": (instance) => {
+    let due = true;
+    instance.checkDue = () => (due ? 0 : null);
+    instance.tellGitHub = async () => !(due = false);
+  },
+  "the end of a look inside": (instance, sql) => {
+    instance.endLooks = () => {
+      sql.exec("INSERT INTO meta(key,value) VALUES ('look','ended')");
+      return true;
+    };
+  },
+  "a new try of a Worker route": (instance, sql) => {
+    instance.retryWorkerRoutes.add("busy-2.example.com");
+    sql.exec("UPDATE cf_objects SET retry_at=9e15 WHERE kind='worker_route' AND key='busy-2.example.com'");
+  },
+};
+it.each(Object.keys(inTheWay))("ends a share at the daily limit also with %s in the way", async (what) => {
+  await sleeps();
+  await share("limited", 5, "owner");
+  await share("seats", 600, KERNEL_SETS.signedIn.id);
+  await wake(0);
+  await wake(0);
+  await inKernel((instance, { sql }) => inTheWay[what]!(instance as never, sql));
+  const before = cloudflare.calls.length;
+  await refuseWrites(true);
+  await wake(6 * MINUTE);
+  await refuseWrites(false);
+  expect(cloudflare.calls.slice(before).map((call) => call.op)).toContain("revoke");
+  await sleeps();
+  await inKernel((_, { sql }) => {
+    sql.exec("UPDATE cf_objects SET retry_at=NULL");
+    sql.exec("DELETE FROM wires WHERE id IN ('limited','seats')");
+  });
+  await wake(7 * MINUTE);
+});
+
 it("brings a lockdown to Cloudflare also when the object stops before it plans the run", async () => {
   await sleeps();
   await wake(0);
@@ -304,32 +367,56 @@ it("does not run at each wake for what the reconciler cannot finish", async () =
 });
 
 it.each([
-  { failure: new Error("no answer"), again: true },
+  { failure: new Error("no answer") as Error | null, again: true },
   // A new count cannot help here, so the reconciler does not come every minute.
   { failure: new CloudflareError(403, "denied"), again: false },
-])("counts the seats again a minute after a count that failed: $again", async ({ failure, again }) => {
-  await inKernel((_, { sql }) => sql.exec("DELETE FROM meta WHERE key='access_seats'"));
-  let counts = 0;
-  await inKernel((instance) => {
-    // The relay token retries by itself, which would hide the answer.
-    Object.assign(instance, {
-      ensureRelayToken: async () => null,
-      accountApi: () => ({
-        accountId: "acc",
-        call: async (_: string, path: string) => {
-          if (!path.includes("/access/users")) return { id: "tok", client_id: "relay", client_secret: "x" };
-          counts += 1;
-          throw failure;
-        },
-      }),
+])(
+  "waits longer after each count of the seats that failed, and not at all when refused: $again",
+  async ({ failure, again }) => {
+    await inKernel((_, { sql }) => sql.exec("DELETE FROM meta WHERE key='access_seats'"));
+    let counts = 0;
+    await inKernel((instance) => {
+      // The relay token retries by itself, which would hide the answer.
+      Object.assign(instance, {
+        ensureRelayToken: async () => null,
+        accountApi: () => ({
+          accountId: "acc",
+          call: async (_: string, path: string) => {
+            if (!path.includes("/access/users")) return { id: "tok", client_id: "relay", client_secret: "x" };
+            counts += 1;
+            if (failure) throw failure;
+            return [];
+          },
+        }),
+      });
     });
-  });
-  await share("seats", 600, KERNEL_SETS.signedIn.id);
-  await wake(0);
-  expect(counts).toBe(1);
-  expect((await wake(2 * MINUTE)).reconciler).toBe(again ? 1 : 0);
-  expect(counts).toBe(again ? 2 : 1);
-  await inKernel((_, { sql }) => sql.exec("DELETE FROM wires WHERE id='seats'"));
-  await sleeps();
-  await wake(0);
-});
+    await share("seats", 600, KERNEL_SETS.signedIn.id);
+    await wake(0);
+    expect(counts).toBe(1);
+    /** After how many minutes of the next hours the count came again. */
+    const countsAgain = async (from: number, to: number) => {
+      const at: number[] = [];
+      for (let minute = from; minute <= to; minute++) {
+        const before = counts;
+        await wake(minute * MINUTE + 500);
+        if (counts > before) at.push(minute);
+      }
+      return at;
+    };
+    expect(await countsAgain(1, 40)).toEqual(again ? [1, 3, 7, 15, 31] : []);
+    if (again) {
+      // One that works starts over.
+      failure = null;
+      await wake(63 * MINUTE + 500);
+      failure = new Error("no answer");
+      await inKernel((_, { sql }) => sql.exec("UPDATE meta SET value=value||'x' WHERE key='graph_revision'"));
+      await wake(65 * MINUTE);
+      const last = counts;
+      await wake(66 * MINUTE + 500);
+      expect(counts).toBe(last + 1);
+    }
+    await inKernel((_, { sql }) => sql.exec("DELETE FROM wires WHERE id='seats'"));
+    await sleeps();
+    await wake(0);
+  },
+);

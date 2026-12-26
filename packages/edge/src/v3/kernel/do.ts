@@ -8,15 +8,7 @@ import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
-import {
-  SEATS_EVERY_MS,
-  countSeats,
-  holdsSignedInWire,
-  seatsDue,
-  seatsMissed,
-  seatsUsed,
-  signInStatus,
-} from "./seats.ts";
+import { countSeats, holdsSignedInWire, seatsDue, seatsMissed, seatsUsed, signInStatus } from "./seats.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { PageWriter, dirtyPages, nextPage, pagesPending } from "./public-pages.ts";
 import { HOST_TTL_MS } from "../public-page.ts";
@@ -2283,8 +2275,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private putTokenWaits(waits: TokenWaits, needed: (secret: string) => boolean): void {
     const kept = Object.entries(waits).filter(([secret]) => needed(secret));
     const { sql } = this.ctx.storage;
-    if (kept.length > 0) store.putMeta(sql, store.TOKEN_WAITS_KEY, JSON.stringify(Object.fromEntries(kept)));
-    else store.deleteMeta(sql, store.TOKEN_WAITS_KEY);
+    this.unlessRefused("wait of a service token", () => {
+      if (kept.length > 0)
+        store.putMeta(sql, store.TOKEN_WAITS_KEY, JSON.stringify(Object.fromEntries(kept)));
+      else store.deleteMeta(sql, store.TOKEN_WAITS_KEY);
+    });
   }
 
   /**
@@ -2370,7 +2365,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ids.set(cardId, token.id);
       // One write when the token is new, or once for a token made before K-414 kept its client id.
       if (store.getMeta(sql, hookClientKey(cardId)) !== token.clientId)
-        store.putMeta(sql, hookClientKey(cardId), token.clientId);
+        this.unlessRefused("client of a hook", () =>
+          store.putMeta(sql, hookClientKey(cardId), token.clientId),
+        );
     }
     return ids;
   }
@@ -3343,7 +3340,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (account === null || !seatsDue(sql, now)) return;
     const before = signedInOpen(seatsUsed(sql, now));
     // Nobody new signs in while the count is unknown, so one that Cloudflare did not answer comes again soon.
-    if (await countSeats(sql, account, now)) await this.scheduleAlarm(now + SEATS_EVERY_MS);
+    // At the daily limit nobody can note the count, and a share still has to end at Cloudflare.
+    try {
+      const again = await countSeats(sql, account, now);
+      if (again !== null) await this.scheduleAlarm(again);
+    } catch (countError) {
+      console.error("v3 sign-in seats not noted", countError);
+    }
     if (reconcile && before !== signedInOpen(seatsUsed(sql, now)) && holdsSignedInWire(loadGraph(sql), now))
       await this.reconcileSoon();
   }
@@ -7936,8 +7939,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (this.retryWorkerRoutes.size > 0) {
       const pending = [...this.retryWorkerRoutes];
-      this.retryWorkerRoutes.clear();
-      this.clearWorkerRouteBackoff(pending);
+      this.unlessRefused("new try of a Worker route", () => {
+        this.clearWorkerRouteBackoff(pending);
+        this.retryWorkerRoutes.clear();
+      });
     }
     if (holdsSignedInWire(loadGraph(sql), now)) await this.countSeatsNow(now, false);
     const relay = config.zoneId ? await this.ensureRelayToken() : null;
@@ -8077,11 +8082,34 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  /** Ends a wake that spent its calls on something else. The next one comes at once, and still owes the same. */
-  private async wakeAgain(owed: number | null | "unknown", now: number): Promise<void> {
+  /**
+   * Ends a wake that spent its calls on something else. The next one comes at once, and still owes the same. false: at
+   * the daily limit nobody can plan it, so this wake goes on to the reconciler with the calls that are left.
+   */
+  private async wakeAgain(owed: number | null | "unknown", now: number): Promise<boolean> {
     this.alarmOwed = owed;
     this.serving = false;
-    await this.scheduleAlarm(null, { repairBy: now });
+    try {
+      await this.scheduleAlarm(null, { repairBy: now });
+      return true;
+    } catch (wakeError) {
+      console.error("v3 next wake not planned; this one goes on", wakeError);
+      this.alarmOwed = null;
+      this.serving = true;
+      return false;
+    }
+  }
+
+  /**
+   * A write on the way from the start of an alarm to Cloudflare. At the daily limit it is refused, and a share that
+   * ended still has to end there. Nothing on that way may write without this or a `try` of its own.
+   */
+  private unlessRefused(what: string, write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      console.error(`v3 ${what} not written`, error);
+    }
   }
 
   private async serveAlarm(owed: number | null | "unknown"): Promise<void> {
@@ -8090,19 +8118,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       this.alarmBegan = now;
-      try {
-        this.promiseAlarm(now);
-      } catch (promiseError) {
-        // At the daily limit a share still has to end at Cloudflare. The row keeps saying what was owed before this run.
-        console.error("v3 start of the alarm not noted", promiseError);
-      }
+      // When it is refused, the row keeps saying what was owed before this run.
+      this.unlessRefused("start of the alarm", () => this.promiseAlarm(now));
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
-        return await this.wakeAgain(owed, now);
+        if (await this.wakeAgain(owed, now)) return;
       }
-      if ((this.checkDue() ?? Infinity) <= now && (await this.tellGitHub()))
-        return await this.wakeAgain(owed, now);
+      if (
+        (this.checkDue() ?? Infinity) <= now &&
+        (await this.tellGitHub()) &&
+        (await this.wakeAgain(owed, now))
+      )
+        return;
       try {
         await this.syncPages();
       } catch (error) {
@@ -8116,7 +8144,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }
-      if (this.endLooks()) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.unlessRefused("end of a look inside", () => {
+        if (this.endLooks()) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      });
       try {
         await completeIdentitySwitch(this.identitySwitch(), now);
       } catch (switchError) {
@@ -8145,13 +8175,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             (nextPromptDue(this.ctx.storage.sql) ?? Infinity) <= now
           ) {
             await storage.put(resume, true);
-            await this.wakeAgain(owed, now);
+            const planned = await this.wakeAgain(owed, now);
             try {
               await this.pushRequests(identity);
             } catch {
               console.error("v3 identity prompts unavailable");
             }
-            return;
+            if (planned) return;
           }
         }
       } catch {

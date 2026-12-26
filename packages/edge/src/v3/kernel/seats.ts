@@ -27,6 +27,8 @@ interface Seats {
   readonly at: number;
   readonly triedAt: number;
   readonly error: string | null;
+  /** So many counts in a row got no answer. */
+  readonly fails?: number;
 }
 
 function readSeats(sql: SqlStorage): Seats | null {
@@ -57,10 +59,10 @@ export const holdsSignedInWire = (graph: Graph, now: number): boolean =>
   );
 
 /**
- * Counts the seats and keeps the answer. It never throws: a failed count keeps the last one until it is stale. true: a
- * new count can help, which it cannot when the token may not read the seats.
+ * Counts the seats and keeps the answer. A failed count keeps the last one until it is stale. Answers when a new count
+ * can help: after 1, 2, 4 … minutes, at most an hour, and null when it cannot, as for a token that may not read them.
  */
-export async function countSeats(sql: SqlStorage, account: AccountApi, now: number): Promise<boolean> {
+export async function countSeats(sql: SqlStorage, account: AccountApi, now: number): Promise<number | null> {
   const keep = (seats: Omit<Seats, "triedAt">) =>
     putMeta(sql, SEATS_META_KEY, JSON.stringify({ ...seats, triedAt: now }));
   try {
@@ -75,11 +77,13 @@ export async function countSeats(sql: SqlStorage, account: AccountApi, now: numb
       if ((users ?? []).length < PER_PAGE) break;
     }
     keep({ used, at: now, error: null });
-    return false;
+    return null;
   } catch (error) {
     const denied = error instanceof CloudflareError && (error.status === 401 || error.status === 403);
     const last = denied ? null : readSeats(sql);
+    const fails = denied ? 0 : (last?.fails ?? 0) + 1;
     keep({
+      fails,
       used: last?.used ?? null,
       at: last?.at ?? 0,
       error: denied
@@ -88,7 +92,7 @@ export async function countSeats(sql: SqlStorage, account: AccountApi, now: numb
     });
     // The error text can hold a path of the account, never a user.
     console.error("v3 sign-in seats not counted", error);
-    return !denied;
+    return denied ? null : now + Math.min(SEATS_EVERY_MS * 2 ** (fails - 1), 60 * SEATS_EVERY_MS);
   }
 }
 
