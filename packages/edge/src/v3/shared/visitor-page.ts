@@ -1,4 +1,5 @@
 import { ACCESS_LOGOUT_PATH, LOGOUT_PATH } from "@kitshn/core/active-site";
+import { fetchesPage } from "@kitshn/core/paths";
 import { escapeHtml } from "../kernel/html.ts";
 
 /** Marks a page that kitshn wrote itself, so that nobody takes its title or its icon for those of the Site. */
@@ -27,8 +28,8 @@ interface VisitorPage {
 /** An empty link opens the same address again, with no script. */
 const again = (label = "Try again"): Step => ({ label, href: "" });
 
-/** The path of a request, as `next` of a login or a logout. */
-const pathOf = (url: URL) => url.pathname + url.search;
+/** The path of a request, as `next` of a login or a logout (`safeNext`). */
+const pathOf = (url: URL) => url.pathname.replace(/^\/+/, "/") + url.search;
 
 /** The Access logout, which comes back to `next` and so to the login of the address. */
 export const accessLogout = (origin: string, next: string) =>
@@ -68,14 +69,23 @@ export const pages = {
           ? [...signOut(url, how).map((step) => ({ ...step, label: "Sign in" })), again()]
           : [again()],
   }),
-  oldLogin: (url: URL, account: string | null): VisitorPage => ({
+  /** Everybody reads the same, with access or without, and nobody reads why. */
+  notNow: (): VisitorPage => ({
+    kind: "not-now",
+    light: "coral",
+    tag: "Closed",
+    title: "This address does not open now",
+    says: "Another account does not change that. Try again later.",
+    steps: [again()],
+  }),
+  oldLogin: (url: URL, account: string | null, how?: SignOut): VisitorPage => ({
     kind: "old-login",
     light: "warning",
     tag: "Private",
     title: "Please sign in again",
     says: "The access rules of this address are newer than your passkey login.",
     account,
-    steps: signOut(url).map((step) => ({ ...step, label: "Sign in again" })),
+    steps: signOut(url, how).map((step) => ({ ...step, label: "Sign in again" })),
   }),
   passkeyNotReady: (url: URL, next: string, account: string | null): VisitorPage => ({
     kind: "passkey",
@@ -206,19 +216,30 @@ export const visitorHeaders = (page: VisitorPage) => ({
   [VISITOR_PAGE_HEADER]: page.kind,
 });
 
-/** Whether a person opened this address in a browser. A program gets the short text. */
-export const wantsPage = (method: string | undefined, accept: string | null | undefined) =>
-  (method === "GET" || method === "HEAD") && (accept ?? "").toLowerCase().includes("text/html");
+/** Whether a person opened this address in a browser. A program gets the short text, also if it takes any type. */
+export const wantsPage = (method: string | undefined, header: (name: string) => string | null) =>
+  (method === "GET" || method === "HEAD") &&
+  (fetchesPage(header) ?? (header("accept") ?? "").toLowerCase().includes("text/html"));
+
+/** What else a recipe can set for its own files. A page of kitshn says what is true now, and is no download. */
+const OF_FILES = [
+  "content-length",
+  "content-disposition",
+  "expires",
+  "cdn-cache-control",
+  "cloudflare-cdn-cache-control",
+];
 
 /** `plain` for a program, and the same status and headers with a page for a person. */
 export function forVisitor(request: Request, plain: Response, page: VisitorPage): Response {
   const headers = new Headers(plain.headers);
-  headers.append("vary", "Accept");
+  headers.append("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
   if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
   const init = { status: plain.status, headers };
-  if (!wantsPage(request.method, request.headers.get("accept"))) return new Response(plain.body, init);
+  if (!wantsPage(request.method, (name) => request.headers.get(name))) return new Response(plain.body, init);
   void plain.body?.cancel();
-  headers.delete("content-length");
+  for (const name of OF_FILES) headers.delete(name);
+  headers.set("cache-control", "no-store");
   for (const [name, value] of Object.entries(visitorHeaders(page))) headers.set(name, value);
   return new Response(
     request.method === "HEAD" ? null : visitorHtml(new URL(request.url).hostname, page),

@@ -176,7 +176,10 @@ export function safeNext(next: string | null, origin: string): string | null {
   } catch {
     return null;
   }
-  return target.origin === origin ? `${target.pathname}${target.search}${target.hash}` : null;
+  // The parsed path counts, because a `Location` with two slashes in front names a host.
+  return target.origin === origin && !target.pathname.startsWith("//")
+    ? `${target.pathname}${target.search}${target.hash}`
+    : null;
 }
 
 const can = (level: Level | null, need: Level) => level !== null && atLeast(level, need);

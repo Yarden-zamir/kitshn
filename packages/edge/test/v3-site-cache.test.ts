@@ -533,11 +533,13 @@ it("opens a private Site without visitor data to a passkey share, after one pass
     302,
     `/cdn-cgi/access/logout?returnTo=${returnTo}`,
   ]);
-  for (const bad of ["https://evil.com/a", "//evil.com", "/\\evil.com"])
-    expect(at(await request(`/_kitshn/logout?next=${encodeURIComponent(bad)}`, visit)), bad).toEqual([
-      400,
-      null,
-    ]);
+  const outside = ["https://evil.com/a", "//evil.com", "/\\evil.com", "/..//evil.com", "/%2e//evil.com"];
+  for (const bad of outside)
+    for (const path of ["/_kitshn/login", "/_kitshn/logout"])
+      expect(at(await request(`${path}?next=${encodeURIComponent(bad)}`, visit)), path + bad).toEqual([
+        400,
+        null,
+      ]);
 
   // A public Site without a feature has none of these addresses.
   await change((sql) => share(sql));
@@ -800,6 +802,28 @@ it("gives a person a page and a program the short text, with the same status", a
   const said = html.slice(html.indexOf("<main>")).replaceAll(hostname, "");
   expect(said).not.toMatch(new RegExp(`family|${id}`));
   expect((await both("/"))[2]).not.toContain("Signed in as");
+});
+
+it("says the same to everybody while a Pause or a Lockdown closes a private address", async () => {
+  const { request, headers, change } = await fixture();
+  const page = async (who: Record<string, string>) => {
+    const answer = await request("/", { headers: { ...who, accept: "text/html" } });
+    return [answer.status, answer.headers.get("x-kitshn-page"), await answer.text()] as const;
+  };
+  await change((sql) => sql.exec("DELETE FROM wires WHERE id='everyone'"));
+  expect((await page(headers))[0]).toBe(200);
+  for (const mode of ["pause", "lockdown"] as const) {
+    await change((sql) => {
+      share(sql, "partner");
+      putMeta(sql, PAUSE_MODE_KEY, mode);
+    });
+    const withAccess = await page(headers);
+    expect(withAccess.slice(0, 2), mode).toEqual([403, "not-now"]);
+    expect(withAccess[2]).not.toMatch(/pause|lockdown|logout|Signed in as/i);
+    await change((sql) => sql.exec("DELETE FROM wires WHERE id='partner'"));
+    expect(await page(headers)).toEqual(withAccess);
+    expect(await page({})).toEqual(withAccess);
+  }
 });
 
 it("says it only to who may open the address now, also around a stop of public pages", async () => {

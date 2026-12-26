@@ -23,7 +23,7 @@ describe("an answer that opens nothing", () => {
       "retry-after": "5",
       "cache-control": "no-store",
       "x-kitshn-page": "broken",
-      vary: "Accept",
+      vary: "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest",
     });
     expect(page.headers.has("content-length")).toBe(false);
     expect(await page.text()).toContain("Not available right now");
@@ -40,6 +40,40 @@ describe("an answer that opens nothing", () => {
     expect([answer.status, await answer.text()]).toEqual([503, "Not now."]);
     expect(answer.headers.get("content-type")).toBe("text/plain");
     expect(answer.headers.has("x-kitshn-page")).toBe(false);
+  });
+
+  it("believes the fetch metadata of a browser before its Accept header", () => {
+    const kind = (mode: string, dest: string, accept: string) =>
+      forVisitor(
+        new Request(url, { headers: { accept, "sec-fetch-mode": mode, "sec-fetch-dest": dest } }),
+        plain(),
+        pages.broken(),
+      ).headers.get("x-kitshn-page");
+    expect(kind("cors", "empty", "text/html")).toBeNull();
+    expect(kind("no-cors", "image", "text/html")).toBeNull();
+    expect(kind("navigate", "document", "*/*")).toBe("broken");
+  });
+
+  it("is kept by no cache and is no download, whatever the Site says about its own files", () => {
+    const headers = {
+      "cache-control": "public, max-age=31536000",
+      "cdn-cache-control": "max-age=60",
+      "content-disposition": "attachment",
+      "x-frame-options": "DENY",
+    };
+    const page = (accept: string) =>
+      Object.fromEntries(
+        forVisitor(
+          new Request(url, { headers: { accept } }),
+          new Response("", { headers }),
+          pages.missing(true),
+        ).headers,
+      );
+    expect(page("*/*")).toMatchObject(headers);
+    const shown = page("text/html");
+    expect(shown).toMatchObject({ "cache-control": "no-store", "x-frame-options": "DENY" });
+    expect(shown).not.toHaveProperty("cdn-cache-control");
+    expect(shown).not.toHaveProperty("content-disposition");
   });
 
   it("loads nothing from elsewhere and runs no script", () => {
@@ -71,6 +105,11 @@ describe("the ways on from a private address", () => {
     expect(html(url, "dana@example.com", { how: "access" })).toContain(
       'href="/cdn-cgi/access/logout?returnTo=https%3A%2F%2Fnotes.example.com%2Fa%3Fb%3D1"',
     );
+  });
+
+  it("offers the login also on a path that starts with two slashes", () => {
+    const odd = new URL("https://notes.example.com//a");
+    expect(html(odd, "dana@example.com")).toContain('href="/_kitshn/logout?next=%2Fa"');
   });
 
   it("offers a login only where one can help", () => {
