@@ -27,7 +27,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { addChange, getJob, identityEnabled } from "../db/store.ts";
+import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -53,6 +53,7 @@ import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import { codeOf, endCode } from "./join.ts";
 import { recipeLine } from "./run-approvals.ts";
 import type { Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
@@ -841,11 +842,17 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           whole && (mine || owns(passkey)) ? null : { reason: "not-yours-to-take-back" },
       );
       if (result !== true) {
-        if (result.reason === "request-closed") return result;
-        // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
-        const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
-        const sees = [...cards, ...rooms].some((each) => each.id === targetId);
-        return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+        // It ran when it gave its join code. Until a computer uses that, taking it back still stops everything. Only
+        // somebody who may take it back hears that it is closed.
+        const unused =
+          result.reason === "request-closed" && result.state === "consumed" && endCode(sql, id, now);
+        if (result.reason === "request-closed" && !unused) return result;
+        if (!unused) {
+          // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
+          const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
+          const sees = [...cards, ...rooms].some((each) => each.id === targetId);
+          return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+        }
       }
       endRestart(sql, id);
       changeReference(sql, id, "json_set(projection,'$.takenBackBy',?)", memberId);
@@ -971,11 +978,21 @@ export function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["
   }
 }
 
+const consumed = (sql: SqlStorage, id: string) =>
+  sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='consumed'", id).toArray().length > 0;
+/** When somebody asked one person or several, or null for a request that is gone. */
+export const requestedAt = (sql: SqlStorage, id: string): number | null => {
+  const ask = getAsk(sql, id);
+  if (ask !== null) return ask.createdAt;
+  const [row] = sql.exec<{ end: number }>("SELECT expires_at AS end FROM request_parents WHERE id=?", id);
+  return row === undefined ? null : row.end - ASK_TTL_MS;
+};
+
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
 export function requestCommand(
   sql: SqlStorage,
   id: string,
-): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
   // One that somebody took back, or that its person did not send, never tried to start.
@@ -993,6 +1010,7 @@ export function requestCommand(
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(restart?.why ? { why: restart.why } : {}),
+    ...(stored?.review.spec.op === "machine.join" && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
 
@@ -1019,6 +1037,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const { code } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1049,7 +1068,9 @@ export async function requestStatus(
                 "The person whose name this request has did not send it, so nothing ran.",
                 STATUS.cancelled[2],
               ]
-            : STATUS[view.state];
+            : code
+              ? [STATUS.consumed[0], CODE[code], STATUS.consumed[2]]
+              : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -1074,6 +1095,12 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
+/** What became of the join code that a request gave. */
+export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
+  open: "It gave a code for a machine. No computer has used the code yet.",
+  used: "It gave a code for a machine, and a computer used it.",
+  ended: "No computer joined with it, and it gives no way in any more. The next call asks again.",
+};
 const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. The one who asked has not started it yet.",
   starts: "Everybody approved. kitshn starts it now.",

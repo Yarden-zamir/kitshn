@@ -215,6 +215,7 @@ describe("CHANGE_WORDS", () => {
       "sharing.update": "sharing.update",
       "identity.trust": "identity.trust",
       "login.sign_out": "login.sign_out",
+      "login.sign_out_all": "login.sign_out_all",
       "login.untrust_device": "login.untrust_device",
       "request.disown": "request.disown 3f2c",
       "request.cancel": "request.cancel sam card:minecraft 3f2c",

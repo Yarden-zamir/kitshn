@@ -4,19 +4,30 @@
 import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  KERNEL_SETS,
   cardTarget,
+  effectiveAudience,
   evaluateRule,
+  isActive,
   isJsonObject,
   type JsonObject,
   line,
+  opPatternCovers,
   roomTarget,
+  said,
   type AskLine,
+  type AskNames,
   type CardId,
   type ChangeId,
   type Graph,
   type MemberId,
+  type OpInput,
   type Requirement,
   type RoomId,
+  type Said,
+  type Target,
+  type Wire,
+  atLeast,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
@@ -25,7 +36,10 @@ import { Writer } from "./changes.ts";
 import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
-import { commit, pauseModeOf } from "./op.ts";
+import { decodeSpec } from "./asks.ts";
+import { isGone } from "./ask-state.ts";
+import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
+import { changeReference, operationReference } from "./operation-references.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
@@ -82,8 +96,13 @@ const JoinRecord = Schema.Struct({
   createdBy: Schema.String,
   /** Whether the joiner proved a passkey when making this code. Optional for pre-existing codes. */
   createdPasskey: Schema.optionalKey(Schema.Boolean),
-  /** Whether an approval made this code. Without one, a maker who needs an approval at the trade gets a refusal. */
+  /** Only in a code from before `request` also named the approval of one person. */
   approved: Schema.optionalKey(Schema.Boolean),
+  /** The approval of one person or of several that made this code. It works only while that holds (`codeHolds`). */
+  request: Schema.optionalKey(Schema.String),
+  /** The login that got the code (`Opener`), so the code ends when somebody signs that login out. */
+  login: Schema.optionalKey(Schema.String),
+  signIn: Schema.optionalKey(Schema.String),
   /**
    * The code connects the machine `placeId` again. It names the client id that the machine had when the code was made
    * (null: cut off), so a code never replaces a computer that joined after it.
@@ -123,7 +142,13 @@ export interface JoinContext {
   readonly now: number;
   /** null: kitshn cannot make the service token and the tunnel of a machine, so no machine joins. */
   readonly account: AccountApi | null;
+  /** Whether a request that made a code still holds: each approval, and the share of the one who asked. */
+  readonly holds: Holds;
+  /** What `holds` needs first. */
+  readonly prepare: () => Promise<unknown>;
 }
+/** It throws when kitshn cannot tell now. */
+type Holds = (request: string, now: number) => boolean;
 
 /** What the Durable Object does after a join route: push the change, and make the daemon of a place connect again. */
 export interface JoinAnswer {
@@ -174,7 +199,9 @@ export function storeJoin(
     readonly roomId: RoomId | null;
     readonly createdBy: MemberId;
     readonly createdPasskey: boolean;
-    readonly approved: boolean;
+    readonly request?: string | undefined;
+    readonly login?: string | undefined;
+    readonly signIn?: string | undefined;
     readonly again?: { readonly clientId: string | null };
   },
   now: number,
@@ -186,7 +213,9 @@ export function storeJoin(
     ...(join.roomId === null ? {} : { roomId: join.roomId }),
     createdBy: join.createdBy,
     createdPasskey: join.createdPasskey,
-    approved: join.approved,
+    ...(join.request === undefined ? {} : { request: join.request }),
+    ...(join.login === undefined ? {} : { login: join.login }),
+    ...(join.signIn === undefined ? {} : { signIn: join.signIn }),
     ...(join.again === undefined ? {} : { again: join.again }),
     createdAt: now,
     expiresAt,
@@ -216,6 +245,56 @@ function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type,
   store.deletePluginKv(sql, JOIN_KIND, hash);
   if (record.token !== undefined) orphan(sql, record.token.id, now);
 }
+
+/** The requests of several people whose codes nobody used yet. */
+export const codeRequests = (sql: SqlStorage): readonly string[] =>
+  joinRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
+/** Ends the unused codes that `ends` names, for good, and returns them. */
+export function endCodes(sql: SqlStorage, now: number, ends: (record: Unused) => boolean): readonly Unused[] {
+  const over = joinRows(sql).filter(({ record }) => ends(record));
+  for (const { hash, record } of over) dropJoin(sql, hash, record, now);
+  return over.map(({ record }) => record);
+}
+type Unused = typeof JoinRecord.Type;
+/** Ends the unused code of this request. Whether there was one. */
+export const endCode = (sql: SqlStorage, request: string, now: number): boolean =>
+  endCodes(sql, now, (record) => record.request === request).length > 0;
+function usedIn(sql: SqlStorage, request: string): boolean {
+  const ask = store.getAsk(sql, request);
+  return (ask === null ? operationReference(sql, request) : decodeSpec(ask.spec))?.codeUsed === true;
+}
+function noteUsed(sql: SqlStorage, request: string) {
+  if (store.getAsk(sql, request) === null)
+    return changeReference(sql, request, "json_set(projection,'$.codeUsed',json('true'))");
+  sql.exec("UPDATE asks SET spec=json_set(spec,'$.codeUsed',json('true')) WHERE id=?", request);
+}
+/**
+ * Whether the approval that gave a code still holds, by one person or by several (`combined`). A Pause ends such a code,
+ * while a code that needed no approval waits for Resume.
+ */
+export function codeHolds(
+  sql: SqlStorage,
+  request: string,
+  now: number,
+  combined: (request: string) => boolean,
+): boolean {
+  const ask = store.getAsk(sql, request);
+  if (ask === null) return combined(request);
+  if (pauseModeOf(sql) !== "off") return false;
+  try {
+    return !approvalLapsed(loadGraph(sql), ask, decodeSpec(ask.spec), now, true);
+  } catch (error) {
+    if (isGone(error)) return false;
+    throw error;
+  }
+}
+/** What became of the code that this request gave, for its page. */
+export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
+  usedIn(sql, request)
+    ? "used"
+    : joinRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
+      ? "open"
+      : "ended";
 
 const joinRows = (sql: SqlStorage) =>
   sql
@@ -373,7 +452,7 @@ const retryOf = (record: typeof JoinRecord.Type) =>
  * Why a join code may not connect its machine now, or null. The code took the one rule when it was made; its maker must
  * still pass it (a Wire that asks counts only for a code that an approval made), and the Room or the card must exist.
  */
-function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number): string | null {
+function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, holds: Holds): string | null {
   const roomId = (record.roomId ?? null) as RoomId | null;
   const placeId = record.placeId as CardId;
   const retry = retryOf(record);
@@ -389,18 +468,23 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
   const requirement: Requirement = record.again
     ? { ...cardTarget(placeId), level: "control", op: null }
     : { ...roomTarget(roomId ?? KITSHN_ROOM_ID), level: "control", op: "machine.join" };
-  const verdict = evaluateRule(
-    graph,
-    {
-      caller: record.createdBy as MemberId,
-      passkey: record.createdPasskey ?? true,
-      requirements: [requirement],
-    },
-    now,
-  );
-  if (verdict.verdict === "refuse")
+  const verdict =
+    record.request === undefined
+      ? evaluateRule(
+          graph,
+          {
+            caller: record.createdBy as MemberId,
+            passkey: record.createdPasskey ?? true,
+            requirements: [requirement],
+          },
+          now,
+        )
+      : null;
+  if (record.request !== undefined && !holds(record.request, now))
+    return `The approvals of this join code ended. Ask again. ${retry}`;
+  if (verdict?.verdict === "refuse")
     return `The Member who made this join code no longer controls its ${record.again ? "machine" : "Room"}. ${retry}`;
-  if (verdict.verdict === "ask" && record.approved !== true)
+  if (verdict?.verdict === "ask" && record.approved !== true)
     return `The Member who made this join code needs an approval now. ${retry}`;
   if (record.again && (machine?.clientId ?? null) !== record.again.clientId)
     return `Another computer took the place of this machine since. ${retry}`;
@@ -411,17 +495,30 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
  * The record of a code that may connect its machine at `now`, or why not. A trade reads it before the Cloudflare calls
  * and again in the transaction that writes the machine. A code that ended for good leaves the database here.
  */
-function readCode(sql: SqlStorage, hash: string, now: number): typeof JoinRecord.Type | Response {
+function readCode(
+  sql: SqlStorage,
+  hash: string,
+  now: number,
+  holds: Holds,
+): typeof JoinRecord.Type | Response {
   if (pauseModeOf(sql) !== "off") return refuse(423, "kitshn is paused, so no machine joins.");
   const blob = store.getPluginKv(sql, JOIN_KIND, hash);
   if (blob === null) return refuse(404, "This join code is not valid, or someone used it already.");
   const record = decodeJoin(blob);
+  let refusal: string | null;
+  try {
+    refusal = record.expiresAt <= now ? null : joinRefusal(loadGraph(sql), record, now, holds);
+  } catch (error) {
+    // An error is no answer, so it ends no code.
+    console.error("v3 request of a join code not checked", error);
+    return refuse(503, "kitshn could not check this join code now. Run the same command again.");
+  }
   const ended =
     record.expiresAt <= now
       ? refuse(410, `This join code expired. ${retryOf(record)}`)
-      : ((refusal) => (refusal === null ? null : refuse(403, refusal)))(
-          joinRefusal(loadGraph(sql), record, now),
-        );
+      : refusal === null
+        ? null
+        : refuse(403, refusal);
   if (ended === null) return record;
   dropJoin(sql, hash, record, now);
   return ended;
@@ -487,7 +584,8 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     );
   const { code } = input.value;
   const hash = await sha256Hex(code);
-  const record = readCode(sql, hash, context.now);
+  await context.prepare();
+  const record = readCode(sql, hash, context.now, context.holds);
   if (record instanceof Response) return answer(record);
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
@@ -519,7 +617,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     // The time of the commit: a timed Wire of the maker, or the code, can end while Cloudflare answers.
     const now = Date.now();
     const done = storage.transactionSync(() => {
-      const current = readCode(sql, hash, now);
+      const current = readCode(sql, hash, now, context.holds);
       if (current instanceof Response)
         return current.status === 404
           ? refuse(
@@ -528,6 +626,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
             )
           : current;
       store.deletePluginKv(sql, JOIN_KIND, hash);
+      if (current.request !== undefined) noteUsed(sql, current.request);
       // `prewarmJoin` can finish while this trade runs, and then nobody uses its token.
       if (current.token !== undefined && current.token.id !== token.id) orphan(sql, current.token.id, now);
       const credentials = {
@@ -603,16 +702,117 @@ function addMachine(
   return commit(sql, writer, record.createdBy as MemberId, `machine.join ${name} ${placeId}`, now, null);
 }
 
-/** What an approver of Connect again reads (`Decision.tsx` never folds a `final` line). */
-export const connectAgainLines = (cutOff: boolean): readonly AskLine[] => [
-  line.final(
-    cutOff
-      ? "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds."
-      : "The present computer loses its access as soon as another one uses the code.",
-  ),
-  line.final("The other computer gets everything that this machine may do."),
-  line.change("The card keeps its Room, Wires, apps and schedules. The apps themselves are not copied."),
-];
+const SHOWN = 4;
+/**
+ * Some names, and how many more there are. What somebody who reads this may not see only counts: its name is its ID.
+ * `after` says more about one that shows.
+ */
+function named(
+  ids: Iterable<string>,
+  name: (id: string) => Said,
+  [one, many]: readonly [string, string],
+  after: (id: string) => Said = () => said``,
+) {
+  const all = [...new Set(ids)];
+  const known = all.filter((id) => name(id).text !== id);
+  const shown = known.slice(0, SHOWN).map((id) => said`${name(id)}${after(id)}`);
+  const more = all.length - shown.length;
+  if (more === 0) return shown.length === 0 ? null : said`${shown}`;
+  return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
+}
+/** Whoever may run a command on this machine once it is there. The people of a group count one by one. */
+const commanders = (graph: Graph, target: Target, now: number) =>
+  effectiveAudience(graph, target, now).grants.flatMap((grant) =>
+    grant.level === "control" &&
+    (grant.ops === null || grant.ops.some((op) => opPatternCovers(op, "exec.run")))
+      ? [grant.leafId]
+      : [],
+  );
+/** The title of a request for a join code. It says all that the caller chose, so the page does not repeat it. */
+export const joinHeadline =
+  ({ name, roomId, placeId, cutOff }: OpInput<"machine.join">) =>
+  (names: AskNames): string =>
+    placeId === undefined
+      ? said`Add ${name === undefined ? said`a machine` : said`the machine ${name}`} to ${roomId === undefined ? said`Private` : said`Room ${names.room(roomId)}`}`
+          .text
+      : said`${cutOff ? said`Cut off ${names.card(placeId)} and let` : said`Let`} another computer take ${cutOff ? said`its place` : said`the place of ${names.card(placeId)}`}`
+          .text;
+/** What a request for a join code says besides that. */
+export function joinLines(
+  graph: Graph,
+  caller: MemberId,
+  { roomId, placeId, cutOff = false }: OpInput<"machine.join">,
+  names: Pick<AskNames, "member" | "card" | "room">,
+  now: number,
+): readonly AskLine[] {
+  const asker = graph.members.get(caller);
+  const verifier = asker?.kind === "leaf" ? asker.verifier : "person";
+  const what =
+    verifier === "person"
+      ? said``
+      : verifier === "place"
+        ? said`, a machine`
+        : verifier === "repo"
+          ? said`, a repository`
+          : said`, an agent`;
+  const code = line.decides(
+    said`The code goes to ${names.member(caller)}${what}. It lets one computer in, within an hour.`.text,
+  );
+  const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
+  const who = named(commanders(graph, target, now), names.member, ["person", "people"]);
+  const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
+  if (placeId === undefined) {
+    const wires = machineWires(graph, now);
+    const reaches = named(
+      wires.keys(),
+      (id) => (graph.rooms.has(id as RoomId) ? names.room(id) : names.card(id)),
+      ["place", "places"],
+      (id) => said` (${wires.get(id)!.level}${wires.get(id)!.ops === null ? said`` : said`, in part`})`,
+    );
+    return [
+      code,
+      ...commands,
+      ...(reaches === null ? [] : [line.decides(said`Like every machine, it can reach: ${reaches}`.text)]),
+    ];
+  }
+  const apps = [...graph.cards.values()].filter(
+    (card) => card.id !== placeId && card.placeId === placeId,
+  ).length;
+  return [
+    line.final(
+      cutOff
+        ? "kitshn refuses the present computer now, before another one joins. Its public addresses close as soon as Cloudflare confirms, normally within seconds."
+        : "The present computer loses its access when another one uses the code.",
+    ),
+    line.final("The other one gets everything that this machine may do."),
+    code,
+    ...commands,
+    ...(apps === 0
+      ? []
+      : [
+          line.decides(
+            `${apps === 1 ? "Its app stays down until a new deploy. Its" : `Its ${apps} apps stay down until a new deploy. Their`} data does not move.`,
+          ),
+        ]),
+  ];
+}
+/** What every machine may do by the shares of their group: the strongest one for each place. */
+function machineWires(graph: Graph, now: number): ReadonlyMap<string, Wire> {
+  const best = new Map<string, Wire>();
+  for (const wire of graph.wires.values()) {
+    if (
+      wire.who !== KERNEL_SETS.machines.id ||
+      !isActive(wire, now) ||
+      wire.asks !== null ||
+      wire.needsPasskey
+    )
+      continue;
+    const old = best.get(wire.targetId);
+    const more = !old || !atLeast(old.level, wire.level) || (old.level === wire.level && wire.ops === null);
+    if (more) best.set(wire.targetId, wire);
+  }
+  return best;
+}
 
 const NO_UNDO = "Undo cannot give a computer its access back. Use Connect again on the machine.";
 

@@ -90,6 +90,7 @@ import {
   type SiteUpload,
   type SqlParam,
 } from "@kitshn/core/active-site";
+import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
@@ -175,7 +176,10 @@ export function safeNext(next: string | null, origin: string): string | null {
   } catch {
     return null;
   }
-  return target.origin === origin ? `${target.pathname}${target.search}${target.hash}` : null;
+  // The parsed path counts, because a `Location` with two slashes in front names a host.
+  return target.origin === origin && !target.pathname.startsWith("//")
+    ? `${target.pathname}${target.search}${target.hash}`
+    : null;
 }
 
 const can = (level: Level | null, need: Level) => level !== null && atLeast(level, need);
@@ -1607,11 +1611,15 @@ export const toPasskeyLogin = (next: string) =>
     status: 302,
     headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
   });
-const passkeyNotReady = () =>
-  fail(
-    403,
-    "passkey",
-    "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
+const passkeyNotReady = (request: Request, next: string, login: ContentLogin | null) =>
+  forVisitor(
+    request,
+    fail(
+      403,
+      "passkey",
+      "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
+    ),
+    pages.passkeyNotReady(new URL(request.url), next, login?.email ?? null),
   );
 /** Back to `next` after a login. A verified passkey login goes along in the cookie of the host. */
 function signedIn(next: string, verified: ContentLogin | null) {
@@ -1643,18 +1651,23 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
     !site.caller.passkey &&
     (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
   )
-    return passkeyNotReady();
+    return passkeyNotReady(request, next, verified);
   return signedIn(next, passkeyPath && site.caller.passkey ? verified : null);
 }
 
 /**
  * `GET /_kitshn/logout`: drops the passkey host cookie and the path-scoped `CF_Authorization` cookie of the passkey
  * login app, then the Access logout ends the Access session of the host. A plain link works, and a forged one only
- * signs the visitor out.
+ * signs the visitor out. With `next`, Access comes back to that path of the Site, and so to its login.
  */
 function logout(request: Request): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
-  const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
+  const url = new URL(request.url);
+  const asked = url.searchParams.get("next");
+  const next = safeNext(asked, url.origin);
+  if (next === null) return fail(400, "invalid", "next is a path of this site.");
+  const location = asked === null ? ACCESS_LOGOUT_PATH : accessLogout(url.origin, next);
+  const headers = new Headers({ ...HEADERS, location });
   headers.append("set-cookie", passkeyCookie("", 0));
   if (browserContext(request))
     headers.append("set-cookie", `${RECOVERY_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
@@ -1683,7 +1696,7 @@ export function readerLoginRoute(
   if (next === null) return fail(400, "invalid", "next is a path of this site.");
   if (pathname === LOGIN_PATH && passkeyLogin) return toPasskeyLogin(next);
   // Without a proof it never goes back to `next`, which would send the visitor here again.
-  if (pathname === LOGIN_PASSKEY_PATH && !reads) return passkeyNotReady();
+  if (pathname === LOGIN_PASSKEY_PATH && !reads) return passkeyNotReady(request, next, verified);
   return signedIn(next, pathname === LOGIN_PASSKEY_PATH ? verified : null);
 }
 

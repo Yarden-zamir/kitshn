@@ -3417,16 +3417,7 @@ describe("keys of Cloudflare Access that do not load", () => {
 });
 
 describe("503 answers of a content host", () => {
-  const hostEnv = (assets: string[]): V3Env => ({
-    ...v3Env,
-    ASSETS: {
-      fetch: async (input: Request) => {
-        assets.push(new URL(input.url).pathname);
-        return new Response("<p>{{site}} is offline</p>");
-      },
-    } as Fetcher,
-  });
-  const serve = async (request: Request, answer: unknown, origin: Response | Error, env: V3Env) => {
+  const serve = async (request: Request, answer: unknown, origin: Response | Error) => {
     const stub = { publicHost: async () => answer } as unknown as Parameters<typeof serveHost>[2];
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       origin instanceof Error ? Promise.reject(origin) : origin,
@@ -3434,7 +3425,7 @@ describe("503 answers of a content host", () => {
     const logs = vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const response = await serveHost(request, env, stub);
+      const response = await serveHost(request, v3Env, stub);
       const events = logs.mock.calls
         .flat()
         .filter((each) => (each as { event?: string })?.event === "kitshn-unavailable");
@@ -3446,22 +3437,20 @@ describe("503 answers of a content host", () => {
   const browser = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
 
   it("shows the offline page to a browser and marks a sleeping machine as expected", async () => {
-    const assets: string[] = [];
     const { response, events, text } = await serve(
       new Request("https://laptop.example.com/", { headers: browser }),
       { kind: "none" },
       new Response("down", { status: 530 }),
-      hostEnv(assets),
     );
     expect(response.status).toBe(503);
-    expect(text).toBe("<p>laptop.example.com is offline</p>");
+    expect(text).toContain("The kitchen is closed");
+    expect(text).toContain("laptop.example.com");
     expect(Object.fromEntries(response.headers)).toMatchObject({
       "content-type": "text/html; charset=utf-8",
       "retry-after": "60",
       "cache-control": "no-store",
       "x-kitshn-unavailable": "origin-offline",
     });
-    expect(assets).toEqual(["/offline.html"]);
     expect(events).toEqual([{ event: "kitshn-unavailable", reason: "origin-offline", originStatus: 530 }]);
   });
 
@@ -3473,13 +3462,7 @@ describe("503 answers of a content host", () => {
       }),
       new Request("https://laptop.example.com/api/pairing", { method: "POST", headers: browser, body: "{}" }),
     ]) {
-      const assets: string[] = [];
-      const { response, events, text } = await serve(
-        request,
-        { kind: "none" },
-        new Error("offline"),
-        hostEnv(assets),
-      );
+      const { response, events, text } = await serve(request, { kind: "none" }, new Error("offline"));
       expect(response.status).toBe(503);
       expect(text).toBe("laptop.example.com does not answer.");
       expect(Object.fromEntries(response.headers)).toMatchObject({
@@ -3488,24 +3471,20 @@ describe("503 answers of a content host", () => {
         "cache-control": "no-store",
         "x-kitshn-unavailable": "origin-offline",
       });
-      expect(assets).toEqual([]);
       // The log names no host or path, and a refused connection has no origin status.
       expect(events).toEqual([{ event: "kitshn-unavailable", reason: "origin-offline" }]);
     }
   });
 
   it("marks a broken host as a kitshn incident, apart from an offline machine", async () => {
-    const assets: string[] = [];
     const { response, events } = await serve(
       new Request("https://twice.example.com/", { headers: browser }),
       { kind: "broken", reason: "several cards claim twice.example.com" },
       new Response("unused"),
-      hostEnv(assets),
     );
     expect(response.status).toBe(503);
     expect(response.headers.get("x-kitshn-unavailable")).toBe("broken");
     expect(events).toEqual([{ event: "kitshn-unavailable", reason: "broken" }]);
-    expect(assets).toEqual([]);
   });
 });
 

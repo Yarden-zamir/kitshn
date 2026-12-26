@@ -5948,7 +5948,7 @@ describe("parity routes", () => {
       };
       const signOut = async (now: number) => {
         ended.length = 0;
-        const answer = await signOutAll(sql, now, client as never, () => {});
+        const answer = await signOutAll(sql, "owner" as MemberId, now, client as never, () => {});
         return ((await answer.json()) as { data: { left: string[] } }).data.left;
       };
       const now = Date.now();
@@ -6616,6 +6616,16 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       frameReason: expect.stringContaining("frame-ancestors"),
     });
     expect((await check("frame-ancestors 'self'")).frameable).toBe(false);
+  });
+
+  it("takes no title and no icon from a page that kitshn wrote itself", async () => {
+    const object = await seed();
+    const page = html("<title>Closed for now · kitshn</title>", { "x-kitshn-page": "stopped" });
+    await web(object, (sites) => sites.routes.set("https://app.example.com/", page));
+    expect((await meta(object, "ana", "app", "?refresh=1")).body).toMatchObject({
+      title: null,
+      faviconUrl: null,
+    });
   });
 
   it("fetches only the card's own address, never an IP literal, a private name or a downgrade", async () => {

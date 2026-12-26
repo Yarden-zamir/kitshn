@@ -24,6 +24,8 @@ import {
   tryOut,
   type OperationRequest,
   type SeveralCall,
+  CODE,
+  requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
@@ -399,7 +401,18 @@ import {
   type FirstDeploy,
   type RepoApp,
 } from "./first-deploy.ts";
-import { connectAgainLines, cutOffComputer, newJoinCode, storeJoin } from "./join.ts";
+import {
+  joinHeadline,
+  joinLines,
+  codeOf,
+  codeRequests,
+  endCode,
+  cutOffComputer,
+  endCodes,
+  newJoinCode,
+  storeJoin,
+  sweepJoins,
+} from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
@@ -1370,7 +1383,7 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
-    isLocalCall(call) ? plugins.combined?.()?.prepare() : null,
+    isLocalCall(call) || call.op === "machine.join" ? plugins.combined?.()?.prepare() : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -1595,7 +1608,10 @@ async function run(
   const pageDraft = draft?.siteDrop;
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
-    : changeInputs(call, { shows: shows ?? {}, ask });
+    : call.op === "machine.join"
+      ? // Its title says the inputs.
+        (names) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, now)
+      : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
     text,
@@ -1604,6 +1620,7 @@ async function run(
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     inputs,
     ...(moved ? { headline: moved.headline } : {}),
+    ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
@@ -1663,7 +1680,8 @@ async function run(
           },
         }
       : {}),
-    ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
+    // One approval lets one computer in, never later ones.
+    ...(requestedWire || call.op === "card.look" || call.op === "machine.join" ? { oneUse: true } : {}),
     ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
@@ -1675,9 +1693,6 @@ async function run(
     ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
     ...(call.op === "machine.join" && call.input.placeId !== undefined
       ? {
-          // One approval lets one computer in, never later ones.
-          oneUse: true,
-          lines: connectAgainLines(call.input.cutOff === true),
           beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
         }
       : {}),
@@ -1769,10 +1784,12 @@ async function run(
   // A page that brings its files has a gate of its own. Undo that brings a share back is sharing, as a new Room with
   // shares is.
   const asks =
-    isLocalCall(call) &&
-    !draft &&
-    !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
-    !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
+    // Cutting off a stolen computer cannot wait for anybody.
+    (call.op === "machine.join" && call.input.cutOff !== true) ||
+    (isLocalCall(call) &&
+      !draft &&
+      !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
+      !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0));
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   const attempt =
     isLocalCall(call) && !draft
@@ -1795,7 +1812,18 @@ async function run(
           plugins.command,
           asks ? severalOf(sql, call.op, graph, caller, plugins) : null,
         );
-  if (gated.kind === "ask") return gated.outcome;
+  if (gated.kind === "ask") {
+    // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
+    const { result } = gated.outcome;
+    if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
+      const { placeId } = call.input;
+      const asked = requestedAt(sql, result.askId);
+      const earlier = (code: Parameters<Parameters<typeof endCodes>[2]>[0]) =>
+        code.request !== undefined && code.placeId === placeId && asked !== null && code.createdAt <= asked;
+      storage.transactionSync(() => endCodes(sql, now, earlier));
+    }
+    return gated.outcome;
+  }
   check(gated.id !== null);
   const used = gated.approval;
   if (restart && call.op === "pause.set") {
@@ -1846,8 +1874,20 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       gated.use(now);
-      const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
-      plugins.command?.confirm(result.data, used?.id);
+      const result = joinMachine(
+        sql,
+        graph,
+        caller,
+        call.input,
+        joinCode,
+        {
+          request: used?.id ?? gated.id ?? undefined,
+          login: caller.login?.login,
+          signIn: caller.signIn,
+        },
+        now,
+      );
+      plugins.command?.confirm(result.data, gated.id ?? undefined);
       return result;
     });
     // A join code changes no row of the map until a machine trades it, unless the present computer is cut off now.
@@ -4923,7 +4963,10 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
     if (
-      (spec.op === "wire.set" || spec.op === "wire.share" || spec.op === "wire.delete") &&
+      (spec.op === "wire.set" ||
+        spec.op === "wire.share" ||
+        spec.op === "wire.delete" ||
+        spec.op === "machine.join") &&
       spec.answer?.duration === "once" &&
       !spec.answer.grants?.length &&
       spec.usedAt === null &&
@@ -4935,6 +4978,11 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
         events: [{ event: { type: "graph.changed", changeId: null }, to: askAudience(graph, ask, now) }],
       };
     }
+  }
+  // It ran when it gave a join code. Until a computer uses that, taking it back still stops everything.
+  if (ask.state === "approved" && endCode(sql, askId, now)) {
+    sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId);
+    return { result: { ok: true, data: {} }, events: [] };
   }
   // The page of a request that ended leads to the one that takes its place.
   if (ask.state === "pending" && askState(sql, graph, ask, now) === "expired")
@@ -5034,6 +5082,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
+      if (spec.usedAt !== null && spec.op === "machine.join")
+        return step(CODE[codeOf(sql, ask.id, now)], { kind: "verify", reason: "consumed" });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
@@ -5420,7 +5470,8 @@ function joinMachine(
   caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
-  approved: boolean,
+  /** What let it run, an approval of one person or the request of several, and the login that gets the code. */
+  by: Pick<Parameters<typeof storeJoin>[3], "request" | "login" | "signIn">,
   now: number,
 ): { readonly data: OpOutput<"machine.join">; readonly changeId: ChangeId | null } {
   const roomId = input.roomId ?? null;
@@ -5430,6 +5481,13 @@ function joinMachine(
     knownMachine(graph, placeId);
     const changeId = input.cutOff ? cutOffComputer(sql, graph, placeId, caller.memberId, now) : null;
     const clientId = input.cutOff ? null : (placeMachines(graph).get(placeId)?.clientId ?? null);
+    const { roomId } = getCard(graph, placeId);
+    // A Pause ends each code on an approval, so this one would be over already.
+    if (by.request !== undefined && pauseModeOf(sql) !== "off") {
+      sweepJoins(sql, now, placeId);
+      const noCode = "The old computer is cut off. Ask for a join code after Resume.";
+      return { data: { token: null, expiresAt: now, roomId, placeId, noCode }, changeId };
+    }
     const expiresAt = storeJoin(
       sql,
       code,
@@ -5439,12 +5497,11 @@ function joinMachine(
         roomId: null,
         createdBy: caller.memberId,
         createdPasskey: caller.passkey,
-        approved,
+        ...by,
         again: { clientId },
       },
       now,
     );
-    const { roomId } = getCard(graph, placeId);
     return { data: { token: code.token, expiresAt, roomId, placeId }, changeId };
   }
   // Known before the machine trades the code, so the map can follow the new place card as it lands.
@@ -5458,7 +5515,7 @@ function joinMachine(
       roomId,
       createdBy: caller.memberId,
       createdPasskey: caller.passkey,
-      approved,
+      ...by,
     },
     now,
   );

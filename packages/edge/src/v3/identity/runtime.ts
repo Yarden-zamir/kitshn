@@ -252,7 +252,9 @@ export function runtimeRequests(
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
         .exec<{ id: string }>(
-          "SELECT id FROM request_parents WHERE closed IS NULL OR id=? ORDER BY expires_at,id LIMIT 257",
+          // Not one condition with OR, and not UNION: both would read every request of the last week.
+          `SELECT id FROM (SELECT id, expires_at FROM request_parents WHERE closed IS NULL
+            UNION ALL SELECT id, expires_at FROM request_parents WHERE id=? AND closed IS NOT NULL) ORDER BY expires_at,id LIMIT 257`,
           opened ?? null,
         )
         .toArray();

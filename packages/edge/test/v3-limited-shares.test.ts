@@ -194,6 +194,7 @@ const PLUGIN_ASKS = [
   "github.resolve_repo",
   "plugins.list",
   "identity.status",
+  "place.update",
   "exec.run",
   "exec.forward",
   ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
@@ -319,6 +320,8 @@ const runtime = {
     connected: () => true,
     osUser: () => "kitshn",
     sshCertificate: async () => "cert",
+    update: () => ({ why: "open", since: 1, count: 1, open: [{ jobId: "j1" }] }),
+    closeForUpdate: () => true,
   },
   stats: { connected: () => true, stats: async () => ({}) },
   events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
@@ -378,6 +381,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     ...mapOperations,
     "wire.set",
     "wire.delete",
+    "machine.join",
     ...PLUGIN_ASKS,
     ...SHOWS_WHAT_ONE_SEES,
   ];

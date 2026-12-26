@@ -35,6 +35,7 @@ import {
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
+  REQUEST_STANDING,
 } from "./identity-migration.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
 import {
@@ -1105,6 +1106,7 @@ export const ADDITIONS: readonly Addition[] = [
   REQUEST_HISTORY_ADDITION,
   PAST_REQUESTS_ADDITION,
   REQUEST_HISTORY_REPAIR,
+  REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
     when: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'",

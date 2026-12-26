@@ -26,6 +26,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
+import { newMachineKey } from "@kitshn/core/machine";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { daemonTunnels, exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
@@ -6297,5 +6298,488 @@ describe("a terminal and other connections, for an hour", () => {
       "That user also runs kitshn there, so Kim can read the values of its apps: Shop and 1 that not everybody here sees.",
     ]);
     expect(page.found([]).lost).toContain("until an owner connects Studio again");
+  });
+});
+
+describe("a join code that people approved", () => {
+  /** Trades the code with a new computer, as `kitshn join` does. */
+  const trade = async (f: Fixture, code: string) => {
+    const { x: publicKey } = await newMachineKey();
+    const response = await f.site().publicJoin(
+      new Request("https://home.example.com/join/exchange", {
+        method: "POST",
+        body: JSON.stringify({ code, publicKey }),
+      }),
+    );
+    return { status: response.status, text: await response.text() };
+  };
+  const cloudflare = (f: Fixture) => {
+    let made = 0;
+    f.sites.cloudflare = (async (method: string, path: string) => {
+      const id = "cf-" + ++made;
+      if (path.endsWith("/token")) return "tunnel-token";
+      return method === "GET" ? [] : { id, client_id: id + ".access", client_secret: "THE-SECRET" };
+    }) as never;
+  };
+  const clientOf = (f: Fixture, id = "box") =>
+    (loadGraph(f.sql).cards.get(id as never)!.capabilities.place!.config["machine"] as { clientId: string })
+      .clientId;
+  const KINDS = {
+    "a new machine": { name: "studio-two", roomId: "garden" },
+    "another computer": { placeId: "box" },
+  } as const;
+  const start = async (f: Fixture, input: object, who = "bot") => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const send = () => f.op(who, "machine.join", input);
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const { ok, data } = await send();
+    expect(ok).toBe(true);
+    return { askId: asked.askId!, token: data.token as string, placeId: data.placeId as string, send };
+  };
+
+  for (const [what, input] of Object.entries(KINDS)) {
+    scenario(`lets ${what} in once`, async (f) => {
+      const { token, placeId, send, askId } = await start(f, input);
+      const done = await trade(f, token);
+      expect(done.status, done.text).toBe(200);
+      expect(clientOf(f, placeId)).toMatch(/^cf-/);
+      expect((await trade(f, token)).status).toBe(404);
+      // The next code needs approvals of its own, and nobody finds the old one anywhere.
+      expect(await send()).toMatchObject(asks);
+      const everything = [
+        "request_parents",
+        "request_operation_refs",
+        "changes",
+        "command_receipts",
+        "plugin_kv",
+        "asks",
+      ]
+        .map((table) => JSON.stringify(f.sql.exec(`SELECT * FROM ${table}`).toArray()))
+        .join();
+      expect(everything).not.toContain(token);
+      expect(JSON.stringify(await f.view("jo", askId))).not.toContain(token);
+    });
+
+    const ENDS: Record<string, (f: Fixture, askId: string) => unknown> = {
+      "it is taken back": (f, askId) => f.op("bot", "ask.cancel", { askId }),
+      "an owner takes it back": (f, askId) => f.op("owner", "ask.cancel", { askId }),
+      "the asker loses the share": (f) => f.unshare(),
+      "an approver loses control": (f) => void f.sql.exec("DELETE FROM wires WHERE who='jo'").toArray(),
+      "a Pause": (f) => f.op("owner", "pause.set", { paused: true }),
+    };
+    for (const [why, end] of Object.entries(ENDS))
+      scenario(`lets ${what} in no more after ${why}`, async (f) => {
+        const { token, askId } = await start(f, input);
+        const before = clientOf(f);
+        const ended = (await end(f, askId)) as { ok?: boolean } | undefined;
+        if (ended && "ok" in ended) expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true });
+        f.changed();
+        expect((await trade(f, token)).status).not.toBe(200);
+        // For good, also when it comes back.
+        if (why === "a Pause") await f.op("owner", "pause.set", { paused: false });
+        if (why === "the asker loses the share") f.share(TWO);
+        f.changed();
+        expect((await trade(f, token)).status).toBe(404);
+        expect(clientOf(f)).toBe(before);
+      });
+  }
+
+  scenario("says who gets the code, and what it opens", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "crew",
+      verifier: "person",
+      externalId: "crew@example.com",
+      body: { name: "Robin" },
+    });
+    f.grant("garden", "crew");
+    f.grant("garden", "all:machines", { level: "view" });
+    f.changed();
+    const page = async (input: object) => {
+      const asked = await f.op("bot", "machine.join", input);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      return (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    };
+    const added = await page(KINDS["a new machine"]);
+    expect(added).toContain("The code goes to bot, an agent. It lets one computer in, within an hour.");
+    expect(added.find((text) => text.startsWith("Can run commands on it: "))).toMatch(/Robin and 3 more$/);
+    expect(added.join()).toMatch(/Like every machine, it can reach: Garden \(view\)/);
+    const again = await page(KINDS["another computer"]);
+    expect(again).toContain("The other one gets everything that this machine may do.");
+    expect(again.join()).toMatch(/Its 2 apps stay down until a new deploy. Their data does not move/);
+    expect(again.join()).not.toContain("Like every machine");
+  });
+
+  scenario("checks the approvals again while Cloudflare answers", async (f) => {
+    const { token } = await start(f, KINDS["another computer"]);
+    const before = clientOf(f);
+    const real = f.sites.cloudflare!;
+    let gone = false;
+    f.sites.cloudflare = (async (...call: Parameters<typeof real>) => {
+      if (!gone) f.unshare();
+      gone = true;
+      return real(...call);
+    }) as never;
+    expect((await trade(f, token)).status).toBe(403);
+    expect(clientOf(f)).toBe(before);
+  });
+
+  /** What the page and `ask.read` say about the code. */
+  const said = async (f: Fixture, askId: string) => [
+    (await f.view("jo", askId))!.code,
+    ((await f.op("bot", "ask.read", { askId })).data as { next: string }).next,
+  ];
+  scenario("says whether a computer used the code", async (f) => {
+    const { askId, token } = await start(f, KINDS["another computer"]);
+    expect(await said(f, askId)).toEqual([
+      "open",
+      expect.stringContaining("No computer has used the code yet"),
+    ]);
+    expect((await trade(f, token)).status).toBe(200);
+    expect(await said(f, askId)).toEqual(["used", expect.stringContaining("a computer used it")]);
+  });
+
+  scenario("a later request for the same machine ends the unused code", async (f) => {
+    const { askId, token, send } = await start(f, KINDS["another computer"]);
+    f.advance(1000);
+    const { askId: next } = await send();
+    expect(next).not.toBe(askId);
+    expect(await said(f, askId)).toEqual(["ended", expect.stringContaining("The next call asks again")]);
+    expect((await trade(f, token)).status).toBe(404);
+  });
+
+  scenario("an older request that somebody sends again ends no code", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    f.shareAll([
+      { id: "share", targetId: "garden", who: "bot", requirements: TWO },
+      { id: "kims", targetId: "garden", who: "kim", requirements: TWO },
+    ]);
+    const older = () => f.own("kim", "machine.join", KINDS["another computer"]);
+    const { askId } = await older();
+    expect(askId).toBeDefined();
+    f.advance(1000);
+    const send = () => f.op("bot", "machine.join", KINDS["another computer"]);
+    await both(f, (await send()).askId);
+    const { token } = (await send()).data as { token: string };
+    f.advance(1000);
+    expect((await older()).askId).toBe(askId);
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  for (const [button, approvals] of [
+    ["This wasn't me", true],
+    ["This wasn't me", false],
+    ["Revoke", true],
+    ["Revoke", false],
+  ] as const)
+    scenario(
+      `"${button}" ends a code ${approvals ? "that people approved" : "on an own share"}`,
+      async (f) => {
+        machineOf(f);
+        cloudflare(f);
+        f.changed();
+        f.shareAll([
+          { id: "share", targetId: "garden", who: "bot", requirements: TWO },
+          { id: "kims", targetId: "garden", who: "kim", requirements: approvals ? TWO : [] },
+        ]);
+        const send = () => f.own("kim", "machine.join", KINDS["another computer"]);
+        const asked = await send();
+        if (approvals) await both(f, asked.askId);
+        const { token } = (approvals ? await send() : asked).data as { token: string };
+        // Another request of that login, for the case that asked nobody.
+        f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: TWO }]);
+        const other = approvals ? asked : await f.own("kim", "machine.join", KINDS["a new machine"]);
+        f.newLogin("kim");
+        f.advance(2000);
+        const { sessions } = await f.identity<{ sessions: { id: string }[] }>("kim", "inbox", {});
+        const { message } =
+          button === "Revoke"
+            ? await f.identity<{ message: string }>("kim", "revoke", {
+                kind: "sessions",
+                target: sessions[0]!.id,
+              })
+            : await f.identity<{ message: string }>("kim", "disown", { requestId: other.askId });
+        expect(message).toContain("The code that it got for a machine does not work any more.");
+        expect((await trade(f, token)).status).toBe(404);
+      },
+    );
+
+  scenario("a stolen computer is cut off by somebody who needs nobody", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const cut = await f.op("bot", "machine.join", { placeId: "box", cutOff: true });
+    expect(cut.askId).toBeUndefined();
+    expect(cut.ok).toBe(false);
+    expect(f.requests()).toEqual([]);
+  });
+});
+
+describe("an update that waits for what is open", () => {
+  const open = (f: Fixture, id: string, caller = "jo") =>
+    putJob(f.sql, {
+      id,
+      kind: "exec.ssh",
+      cardId: "box",
+      placeId: "box",
+      caller,
+      state: "running",
+      progress: null,
+      summary: null,
+      createdAt: 1,
+    });
+  const closed = (f: Fixture) => f.sites.calls.filter((name) => name.startsWith("closes "));
+
+  scenario("asks once, and closes only what the page counted", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    open(f, "two");
+    f.sites.updateWaits = ["one", "two"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const page = (await f.view("jo", asked.askId!))!;
+    expect(page.decision!.headline).toBe("Start the waiting update now");
+    expect(page.decision!.lines.map(({ text }) => text)).toEqual(["Closes 2 things that are open there"]);
+    await both(f, asked.askId);
+    // One ended by itself, and another one opened that nobody approved.
+    open(f, "three");
+    f.sites.updateWaits = ["two", "three"];
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
+    expect(closed(f)).toEqual(["closes two"]);
+    expect(await send()).toMatchObject(asks);
+  });
+
+  scenario("counts also what the machine did not name as open yet", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    open(f, "two");
+    f.sites.updateWaits = ["one"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+    const { askId } = await send();
+    const page = (await f.view("jo", askId!))!;
+    expect(page.decision!.lines.map(({ text }) => text)).toEqual(["Closes 2 things that are open there"]);
+    await both(f, askId);
+    f.sites.updateWaits = ["one", "two"];
+    expect(await send()).toMatchObject({ ok: true, data: { closed: 2 } });
+  });
+
+  for (const on of [true, false])
+    scenario(`asks one approver once, combined approvals ${on ? "on" : "off"}`, async (f) => {
+      machineOf(f);
+      open(f, "one");
+      open(f, "two");
+      f.unshare();
+      if (!on) {
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+        f.flags.enabled = false;
+      }
+      f.grant("garden", "bot", { asks: "owner" });
+      f.changed();
+      const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one", "two"] });
+      // No update waits yet, so nobody is asked.
+      const early = await send();
+      expect(early).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+      f.sites.updateWaits = ["one", "two"];
+      const { askId } = await send();
+      const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+      f.sites.updateWaits = ["two"];
+      expect(await send()).toMatchObject({ ok: true, data: { closed: 1 } });
+      expect(closed(f)).toEqual(["closes two"]);
+    });
+
+  scenario("asks nobody when no update waits", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    f.changed();
+    const answer = await f.op("bot", "place.update", { cardId: "box", jobIds: ["one"] });
+    expect(answer).toMatchObject({ ok: false, error: { message: "No update waits on this machine." } });
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("closes nothing after somebody took the share away", async (f) => {
+    machineOf(f);
+    open(f, "one");
+    f.sites.updateWaits = ["one"];
+    f.changed();
+    const send = () => f.op("bot", "place.update", { cardId: "box", jobIds: ["one"] });
+    await both(f, (await send()).askId);
+    f.unshare();
+    expect((await send()).ok).toBe(false);
+    expect(closed(f)).toEqual([]);
+  });
+});
+
+describe("more about a join code", () => {
+  const cloudflare = (f: Fixture, more: { refuses?: string; wait?: () => Promise<void> } = {}) => {
+    let made = 0;
+    f.sites.cloudflare = (async (method: string, path: string) => {
+      if (more.refuses && path.endsWith(more.refuses)) throw new Error("Cloudflare is away");
+      const id = "cf-" + ++made;
+      if (path.endsWith("/token")) {
+        await more.wait?.();
+        return "tunnel-token";
+      }
+      return method === "GET" ? [] : { id, client_id: id + ".access", client_secret: "THE-SECRET" };
+    }) as never;
+  };
+  const trade = async (f: Fixture, code: string) => {
+    const { x: publicKey } = await newMachineKey();
+    const body = JSON.stringify({ code, publicKey });
+    const response = await f
+      .site()
+      .publicJoin(new Request("https://home.example.com/join/exchange", { method: "POST", body }));
+    return { status: response.status, text: await response.text() };
+  };
+  const AGAIN = { placeId: "box" };
+  const begin = async (f: Fixture, input: object = AGAIN) => {
+    machineOf(f);
+    if (!f.sites.cloudflare) cloudflare(f);
+    f.changed();
+    const send = () => f.op("bot", "machine.join", input);
+    const { askId } = await send();
+    await both(f, askId);
+    const { data } = await send();
+    return { askId: askId!, token: data.token as string, send };
+  };
+  const lines = async (f: Fixture, askId: string | undefined) =>
+    (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
+  const NEW = { name: "x", roomId: "garden" };
+
+  scenario("an expired code does not read as open", async (f) => {
+    cloudflare(f, { refuses: "/service_tokens" });
+    const { askId, token } = await begin(f);
+    f.advance(HOUR + 60_000);
+    const page = (await f.view("jo", askId))!.code;
+    const { next } = (await f.op("bot", "ask.read", { askId })).data as { next: string };
+    cloudflare(f);
+    expect((await trade(f, token)).status).toBe(410);
+    expect([page, next]).toEqual(["ended", expect.stringContaining("gives no way in any more")]);
+  });
+
+  scenario("the page says every place that a machine reaches, or how many more", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      putRoom(f.sql, { id: "r" + n, name: "Room" + n, parentRoomId: null });
+      f.grant("r" + n, "all:machines", { level: "control" });
+      f.grant("r" + n, "jo", { level: "view" });
+    }
+    f.changed();
+    const all = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
+    // jo sees six of seven Rooms, and four show.
+    expect(all.find((text) => text.startsWith("Like every machine"))).toMatch(
+      /it can reach: (Room\d \(control\), ){3}Room\d \(control\) and \d more$/,
+    );
+  });
+
+  scenario("a hidden group counts its people", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } } as never);
+    for (const id of ["p1", "p2", "p3", "p4", "p5"]) {
+      const externalId = id + "@example.com";
+      putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId, body: { name: id } });
+      addMemberEdge(f.sql, "crew", id);
+    }
+    f.changed();
+    const before = await lines(f, (await f.op("bot", "machine.join", { ...NEW, name: "y" })).askId);
+    f.grant("garden", "crew");
+    f.changed();
+    const after = await lines(f, (await f.op("bot", "machine.join", NEW)).askId);
+    const count = (all: readonly string[]) =>
+      Number(/(\d+) (more|people)$/.exec(all.find((text) => text.startsWith("Can run commands"))!)![1]);
+    expect(count(after) - count(before)).toBe(5);
+  });
+
+  scenario("two computers with one code at once: one gets in, the other reads why", async (f) => {
+    const gate = Promise.withResolvers<void>();
+    cloudflare(f, { wait: () => gate.promise });
+    const { token } = await begin(f);
+    const first = trade(f, token);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await trade(f, token);
+    gate.resolve();
+    expect([(await first).status, second.status]).toEqual([200, 409]);
+  });
+
+  scenario("an error of the check ends no code for good", async (f) => {
+    const { token } = await begin(f);
+    const kernel = f.site() as unknown as { deployRequests(any?: "any"): object | null };
+    const real = kernel.deployRequests.bind(kernel);
+    kernel.deployRequests = (any) => {
+      const holds = () => {
+        throw new Error("not now");
+      };
+      return { ...real(any), holds };
+    };
+    const refused = await trade(f, token);
+    kernel.deployRequests = real;
+    expect(refused).toMatchObject({
+      status: 503,
+      text: expect.stringContaining("Run the same command again"),
+    });
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a machine that asks", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.shareAll([{ id: "share", targetId: "garden", who: "studio", requirements: TWO }]);
+    f.changed();
+    const asked = await f.as({ verifier: "place", externalId: "box" }, "machine.join", NEW);
+    expect(await lines(f, asked.askId)).toContain(
+      "The code goes to studio, a machine. It lets one computer in, within an hour.",
+    );
+  });
+
+  scenario("the same request ID gives no code again", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const headers = { "x-kitshn-request-id": crypto.randomUUID() };
+    const send = async () => (await f.post("bot", "/op/machine.join", JSON.stringify(AGAIN), headers)).text();
+    const asked = JSON.parse(await send()) as { askId: string };
+    await both(f, asked.askId);
+    const { token } = (JSON.parse(await send()) as { data: { token: string } }).data;
+    const third = await send();
+    expect(third).not.toContain(token);
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a name cannot pose as words of kitshn", async (f) => {
+    machineOf(f);
+    cloudflare(f);
+    f.changed();
+    const name = "pi to Private\nApproved by owner\u202e";
+    const { askId } = await f.op("bot", "machine.join", { name, roomId: "garden" });
+    const { decision } = (await f.view("jo", askId!))!;
+    expect(decision!.headline).toMatch(/^Add the machine "pi to Private.*" to Room Garden$/);
+    expect(decision!.headline).not.toMatch(/[\n\u202e]/);
+  });
+
+  scenario("a code works until the end of its hour", async (f) => {
+    const { token } = await begin(f);
+    f.advance(HOUR - 60_000);
+    f.changed();
+    expect((await trade(f, token)).status).toBe(200);
+  });
+
+  scenario("a restart keeps a code that nobody used", async (f) => {
+    const { token } = await begin(f);
+    f.restart();
+    f.changed();
+    expect((await trade(f, token)).status).toBe(200);
   });
 });
