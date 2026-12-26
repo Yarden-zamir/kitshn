@@ -415,6 +415,9 @@ it("says who took the request back", () => {
   expect(shown({ takenBackBy: "Robin" })).toContain("Robin took it back, so nothing happened.");
   // An older kitshn does not say who.
   expect(shown({})).toContain("It was taken back, so nothing happened.");
+  expect(shown({ state: "stale", endedByPause: true })).toContain(
+    "kitshn was paused, which ended it, so nothing happened. It can be asked again.",
+  );
 });
 
 it("says whether a computer used the code of a machine", () => {
