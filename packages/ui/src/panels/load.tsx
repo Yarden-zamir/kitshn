@@ -29,7 +29,8 @@ const MAX_READ_WAIT_MS = 10_000;
  * event, and wait longer after a live read that just ran. If a read takes longer, show its result and read once more so a busy stream cannot starve the view.
  */
 export function usePanelRead(
-  read: (current: () => boolean) => Promise<void>,
+  /** `live`: a live event started it, and nobody asked for it. */
+  read: (current: () => boolean, live: boolean) => Promise<void>,
   key: string | object,
   liveTick: number,
 ) {
@@ -40,9 +41,9 @@ export function usePanelRead(
   useEffect(() => {
     seen.current = liveTick;
     let generation = 0;
-    const start = () => {
+    const start = (live = false) => {
       const id = ++generation;
-      return run(() => id === generation);
+      return run(() => id === generation, live);
     };
     let loading = start();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -57,7 +58,7 @@ export function usePanelRead(
             clearTimeout(timer);
             timer = undefined;
             lastLive = Date.now();
-            loading = start();
+            loading = start(true);
           };
           // A stuck request must not block later updates. Ignore its reply once the next read starts.
           timer = setTimeout(next, MAX_READ_WAIT_MS);

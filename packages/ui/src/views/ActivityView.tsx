@@ -72,12 +72,17 @@ export function ActivityView(props: ActivityViewProps) {
   const { source, graph, cardId, onCard, liveTick, undo, nav, now } = props;
   const [lane, setLane] = useState<ActivityLane>("all");
   const [opened, setOpened] = useState<Opened | null>(null);
-  const { feed, current, notice, setNotice, reload, loadMore, loadChange, undoOne } = useHistoryFeed(
-    source,
-    laneQuery(lane, cardId),
-    undo,
-    liveTick,
-  );
+  const {
+    feed,
+    current,
+    stale: newer,
+    notice,
+    setNotice,
+    reload,
+    loadMore,
+    loadChange,
+    undoOne,
+  } = useHistoryFeed(source, laneQuery(lane, cardId), undo, liveTick);
   const stale = feed.status === "ready" && !current;
   const page = feed.status === "ready" && current ? feed.page : null;
   const items = page?.items ?? [];
@@ -136,6 +141,14 @@ export function ActivityView(props: ActivityViewProps) {
         {(lane === "all" || lane === "recovery" || lane === "deploys") && props.recovery}
         {page !== null && (lane === "deploys" || (lane === "all" && cardId !== null)) && (
           <LiveNow {...props} items={items} />
+        )}
+        {newer && page !== null && (
+          <div className="panel-note" role="status">
+            <p>New activity</p>
+            <Button size="sm" onClick={reload}>
+              Refresh
+            </Button>
+          </div>
         )}
         {(feed.status === "loading" || stale) && <p className="label view-empty">Loading activity…</p>}
         {feed.status === "failed" && (

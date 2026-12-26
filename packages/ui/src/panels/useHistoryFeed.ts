@@ -15,7 +15,6 @@ type Feed =
   | {
       readonly status: "ready";
       readonly page: HistoryResponse;
-      readonly current: () => boolean;
       /** The search query that `page` answered, so typing never flashes the previous page unfiltered. */
       readonly query: string;
       readonly key: string;
@@ -31,22 +30,34 @@ export function useHistoryFeed(
 ) {
   const [feed, setFeed] = useState<Feed>({ status: "loading" });
   const [stale, setStale] = useState(false);
+  /** How often a first page took the place of the feed. */
+  const firsts = useRef(0);
+  /** Somebody loads or loaded a page after the first, so only they start again from the top. */
+  const further = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const details = useRef(new Map<string, Promise<ChangeDetail>>());
   const queryKey = JSON.stringify(baseQuery);
 
   const key = useMemo(() => ({ source, queryKey }), [source, queryKey]);
   const reload = usePanelRead(
-    async (current) => {
+    async (current, live) => {
+      const waits = () => live && further.current;
+      if (waits()) return setStale(true);
       details.current.clear();
       setFeed((before) => (before.status === "ready" ? before : { status: "loading" }));
       try {
         const page = await source.history(baseQuery);
         if (!current()) return;
+        if (waits()) return setStale(true);
+        firsts.current += 1;
+        further.current = false;
         setStale(false);
-        setFeed({ status: "ready", page, current, key: queryKey, query: baseQuery.q ?? "", more: "idle" });
+        setFeed({ status: "ready", page, key: queryKey, query: baseQuery.q ?? "", more: "idle" });
       } catch (error) {
-        if (current()) setFeed({ status: "failed", message: messageOf(error) });
+        if (!current() || waits()) return;
+        firsts.current += 1;
+        further.current = false;
+        setFeed({ status: "failed", message: messageOf(error) });
       }
     },
     key,
@@ -56,12 +67,15 @@ export function useHistoryFeed(
   const loadMore = async () => {
     if (feed.status !== "ready" || feed.key !== queryKey || feed.more === "loading") return;
     const { page } = feed;
-    if (page.next === null || !feed.current()) return;
+    if (page.next === null) return;
+    const first = firsts.current;
+    const before = further.current;
+    further.current = true;
     setFeed({ ...feed, more: "loading" });
     try {
       const next = await source.history({ ...baseQuery, before: page.next });
-      // The filter changed while the page loaded: the new first page wins.
-      if (!feed.current()) return;
+      // The filter changed or somebody refreshed while the page loaded: the new first page wins.
+      if (first !== firsts.current) return;
       setFeed({
         ...feed,
         // A later page carries no counts: the first page's stay.
@@ -69,7 +83,8 @@ export function useHistoryFeed(
         more: "idle",
       });
     } catch (error) {
-      if (!feed.current()) return;
+      if (first !== firsts.current) return;
+      further.current = before;
       setFeed({ ...feed, more: "idle" });
       setNotice(`Could not load more: ${messageOf(error)}`);
     }

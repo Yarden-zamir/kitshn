@@ -109,8 +109,8 @@ export const FALLBACK_AFTER_MS = 5 * 60_000;
 export const DEFAULT_MAX_ATTEMPTS = 4;
 const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 60 * 60_000;
-/** The final states that `deliveries.replay` runs again. */
 const OPEN_RUNS: ReadonlySet<DeliveryState> = new Set(["pending", "leased"]);
+/** The final states that `deliveries.replay` runs again. */
 const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "canceled", "dropped"]);
 /** Final deliveries stay a week for `deliveries.list` and `deliveries.replay`, then the alarm deletes them. */
 export const DELIVERIES_KEPT_MS = 7 * 24 * 60 * 60_000;
