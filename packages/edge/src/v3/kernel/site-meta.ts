@@ -5,6 +5,7 @@ import { CARD_ICON_MAX_BYTES, addressConfigs, urlProblem, type Card, type CardId
 import { iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
 import { SiteMeta } from "../shared/reads.ts";
+import { VISITOR_PAGE_HEADER } from "../shared/visitor-page.ts";
 import * as store from "../db/store.ts";
 
 /** The `plugin_kv` kind of the cached metadata, one row per card. */
@@ -422,7 +423,10 @@ export async function refreshMeta(
     const { response, url } = fetched;
     const frame = frameCheck(response.headers, context.adminHost);
     const download = downloadReason(response.headers);
-    const isHtml = (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
+    // A page that kitshn wrote has neither the title nor the icon of the Site.
+    const isHtml =
+      !response.headers.has(VISITOR_PAGE_HEADER) &&
+      (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
     const html = isHtml ? await readCapped(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
     if (!isHtml) await response.body?.cancel();
     const parsed = html === null ? null : await parseHtml(html);

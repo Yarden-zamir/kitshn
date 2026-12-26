@@ -755,3 +755,45 @@ it("takes the headers of one connection off in both directions, and none that th
   expect(head).toMatch(/\nconnection: upgrade\r\n/);
   expect(head).toContain("upgrade: websocket");
 });
+
+it("gives a refused browser a page that names only its own account, and a program the bare status", async () => {
+  const { access, app, open, set } = await setup((socket) => socket.write(OK), { public: false });
+  set([{ ...owner, externalId: "ann@x.io", level: "view", needsPasskey: false }]);
+  access.replace(team, [{ cardId, audiences: [proof as never], paths: [] }]);
+  const login = (email: string) =>
+    new SignJWT({ email })
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer(`https://${team}`)
+      .setAudience("app")
+      .setIssuedAt(now - 10)
+      .setExpirationTime(now + 300)
+      .sign(privateKey);
+  const client = open();
+  const page = async (path: string, ...headers: string[]) => {
+    client.send([`GET ${path} HTTP/1.1`, "accept: text/html,*/*;q=0.8", ...headers].join("\r\n"));
+    const status = await client.status();
+    await until(() => client.text().includes("</html>"), "the page");
+    return [status, client.text()] as const;
+  };
+  const back = (path: string) => `returnTo=${encodeURIComponent(`https://${hostname}${path}`)}`;
+  const eve = `${ACCESS_TOKEN_HEADER}: ${await login("eve@x.io")}`;
+
+  const [status, text] = await page("/a?b=1", eve);
+  expect(status).toBe(403);
+  expect(text).toContain("x-kitshn-page: private");
+  expect(text).toContain("Signed in as <b>eve@x.io</b>");
+  expect(text).toContain(back("/a?b=1"));
+  expect(text).not.toContain("ann@");
+  // Two slashes name no other host.
+  expect((await page("//evil.example/", eve))[1]).toContain(back("//evil.example/"));
+  expect((await page("/"))[1]).not.toMatch(/Signed in as|logout/);
+
+  client.send(`GET / HTTP/1.1\r\n${eve}`);
+  expect(await client.status()).toBe(403);
+  expect(client.text()).not.toContain("html");
+
+  app.close();
+  await once(app, "close");
+  const ann = `${ACCESS_TOKEN_HEADER}: ${await login("ann@x.io")}`;
+  expect(await page("/", ann)).toEqual([502, expect.stringContaining("The kitchen is closed")]);
+});

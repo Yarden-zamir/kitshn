@@ -47,6 +47,7 @@ import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { atKitshn } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
+import { forVisitor, pages } from "@kitshn/edge/visitor-page";
 import { snapshotDigest, type MovingData } from "@kitshn/edge/site-data";
 import { BEAM_CLOSE_WAIT_MS, BEAM_IDLE_TIMEOUT_MS, receive } from "./beam.ts";
 import { receiveBundle } from "./compose.ts";
@@ -307,7 +308,12 @@ export function serveSite(
     // A folder with the name of a script answers with its page or its listing. That is no script.
     if (file && "file" in file && isHashedAsset(file.file)) found = file;
   }
-  if (found === null) return new Response("Not found.", { status: 404, headers });
+  if (found === null)
+    return forVisitor(
+      request,
+      new Response("Not found.", { status: 404, headers }),
+      pages.missing(url.pathname !== "/"),
+    );
   if ("listing" in found) {
     headers.set("content-type", "text/html; charset=utf-8");
     return new Response(request.method === "HEAD" ? null : listingPage(found.listing, url.pathname), {
@@ -617,7 +623,11 @@ export function sitePlugin({
           const revision = currentRelease(data, cardId);
           const current = record(cardId, revision);
           if (current === null || revision === null)
-            return new Response("This site has no release yet.", { status: 503 });
+            return forVisitor(
+              request,
+              new Response("This site has no release yet.", { status: 503 }),
+              pages.empty(null),
+            );
           const response = serveSite(current, join(releasesOf(data, cardId), revision), request, () => {
             const before = releaseBefore(data, cardId);
             const old = before && Date.now() < before.until ? record(cardId, before.release) : null;

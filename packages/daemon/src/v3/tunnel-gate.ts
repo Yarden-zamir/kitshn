@@ -10,6 +10,7 @@ import {
 import { connect, createServer as createListener, type Socket } from "node:net";
 import { type JWTPayload, decodeJwt, jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { pages, visitorHeaders, visitorHtml, wantsPage } from "@kitshn/edge/visitor-page";
 import { cut, endTogether, onceOver } from "../ends.ts";
 import { Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
@@ -46,6 +47,8 @@ interface Ending {
   /** Whether a part of the answer is out already. */
   readonly begun: () => boolean;
   readonly refuse: () => void;
+  /** The address of the person behind a verified login. */
+  person?: string;
 }
 
 /** Headers of one connection. Node reads and writes `Transfer-Encoding` itself, so a body keeps its frame. */
@@ -146,9 +149,38 @@ export async function tunnelGate(
     say(`${method ?? "GET"} to an app of ${route.plugin}: ${why}`);
   /** Without a word from kitshn nobody can be let in, but that is no refusal of this visitor. */
   const refusal = () => (grants.authority() ? 403 : 503);
-  const answer = (res: ServerResponse, status: number) => {
-    res.writeHead(status, status === 503 ? { "retry-after": "10" } : {});
-    res.end();
+  /** `person`: the verified address of the visitor. Only a browser gets a page. A program gets the bare status. */
+  const answer = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    status: number,
+    person: string | null = null,
+  ) => {
+    const headers = status === 503 ? { "retry-after": "10" } : {};
+    // Not relative to the host: a path that starts with `//` would name another one.
+    const address = `https://${req.headers.host}${req.url}`;
+    const parses = req.url?.startsWith("/") && URL.canParse(address);
+    if (!parses || !wantsPage(req.method, req.headers.accept)) {
+      res.writeHead(status, headers);
+      res.end();
+      return;
+    }
+    const url = new URL(address);
+    const shown =
+      status === 403
+        ? pages.private(url, person, { how: "access", stale: req.headers[ACCESS_TOKEN_HEADER] !== undefined })
+        : status === 503
+          ? pages.broken("kitshn cannot check now who may open this.")
+          : pages.offline("The app at this address does not answer.");
+    const body = visitorHtml(url.hostname, shown);
+    res.writeHead(status, {
+      ...headers,
+      ...visitorHeaders(shown),
+      "cache-control": "private, no-store",
+      vary: "Accept",
+      "content-length": Buffer.byteLength(body),
+    });
+    res.end(req.method === "HEAD" ? undefined : body);
   };
   /** The answer to an upgrade that did not become a stream. */
   const decline = (client: Socket, status: number) =>
@@ -277,6 +309,7 @@ export async function tunnelGate(
       if (typeof token === "string") {
         const visitor = await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys);
         Object.assign(passed, { visitor, login: visitor && decodeJwt(token), rules: access.rulesOf(cardId) });
+        if (visitor?.verifier === "person") ending.person = visitor.externalId;
       }
       admitted = () => admits(passed);
     }
@@ -311,12 +344,13 @@ export async function tunnelGate(
       res.end();
       return;
     }
-    const passed = await authorize(req, res, {
+    const ending: Ending = {
       begun: () => res.headersSent,
-      refuse: () => answer(res, refusal()),
-    });
+      refuse: () => answer(req, res, refusal(), ending.person),
+    };
+    const passed = await authorize(req, res, ending);
     if (!passed) {
-      answer(res, refusal());
+      ending.refuse();
       return;
     }
     const { route } = passed;
@@ -328,7 +362,7 @@ export async function tunnelGate(
       } catch (error) {
         // The access can end while it connects.
         if (res.headersSent || res.destroyed) return;
-        answer(res, 502);
+        answer(req, res, 502);
         failed(req.method, route, `it does not take a connection (${codeOf(error)})`);
         return;
       }
@@ -345,7 +379,7 @@ export async function tunnelGate(
         `it closed ${reply ? "in the middle of its answer" : "without an answer"} (${codeOf(error)})`,
       );
       if (res.headersSent) res.destroy();
-      else answer(res, 502);
+      else answer(req, res, 502);
     };
     const upstream = request(
       {
@@ -382,7 +416,7 @@ export async function tunnelGate(
       void forward(req, res).catch((error: unknown) => {
         say(`a request failed in the gate (${codeOf(error)})`);
         if (res.headersSent) res.destroy();
-        else answer(res, 502);
+        else answer(req, res, 502);
       }),
   );
   // `cloudflared` uses an idle connection again for up to 90 s. With the default of 5 s, a request that

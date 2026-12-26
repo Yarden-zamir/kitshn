@@ -1,4 +1,5 @@
 import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
+import { forVisitor, pages } from "./shared/visitor-page.ts";
 
 /** What `jose` finds wrong with a token itself. Any other error says nothing about it, such as keys that did not load. */
 const TOKEN_ERRORS: ReadonlySet<string> = new Set(
@@ -46,7 +47,11 @@ export function uncheckedResponse(request: Request): Response {
   const message =
     "kitshn could not check your login with Cloudflare. Signing in again does not help. Try again in a moment.";
   const init = { status: 503, headers: { "cache-control": "no-store", "retry-after": "10" } };
-  return request.headers.get("accept")?.includes("text/html")
-    ? new Response(message, init)
-    : Response.json({ ok: false, error: { code: "login-unchecked", message } }, init);
+  return forVisitor(
+    request,
+    request.headers.get("accept")?.includes("text/html")
+      ? new Response(message, init)
+      : Response.json({ ok: false, error: { code: "login-unchecked", message } }, init),
+    pages.unchecked(message),
+  );
 }

@@ -527,6 +527,13 @@ it("opens a private Site without visitor data to a passkey share, after one pass
   const out = await request("/_kitshn/logout", visit);
   expect(at(out)).toEqual([302, "/cdn-cgi/access/logout"]);
   expect(out.headers.getSetCookie().join()).toContain("__Host-kitshn-passkey-token=; Max-Age=0");
+  // Another account: Access comes back to the page, and to nothing outside this Site.
+  const returnTo = encodeURIComponent(`https://${hostname}/a?b=1`);
+  expect(at(await request("/_kitshn/logout?next=%2Fa%3Fb%3D1", visit))).toEqual([
+    302,
+    `/cdn-cgi/access/logout?returnTo=${returnTo}`,
+  ]);
+  expect((await request("/_kitshn/logout?next=//evil.com", visit)).status).toBe(400);
 
   // A public Site without a feature has none of these addresses.
   await change((sql) => share(sql));
@@ -759,6 +766,35 @@ it("says that no file arrived, and tells only a publisher how", async () => {
     `No file has arrived yet.\nPublish one with: kitshn publish <file or folder> --to ${hostname}`,
   );
   expect(await read()).toBe("No file has arrived yet.");
+});
+
+it("gives a person a page and a program the short text, with the same status", async () => {
+  const { hostname, request, headers, change } = await fixture();
+  const browser = { accept: "text/html,*/*;q=0.8" };
+  const both = async (path: string, init: Record<string, string> = {}) => {
+    const page = await request(path, { headers: { ...init, ...browser } });
+    const plain = await request(path, { headers: init });
+    expect(page.status).toBe(plain.status);
+    expect(plain.headers.get("content-type") ?? "").not.toContain("html");
+    return [page.status, page.headers.get("x-kitshn-page"), await page.text()] as const;
+  };
+  await change((sql) => {
+    sql.exec("UPDATE site_heads SET revision='' WHERE card_id=?", id);
+    sql.exec("UPDATE wires SET level='control' WHERE id='partner'");
+  });
+  expect(await both("/")).toEqual([404, "empty", expect.not.stringContaining("kitshn publish")]);
+  expect(await both("/", headers)).toEqual([404, "empty", expect.stringContaining(hostname)]);
+
+  await change((sql) => sql.exec("DELETE FROM wires WHERE id IN ('everyone','partner')"));
+  const [status, kind, html] = await both("/a?b=1", headers);
+  expect([status, kind]).toEqual([403, "private"]);
+  expect(html).toContain("Signed in as <b>partner@example.com</b>");
+  expect(html).toContain("/_kitshn/logout?next=%2Fa%3Fb%3D1");
+  // Nobody else, no Room and no card.
+  expect(html.match(/[\w.]+@[\w.]+/g)).toEqual(["partner@example.com"]);
+  const said = html.slice(html.indexOf("<main>")).replaceAll(hostname, "");
+  expect(said).not.toMatch(new RegExp(`family|${id}`));
+  expect((await both("/"))[2]).not.toContain("Signed in as");
 });
 
 it("says it only to who may open the address now, also around a stop of public pages", async () => {
