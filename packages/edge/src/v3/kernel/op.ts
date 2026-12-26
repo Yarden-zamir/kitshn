@@ -206,6 +206,7 @@ import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
   checksCallerItself,
   PluginError,
+  UnconfirmedCall,
   type OpContext,
   type PluginOff,
   type PluginOp,
@@ -809,6 +810,8 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 export function toOpError(error: unknown): OpError {
+  if (error instanceof UnconfirmedCall)
+    return { code: error.code, message: error.message, unconfirmed: true };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
