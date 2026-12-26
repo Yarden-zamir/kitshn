@@ -247,7 +247,12 @@ export class TestKitshnV3 extends KitshnV3 {
     this.background = new Background(ctx);
   }
 
+  /** Only `ring` runs the alarm. Else the one that kitshn plans for itself can come between any two steps of a test. */
+  alarmsByHand = false;
   override alarm(): Promise<void> {
+    return this.alarmsByHand ? Promise.resolve() : this.ring();
+  }
+  ring(): Promise<void> {
     return this.background.track(super.alarm());
   }
 
