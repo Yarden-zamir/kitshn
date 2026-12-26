@@ -27,6 +27,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import { lookStops, openLooks } from "./looks.ts";
+import { endCodes } from "./join.ts";
 import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
 import {
@@ -494,10 +495,12 @@ export interface EndedAccess {
   readonly closes: readonly string[];
   /** The requests whose hour is over: a look, a port or a key. */
   readonly looks: readonly string[];
+  /** The requests of the join codes that nobody can use any more. null: a code that needed no approvals. */
+  readonly codes: readonly (string | null)[];
   /** Tails that Cloudflare still has to end, and doors that stay open until their time. */
   readonly outside: ReturnType<typeof outsideOf>;
 }
-export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], outside: [] };
+export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], codes: [], outside: [] };
 /**
  * Ends what these logins have open, in the transaction that signs them out: every Pass, so nothing starts any more, each
  * Session, and each hour inside. What runs without a client goes on, and so does a deploy that started, because a stop
@@ -563,7 +566,10 @@ export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAc
   }
   const looks = openLooks(sql, now).flatMap(({ id }) => (theirs(id) ? [id] : []));
   for (const id of looks) lookStops(sql, id, now);
-  return { jobs, closes, looks, outside: outsideOf(sql, who, now) };
+  const codes = endCodes(sql, now, (code) => ends({ ...code, caller: code.createdBy })).map(
+    ({ request }) => request ?? null,
+  );
+  return { jobs, closes, looks, codes, outside: outsideOf(sql, who, now) };
 }
 
 const jobsWithSessions = (sql: SqlStorage) =>

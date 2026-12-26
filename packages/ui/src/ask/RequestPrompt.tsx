@@ -70,6 +70,11 @@ const outcomes = {
   cancelled: "It was taken back, so nothing happened.",
   denied: "Somebody denied it, so nothing happened.",
 };
+const codes: Record<NonNullable<RequestView["code"]>, string> = {
+  open: "Everybody approved. No computer has used the code yet.",
+  used: "Everybody approved, and a computer used the code.",
+  ended: "Everybody approved, but the code ended before a computer used it.",
+};
 const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. It waits for the one who asked to start it.",
   starts: "Everybody approved. kitshn starts it now.",
@@ -203,7 +208,9 @@ function Review(props: RequestPromptProps) {
             ? `${request.takenBackBy} took it back, so nothing happened.`
             : request.disowned && request.state === "cancelled"
               ? `${NOT_THEIRS}, so nothing happened.`
-              : outcomes[request.state]
+              : request.code
+                ? codes[request.code]
+                : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))

@@ -479,6 +479,10 @@ interface Plan {
   readonly text: AskText;
   /** The input that an approval binds (K-1714). */
   readonly bound: unknown;
+  /** The text that it binds, where the text of the page changes by itself. */
+  readonly boundText?: string;
+  /** Its `check` runs before anybody is asked, also where one person approves. */
+  readonly checksFirst?: true;
   readonly read: boolean;
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
@@ -575,7 +579,7 @@ async function runOnce(
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text.text, bound),
+    askBinding(plugins.askKey, plan.boundText ?? plan.text.text, bound),
   ]);
   const command = approved === null ? plugins.command : undefined;
   const replay = command?.replay();
@@ -640,6 +644,7 @@ async function runOnce(
         inputs,
         ...(run === undefined ? {} : { run }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
+        ...(plan.checksFirst ? { beforeAsk: () => plan.check(true) } : {}),
       },
       paused,
       now,
@@ -991,18 +996,24 @@ function planOf(
           ? [{ jobId, what: openWork(job, follows), who: null }]
           : [],
       );
+      // A Job that the machine does not call open yet can be open once somebody approved, so it counts too.
+      const listed = work.length + input.jobIds.length - asked().length;
       const said =
-        work.length === 0
+        listed === 0
           ? "what is open"
-          : named.length === work.length
+          : named.length === listed
             ? openText({ count: named.length, open: named })
-            : `${work.length} open ${work.length === 1 ? "thing" : "things"}`;
+            : `${listed} open ${listed === 1 ? "thing" : "things"}`;
       let jobIds: JobId[] = [];
       let marked: JobId[] = [];
       return {
         op,
         requirements,
         text: textOf(input, card, requirements, { work: said }),
+        // The approvals go on while something of it closes by itself. They hold its exact Jobs.
+        boundText: textOf(input, card, requirements, { work: "what is open" }).text,
+        headline: "Start the waiting update now",
+        checksFirst: true,
         bound: input,
         read: false,
         lowersAccess: false,

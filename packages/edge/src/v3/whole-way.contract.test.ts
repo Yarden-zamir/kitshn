@@ -80,6 +80,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   let sessions: ReturnType<typeof door>;
   let sessionPort: number;
   let daemon: ChildProcess;
+  /** The data of the computer that runs now. In Cloudflare, each one has a tunnel of its own. */
+  let running = data;
   let placeId: string;
   const cardId = "shop";
   /** What the first deploy asks for. */
@@ -208,7 +210,7 @@ export default defineApps({
   const building = (before = step.asked) => until("the build", () => step.asked > before || null);
 
   /** A port that the machine keeps for a server of its own. */
-  const portOf = (name: string) => Number(readFileSync(join(data, name), "utf8"));
+  const portOf = (name: string) => Number(readFileSync(join(running, name), "utf8"));
 
   /** What a visitor of the app gets. */
   const read = (path: string) =>
@@ -242,19 +244,35 @@ export default defineApps({
     });
   }
 
-  const env = {
+  const envOf = (home: string) => ({
     ...process.env,
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local/share"),
+  });
+  const env = envOf(home);
+  const connected = async (id: string) => {
+    const { machines } = await get("/api/plugins");
+    return machines.some((each: any) => each.placeId === id && each.connected) || null;
   };
-  async function start() {
-    daemon = spawn("bun", ["--preload", certificates, DAEMON, "run"], { env });
-    for (const stream of [daemon.stdout!, daemon.stderr!]) stream.on("data", (text) => (log += String(text)));
-    await until("the machine", async () => {
-      const { machines } = await get("/api/plugins");
-      return machines.some((each: any) => each.placeId === placeId && each.connected) || null;
+  /** `kitshn join` on a computer. Answers the ID of its machine. */
+  async function joins(token: string, on = env) {
+    const { stdout } = await promisify(execFile)("bun", [DAEMON, "join", token, "--server", kitshn], {
+      env: on,
     });
+    return /Joined as machine (\S+)/.exec(stdout)![1]!;
+  }
+  async function stop() {
+    if (daemon.exitCode !== null || daemon.signalCode !== null) return;
+    const gone = once(daemon, "exit");
+    daemon.kill();
+    await gone;
+  }
+  async function start(on = env, id = placeId) {
+    running = join(on.XDG_DATA_HOME, "kitshn");
+    daemon = spawn("bun", ["--preload", certificates, DAEMON, "run"], { env: on });
+    for (const stream of [daemon.stdout!, daemon.stderr!]) stream.on("data", (text) => (log += String(text)));
+    await until("the machine", () => connected(id));
   }
 
   beforeAll(async () => {
@@ -313,8 +331,7 @@ globalThis.fetch = Object.assign(
       const code = (await (
         await cloudflare.as(ANA, "/api/machines/join-token", { name: "box" })
       ).json()) as any;
-      const join = [DAEMON, "join", code.data.token, "--server", kitshn];
-      placeId = /Joined as machine (\S+)/.exec((await promisify(execFile)("bun", join, { env })).stdout)![1]!;
+      placeId = await joins(code.data.token);
       await start();
       const { members } = await get("/api/state");
       const machine: any = Object.values(members).find(({ externalId }: any) => externalId === placeId);
@@ -607,8 +624,13 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const review = await send(ANA, "sharing/review", proposal);
       expect(await send(ANA, "sharing/commit", review)).toEqual({ state: "committed" });
     };
-    /** Bob may do everything on a card, each time that Ana and Kim approve. Until the end of `during`. */
-    async function shared(endsAt: number | null, during: () => Promise<void>, targetId: string = placeId) {
+    /** Bob may do everything on a card or in a Room, each time that Ana and Kim approve. Until the end of `during`. */
+    async function shared(
+      endsAt: number | null,
+      during: () => Promise<void>,
+      targetId: string = placeId,
+      targetKind: "card" | "room" = "card",
+    ) {
       const id = crypto.randomUUID();
       // In the order in which kitshn keeps them.
       const requirements = [people.ana, people.kim].sort().map((memberId) => ({
@@ -616,7 +638,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         memberId,
         self: true,
       }));
-      const on = { targetKind: "card", targetId, level: "control", ops: null };
+      const on = { targetKind, targetId, level: "control", ops: null };
       await change({ id, who: people.bob, ...on, endsAt, requirements });
       await during();
       // One that ended is gone already.
@@ -704,11 +726,14 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         await sleep(500)
       )
         expect(Date.now(), "combined approvals are on").toBeLessThan(end);
-      const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-      const sessions = await cloudflare.login({ email: BOB }, "sessions");
+      // As from before combined approvals: the first command of each gets the new login by itself.
+      for (const email of [ANA, BOB])
+        signedIn.set(email, {
+          kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+          sessions: await cloudflare.login({ email }, "sessions"),
+          passkey: null,
+        });
       await sleep(1100);
-      // As from before combined approvals: his first command gets the new login by itself.
-      signedIn.set(BOB, { kitshn, sessions, passkey: null });
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
@@ -846,9 +871,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
             expect(await until("the address", visitor)).toBe("dev");
             await op("card.look_end", { cardId: devId, request: id }, BOB);
             await until("the end of the address", async () => ((await visitor()) === null ? true : null));
-            const gone = once(daemon, "exit");
-            daemon.kill();
-            await gone;
+            await stop();
             await start();
             // Time for its report and for the answer of kitshn.
             await sleep(3000);
@@ -1034,7 +1057,7 @@ export default defineApps({
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 
-    // The last one: the machine stays away.
+    // The machine stays away after this one.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
       const endsAt = Date.now() + 30_000;
       await shared(endsAt, async () => {
@@ -1051,5 +1074,90 @@ export default defineApps({
         await closedInTime(await ends, endsAt);
       });
     });
+
+    // The last one: at its end another machine runs here.
+    it(
+      "lets a computer in with a code that people approved, while it holds",
+      { timeout: 120_000 },
+      async () => {
+        await stop();
+        away = false;
+        await start();
+        const other = mkdtempSync("/tmp/kwz-");
+        const there = envOf(other);
+        /** Bob asks for a code, and Ana and Kim approve it. */
+        const code = async (input: object) => {
+          const ask = async () => {
+            const answer = await cloudflare.as(BOB, "/op/machine.join", input);
+            return { status: answer.status, body: (await answer.json()) as any };
+          };
+          expect(await ask(), log).toMatchObject({ status: 202 });
+          await approved();
+          const { status, body } = await ask();
+          expect(status, JSON.stringify(body.error) + log).toBe(200);
+          return body.data as { token: string; placeId: string };
+        };
+        const says = async (id: string, text: string) => {
+          const { code, said } = await cli(ANA, "run", id, "--", "echo", text);
+          expect(code, said + log).toBe(0);
+          expect(said).toContain(text);
+        };
+        try {
+          let late = "";
+          await shared(null, async () => {
+            late = (await code({ placeId })).token;
+          });
+          // The share is gone before the other computer uses the code, so this one keeps its access.
+          await expect(joins(late, there)).rejects.toThrow(/join code/);
+          await sleep(1000);
+          expect(await connected(placeId), log).toBe(true);
+          await says(placeId, "still here");
+
+          let second = "";
+          const { roomId } = await op("room.create", { name: "Workshop", parentRoomId: null });
+          const wire = {
+            wireId: null,
+            targetKind: "room",
+            targetId: roomId,
+            who: people.kim,
+            level: "control",
+          };
+          await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
+          await shared(
+            null,
+            async () => {
+              const { token, placeId: added } = await code({ name: "second", roomId });
+              second = added;
+              expect(await joins(token, there)).toBe(added);
+              await expect(joins(token, there)).rejects.toThrow(/join code/);
+              // Two daemons on one computer would meet.
+              await stop();
+              await start(there, added);
+              await says(added, "hello from the second one");
+              // The new computer calls kitshn as its machine, with what the join gave it and no login of a person.
+              const machine = JSON.parse(readFileSync(join(other, ".config/kitshn/machine.json"), "utf8"));
+              const answer = await fetch(`${kitshn}/op/state.read`, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "cf-access-client-id": machine.clientId,
+                  "cf-access-client-secret": machine.clientSecret,
+                },
+                body: "{}",
+              });
+              expect(await answer.json(), log).toMatchObject({ ok: true });
+            },
+            roomId,
+            "room",
+          );
+          // The machine is there for good: only its code rested on the share, which is gone now.
+          await sleep(1000);
+          await says(second, "still there");
+        } finally {
+          await stop();
+          rmSync(other, { recursive: true, force: true });
+        }
+      },
+    );
   });
 });

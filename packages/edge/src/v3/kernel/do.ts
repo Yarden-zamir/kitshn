@@ -73,6 +73,7 @@ import {
   isOpName,
   isEventOpName,
   type EventOpOutput,
+  type OpOutput,
   eventOps,
   principalOf,
   proxySetupProblem,
@@ -506,6 +507,9 @@ import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   cleanJoins,
+  codeHolds,
+  codeRequests,
+  endCode,
   exchangeJoin,
   nextJoinDue,
   prewarmJoin,
@@ -6157,7 +6161,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (isSignOutPath(path) && request.method === "POST")
       return (
         topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
-        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+        signOutAll(sql, memberId, now, this.cloudflare()?.client ?? null, () => {
           this.startPages();
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
@@ -6405,7 +6409,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async publicJoinServed(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const context: JoinContext = { storage: this.ctx.storage, now: Date.now(), account: this.accountApi() };
+    const context: JoinContext = {
+      storage: this.ctx.storage,
+      now: Date.now(),
+      account: this.accountApi(),
+      prepare: async () => {
+        if (codeRequests(this.ctx.storage.sql).length > 0)
+          await inTime(this.deployRequests("any")?.prepare());
+      },
+      holds: (request, at) =>
+        codeHolds(
+          this.ctx.storage.sql,
+          request,
+          at,
+          (id) => this.deployRequests("any")?.holds(allOf(id), at) === true,
+        ),
+    };
     if (path === JOIN_EXCHANGE_PATH) {
       const response = await this.settle(await exchangeJoin(request, context));
       // A trade can leave the pre-made token of a refused code for the alarm to delete.
@@ -7005,8 +7024,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (name === "machine.join" && outcome.result.ok) {
       // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
       // the change ends, such as a Session of a lost computer, waits for Cloudflare.
-      const { token } = outcome.result.data as { readonly token: string };
-      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      const { token } = outcome.result.data as OpOutput<"machine.join">;
+      if (token !== null) await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
       // A code that ends unused leaves this token for the alarm.
       await this.scheduleAlarm(null);
     }
@@ -7158,6 +7177,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const on = this.deployRequests("any") !== null;
     const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(allOf(id), now));
     for (const { id } of over) lookEnds(sql, id, now);
+    // A code that lost an approval never works again, also when somebody gives it back.
+    for (const request of codeRequests(sql))
+      if (!codeHolds(sql, request, now, (id) => on && this.sessionHolds(allOf(id), now)))
+        endCode(sql, request, now);
     // Its address goes away with it.
     if (over.some(({ terminal }) => terminal === "localhost.share"))
       this.ctx.waitUntil(
