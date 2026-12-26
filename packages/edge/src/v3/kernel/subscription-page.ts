@@ -32,12 +32,13 @@ import {
   codePower,
   fullAccess,
   joinsLater,
-  keyUse,
+  joinsGroup,
   logsShow,
   listed,
   onApprovals,
   quoted,
   runsAtGitHub,
+  scriptText,
   staysDone,
 } from "./things.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
@@ -305,18 +306,18 @@ function entryLines(
     .reduce<Said | null>((some, one) => (some ? said`${some} or ${one}` : one), null);
   const when = whenOf(spec, names);
   const news = newsOf(entry, all);
-  const brief = briefOf(spec, names);
+  const brief = `${briefOf(spec, names)}${files ? ". Puts files into the release of the tag" : ""}`;
   const commit7 = handler.kind === "recipe" ? (handler.revision ?? "").slice(0, 7) : null;
   const thing: ThingFacts = {
     kind,
     name,
-    short: `${brief}, ${at ? `on ${at.text}` : "at GitHub Actions"}`,
+    short: `${briefOf(spec, names)}, ${at ? `on ${at.text}` : "at GitHub Actions"}${files ? ". Puts files into the release of the tag" : ""}`,
     group: "runs",
     brief,
     ...(at ? { on: at.text } : {}),
     ...(news?.mark ? { news: news.mark } : {}),
     ...(news?.code && commit7 ? { code: commit7 } : {}),
-    ...(handler.kind === "command" ? { command: said`${handler.run}`.text } : {}),
+    ...(handler.kind === "command" ? { command: scriptText(handler.run) } : {}),
   };
   const commit = namesCommit(on);
   const { subject } = where;
@@ -334,7 +335,7 @@ function entryLines(
             line.detail("A function from another commit needs approvals of its own."),
           ]
         : handler.kind === "command"
-          ? [line.decides(`Runs the command ${said`${handler.run}`.text}`)]
+          ? [{ ...line.decides(`Runs the command ${said`${handler.run}`.text}`), row: "" }]
           : []),
       ...(at
         ? [
@@ -346,9 +347,6 @@ function entryLines(
       ...(commit
         ? []
         : [line.differs("Runs the programs and scripts as they are on the machine at that moment.")]),
-      ...(namesGroup(graph, spec)
-        ? [line.differs(`Also runs on another machine of the group once ${as} holds that one alone.`)]
-        : []),
       ...(later ? [line.decides("If every machine is offline, it runs later, when one is back.")] : []),
       ...(files
         ? [line.decides(`Puts these files into the release of the tag: ${said`${files}`.text}`)]
@@ -366,6 +364,7 @@ function entryLines(
       ? []
       : [joinsLater(subject.room, said`Room ${names.room(subject.room)}`, commit)]),
     ...secrets.map((id) => storeDiffers(sql, id, names, called)),
+    ...(namesGroup(graph, spec) ? [joinsGroup(called, as)] : []),
     ...(tells ? [logsShow(called)] : []),
     ...(fallback
       ? [
@@ -376,7 +375,7 @@ function entryLines(
           ),
         ]
       : []),
-    ...places.map((id) => fullAccess(id, called, names.card(id), as)),
+    ...places.map((id) => fullAccess(names.card(id).text, called, names.card(id), as)),
   ];
 }
 
@@ -408,7 +407,6 @@ export function subscriptionPage(
       ...all.flatMap((entry) => entryLines(sql, graph, entry, all, who, names)),
       staysDone("a run did"),
       ...(within === null ? [onApprovals(who)] : []),
-      ...[...new Set(all.flatMap(({ places }) => places))].map((id) => keyUse(names.card(id), who)),
       ...(machine ? [line.detail("Any other machine that comes later needs approvals of its own.")] : []),
       ...(one === null ? [] : [line.detail(`kitshn calls this event ${one.on}.`)]),
       ...(within === null ? eachEnds(all.length) : []),

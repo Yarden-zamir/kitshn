@@ -125,6 +125,10 @@ const RELEASES: readonly Call[] = [
         { text: "use on api · site.configure", kind: "detail" },
         { text: 'control on "Guest book" · secrets.read.TURNSTILE', kind: "detail" },
         {
+          text: "Button announce: works only while claude-laptop may do it too (before: dana)",
+          kind: "decides",
+        },
+        {
           text: "Query latest: it now runs the SQL: \"SELECT data_json, created_by FROM rows WHERE collection = 'entries'\" (before: \"SELECT data_json FROM rows WHERE collection = 'entries'\")",
           kind: "decides",
         },
@@ -135,10 +139,6 @@ const RELEASES: readonly Call[] = [
         {
           text: 'After this: Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TURNSTILE of "Guest book"',
           kind: "detail",
-        },
-        {
-          text: "Button announce: works only while claude-laptop may do it too (before: dana)",
-          kind: "decides",
         },
         {
           text: "After this: Button announce: Whoever may use the app and has the access for it can run site.kv_set on api",

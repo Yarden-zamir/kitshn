@@ -15,7 +15,7 @@ import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/sr
 import { keysDiffer } from "./action-needs.ts";
 import { coversNothing } from "./command-page.ts";
 import { actionThing, removes } from "../plugins/action-shows.ts";
-import { about, fullAccess, keyUse, onApprovals, quoted, staysDone } from "./things.ts";
+import { about, fullAccess, onApprovals, quoted, staysDone, webhookPower } from "./things.ts";
 import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
 import { approvalStands, runsAlone, whenOf } from "./standing.ts";
@@ -94,21 +94,16 @@ export const standingLines =
               ...(action.kind === "http" ? [] : [line.differs(code)]),
             ],
           ),
-          ...(action.trigger === "webhook"
-            ? [
-                line.differs(
-                  `Whoever has the address and token of ${quoted(name)} can start it, as often as they like. A call that comes while it still runs starts nothing.`,
-                ),
-              ]
-            : []),
+          ...(action.trigger === "webhook" ? [webhookPower(quoted(name))] : []),
           ...keysDiffer(sql, action, names, quoted(name)),
         ];
       }),
       ...all.flatMap(([name, action]) =>
-        onMachine(action) ? [fullAccess(placeId!, quoted(name), names.card(placeId!), as)] : [],
+        onMachine(action)
+          ? [fullAccess(names.card(placeId!).text, quoted(name), names.card(placeId!), as)]
+          : [],
       ),
       ...(all.length === 0 ? [] : [staysDone("a run did")]),
-      ...(all.some(([, action]) => onMachine(action)) ? [keyUse(names.card(placeId!), who)] : []),
       ...(alone.length === 0 ? [] : [onApprovals(who), ENDS]),
     ];
   };
@@ -166,7 +161,9 @@ export function standingPage(
       ...(removal === null ? [] : [line.decides(removal)]),
       ...differs(sql, card, action, names),
       stays(changed, names, placeId, who),
-      ...lines(names, titled, sees).flatMap(({ text }) => (text === removal ? [] : [line.detail(text)])),
+      ...lines(names, titled, sees).flatMap(({ text, same }) =>
+        text === removal || same ? [] : [line.detail(text)],
+      ),
       ENDS,
     ],
     command: () => {

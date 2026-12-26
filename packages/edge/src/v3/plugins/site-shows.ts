@@ -19,7 +19,7 @@ import {
   sorted,
   spanText,
   targetOf,
-  type AskLine,
+  type InputLine,
   type AskNames,
 } from "@kitshn/core";
 import {
@@ -47,6 +47,7 @@ import {
   type UploadsConfig,
 } from "@kitshn/core/active-site";
 import { buttonName, hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
+import { valuesText } from "../kernel/things.ts";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
 const WHO = {
@@ -86,13 +87,15 @@ const size = <E>(label: Said, value: (entry: E) => number): readonly Part<E>[] =
   part("detail", value, sizeText, label),
 ];
 /** `site.configure` and a release write the caller here, and the entry reads its keys and apps with their access. */
-const works = <E extends { readonly grantedBy?: string }>(reads: (entry: E) => boolean = () => true) =>
-  part(
+const works = <E extends { readonly grantedBy?: string }>(reads: (entry: E) => boolean = () => true) => ({
+  ...part(
     "detail",
     (entry: E) => (reads(entry) ? (entry.grantedBy ?? null) : null),
     (id, names) => (id === null ? said`whoever calls it` : names.member(id)),
     said`Works with the access of`,
-  );
+  ),
+  access: true as const,
+});
 
 const sendsTo = ({ target }: HookConfig, names: AskNames) =>
   said`a ${target.method ?? "POST"} to ${
@@ -202,18 +205,6 @@ const inbound: Kind<InboundConfig> = {
   },
 };
 
-/** Each value of JSON with its name: `key: lamp, colors.0: red`. */
-const valuesText = (value: object, path = ""): Said =>
-  joined(
-    Object.entries(value).map(([name, each]: [string, unknown]) => {
-      const of = path === "" ? name : `${path}.${name}`;
-      if (typeof each === "object" && each !== null && Object.keys(each).length > 0)
-        return valuesText(each, of);
-      const text = typeof each === "string" ? each : JSON.stringify(each);
-      return said`${of}: ${text === "" ? said`empty` : text}`;
-    }),
-    ", ",
-  );
 const runs = ({ op, cardId }: OpButtonConfig, names: AskNames) => said`${op} on ${names.card(cardId)}`;
 const ops: Kind<OpButtonConfig> = {
   called: (name) => said`Button ${name}`,
@@ -252,12 +243,15 @@ const ops: Kind<OpButtonConfig> = {
     // A press runs with the access of whoever presses it, and only while this one holds the call too
     // (`siteButtonRefusal`).
     grantedBy: [
-      part(
-        "detail",
-        ({ grantedBy = null }) => grantedBy,
-        (id, names) => (id === null ? said`nobody` : names.member(id)),
-        (words) => said`Works only while ${words} may do it too`,
-      ),
+      {
+        ...part<OpButtonConfig, string | null>(
+          "detail",
+          ({ grantedBy = null }) => grantedBy,
+          (id, names) => (id === null ? said`nobody` : names.member(id)),
+          (words) => said`Works only while ${words} may do it too`,
+        ),
+        access: true,
+      },
     ],
     approval: [],
   },
@@ -469,8 +463,10 @@ const uploads: Kind<UploadsConfig> = {
   },
 };
 
+/** It gives somebody a right, or takes something away. */
+const opens = (each: Said): InputLine => ({ ...deciding(each), open: true });
 interface FeatureChange {
-  readonly lines: readonly AskLine[];
+  readonly lines: readonly InputLine[];
   /** What stays, for the line of Details. */
   readonly same: readonly Said[];
 }
@@ -490,7 +486,7 @@ const set =
   ): FeatureChange => {
     const { lines, gone, same } = differenceOf(kind, before, after, names);
     return {
-      lines: [...lines, ...(gone.length === 0 ? [] : [deciding(said`Removes the ${plural}: ${gone}`)])],
+      lines: [...lines, ...(gone.length === 0 ? [] : [opens(said`Removes the ${plural}: ${gone}`)])],
       same: same.length === 0 ? [] : [said`the ${plural} ${same}`],
     };
   };
@@ -502,7 +498,7 @@ const one =
   (before: E | undefined, after: E | undefined, names: AskNames): FeatureChange => {
     const { lines, gone, same } = differenceOf<E>(kind, on(before), on(after), names);
     return {
-      lines: [...lines, ...(gone.length === 0 ? [] : [deciding(off)])],
+      lines: [...lines, ...(gone.length === 0 ? [] : [opens(off)])],
       same: same.length === 0 ? [] : [called],
     };
   };
@@ -512,7 +508,7 @@ const onOff =
   (before: boolean = false, after: boolean = false): FeatureChange =>
     before === after
       ? { lines: [], same: after ? [called] : [] }
-      : { lines: [deciding(after ? starts : off)], same: [] };
+      : { lines: [opens(after ? starts : off)], same: [] };
 
 const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
   hooks: set(said`hooks`, hooks),
@@ -548,7 +544,7 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
       ? { lines: [], same: after === undefined ? [] : [said`the contact`] }
       : {
           lines: [
-            deciding(
+            opens(
               after === undefined
                 ? said`Strangers read no contact when sign-in is closed.`
                 : said`Strangers read this contact when sign-in is closed: ${after}`,
@@ -597,7 +593,7 @@ export function featureChanges(
   }
   // The page of a first deploy says it too, before anybody knows the features.
   if (!visitorsReachKitshn(before) && visitorsReachKitshn(after) && names.onMachine(cardId))
-    lines.push(line.decides(MACHINE_VISITORS));
+    lines.push({ ...line.decides(MACHINE_VISITORS), open: true });
   return {
     lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],
     same,
@@ -636,7 +632,7 @@ export const hookAgain = parts((key: string | undefined, input: unknown, names) 
   const { lines } = changesOf({}, stored({}, active, names.caller()), names);
   return lines.length === 0
     ? [deciding(said`Nothing of the app has this name: ${key}`)]
-    : [deciding(said`Starts this once more`), ...lines];
+    : [opens(said`Starts this once more`), ...lines];
 });
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>

@@ -1,5 +1,6 @@
 // The Jobs of a card (docs/v3/architecture.md section 4): `jobs.list` for the rows, and for one Job its output. A
-// running Job streams over a Session of `jobs.attach`; an ended one reads its spool on the machine (`jobs.output`).
+// running Job streams over a Session of `jobs.attach`; an ended one reads its spool on the machine (`jobs.output`), and
+// so does the run of an event, which many people may read at once, from its first line.
 // The caller of a Job may attach and stop it with no Wire; anyone else needs `control` on the card.
 import {
   ACTIVE_JOB_STATES,
@@ -120,9 +121,14 @@ export const summarySaysWhy = (job: Pick<JobView, "state" | "exitCode" | "signal
 /** What a `lost` Job means for people. */
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
 
-/** The op that shows the output of a Job: a Session of a running one, the spool of an ended one. */
-export const outputOp = (job: Pick<JobView, "state" | "kind" | "placeId">) =>
-  isActiveJob(job) && !onGitHub(job) ? "jobs.attach" : "jobs.output";
+/**
+ * The op that shows the output of a Job: a Session of a running one, the spool of an ended one and of the run of an
+ * event. A Session shows no earlier line, ends the one of the reader before, and needs a program that runs already.
+ */
+export const outputOp = (job: Pick<JobView, "state" | "kind" | "placeId" | "execution">) =>
+  isActiveJob(job) && !onGitHub(job) && job.execution.origin !== "event" ? "jobs.attach" : "jobs.output";
+/** The wait between two reads of a run that goes on. */
+const FOLLOW_MS = 3000;
 
 /**
  * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
@@ -154,21 +160,25 @@ export const attachStream = (
     transport: source.sessions,
   });
 
-/** The output of an ended Job from its spool, page by page, then how it ended. */
+/** The output of a Job from its spool, page by page, then how it ended. It follows a run that goes on. */
 export function spoolStream(
   source: JobsSource,
   cardId: CardId,
-  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "summary" | "kind" | "placeId">,
+  given: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "summary" | "kind" | "placeId">,
   opts: Options = {},
   now: () => number = Date.now,
+  pause: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, FOLLOW_MS)),
 ): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
     let stopped = false;
     void (async () => {
       const out = lineSplitter((text) => onLine({ at: now(), channel: "stdout", text }));
       const err = lineSplitter((text) => onLine({ at: now(), channel: "stderr", text }));
+      let job = given;
       let from = { out: 0, err: 0 };
       let call = opts;
+      let quiet = 0;
+      const follows = isActiveJob(job) && !onGitHub(job);
       try {
         for (;;) {
           const page = await source.output(cardId, job.jobId, from, call);
@@ -181,7 +191,24 @@ export function spoolStream(
           from = page.data.next;
           // The page reads on by itself.
           call = { ...opts, interactive: false };
-          if (page.data.done || !moved) break;
+          if (page.data.done) break;
+          if (moved) continue;
+          if (!follows || !isActiveJob(job)) break;
+          await pause();
+          if (stopped) return;
+          // A machine that lost the run never says that the output is complete.
+          if (++quiet % 5 !== 0) continue;
+          const read = await source.get(cardId, job.jobId);
+          if (stopped) return;
+          if (read.ok) job = read.data;
+        }
+        while (follows && isActiveJob(job)) {
+          const read = await source.get(cardId, job.jobId);
+          if (stopped) return;
+          if (!read.ok) return onEnd(refusalEnd(read, "The end of the Job"));
+          job = read.data;
+          if (isActiveJob(job)) await pause();
+          if (stopped) return;
         }
         out.flush();
         err.flush();

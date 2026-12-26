@@ -177,17 +177,14 @@ export function demoDeployAsks(now: number): AskView[] {
           {
             text: "Hook newsletter: Whoever may use the app can make it send a POST to api at the path /subscribe. It checks visitors with Turnstile, with the key TOKEN of blog",
             kind: "decides",
-            of: 1,
           },
           {
             text: "Hook newsletter · Works with the access of: example/team-with-a-long-name/blog",
             kind: "detail",
-            of: 1,
           },
           {
             text: "Collection comments: Whoever may open the app can read an entry. Whoever may use the app can add one. Whoever added it can change one. Whoever added it can delete one.",
             kind: "decides",
-            of: 1,
           },
           { text: "Stays as it is: the address blog.example.com", kind: "detail" },
           { text: "Commit: 4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812", kind: "detail" },
@@ -197,15 +194,7 @@ export function demoDeployAsks(now: number): AskView[] {
             kind: "detail",
           },
         ],
-        things: [
-          { kind: "files", name: "3 files", short: "Publishes the app", group: "now" },
-          {
-            kind: "settings",
-            name: "2 settings",
-            short: "Hook newsletter and Collection comments",
-            group: "now",
-          },
-        ],
+        things: [{ kind: "files", name: "3 files", short: "Publishes the app", group: "now" }],
         undo: { lost: "Undo cannot restore a retired workload." },
         access: "none",
       },

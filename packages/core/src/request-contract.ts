@@ -24,11 +24,14 @@ export const RequestState = Schema.Literals([
 export type RequestState = typeof RequestState.Type;
 
 export const LineKindSchema = Schema.Literals(LINE_KINDS);
+/** A newer kitshn can send another word. The screen shows it as something that it does not know. */
+const loosely = <T extends string>(_known: readonly T[]) =>
+  Schema.String as unknown as Schema.Literals<readonly T[]>;
 export const ThingSchema = Schema.Struct({
-  kind: Schema.Literals(THING_KINDS),
+  kind: loosely(THING_KINDS),
   name: Schema.String,
   short: Schema.String,
-  group: Schema.Literals(["now", "runs"]),
+  group: loosely(["now", "runs"] as const),
   news: Schema.optionalKey(Schema.String),
   command: Schema.optionalKey(Schema.String),
 });

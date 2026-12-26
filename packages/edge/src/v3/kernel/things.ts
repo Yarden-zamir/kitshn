@@ -2,6 +2,8 @@
 // nobody can take back and what lets somebody act as a machine never goes into a row. Lines that say the same about
 // several things become one (`SameLine`).
 import {
+  visibleText,
+  joined,
   line,
   thingKey,
   said,
@@ -14,12 +16,24 @@ import {
   type ThingKind,
 } from "@kitshn/core";
 
+/** Each value of JSON with its name: `key: lamp, colors.0: red`. */
+export const valuesText = (value: object, path = ""): Said =>
+  joined(
+    Object.entries(value).map(([name, each]: [string, unknown]) => {
+      const of = path === "" ? name : `${path}.${name}`;
+      if (typeof each === "object" && each !== null && Object.keys(each).length > 0)
+        return valuesText(each, of);
+      const text = typeof each === "string" ? each : JSON.stringify(each);
+      return said`${of}: ${text === "" ? said`empty` : text}`;
+    }),
+    ", ",
+  );
 const joinWith = (word: string, all: readonly string[]) =>
   all.length < 2 ? all.join() : `${all.slice(0, -1).join(", ")} ${word} ${all.at(-1)}`;
 export const listed = (all: readonly string[]) => joinWith("and", all);
 const either = (all: readonly string[]) => joinWith("or", all);
 /** A name of the caller in a sentence of kitshn. */
-export const quoted = (name: string) => JSON.stringify(name);
+export const quoted = (name: string) => visibleText(JSON.stringify(name));
 
 const KIND_WORDS: Readonly<Record<ThingKind, string>> = {
   files: "Files",
@@ -54,9 +68,10 @@ const same = (kind: "differs" | "final", how: SameLine): AskLine => ({
 export const fullAccess = (id: string, it: string, machine: Said, who: string): AskLine =>
   same("final", {
     key: `machine:${id}`,
+    ofRows: true,
     names: [it],
     says: (names) =>
-      `${listed(names)} can do everything on ${machine.text}, and ${who} could copy the key of ${machine.text}.`,
+      `${listed(names)} can do everything on ${machine.text}, and ${who} could copy its key. That works until an owner connects ${machine.text} again.`,
   });
 /** `what`: `a run did`, or `a call sent`. */
 export const staysDone = (...what: readonly string[]): AskLine =>
@@ -67,14 +82,36 @@ export const staysDone = (...what: readonly string[]): AskLine =>
     does: what,
     says: (_names, does) => `Nothing takes back what ${either(does)}.`,
   });
-/** Whoever changes a key decides over what uses it. `does`: `where the data of "contact" goes`. */
-export const keyPower = (id: string, key: string, store: Said, does: string): AskLine =>
+/**
+ * Whoever changes a key decides over what uses it: where a hook sends its data, how it checks its visitors, or who can
+ * call a webhook, also from the internet.
+ */
+export const keyPower = (
+  id: string,
+  key: string,
+  store: Said,
+  use: "sends" | "checks" | "calls" | "calls-open",
+  name: string,
+): AskLine =>
   same("differs", {
     key: `key:${id}`,
     names: [said`${key}`.text],
-    does: [does],
-    says: (names, all) => `Whoever can change ${either(names)} in ${store.text} decides ${listed(all)}.`,
+    does: [`${use} ${quoted(name)}`],
+    says(names, all) {
+      const of = (each: string) =>
+        listed(all.flatMap((one) => (one.startsWith(`${each} `) ? [one.slice(each.length + 1)] : [])));
+      const [hooks, checks, webhooks, open] = [of("sends"), of("checks"), of("calls"), of("calls-open")];
+      const does = [
+        ...(hooks ? [`where the data of ${hooks} goes`] : []),
+        ...(checks ? [`how the visitors of ${checks} are checked`] : []),
+        ...(webhooks ? [`who can call ${webhooks}`] : []),
+        ...(open ? [`who on the internet can call ${open}`] : []),
+      ];
+      return `Whoever can change ${either(names)} in ${store.text} decides ${listed(does)}.`;
+    },
   });
+/** The lines of a script, with each character that nobody can see. */
+export const scriptText = (text: string) => text.split("\n").map(visibleText).join("\n");
 /** `does`: `give it another address`. */
 export const controlPower = (id: string, card: Said, does: string): AskLine =>
   same("differs", {
@@ -87,6 +124,7 @@ export const controlPower = (id: string, card: Said, does: string): AskLine =>
 export const codePower = (id: string, it: string, repository: Said): AskLine =>
   same("differs", {
     key: `code:${id}`,
+    ofRows: true,
     names: [it],
     says: (names) =>
       `Whoever can push to ${repository.text} writes the code of ${inside(listed(names))}. So can another repository, if an owner links it.`,
@@ -99,17 +137,19 @@ export const joinsLater = (id: string, room: Said, code: boolean): AskLine =>
       `A card that joins ${room.text} later counts too${code ? ", with the code of its repository" : ""}.`,
   });
 /** `it`: how a sentence calls what gets them. */
-export const getsKeys = (id: string, it: string, store: Said, now: string): AskLine =>
+export const getsKeys = (id: string, it: string, store: Said, now?: string): AskLine =>
   same("differs", {
     key: `keys:${id}`,
+    ofRows: true,
     names: [it],
     says: (names, _does, many) =>
-      `${listed(names)} ${many ? "get" : "gets"} every key of ${store.text}, also new ones. Now: ${now}`,
+      `${listed(names)} ${many ? "get" : "gets"} every key of ${store.text}, also new ones.${now === undefined ? "" : ` Now: ${now}`}`,
   });
 /** GitHub shows a commit to everybody who can see its repository, with the run and what it wrote last. */
 export const logsShow = (it: string): AskLine =>
   same("differs", {
     key: "logs",
+    ofRows: true,
     names: [it],
     says: (names) =>
       `Whoever sees the commit on GitHub reads the end of the log of ${inside(listed(names))}.`,
@@ -118,6 +158,7 @@ export const logsShow = (it: string): AskLine =>
 export const runsAtGitHub = (it: string, workflow: Said, repository: Said): AskLine =>
   same("differs", {
     key: `github:${repository.text}:${workflow.text}`,
+    ofRows: true,
     names: [it],
     says: (names) =>
       `If no machine can run ${inside(listed(names))}, GitHub Actions runs the workflow ${workflow.text}, with the keys of ${repository.text}.`,
@@ -125,6 +166,7 @@ export const runsAtGitHub = (it: string, workflow: Said, repository: Said): AskL
 export const readsAnswer = (name: string, answers: Said): AskLine =>
   same("differs", {
     key: `answer:${answers.text}`,
+    ofRows: true,
     names: [quoted(name)],
     says: (names) =>
       `Everybody on the internet who sends ${listed(names)} reads the answer of ${answers.text}.`,
@@ -135,15 +177,37 @@ export const opensLater = line.differs(
 /** Once for all that runs by itself. The page says it above the rows. */
 export const onApprovals = (who: string) =>
   line.detail(`What runs by itself works on your approvals, as ${said`${who}`.text}. Nobody is asked again.`);
-/** What a copy of the key of a machine is good for. `fullAccess` says that somebody could make one. */
-export const keyUse = (machine: Said, who: string) =>
-  line.detail(
-    `With the key of ${machine.text}, ${said`${who}`.text} can act as ${machine.text} until an owner connects it again.`,
-  );
+/** Another machine of a group can join, without a word to those who approved. */
+export const joinsGroup = (it: string, who: string): AskLine =>
+  same("differs", {
+    key: `group:${who}`,
+    ofRows: true,
+    names: [it],
+    says: (names) =>
+      `${listed(names)} can also run on another machine of the group, once ${who} holds that one alone.`,
+  });
+export const webhookPower = (it: string): AskLine =>
+  same("differs", {
+    key: "webhook",
+    ofRows: true,
+    names: [it],
+    says: (names) =>
+      `Whoever has the address and token of ${inside(listed(names))} can start it, as often as they like.`,
+  });
+/** The page of an app presses its own button. */
+export const pagePresses = (name: string): AskLine =>
+  same("differs", {
+    key: "presses",
+    ofRows: true,
+    names: [quoted(name)],
+    says: (names) => `Whoever deploys the app can also press ${inside(listed(names))} for such a visitor.`,
+  });
 
 /** A list of so many names reads slower than what is missing from it. */
 const LONG_LIST = 5;
 function shortly(names: readonly string[], rows: readonly string[]): readonly string[] {
+  // A hook and a button can share a name. Then no word for all of them is sure.
+  if (new Set(rows).size < rows.length) return names;
   const others = rows.filter((name) => !names.includes(name));
   if (names.length < 2 || !names.every((name) => rows.includes(name))) return names;
   if (others.length === 0) return [names.length === 2 ? "Both" : `All ${names.length}`];
@@ -169,8 +233,9 @@ export function oneForAll(lines: readonly AskLine[], rows: readonly string[]): r
       ...new Set(group.flatMap((one) => of(one) ?? [])),
     ];
     const names = union(({ same }) => same!.names);
-    const text = each.same.says(
-      shortly(names, rows),
+    // The last one can know more, such as which keys there are now.
+    const text = group.at(-1)!.same!.says(
+      each.same.ofRows ? shortly(names, rows) : names,
       union(({ same }) => same!.does),
       names.length > 1,
     );

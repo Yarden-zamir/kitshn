@@ -327,6 +327,11 @@ function plainNames(
   };
   return {
     card: (id) => card(id) ?? said`${id}`,
+    machineOf(id) {
+      const found = graph.cards.get(id as CardId);
+      const place = found && machinePlace(found);
+      return place ? (card(place) ?? said`${place}`) : null;
+    },
     room(id) {
       const room = graph.rooms.get(id as RoomId);
       return room === undefined || !sees(roomTarget(room.id))

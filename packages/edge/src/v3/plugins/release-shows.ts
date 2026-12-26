@@ -84,7 +84,7 @@ const without = (all: readonly string[], less: readonly string[]) =>
   all.filter((each) => !less.includes(each));
 
 interface Part {
-  readonly lines: readonly AskLine[];
+  readonly lines: readonly InputLine[];
   readonly same: readonly Said[];
 }
 
@@ -102,9 +102,11 @@ function addressChanges({ cardId, hostnames, hostnamesBefore }: ReleaseView, nam
 }
 
 const pageFor = (spa: string | null) => (spa === null ? said`"Not found"` : said`the page ${spa}`);
+/** It takes something away, such as a header that protected the visitors. */
+const opens = (each: Said): InputLine => ({ ...deciding(each), open: true });
 function serveChanges({ before, serves }: ReleaseView): Part {
   const was: Partial<Serves> = before === null ? SERVES_NOTHING : before.serves;
-  const lines: AskLine[] = [];
+  const lines: InputLine[] = [];
   const same: Said[] = [];
   if (serves.spa !== undefined && serves.spa !== was.spa) {
     const old = before === null || was.spa === undefined ? said`` : said` (before: ${pageFor(was.spa)})`;
@@ -126,19 +128,19 @@ function serveChanges({ before, serves }: ReleaseView): Part {
     const now = headers[name];
     if (now === old[name]) same.push(said`the header ${name}`);
     else if (now === undefined)
-      lines.push(deciding(said`The answers no longer have the header ${name} (before: ${old[name]!}).`));
+      lines.push(opens(said`The answers no longer have the header ${name} (before: ${old[name]!}).`));
     else {
       const earlier = old[name] === undefined ? said`` : said` (before: ${old[name]})`;
       lines.push(deciding(said`Each answer now has the header ${name}: ${now}${earlier}`));
     }
   }
   if (was.headers === undefined)
-    lines.push(deciding(said`The answers lose each other header that a release set before.`));
+    lines.push(opens(said`The answers lose each other header that a release set before.`));
   return { lines, same };
 }
 
 /** `_headers` and `_redirects`. kitshn compares their checksums, so the page cannot say what is in them. */
-function ruleChanges({ machine, before, manifest }: ReleaseView): readonly AskLine[] {
+function ruleChanges({ machine, before, manifest }: ReleaseView): readonly InputLine[] {
   if (machine !== null) return [];
   return Object.entries(RULES).flatMap(([name, decides]) => {
     const shaOf = (all: Files | null | undefined) => all?.find(({ path }) => path === name)?.sha256;
@@ -146,7 +148,7 @@ function ruleChanges({ machine, before, manifest }: ReleaseView): readonly AskLi
     const old = shaOf(before?.files);
     const unknown = before !== null && before.files === null;
     if (now === old) return [];
-    if (now === undefined) return [deciding(said`The file ${name} goes. It decided ${decides}.`)];
+    if (now === undefined) return [opens(said`The file ${name} goes. It decided ${decides}.`)];
     const how = unknown
       ? said`comes with this release`
       : before === null
@@ -311,7 +313,7 @@ export function releaseLines(
     ...settings(
       what.filter((each) => !hosts.lines.includes(each)),
       [
-        ...(serves.lines.length > 0 ? ["how it answers"] : []),
+        ...(serves.lines.some(({ open }) => !open) ? ["how it answers"] : []),
         ...(rules.length > 0 ? ["its _headers and _redirects"] : []),
       ],
     ),

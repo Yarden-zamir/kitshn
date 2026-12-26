@@ -100,16 +100,21 @@ const THING_ICONS: Readonly<Record<ThingKind, IconName>> = {
   command: "command",
   action: "play",
 };
+/** Whether a row holds this line. Else it stands open: also one of a kind or a thing that this screen does not know. */
+const inRow = ({ things = [] }: AskDecision, { of, kind }: AskDecision["lines"][number]) =>
+  of !== undefined && of in things && mayFold(kind);
 /** Whether the Worker says which thing each line is about. An older one does not, and the page stays a list of lines. */
 export const hasRows = (decision: AskDecision) => (decision.things ?? []).length > 0;
 /**
  * The rows of a request: what the call does, and what runs by itself from then on. A kind that this screen does not know
- * shows without an icon of its own.
+ * shows without an icon of its own. `said`: the page already shows the whole command above them.
  */
-export function rowsOf(decision: AskDecision, op: string): Must[] {
+export function rowsOf(decision: AskDecision, op: string, said = false): Must[] {
   const { things = [], lines, shared = {} } = decision;
   const block = (group: AskThing["group"], title: string, note?: string): Must => {
-    const own = things.flatMap((thing, at) => (thing.group === group ? [{ thing, at }] : []));
+    const own = things.flatMap((thing, at) =>
+      (thing.group === "runs") === (group === "runs") ? [{ thing, at }] : [],
+    );
     return {
       title,
       icon: "stack",
@@ -124,15 +129,15 @@ export function rowsOf(decision: AskDecision, op: string): Must[] {
             ? null
             : thing.kind,
         news: thing.news ?? null,
-        command: thing.command ?? null,
+        command: said ? null : (thing.command ?? null),
         more: lines.flatMap((each) =>
-          each.of === at && mayFold(each.kind) && each.row !== "" ? [each.row ?? each.text] : [],
+          each.of === at && inRow(decision, each) && each.row !== "" ? [each.row ?? each.text] : [],
         ),
       })),
     };
   };
   const now = /^(deploy|release|service|cf-app)\./.test(op) ? "New version" : "What changes";
-  const first = things.some(({ group }) => group === "now");
+  const first = things.some(({ group }) => group !== "runs");
   return [
     block("now", now),
     block(
@@ -156,8 +161,7 @@ export const careOf = (decision: AskDecision): Must[] =>
 const beforeApproving = (decision: AskDecision): Must => {
   const { undo } = decision;
   const open = decision.lines.filter(
-    ({ kind, of }) =>
-      !mayFold(kind) || (of === undefined && (kind === "differs" || isUnread({ kind, text: "" }))),
+    (each) => !inRow(decision, each) && (!mayFold(each.kind) || each.kind === "differs"),
   );
   const lost =
     open.some(({ kind }) => kind === "final") || undo === null || typeof undo !== "object" ? [] : [undo.lost];
@@ -173,7 +177,7 @@ const beforeApproving = (decision: AskDecision): Must => {
 /** Lines that no row holds. */
 const loose = (decision: AskDecision): AskDecision => ({
   ...decision,
-  lines: decision.lines.filter(({ of }) => of === undefined),
+  lines: decision.lines.filter((each) => !inRow(decision, each)),
 });
 
 const isUnread = ({ kind }: AskDecision["lines"][number]) => !LINE_KINDS.includes(kind);
@@ -361,6 +365,7 @@ export function mustsOf(ask: AskView): Must[] {
       ...careOf(ask.decision),
     ];
   return [
+    differsOf(ask.decision),
     ...warningsOf(ask.decision),
     isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
     { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },

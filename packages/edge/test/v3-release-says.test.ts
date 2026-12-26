@@ -88,8 +88,8 @@ describe("the page of a release", () => {
     const button = "Button status: works only while Agent may do it too (before: Ana)";
     expect((await asks(site, PAGE, { active: active("id") })).first).toEqual([button, open]);
     expect((await asks(site, PAGE, { active: active("id, created_by") })).first).toEqual([
-      'Query newest: it now runs the SQL: "SELECT id, created_by FROM rows" (before: "SELECT id FROM rows")',
       button,
+      'Query newest: it now runs the SQL: "SELECT id, created_by FROM rows" (before: "SELECT id FROM rows")',
       open,
     ]);
   });

@@ -69,22 +69,34 @@ export interface Difference {
 const partsOf = <E extends object>({ parts }: Kind<E>) =>
   (Object.values(parts) as (readonly Part<E>[])[]).flat();
 
-/** The parts of one entry that differ, each with what it was before, or null for the same entry. */
-function changed<E extends object>(kind: Kind<E>, name: string, before: E, after: E, names: AskNames) {
+/**
+ * The parts of one entry that differ, each with what it was before, or null for the same entry. `access`: those that
+ * say who can do something.
+ */
+function changed<E extends object>(kind: Kind<E>, before: E, after: E, names: AskNames) {
   const parts = partsOf(kind).filter(
     ({ value }) => canonicalJson(value(before)) !== canonicalJson(value(after)),
   );
-  const texts = parts.map(({ words, says }) => {
-    const now = words(after, names) ?? said`nothing`;
-    const old = words(before, names) ?? said`nothing`;
-    const shown = lower(sentence(says, now));
-    return now.text === old.text
-      ? said`${shown}, with other values than before`
-      : said`${shown} (before: ${old})`;
-  });
+  const says = (some: readonly Part<E>[]) =>
+    some.length === 0
+      ? null
+      : joined(
+          some.map(({ words, says }) => {
+            const now = words(after, names) ?? said`nothing`;
+            const old = words(before, names) ?? said`nothing`;
+            const shown = lower(sentence(says, now));
+            return now.text === old.text
+              ? said`${shown}, with other values than before`
+              : said`${shown} (before: ${old})`;
+          }),
+          "; ",
+        );
   return parts.length === 0
     ? null
-    : { text: joined(texts, "; "), access: parts.some(({ access }) => access) };
+    : {
+        access: says(parts.filter(({ access }) => access)),
+        rest: says(parts.filter(({ access }) => !access)),
+      };
 }
 
 /** `before` and `after` as kitshn stores them. */
@@ -97,6 +109,8 @@ export function differenceOf<E extends object>(
   const decide: InputLine[] = [];
   const rest: InputLine[] = [];
   const known = Object.keys(before).length > 0;
+  /** A new entry gives somebody a right. Its own row says so in the short line, and any other page says it openly. */
+  const rights = !kind.thing && partsOf(kind).some(({ access }) => access) ? { rights: true as const } : {};
   const same: string[] = [];
   for (const name of Object.keys(after).sort()) {
     const entry = after[name]!;
@@ -114,16 +128,17 @@ export function differenceOf<E extends object>(
     const within = (text: string) =>
       text.startsWith(called.text) ? text.slice(called.text.length).replace(/^:? /, "") : text;
     if (old) {
-      const change = changed(kind, name, before[name]!, entry, names);
+      const change = changed(kind, before[name]!, entry, names);
       if (change === null) same.push(name);
       else {
-        const says = deciding(said`${called}: ${change.text}`);
-        decide.push(change.access ? { ...says, open: true } : own(says, change.text.text));
+        const { access, rest: others } = change;
+        if (access) decide.push({ ...deciding(said`${called}: ${access}`), entry: called.text, open: true });
+        if (others) decide.push(own(deciding(said`${called}: ${others}`), others.text));
         rest.push(own(detail(said`After this: ${line}`), kind.row?.(name, entry, names)));
       }
       continue;
     }
-    decide.push(own(deciding(line), kind.row?.(name, entry, names) ?? within(line.text)));
+    decide.push(own({ ...deciding(line), ...rights }, kind.row?.(name, entry, names) ?? within(line.text)));
     for (const { at, value, words, says } of partsOf(kind)) {
       const shown = at === "line" ? null : words(entry, names);
       if (
@@ -133,7 +148,13 @@ export function differenceOf<E extends object>(
         continue;
       const text = sentence(says, shown);
       (at === "decides" ? decide : rest).push(
-        own((at === "decides" ? deciding : detail)(said`${called} · ${text}`), text.text),
+        own(
+          {
+            ...(at === "decides" ? deciding : detail)(said`${called} · ${text}`),
+            ...(at === "decides" ? rights : {}),
+          },
+          text.text,
+        ),
       );
     }
   }

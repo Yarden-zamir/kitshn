@@ -307,14 +307,18 @@ export function withActions(
         },
         inputs: (names, titled, sees) => [
           ...page.inputs!(names, titled, sees),
-          ...lines(names, titled, sees),
-          // The service itself says already what stays done.
+          // The service itself says already what stays done, and what it can do on its machine.
           ...[
+            ...lines(names, titled, sees),
             ...standingLines(sql, card, placeId, changed, who)(names),
             ...(events?.adds(names, titled, sees) ?? []),
             ...(events ? [onApprovals(who)] : []),
             ...eachEnds((events?.count ?? 0) + aloneIn(changed)),
-          ].filter(({ kind }) => kind !== "final"),
+          ].filter(
+            ({ kind, same }) =>
+              kind !== "final" ||
+              (same !== undefined && !["stays", `machine:${names.card(placeId).text}`].includes(same.key)),
+          ),
         ],
       };
     },

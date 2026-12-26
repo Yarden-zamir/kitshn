@@ -222,13 +222,13 @@ export const addressThing = (hosts: readonly string[]): ThingFacts | null =>
         group: "now",
       };
 export function bundleThing(bundle: Readonly<Record<string, unknown>>): ThingFacts {
-  const { file, envNames, files } = bundle;
+  const { file, envNames, files, port } = bundle;
   const variables = Array.isArray(envNames) ? envNames.length : 0;
   const count = isRecord(files) && typeof files["count"] === "number" ? files["count"] : null;
   return {
     kind: "files",
     name: count === null ? "New version" : count === 1 ? "1 file" : `${count} files`,
-    short: `Starts ${said`${typeof file === "string" ? file : "the app"}`.text}${variables === 0 ? "" : `, with ${variables === 1 ? "1 variable" : `${variables} variables`}`}`,
+    short: `Starts ${said`${typeof file === "string" ? file : "the app"}`.text}${typeof port === "number" ? `, at the port ${port} of the machine` : ""}${variables === 0 ? "" : `, with ${variables === 1 ? "1 variable" : `${variables} variables`}`}`,
     group: "now",
   };
 }

@@ -285,8 +285,9 @@ function Review(props: RequestPromptProps) {
   }));
   const minutes = lastsAnHour(request.op) ? lookMs(request.op) / 60_000 : null;
   /** It runs by itself from now on, so one approval is for all of its runs. */
-  const stands =
-    differsOf(decision).lines.length > 0 || (decision.things ?? []).some(({ group }) => group === "runs");
+  const stands = hasRows(decision)
+    ? decision.things!.some(({ group }) => group === "runs")
+    : differsOf(decision).lines.length > 0;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -373,7 +374,12 @@ function Review(props: RequestPromptProps) {
           ? [
               inputsOf(decision),
               ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
-              ...rowsOf(decision, request.op),
+              ...rowsOf(
+                decision,
+                request.op,
+                // The command above is the one of its only row. A service has another one than its rows.
+                request.op === "subscriptions.create" && Boolean(request.command),
+              ),
               ...careOf(decision),
             ]
           : [

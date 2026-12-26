@@ -1,4 +1,15 @@
-import { line, said, type AskLine, type ThingFacts } from "@kitshn/core";
+import {
+  addresses,
+  asRow,
+  labeledLines,
+  line,
+  said,
+  versionChanges,
+  type AskLine,
+  type ThingFacts,
+} from "@kitshn/core";
+import { addressThing, bundlePlace, bundleThing } from "../plugins/deploy-shows.ts";
+import { settingsRow } from "./site-standing.ts";
 import { describe, expect, it } from "vitest";
 import { classified, decisionOf } from "./asks.ts";
 import {
@@ -8,6 +19,7 @@ import {
   getsKeys,
   keyPower,
   logsShow,
+  pagePresses,
   runsAtGitHub,
   staysDone,
 } from "./things.ts";
@@ -24,6 +36,49 @@ const fn = (name: string, more: Partial<ThingFacts> = {}): ThingFacts => ({
   ...more,
 });
 const row = (thing: ThingFacts, ...more: AskLine[]) => about(thing, [line.decides("As bot."), ...more]);
+
+const open = (lines: readonly AskLine[]) =>
+  shown(lines).lines.flatMap(({ of, text }) => (of === undefined ? [text] : []));
+const names = new Proxy(
+  {},
+  {
+    get: (_all, key) =>
+      ["card", "room", "member"].includes(String(key))
+        ? (id: string) => said`${id}`
+        : ["open", "uses", "spends", "onMachine", "preview"].includes(String(key))
+          ? () => false
+          : ["hostnames", "hostnamesElsewhere", "proxies", "starts"].includes(String(key))
+            ? () => []
+            : () => null,
+  },
+) as never;
+const shows = {
+  hostnames: asRow(addresses as never, addressThing as never),
+  bundle: asRow(bundlePlace as never, bundleThing as never),
+} as never;
+const deploy = (hostnames: string[], port: number | null = null) =>
+  labeledLines(
+    { shows } as never,
+    {
+      hostnames,
+      bundle: {
+        file: "compose.yaml",
+        port,
+        environment: "production",
+        recipeKey: "app",
+        dump: null,
+        files: { count: 1, digest: "a".repeat(64) },
+        envNames: [],
+      },
+    },
+    names,
+    false,
+  );
+const runs = Array.from({ length: 6 }, (_, at) =>
+  about({ kind: "action", name: "a" + at, short: "Every day, in the app", group: "runs" }, [
+    line.decides("As bot."),
+  ]),
+).flat();
 
 describe("the rows of a request", () => {
   it("names each line in a plain list, and says it without the name in its row", () => {
@@ -95,10 +150,10 @@ describe("the rows of a request", () => {
       shown(lines).lines.flatMap(({ kind, text }) => (kind === "decides" ? [] : [text]));
     const rows = [...row(fn("a")), ...row(fn("b")), ...row(fn("c"))];
     expect(texts([...rows, ...all("a", "b", "c")])).toEqual([
-      "All 3 can do everything on box, and bot could copy the key of box.",
+      "All 3 can do everything on box, and bot could copy its key. That works until an owner connects box again.",
     ]);
     expect(texts([...rows, ...all("a", "b")])).toEqual([
-      '"a" and "b" can do everything on box, and bot could copy the key of box.',
+      '"a" and "b" can do everything on box, and bot could copy its key. That works until an owner connects box again.',
     ]);
     expect(
       texts([...rows, ...["a", "b", "c"].map((name) => codePower("shop", `"${name}"`, said`shop`))]),
@@ -114,7 +169,7 @@ describe("the rows of a request", () => {
       ]),
     ];
     expect(texts([...many, ...all(...six.slice(0, 5))])).toEqual([
-      '5 of the 6 (all but "f") can do everything on box, and bot could copy the key of box.',
+      '5 of the 6 (all but "f") can do everything on box, and bot could copy its key. That works until an owner connects box again.',
     ]);
     // Files and addresses run nothing, so they do not count.
     expect(texts([...many, ...all(...six)])[0]).toMatch(/^All 6 can do/);
@@ -137,9 +192,9 @@ describe("the rows of a request", () => {
     const lines = [
       ...row(fn("a")),
       staysDone("a call sent"),
-      keyPower("one", "URL", vault, "where it goes"),
-      keyPower("one", "CI", vault, "who can call"),
-      keyPower("two", "URL", vault, "the rest"),
+      keyPower("one", "URL", vault, "sends", "a"),
+      keyPower("one", "CI", vault, "calls", "b"),
+      keyPower("two", "URL", vault, "sends", "c"),
       staysDone("a run did"),
     ];
     expect(
@@ -147,8 +202,8 @@ describe("the rows of a request", () => {
         .lines.slice(1)
         .map(({ text }) => text),
     ).toEqual([
-      "Whoever can change URL or CI in vault decides where it goes and who can call.",
-      "Whoever can change URL in vault decides the rest.",
+      'Whoever can change URL or CI in vault decides where the data of "a" goes and who can call "b".',
+      'Whoever can change URL in vault decides where the data of "c" goes.',
       "Nothing takes back what a call sent or a run did.",
     ]);
   });
@@ -158,5 +213,72 @@ describe("the rows of a request", () => {
     const five = Array.from({ length: 5 }, (_, at) => ({ ...line.decides(`Line ${at}`), thing: files }));
     expect(shown(five).things).toBeUndefined();
     expect(shown([...five, { ...line.decides("One more"), thing: files }]).things).toHaveLength(1);
+  });
+
+  it("names the keys, also when there are as many keys as rows", () => {
+    const hook = (name: string, key: string) => [
+      ...about({ kind: "hook", name, short: "Sends", group: "runs" }, [line.decides("Sends.")]),
+      keyPower("vault", key, said`vault`, "sends", name),
+    ];
+    expect(open([...hook("one", "URL"), ...hook("two", "URLTWO")]).join()).toContain(
+      "Whoever can change URL or URLTWO in vault",
+    );
+  });
+  it("shows a new and a lost address of a Compose app without a tap", () => {
+    const [before, now] = [deploy(["app.example.com"]), deploy(["new.example.com"])];
+    const lines = [...versionChanges(before, now, now), ...runs];
+    expect(open(lines).join()).toContain("app.example.com");
+  });
+  it("shows a new port of the machine without a tap", () => {
+    const [before, now] = [deploy(["app.example.com"]), deploy(["app.example.com"], 22)];
+    const lines = [...versionChanges(before, now, now), ...runs];
+    expect(open(lines).join()).toContain("22");
+  });
+  it("keeps open what goes away from a Site", () => {
+    const rows = settingsRow([
+      { ...line.decides("Schedule more: new"), entry: "Schedule more" },
+      { ...line.decides("Removes the collections: notes"), open: true },
+    ]);
+    expect(rows.map(({ text, thing }) => [text, thing?.short])).toEqual([
+      ["Removes the collections: notes", undefined],
+      ["Schedule more: new", "Schedule more"],
+    ]);
+  });
+  describe("when two rows share a name", () => {
+    const box = said`box`;
+    const named = (kind: ThingFacts["kind"], name: string) => row(fn(name, { kind }));
+    it("names them instead of a word for all", () => {
+      const presses = [pagePresses("contact"), pagePresses("lamp")];
+      const lines = [
+        ...named("hook", "contact"),
+        ...named("button", "contact"),
+        ...named("button", "lamp"),
+        ...presses,
+      ];
+      expect(open(lines)).toEqual([
+        'Whoever deploys the app can also press "contact" and "lamp" for such a visitor.',
+      ]);
+      const full = [fullAccess("box", '"backup"', box, "bot"), fullAccess("box", '"tidy"', box, "bot")];
+      const other = [
+        ...named("action", "backup"),
+        ...named("function", "backup"),
+        ...named("function", "tidy"),
+      ];
+      expect(open([...other, ...full]).join()).toContain('"backup" and "tidy" can do everything on box');
+    });
+  });
+  it("says each power once, also when the last version is known", () => {
+    const box = said`box`;
+    const [a, b] = ["a", "b"].map((name) => row(fn(name, { kind: "action" })));
+    const change = (each: AskLine) => ({ ...each, compared: "change" as const });
+    const power = [
+      change(fullAccess("box", '"a"', box, "bot")),
+      change(getsKeys("vault", '"a"', said`vault`)),
+    ];
+    const rest = [fullAccess("box", '"b"', box, "bot"), getsKeys("vault", '"b"', said`vault`)];
+    expect(open([...a!, ...versionChanges([], power, power), ...rest, ...b!])).toEqual([
+      "Both can do everything on box, and bot could copy its key. That works until an owner connects box again.",
+      "Both get every key of vault, also new ones.",
+    ]);
   });
 });

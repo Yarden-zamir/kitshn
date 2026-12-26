@@ -104,6 +104,8 @@ export interface AskLine {
 }
 export interface SameLine {
   readonly key: string;
+  /** `names` are rows of the page, so one word can stand for all of them. */
+  readonly ofRows?: true;
   readonly names: readonly string[];
   readonly does?: readonly string[];
   /** It comes after all other lines. */
@@ -112,7 +114,9 @@ export interface SameLine {
   readonly says: (names: readonly string[], does: readonly string[], many: boolean) => string;
 }
 /** What nobody can take back and what opens to strangers never folds, whatever it is about. */
-export const mayFold = (kind: LineKind) => kind !== "final" && kind !== "public";
+export const mayFold = (kind: string) => FOLDS.has(kind);
+/** A kind that this version does not know stays open. */
+const FOLDS: ReadonlySet<string> = new Set(["change", "decides", "detail", "differs"] satisfies LineKind[]);
 export const thingKey = ({ kind, name }: Pick<AskThing, "kind" | "name">) => `${kind}:${name}`;
 /** An effect line, made where its text is written. */
 export const line = {
