@@ -319,7 +319,8 @@ export class Sessions {
         .toArray()
         .filter((row) => row.member === member && !this.signedOut(row.digest));
     const named = handle === undefined ? [] : by("handle_hash", digest(handle));
-    // A handle that kitshn does not know says nothing.
+    // A handle that kitshn does not know says nothing. No index for the sign-in: it would write one more row each time
+    // that a login renews, and a call without a handle is rare.
     const [row, another] = named.length > 0 ? named : by("digest", signIn);
     return row && !another ? { login: row.handle_hash, name: row.name, since: row.issued } : undefined;
   }
