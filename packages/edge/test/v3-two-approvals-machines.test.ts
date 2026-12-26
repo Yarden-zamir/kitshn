@@ -3612,7 +3612,8 @@ describe("one exact thing on a machine", () => {
       let answer = () => {};
       f.sites.wait = new Promise((done) => (answer = done));
       const late = sign(f);
-      await expect.poll(() => signed(f)).toBe(1);
+      await f.done();
+      expect(signed(f)).toBe(1);
       await f.op("bot", "card.look_end", { cardId: "box", request: id });
       answer();
       expect(await late).toMatchObject({ ok: true });
@@ -3829,7 +3830,7 @@ describe("a service, which runs without a container", () => {
       expect(await f.opens(data)).toMatchObject({ ok: true });
       expect(await all()).toEqual([["make one", first.askId]]);
       ended(f, data.jobId, 0);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await f.done();
       expect(await all()).toEqual([["make two", askId]]);
     });
 
@@ -3871,7 +3872,7 @@ describe("a service, which runs without a container", () => {
         expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
         expect(await f.opens(done.data)).toMatchObject({ ok: true });
         ended(f, done.data.jobId, code);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await f.done();
         return asked;
       };
       await go("a", 0);
@@ -3886,7 +3887,7 @@ describe("a service, which runs without a container", () => {
       if (again.ok) {
         await f.opens(again.data);
         ended(f, again.data.jobId, 0);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await f.done();
       }
       expect(all().map(({ spec }) => spec.recipe!.name)).toEqual(["tidy"]);
     });
@@ -3938,7 +3939,7 @@ describe("a service, which runs without a container", () => {
       f.report(data.jobId, { kind: "start" });
       return async () => {
         f.report(data.jobId, { kind: "exit", code: 0, signal: null });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await f.done();
       };
     };
 
@@ -4106,7 +4107,6 @@ describe("a service, which runs without a container", () => {
     });
 
     describe("second look at #1007", () => {
-      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
       const clean = { ...backup, title: "Clean", run: ["prune"] };
       const ordinary = (f: Fixture) => {
         f.flags.enabled = false;
@@ -4120,7 +4120,7 @@ describe("a service, which runs without a container", () => {
         f.report(data.jobId, { kind: "start" });
         return async (code = 0) => {
           f.report(data.jobId, { kind: "exit", code, signal: null });
-          await settle();
+          await f.done();
         };
       };
       // The machine refuses the second one, because the first still runs (`withCardLock`).
@@ -4154,7 +4154,7 @@ describe("a service, which runs without a container", () => {
         if (!second.ok) return;
         expect(await f.opens(second.data)).toMatchObject({ ok: true });
         ended(f, second.data.jobId, 0);
-        await settle();
+        await f.done();
         expect(onCard(f)).not.toHaveProperty("backup");
         expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
       });
@@ -4809,7 +4809,8 @@ describe("a service, which runs without a container", () => {
       const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
       expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
       await f.settle();
-      await expect.poll(() => f.github.started).toEqual(["1"]);
+      await f.done();
+      expect(f.github.started).toEqual(["1"]);
     });
     scenario("publish: asks nobody when the service was started on another machine", async (f) => {
       all(f);
@@ -4902,7 +4903,8 @@ describe("a service, which runs without a container", () => {
             let go = () => {};
             f.sites.wait = new Promise((resolve) => (go = resolve));
             const ends = owner(f, op);
-            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            await f.done();
+            expect(f.sites.calls).toContain("service." + op);
             const answer = await publish(f);
             go();
             await ends;
@@ -4916,7 +4918,8 @@ describe("a service, which runs without a container", () => {
             if (data === null) return;
             f.sites.wait = new Promise(() => {});
             void owner(f, op);
-            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            await f.done();
+            expect(f.sites.calls).toContain("service." + op);
             expect(await f.opens(data)).toMatchObject({ ok: false });
           });
         }
@@ -5110,7 +5113,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
     });
     for (let times = 0; times < 4; times++) {
       f.changed();
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await f.done();
     }
     await night(f);
     expect(start).not.toHaveBeenCalled();
