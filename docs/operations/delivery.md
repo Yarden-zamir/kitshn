@@ -39,6 +39,8 @@ pnpm exec tsc -p scripts/app-recipes
 node scripts/check-app-recipes.ts
 ```
 
+The overflow check and the screenshots of the UI open their pages without the internet. [`offline.ts`](../../packages/ui/scripts/offline.ts) answers the fonts from files, and a view that asks any other host fails with that address.
+
 The [package check](../../scripts/check-app-skill-package.ts) serves the generated guides on loopback and runs the native CLI in a temporary home and Git repo. It checks global and repository copies, offline behavior, package contents, guide links and recipe examples. To compare daemon builds across a guide change, hold `KITSHN_SHA` and the build environment fixed. Rebuild with `--host` after regenerating the guide and compare the binary bytes. `--host --aot` builds for the host using the pinned Bun version. Host builds always compile ahead of time, even if you omit `--aot`. Cross builds use the JIT.
 
 When the daemon changes, the release builds the daemons for Linux and Windows on their own platforms, and those for Macs on Linux with the JIT. The Windows daemon builds on an optional [Windows builder](windows-builder.md) or on `windows-latest`.
