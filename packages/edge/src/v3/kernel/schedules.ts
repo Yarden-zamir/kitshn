@@ -44,6 +44,8 @@ import {
   actionsOf,
   requestJobStop,
   clearJobStop,
+  sendJobStop,
+  stopGotLost,
   observedExit,
   UnconfirmedJobRequest,
   startHttpAction,
@@ -1051,11 +1053,11 @@ async function runOne(
     if (
       (action.concurrency ?? "forbid") === "forbid" ||
       previous.placeId !== placeId ||
-      !requestJobStop(deps.sql, prevId)
+      !(requestJobStop(deps.sql, prevId) || stopGotLost(deps.sql, prevId))
     )
       return { outcome: "skipped:running" };
     try {
-      await deps.runtime.stopJob(placeId, prevId);
+      await sendJobStop(deps.sql, deps.runtime, placeId, prevId);
     } catch (error) {
       if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
