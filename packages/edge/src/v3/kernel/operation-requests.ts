@@ -1088,7 +1088,7 @@ type Status = OpOutput<"ask.read">;
 export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
   open: "It gave a code for a machine. No computer has used the code yet.",
   used: "It gave a code for a machine, and a computer used it.",
-  ended: "It gave a code for a machine, which ended before a computer used it. The next call asks again.",
+  ended: "No computer joined with it, and it gives no way in any more. The next call asks again.",
 };
 const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. The one who asked has not started it yet.",

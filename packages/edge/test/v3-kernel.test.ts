@@ -5948,7 +5948,7 @@ describe("parity routes", () => {
       };
       const signOut = async (now: number) => {
         ended.length = 0;
-        const answer = await signOutAll(sql, now, client as never, () => {});
+        const answer = await signOutAll(sql, "owner" as MemberId, now, client as never, () => {});
         return ((await answer.json()) as { data: { left: string[] } }).data.left;
       };
       const now = Date.now();

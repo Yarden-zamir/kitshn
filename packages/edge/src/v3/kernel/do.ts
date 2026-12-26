@@ -73,6 +73,7 @@ import {
   isOpName,
   isEventOpName,
   type EventOpOutput,
+  type OpOutput,
   eventOps,
   principalOf,
   proxySetupProblem,
@@ -6156,7 +6157,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (isSignOutPath(path) && request.method === "POST")
       return (
         topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
-        signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
+        signOutAll(sql, memberId, now, this.cloudflare()?.client ?? null, () => {
           this.startPages();
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
@@ -7020,8 +7021,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (name === "machine.join" && outcome.result.ok) {
       // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
       // the change ends, such as a Session of a lost computer, waits for Cloudflare.
-      const { token } = outcome.result.data as { readonly token: string };
-      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+      const { token } = outcome.result.data as OpOutput<"machine.join">;
+      if (token !== null) await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
       // A code that ends unused leaves this token for the alarm.
       await this.scheduleAlarm(null);
     }

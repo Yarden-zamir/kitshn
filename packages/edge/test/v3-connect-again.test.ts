@@ -885,5 +885,9 @@ describe("a code that one person approved", () => {
     const late = await own();
     expect((await send(object, "ana", "/api/sessions/sign-out-all", {})).status).toBe(200);
     expect([(await trade(object, token)).status, (await trade(object, late)).status]).toEqual([404, 404]);
+    const entries = await inDb(object, (sql) =>
+      sql.exec<{ member: string }>("SELECT member FROM changes WHERE summary='login.sign_out_all'").toArray(),
+    );
+    expect(entries).toEqual([{ member: "ana" }]);
   });
 });

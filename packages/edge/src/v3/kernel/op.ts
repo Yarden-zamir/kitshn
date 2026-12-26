@@ -411,6 +411,7 @@ import {
   endCodes,
   newJoinCode,
   storeJoin,
+  sweepJoins,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -1679,7 +1680,8 @@ async function run(
           },
         }
       : {}),
-    ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
+    // One approval lets one computer in, never later ones.
+    ...(requestedWire || call.op === "card.look" || call.op === "machine.join" ? { oneUse: true } : {}),
     ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
@@ -1691,8 +1693,6 @@ async function run(
     ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
     ...(call.op === "machine.join" && call.input.placeId !== undefined
       ? {
-          // One approval lets one computer in, never later ones.
-          oneUse: true,
           beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
         }
       : {}),
@@ -4963,7 +4963,10 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
     if (
-      (spec.op === "wire.set" || spec.op === "wire.share" || spec.op === "wire.delete") &&
+      (spec.op === "wire.set" ||
+        spec.op === "wire.share" ||
+        spec.op === "wire.delete" ||
+        spec.op === "machine.join") &&
       spec.answer?.duration === "once" &&
       !spec.answer.grants?.length &&
       spec.usedAt === null &&
@@ -5478,6 +5481,13 @@ function joinMachine(
     knownMachine(graph, placeId);
     const changeId = input.cutOff ? cutOffComputer(sql, graph, placeId, caller.memberId, now) : null;
     const clientId = input.cutOff ? null : (placeMachines(graph).get(placeId)?.clientId ?? null);
+    const { roomId } = getCard(graph, placeId);
+    // A Pause ends each code on an approval, so this one would be over already.
+    if (by.request !== undefined && pauseModeOf(sql) !== "off") {
+      sweepJoins(sql, now, placeId);
+      const noCode = "The old computer is cut off. Ask for a join code after Resume.";
+      return { data: { token: null, expiresAt: now, roomId, placeId, noCode }, changeId };
+    }
     const expiresAt = storeJoin(
       sql,
       code,
@@ -5492,7 +5502,6 @@ function joinMachine(
       },
       now,
     );
-    const { roomId } = getCard(graph, placeId);
     return { data: { token: code.token, expiresAt, roomId, placeId }, changeId };
   }
   // Known before the machine trades the code, so the map can follow the new place card as it lands.
