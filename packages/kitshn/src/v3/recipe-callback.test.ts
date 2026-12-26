@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isSupportedNode,
   nodeVersion,
@@ -71,7 +71,79 @@ afterEach(() => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 });
 
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Starts the child as the daemon does, in its own process group, answers `start`, and then does nothing. */
+const PARENT = `
+const { spawn } = require("node:child_process");
+const { command, args, cwd, start } = JSON.parse(process.env.CHILD);
+const child = spawn(command, args, { cwd, stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true });
+child.on("message", (message) => message.type === "ready" && child.send({ type: "start", start }));
+`;
+
 describe("RECIPE_CHILD", () => {
+  for (const kind of ["node", "bun"] as const)
+    it.skipIf(!has(kind) || process.platform === "win32")(
+      `ends in the middle of a function with all that it started when its daemon dies, with ${kind}`,
+      { timeout: 45_000 },
+      async () => {
+        dir = mkdtempSync(join(tmpdir(), "kitshn-callback-"));
+        writeFileSync(
+          join(dir, "kitshn.recipe.ts"),
+          `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { defineApp, service, subscribe } from "kitshn";
+const run = async () => {
+  const program = spawn("sleep", ["60"], { stdio: "ignore" });
+  // A function that catches everything, and a timer that keeps it alive.
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
+  writeFileSync("pids", process.pid + " " + program.pid + " ");
+  await new Promise(() => {});
+};
+export default defineApp(service({ command: ["sleep", "1d"], subscriptions: { long: subscribe({ on: "github.pushed", runOn: "mac-1", run }) } }));
+`,
+        );
+        const [command, ...args] = recipeChildArgv({ kind, path: kind });
+        const inputs = { zone: "z", zones: ["z"], repo: { owner: "o", name: "app", slug: "app" } };
+        const start = {
+          name: "long",
+          attempt: 1,
+          checkpoint: null,
+          inputs,
+          event: {},
+          runtime: runtimeModule(),
+        };
+        const CHILD = JSON.stringify({ command, args, cwd: dir, start });
+        const parent = spawn(process.execPath, ["-e", PARENT], {
+          env: { ...process.env, CHILD },
+          stdio: "ignore",
+        });
+        const pids = () => {
+          const text = existsSync(join(dir!, "pids")) ? readFileSync(join(dir!, "pids"), "utf8") : "";
+          return text.endsWith(" ") ? text.trim().split(" ").map(Number) : [];
+        };
+        let seen: number[] = [];
+        try {
+          await vi.waitFor(() => expect(pids()).toHaveLength(2), 20_000);
+          seen = pids();
+          expect(seen.map(alive)).toEqual([true, true]);
+          parent.kill("SIGKILL");
+          await vi.waitFor(() => expect(seen.map(alive)).toEqual([false, false]), 15_000);
+        } finally {
+          parent.kill("SIGKILL");
+          for (const pid of seen) if (alive(pid)) process.kill(pid, "SIGKILL");
+        }
+      },
+    );
+
   for (const kind of ["node", "bun"] as const)
     it.skipIf(!has(kind))(
       `runs the function of a subscription with ${kind} and the kitshn module of start`,
