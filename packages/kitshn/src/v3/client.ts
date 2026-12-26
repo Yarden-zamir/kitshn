@@ -48,7 +48,7 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
-  /** The time for each answer of kitshn. A wait for approvals between two of them has its own. */
+  /** The time for each answer of kitshn, from the last bytes of it. A wait for approvals between two has its own. */
   readonly limitMs?: number;
   /** Runs before the command waits for the approval of this call (`withApprovals`). */
   readonly asked?: () => Promise<void>;
@@ -172,6 +172,40 @@ async function callHeaders(
   }
 }
 
+/** Ends a call when nothing of its answer came for `limitMs`. A large answer over a slow connection goes on. */
+async function withLimit(
+  limitMs: number | undefined,
+  stopped: AbortSignal | undefined,
+  send: (signal: AbortSignal | null) => Promise<Response>,
+): Promise<Response> {
+  if (limitMs === undefined) return send(stopped ?? null);
+  const quiet = new AbortController();
+  const timer = setTimeout(
+    () => quiet.abort(new DOMException("kitshn did not answer in time.", "TimeoutError")),
+    limitMs,
+  );
+  timer.unref();
+  try {
+    const response = await send(AbortSignal.any([quiet.signal, ...(stopped ? [stopped] : [])]));
+    if (response.body === null) {
+      clearTimeout(timer);
+      return response;
+    }
+    timer.refresh();
+    const heard = new TransformStream<Uint8Array, Uint8Array>({
+      transform(bytes, controller) {
+        timer.refresh();
+        controller.enqueue(bytes);
+      },
+      flush: () => clearTimeout(timer),
+    });
+    return new Response(response.body.pipeThrough(heard), response);
+  } catch (error) {
+    clearTimeout(timer);
+    throw error;
+  }
+}
+
 /**
  * A client of the kitshn at `server`. `headers` gives the credentials of each call. `defaults` go with every call, so
  * the `--intent` and `--passkey` of a command reach each op that it calls; a call's own options win.
@@ -231,10 +265,6 @@ export function opClient(
       body: options.body ?? json,
     } satisfies RequestInit;
     const { limitMs, signal: stopped } = options;
-    const signalNow = () =>
-      limitMs === undefined
-        ? (stopped ?? null)
-        : AbortSignal.any([AbortSignal.timeout(limitMs), ...(stopped ? [stopped] : [])]);
     async function send(): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
@@ -243,7 +273,9 @@ export function opClient(
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
-        const response = await fetcher(url, { ...init, signal: signalNow() }).catch(transportFailure);
+        const response = await withLimit(limitMs, stopped, (signal) =>
+          fetcher(url, { ...init, signal }),
+        ).catch(transportFailure);
         const again = async () =>
           !renewed && !personal && !service && !oidc && !options.passkey && (await renew?.())
             ? attempt(name, input, { ...own, requestId }, true)
