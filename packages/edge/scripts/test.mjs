@@ -2,6 +2,7 @@
 // worker. Give each Worker file a fresh process and retain Vitest discovery.
 // Focused runs and explicit Vitest options still use a single invocation.
 import { execFileSync, spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const bin = fileURLToPath(new URL("vitest.mjs", import.meta.resolve("vitest/package.json")));
@@ -27,12 +28,14 @@ else {
       encoding: "utf8",
     }),
   );
-  // Each runner discovers the same list. Keep the fresh workerd process per file.
+  // Each runner discovers the same list, and deals it out by size, so that all take about as long. Keep the fresh
+  // workerd process per file.
   const [index, count] = (shard ?? "1/1").split("/").map(Number);
   if (!Number.isInteger(index) || !Number.isInteger(count) || index < 1 || index > count)
     throw new Error("Invalid Worker shard");
   const files = discovered
-    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+    .map((each) => ({ ...each, size: statSync(each.file).size }))
+    .sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1))
     .filter((_, i) => i % count === index - 1);
   if (!files.length) throw new Error("No Worker tests discovered");
   async function worker() {
