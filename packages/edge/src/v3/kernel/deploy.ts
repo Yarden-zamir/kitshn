@@ -760,7 +760,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       if (asks?.readers(memberId, requirements)) return;
     }
     const reserved = config.reservedTargets();
-    checkActions(graph, { memberId, passkey, preview }, found.card, input.actions!, Date.now(), reserved);
+    checkActions(graph, { ...caller, passkey }, found.card, input.actions!, Date.now(), reserved);
   }
 
   function ready(input: StartInput, memberId: MemberId, asks: boolean) {

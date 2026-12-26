@@ -1,14 +1,15 @@
 // What a workflow run may do with the preview of its pull request (`preview-access.ts`): the answer to
 // `deploy.preview_ensure` belongs to one run.
 import { runInDurableObject } from "cloudflare:test";
-import { KITSHN_ROOM_ID, type CardId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type CardId, type MemberId } from "@kitshn/core";
 import { OPERATION_LEVELS } from "../../core/src/levels.generated.ts";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { actionGrants } from "../src/v3/kernel/schedules.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { previewProblem } from "../src/v3/kernel/preview-access.ts";
+import { previewProblem, usesPreview } from "../src/v3/kernel/preview-access.ts";
 import { contracts } from "../scripts/operations.ts";
 import { inDb, stub, wire } from "./kernel.ts";
 import { ana, manifestOf, op, type Identity } from "./site.ts";
@@ -180,6 +181,7 @@ describe("the preview of a pull request whose app needs an approval", () => {
       "release.upload",
       "secrets.inject",
       "secrets.list",
+      "secrets.names",
       "secrets.read",
       "site.remove",
       // It only says whether a call could work, and runs nothing.
@@ -296,6 +298,74 @@ describe("the preview of a pull request whose app needs an approval", () => {
     expect(text(await op(object, main, "deploy.preview_remove", { cardId: "app", pr: 5 }))).toBe("asked");
     for (const name of ["compose.remove", "cf-app.teardown", "site.remove"])
       expect(text(await op(object, main, name, { cardId: id }))).toContain("deploy.preview_remove asks");
+  });
+
+  it("asks for the newest push, also when an older one starts again", async () => {
+    const ask = (object: string, run: string) => op(object, push(run), "deploy.preview_ensure", ensure);
+    for (const answered of [false, true]) {
+      const object = await seed();
+      await ask(object, "8");
+      const newest = await ask(object, "9");
+      if (answered) await approve(object, newest.askId);
+      expect(text(await ask(object, "8"))).toContain("A newer run of this pull request");
+      if (!answered) await approve(object, newest.askId);
+      expect(text(await ask(object, "9"))).toBe("ran");
+    }
+  });
+
+  it("gives its keys to its own run only", async () => {
+    const object = await seed();
+    await approved(object);
+    await inDb(object, (sql) => {
+      const workload = { driver: "site", hostnames: ["own.example.com"], status: "online" };
+      putCard(sql, card("own", { roomId: "team", placeId: "place-edge", capabilities: { workload } }));
+      putWire(sql, wire("own-shop", { targetKind: "card", targetId: "own", who: "shop" }));
+    });
+    const value = "only-for-one-run";
+    const key = { cardId: id, key: "KEY", value, preview: false };
+    expect(text(await op(object, ana, "secrets.set", key))).toBe("ran");
+    const given = { params: [], bagged: [] };
+    const from = { env: { KEY: { kind: "secret", from: id } }, given };
+    const plain = { env: { KEY: { kind: "secret" } }, given };
+    const said: string[] = [];
+    const tell = async (who: Identity, name: string, input: object) =>
+      said.push(JSON.stringify(await op(object, who, name, input)));
+    const others = [main, push("2"), push("7", 9, "feat/b")];
+    for (const who of others) {
+      await tell(who, "stores.env", { cardId: "own", ...from });
+      await tell(who, "stores.check", { cardId: "own", ...from });
+      await tell(who, "secrets.names", { cardId: id, _passive: true });
+    }
+    // The same from the settings of the card.
+    const pin = { cardId: "own", bindings: { stores: [], aliases: {}, pins: { KEY: id } } };
+    expect(text(await op(object, main, "stores.set_bindings", pin))).toContain(NOBODY);
+    expect(text(await op(object, ana, "stores.set_bindings", pin))).toBe("ran");
+    for (const who of others) {
+      await tell(who, "stores.env", { cardId: "own", ...plain });
+      await tell(who, "stores.consumers", { cardId: "own" });
+    }
+    expect(said.join()).not.toContain(value);
+    expect(said.filter((each) => each.includes('"keys":["KEY"]'))).toEqual([]);
+    const own = await op(object, push("1"), "stores.env", { cardId: id, ...plain });
+    expect(JSON.stringify(own)).toContain(value);
+  });
+
+  it("keeps its keys with its own Actions", async () => {
+    const object = await seed();
+    await approved(object);
+    const inject = { x: { title: "X", level: "control", run: ["env"], secrets: [id] } } as const;
+    const result = await inDb(object, (sql) => {
+      putCard(sql, card("m", { roomId: "team", capabilities: { place: {} } }));
+      putWire(sql, wire("m-shop", { targetKind: "card", targetId: "m", who: "shop" }));
+      const graph = loadGraph(sql);
+      const caller = { memberId: "shop" as MemberId, passkey: false };
+      const needs = actionGrants(graph, "m" as CardId, inject as never);
+      return [
+        usesPreview(graph, caller, "other", needs, Date.now()),
+        usesPreview(graph, caller, id, needs, Date.now()),
+      ];
+    });
+    expect(result).toEqual([true, false]);
   });
 
   it("does not stop a call that only mentions a preview", async () => {

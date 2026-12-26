@@ -851,7 +851,14 @@ export async function runOp(
       const call = plugins.registry.prepare(name, rawInput);
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
-        caller: { memberId, preview, passkey, noAsk: true, oidcRepoId: caller.oidcRepoId ?? null },
+        caller: {
+          memberId,
+          preview,
+          passkey,
+          noAsk: true,
+          oidcRepoId: caller.oidcRepoId ?? null,
+          oidcRunId: caller.oidcRunId ?? null,
+        },
         now,
         body: plugins.body,
       });
@@ -3730,6 +3737,15 @@ export function createAsk(
               endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
         )
       : [];
+    const newer = others.find(({ spec }) => {
+      const { repoRun } = decodeSpec(spec);
+      return op === PREVIEW_OP && repoRun && ask.repoRun && newerRun(repoRun, ask.repoRun);
+    });
+    if (newer && endOf(storage.sql, graph, newer, decodeSpec(newer.spec), now, true) === null)
+      throw new OpFailure(
+        "refused",
+        "A newer run of this pull request asks for its preview already, or got the approval. Nobody was asked about this older one.",
+      );
     const gone = [...(changed ? [prior] : []), ...others];
     for (const each of gone)
       storage.sql.exec(

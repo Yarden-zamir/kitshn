@@ -26,7 +26,7 @@ const APPROVED_MS = 24 * 60 * 60 * 1000;
 export const PREVIEW_REMOVALS = ["compose.remove", "cf-app.teardown", "site.remove"] as const;
 const removes = (op: string) => PREVIEW_REMOVALS.some((each) => each === op);
 
-type Asking = {
+export type Asking = {
   readonly memberId: MemberId;
   readonly preview?: boolean | undefined;
   readonly passkey?: boolean | undefined;
@@ -129,6 +129,7 @@ const DEPLOYS: ReadonlySet<string> = new Set([
   ...["deploy", "missing", "upload", "bundle", "activate", "inspect", "cancel"].map((op) => "release." + op),
   "secrets.inject",
   "secrets.list",
+  "secrets.names",
   "secrets.read",
   "values.read",
   "stores.check",
@@ -181,15 +182,18 @@ export function previewProblem(
     : refuse(`The approval for the preview ${id} covers its deploy, and not ${op}.`);
 }
 
-/** The fields that name a card. A text or a value can hold the ID of a preview by chance. */
-const NAMES_CARD = /^(subject|runOn|cards?|places?|stores)$|Ids?$/;
+/** The fields that hold only text. It can be the ID of a preview by chance. Any other field can name one. */
+const TEXT =
+  /^(argv|body|command|content|description|env|html|intent|label|name|notes|run|sql|stdin|tags|text|title|value|values|vars)$/;
 /** The previews that an input names. The id of each ends as `previewCardId` makes it. */
-function* named(value: unknown, names = false): Generator<CardId> {
+function* named(value: unknown, field = ""): Generator<CardId> {
   if (typeof value === "string") {
-    if (names && value.length <= 63 && /-pr-\d+$/.test(value)) yield value as CardId;
-  } else if (Array.isArray(value)) for (const each of value) yield* named(each, names);
+    if (!TEXT.test(field) && value.length <= 63 && /-pr-\d+$/.test(value)) yield value as CardId;
+  } else if (Array.isArray(value)) for (const each of value) yield* named(each, field);
   else if (isRecord(value))
-    for (const [key, each] of Object.entries(value)) yield* named(each, names || NAMES_CARD.test(key));
+    // `env` holds a text for each name, or says from which card it comes.
+    for (const [key, each] of Object.entries(value))
+      yield* named(each, typeof each === "string" && TEXT.test(field) ? field : key);
 }
 
 /** `previewProblem` for each preview that a call names, also for an operation that checks its card itself. */
@@ -203,6 +207,21 @@ export function checkPreviews(sql: SqlStorage, caller: Asking, op: string, input
     if (problem) throw problem;
   }
 }
+
+/** Whether one of these is about a preview that the caller may not use for another card, such as for its keys. */
+export const usesPreview = (
+  graph: Graph,
+  caller: Asking,
+  of: string,
+  requirements: readonly Requirement[],
+  now: number,
+) =>
+  requirements.some(
+    ({ targetKind, targetId }) =>
+      targetKind === "card" &&
+      targetId !== of &&
+      previewProblem(graph, caller, "secrets.inject", targetId, now) !== null,
+  );
 
 /** Whether nobody has to be asked to remove this preview: it is of this pull request, or was never made. */
 export function removesOwnPreview(graph: Graph, caller: Asking, app: CardId, id: CardId, now: number) {
