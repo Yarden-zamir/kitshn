@@ -1830,6 +1830,30 @@ describe("kitshn jobs and asks", () => {
       }
     });
 
+    it("waits for a machine that does not answer, says it once, and loses and repeats nothing", async () => {
+      const silent = refuse(
+        "The machine box did not answer within 30 seconds. You can try the same again.",
+        "internal",
+      );
+      const outputs = [page("a", 1), silent, silent, silent, page("b", 2), page("c", 3, true)];
+      const { code } = await follow(outputs, [running, run({ state: "failed", exitCode: 7 })]);
+      expect(code).toBe(7);
+      expect(Buffer.concat(stdout).toString()).toBe("abc");
+      expect(reads("jobs.output").map(({ input }) => (input as { from: { out: number } }).from.out)).toEqual([
+        0, 1, 1, 1, 1, 2,
+      ]);
+      expect(lines).toEqual([
+        "kitshn: The machine box did not answer within 30 seconds. Waiting for it.",
+        "kitshn: Job j1 failed with exit code 7.",
+      ]);
+      // Without --follow, the command ends and says that it can run again.
+      lines = [];
+      expect(await cli(["jobs", "logs", "box", "j1"], () => silent, null)).toBe(EXIT.failed);
+      expect(lines).toEqual([
+        "kitshn: jobs.output: The machine box did not answer within 30 seconds. You can try the same again. (internal).",
+      ]);
+    });
+
     it("has no time limit, asks more slowly, and ends once kitshn knows that the Job is over", async () => {
       const away = refuse("The machine box is not connected.", "offline");
       const jobs = [...Array<Reply>(100).fill(running), run({ state: "lost" })];

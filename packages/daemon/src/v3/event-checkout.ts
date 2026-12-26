@@ -5,7 +5,7 @@
 // small git folder of its own, which only borrows the objects of the mirror. So no git command of a build changes the
 // mirror, and no git with the token runs in a folder that a build used. The folder goes when the run ends. A commit
 // outside the branches and tags of the repo, such as the head of a pull request from a fork, never runs.
-import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets, storageText } from "@kitshn/core";
+import { BUILT_IN_EVENTS, REQUEST_ID, expandSecretVariants, scrubSecrets, storageText } from "@kitshn/core";
 import {
   chmodSync,
   copyFileSync,
@@ -16,12 +16,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Schema } from "effect";
 import type { Credentials } from "./deliveries.ts";
@@ -37,11 +39,14 @@ const GIT_ENV = {
   // A replacement that a build made says nothing about the commit.
   GIT_NO_REPLACE_OBJECTS: "1",
   // Nothing of ours needs a program beside git.
-  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_COUNT: "3",
   GIT_CONFIG_KEY_0: "core.hooksPath",
   GIT_CONFIG_VALUE_0: "/dev/null",
   GIT_CONFIG_KEY_1: "core.fsmonitor",
   GIT_CONFIG_VALUE_1: "false",
+  // Git would look for that after each fetch. `tidy` does it once a day.
+  GIT_CONFIG_KEY_2: "maintenance.auto",
+  GIT_CONFIG_VALUE_2: "false",
 } as const;
 const GIT_TIMEOUT_MS = 60_000;
 /** A fetch or a checkout may take as long as it moves. Without a sign for this long, it ends. */
@@ -50,6 +55,20 @@ const IDLE_MS = 2 * 60_000;
 const SLOW_MS = 30_000;
 /** A partial pack that nobody wrote to for this long belongs to no git that still runs. */
 const LEFT_MS = 10 * 60_000;
+/** The daemon looks this often, after a run, whether a mirror needs a clean-up. */
+const TIDY_MS = 24 * 3_600_000;
+const TIDY_TIMEOUT_MS = 30 * 60_000;
+/**
+ * Each build adds a pack or two. `git maintenance run --auto` is no help: since 2.54 it never merges the packs that came
+ * without all files, and it leaves old loose objects.
+ */
+const MANY_PACKS = 50;
+/** Git spreads loose objects evenly over 256 folders. This many in one folder means about 6,700, the limit of git itself. */
+const MANY_LOOSE = 27;
+/** A mirror that no run needed for this long goes. The next run fetches it again. */
+const UNUSED_MS = 30 * 24 * 3_600_000;
+/** Empty files in a mirror, whose times say when the daemon looked at it and when a run needed it. */
+const [TIDIED, USED] = ["kitshn-tidied", "kitshn-used"] as const;
 /** Git holds a lock on a ref only for a moment. One that is this old belongs to a git that got killed. */
 const LOCK_MS = 60_000;
 /** Git itself takes a clean-up that is older for dead. */
@@ -62,9 +81,9 @@ function tokenEnv(token: string): Record<string, string> {
   return {
     ...GIT_ENV,
     GIT_NO_LAZY_FETCH: "0",
-    GIT_CONFIG_COUNT: "3",
-    GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    GIT_CONFIG_COUNT: "4",
+    GIT_CONFIG_KEY_3: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_3: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
   };
 }
 
@@ -107,6 +126,8 @@ export interface CheckoutOptions {
   readonly lockMs?: number;
   /** The daemon stops: no git with a token outlives it. */
   readonly stopping?: AbortSignal;
+  readonly now?: () => number;
+  readonly manyPacks?: number;
 }
 
 /** The packs that git did not finish: a killed fetch leaves its own, with all that it got. */
@@ -115,12 +136,18 @@ function partialPacks(mirror: string) {
   try {
     return readdirSync(folder).flatMap((name) => {
       const file = join(folder, name);
-      const stat = name.startsWith("tmp_") ? statSync(file, { throwIfNoEntry: false }) : undefined;
+      const stat = /^(tmp_|\.tmp-)/.test(name) ? statSync(file, { throwIfNoEntry: false }) : undefined;
       return stat === undefined ? [] : [{ file, size: stat.size, at: stat.mtimeMs }];
     });
   } catch {
     return [];
   }
+}
+
+/** What a git that failed left goes at once, so that a full disk does not stay full. Not what was there before it. */
+function dropPartial(mirror: string, before: ReturnType<typeof partialPacks>) {
+  for (const { file } of partialPacks(mirror))
+    if (!before.some((each) => each.file === file)) rmSync(file, { force: true });
 }
 
 /** What the daemon says in the config of a git folder of ours. A file that is not there comes from this address. */
@@ -132,6 +159,9 @@ const configOf = (url: string, bare: boolean) => `[core]
 \tpromisor = true
 \tpartialclonefilter = blob:none
 `;
+
+/** This in its config makes a folder the mirror of the card. A copy names another card, and a repository of somebody else none. */
+const markOf = (cardId: string) => `[kitshn]\n\tmirror = ${cardId}\n`;
 
 const namesIn = (folder: string) => {
   try {
@@ -146,7 +176,7 @@ const namesIn = (folder: string) => {
  * the rest: its config (another address, a filter or an ssh command), its hooks and attributes, the checkouts that hold a
  * branch, and refs that reach every later build, such as those of `git replace` and `git stash`.
  */
-function resetMirror(mirror: string, url: string) {
+function resetMirror(mirror: string, url: string, cardId: string) {
   // Each file goes before it is written, so nothing follows a link that lies there.
   for (const name of ["hooks", "info", "worktrees", "config.worktree", "shallow", "HEAD", "config"])
     rmSync(join(mirror, name), { recursive: true, force: true });
@@ -154,7 +184,7 @@ function resetMirror(mirror: string, url: string) {
   for (const name of ["objects/pack", "objects/info", "refs/heads", "refs/tags"])
     mkdirSync(join(mirror, name), { recursive: true });
   writeFileSync(join(mirror, "HEAD"), "ref: refs/heads/main\n");
-  writeFileSync(join(mirror, "config"), configOf(url, true));
+  writeFileSync(join(mirror, "config"), configOf(url, true) + markOf(cardId));
   for (const name of namesIn(join(mirror, "refs")))
     if (name !== "heads" && name !== "tags")
       rmSync(join(mirror, "refs", name), { recursive: true, force: true });
@@ -174,6 +204,8 @@ function resetMirror(mirror: string, url: string) {
   rmSync(packed);
   writeFileSync(packed, after.join("\n"));
 }
+
+const isLink = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 
 /** The locks on the refs and the config of a mirror, which a git that got killed can leave. */
 function lockFiles(mirror: string): string[] {
@@ -206,8 +238,12 @@ export function checkouts({
   slowMs = SLOW_MS,
   lockMs = LOCK_MS,
   stopping = new AbortController().signal,
+  now = Date.now,
+  manyPacks = MANY_PACKS,
 }: CheckoutOptions): Checkouts {
   const root = join(data, "event-runs");
+  const mirrors = join(data, "repos");
+  const mirrorOf = (cardId: string) => join(mirrors, `${cardId}.git`);
   /** The folder is private to one run, so nothing waits for its removal, and no lock holds it up. */
   const remove = (folder: string) =>
     rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) =>
@@ -222,14 +258,103 @@ export function checkouts({
     locks.set(key, next);
     return next;
   };
+  const mark = (mirror: string, name: string) => {
+    const [file, at] = [join(mirror, name), new Date(now())];
+    // Never through a link that lies there.
+    rmSync(file, { recursive: true, force: true });
+    writeFileSync(file, "");
+    utimesSync(file, at, at);
+  };
+  /** The time since then. A mirror without the file starts to count now, and so does one with a time in the future. */
+  const since = (mirror: string, name: string) => {
+    const at = lstatSync(join(mirror, name), { throwIfNoEntry: false })?.mtimeMs ?? Number.POSITIVE_INFINITY;
+    if (at <= now()) return now() - at;
+    mark(mirror, name);
+    return 0;
+  };
+  /** How many checkouts borrow the objects of a mirror now. */
+  const borrowers = new Map<string, number>();
+  const borrows = (cardId: string, more: 1 | -1) =>
+    void borrowers.set(cardId, (borrowers.get(cardId) ?? 0) + more);
+  const borrowed = (cardId: string) => (borrowers.get(cardId) ?? 0) > 0;
+  /** Whether the daemon made this folder for the card. It writes to no other one and removes no other one. */
+  const isMirror = (cardId: string) => {
+    const mirror = mirrorOf(cardId);
+    try {
+      return !isLink(mirror) && readFileSync(join(mirror, "config"), "utf8").includes(markOf(cardId));
+    } catch {
+      return false;
+    }
+  };
+  /** Nothing else removes a mirror, also not when its card goes. */
+  const dropUnused = async () => {
+    await swept;
+    // Behind a link are folders of somebody else.
+    if (isLink(mirrors)) return;
+    for (const name of namesIn(mirrors)) {
+      const cardId = name.replace(/\.git$/, "");
+      if (cardId === name || !REQUEST_ID.test(cardId)) continue;
+      const mirror = mirrorOf(cardId);
+      const look = locked(cardId, async () => {
+        if (borrowed(cardId)) return;
+        if (isLink(mirror)) return rmSync(mirror, { force: true });
+        if (!isMirror(cardId) || since(mirror, USED) <= UNUSED_MS) return;
+        // A removal that stops in the middle could take the mark first. Here, the next start sweeps up the rest.
+        mkdirSync(root, { recursive: true, mode: 0o700 });
+        const gone = join(mkdtempSync(join(root, "r-")), name);
+        renameSync(mirror, gone);
+        await remove(dirname(gone));
+      });
+      // One that nobody can remove does not keep the others.
+      await look.catch((error: unknown) => log(`the mirror ${mirror} was not removed: ${errorText(error)}`));
+    }
+  };
+  /** The mirrors that git cleans up now. */
+  const cleaning = new Set<string>();
+  /**
+   * After a run, at most once a day for each mirror, and only while no build borrows from it: git drops old objects that no
+   * branch or tag leads to any more, and such a build may still look at its history.
+   */
+  const tidy = async (cardId: string) => {
+    const mirror = mirrorOf(cardId);
+    if (!isMirror(cardId) || since(mirror, TIDIED) < TIDY_MS) return;
+    await locked(cardId, async () => {
+      // Another run can have come first.
+      if (stopping.aborted || borrowed(cardId) || !isMirror(cardId) || since(mirror, TIDIED) < TIDY_MS)
+        return;
+      mark(mirror, TIDIED);
+      const packs = namesIn(join(mirror, "objects", "pack")).filter((name) => name.endsWith(".pack"));
+      const loose = namesIn(join(mirror, "objects", "17"));
+      if (packs.length <= manyPacks && loose.length < MANY_LOOSE) return;
+      cleaning.add(cardId);
+      const before = partialPacks(mirror);
+      let code: number | null = null;
+      try {
+        let said = "";
+        code = await runner.stream(
+          ["git", "--git-dir", mirror, "gc", "--quiet"],
+          (bytes) => void (said = (said + new TextDecoder().decode(bytes)).slice(-300)),
+          AbortSignal.any([stopping, AbortSignal.timeout(TIDY_TIMEOUT_MS)]),
+          { env: GIT_ENV },
+        );
+        if (code !== 0 && !stopping.aborted) log(`git did not clean up ${mirror}: ${said.trim()}`);
+      } finally {
+        cleaning.delete(cardId);
+        if (code !== 0) dropPartial(mirror, before);
+      }
+    });
+    await dropUnused();
+  };
+  const later = (work: Promise<void>) =>
+    void work.catch((error: unknown) => log(`a mirror was not cleaned up: ${errorText(error)}`));
+  later(dropUnused());
   /** What the git that gets data for a mirror says now. */
   const progress = new Map<string, () => string>();
 
   return async ({ cardId, repo, revision, branch, signal, slow }, work) => {
     const url = remoteUrl(decodeFullName(repo.fullName));
     const masks = expandSecretVariants([repo.token]);
-    const mirrors = join(data, "repos");
-    const mirror = join(mirrors, `${cardId}.git`);
+    const mirror = mirrorOf(cardId);
     const failed = (what: string, said: string, shown: string) =>
       new NoCode(scrubSecrets(`git ${what} failed: ${said.trim().slice(-300)}`, masks), shown);
     const git = (args: readonly string[]) =>
@@ -244,7 +369,7 @@ export function checkouts({
     };
     /**
      * A git that takes as long as it needs. It ends when it neither says anything nor writes to a pack for a while, with
-     * `until`, or with the daemon. If it fails, the packs that it did not finish go, so that a full disk does not stay full.
+     * `until`, or with the daemon. If it fails, the packs that it did not finish go.
      */
     const moves = async (
       what: "fetch" | "checkout",
@@ -256,7 +381,7 @@ export function checkouts({
       }: { readonly env?: Record<string, string>; readonly stdin?: string; readonly until?: AbortSignal },
     ) => {
       if (stopping.aborted) throw new Error("the daemon stops");
-      const before = new Set(partialPacks(mirror).map(({ file }) => file));
+      const before = partialPacks(mirror);
       const stuck = new AbortController();
       const idle = setTimeout(() => stuck.abort(), idleMs);
       const written = () => partialPacks(mirror).reduce((sum, { size }) => sum + size, 0);
@@ -294,8 +419,7 @@ export function checkouts({
         clearInterval(look);
         progress.delete(cardId);
         // A clean-up of git that writes one at this moment fails, and git starts it again some time later.
-        if (code !== 0)
-          for (const { file } of partialPacks(mirror)) if (!before.has(file)) rmSync(file, { force: true });
+        if (code !== 0) dropPartial(mirror, before);
       }
       if (stopping.aborted) throw new Error("the daemon stops");
       if (until?.aborted) goOn();
@@ -362,7 +486,9 @@ export function checkouts({
       await swept;
       await unlock();
       goOn();
-      resetMirror(mirror, url);
+      resetMirror(mirror, url, cardId);
+      mark(mirror, USED);
+      since(mirror, TIDIED);
       for (const { file, at } of partialPacks(mirror))
         if (at < Date.now() - LEFT_MS) rmSync(file, { force: true });
       // Every commit of every branch and tag, for the checks below, and no files. Prune removed refs before them. A run that
@@ -432,11 +558,13 @@ export function checkouts({
         await remove(made);
         throw error;
       }
+      borrows(cardId, 1);
       return { folder: made, commit: sha };
     };
     const tell = setInterval(() => {
       const says = progress.get(cardId)?.() ?? "";
-      slow?.(ours ? says : `Another run gets it from GitHub first. ${says}`.trim());
+      if (cleaning.has(cardId)) slow?.("The machine cleans up its copy of the repository first.");
+      else slow?.(ours ? says : `Another run gets it from GitHub first. ${says}`.trim());
     }, slowMs);
     const stopped = Promise.withResolvers<never>();
     const leave = () => stopped.reject(new Error("the run stopped before its command started"));
@@ -444,11 +572,25 @@ export function checkouts({
     stopped.promise.catch(() => {});
     if (signal.aborted) leave();
     signal.addEventListener("abort", leave, { once: true });
-    let ready: Awaited<ReturnType<typeof prepare>>;
+    const next = locked(cardId, prepare);
+    const done = async (made: string) => {
+      await remove(made);
+      borrows(cardId, -1);
+      later(tidy(cardId));
+    };
+    let ready: Awaited<typeof next>;
     try {
-      const next = locked(cardId, prepare);
-      next.catch(() => {});
       ready = await Promise.race([next, stopped.promise]);
+    } catch (error) {
+      // The run can stop just when its code is ready, and then nobody else removes that. A run that is refused, or that
+      // stops, has added packs too.
+      later(
+        next.then(
+          ({ folder }) => done(folder),
+          () => tidy(cardId),
+        ),
+      );
+      throw error;
     } finally {
       clearInterval(tell);
       signal.removeEventListener("abort", leave);
@@ -457,7 +599,7 @@ export function checkouts({
     try {
       return await work(folder, commit);
     } finally {
-      await remove(folder);
+      await done(folder);
     }
   };
 }
