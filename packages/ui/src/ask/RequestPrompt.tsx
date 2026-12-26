@@ -12,6 +12,7 @@ import {
   type RequestResponse,
   type RequestView,
 } from "@kitshn/core/client";
+import { AccessEnds } from "./AskParts.tsx";
 import { useEffect, useRef, useState } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
@@ -19,6 +20,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
   accessText,
+  exactEnd,
   capital,
   commandMusts,
   careOf,
@@ -374,17 +376,15 @@ function Review(props: RequestPromptProps) {
       }
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
-        approvals.some((row) => row.choices.length > 0) ? (
+        (stands || minutes !== null) && approvals.some((row) => row.choices.length > 0) ? (
           <Tag>
             {stands
               ? isDeploy(request.op)
                 ? "for this deploy and what runs by itself"
                 : "until it ends"
-              : minutes === null
-                ? "once"
-                : minutes === 60
-                  ? "1 hour"
-                  : `${minutes} min`}
+              : minutes === 60
+                ? "1 hour"
+                : `${minutes} min`}
           </Tag>
         ) : null
       }
@@ -465,6 +465,7 @@ function Review(props: RequestPromptProps) {
               </p>
             </section>
           )}
+          <AccessEnds at={exactEnd(decision.access)} />
           <section className="ask-part" aria-label="Requirements">
             <div className="request-line">
               <span className="label">Requirements</span>

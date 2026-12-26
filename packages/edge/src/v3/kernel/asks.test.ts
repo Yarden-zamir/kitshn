@@ -76,12 +76,12 @@ describe("the kind of each effect line", () => {
     const spec = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "kept" });
     // No `requestedWire`: the approval counts for the call, not for one new Wire.
     const { headline, lines } = proposedEffects(graph, spec, NOW, grant({ wireId: W("kept"), who: M(who) }));
-    expect(headline).toBe(`${who} gains full use on first permanently.`);
+    expect(headline).toBe(`${who} can use first, with no end.`);
     expect(kinds(lines, "public")).toEqual([
       "This Wire includes Everyone. Anyone on the internet receives this access.",
     ]);
     expect(lines).toContainEqual({
-      text: "Replace the Wire of bob: full view on first permanently",
+      text: "Replace the Wire of bob: can view first, with no end",
       kind: "change",
     });
   });
@@ -141,7 +141,7 @@ describe("the kind of each effect line", () => {
       endsAt: Date.UTC(2026, 11, 24),
     });
     const text =
-      "the Wire of bob: control exec.run with passkey with approval from alice until 2026-12-24T00:00:00.000Z on first";
+      "the Wire of bob: can control first, only exec.run, with passkey, with approval from alice, until Thursday 24 December 2026, 00:00 (UTC)";
     const remove = specOf("wire.delete", [need(onCard("first"), "wire.delete")], { wire: "old" });
     expect(proposedEffects(graphOf(old), remove, NOW).headline).toBe(`Remove ${text}`);
     const replace = specOf("wire.set", [need(onCard("first"), "wire.set")], { wire: "old" });
@@ -154,7 +154,7 @@ describe("the kind of each effect line", () => {
   it("gives no access with a Wire that goes", () => {
     const spec = specOf("wire.delete", [need(onRoom("work"), "wire.delete")], { wire: "open" });
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW);
-    expect(headline).toBe("Remove the Wire of everyone: full view on work permanently");
+    expect(headline).toBe("Remove the Wire of everyone: can view work, with no end");
     expect(accessOf(gained)).toBe("none");
     expect(kinds(lines, "public")).toEqual([]);
   });

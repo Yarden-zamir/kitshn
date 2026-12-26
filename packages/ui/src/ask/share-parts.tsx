@@ -1,5 +1,5 @@
 // What an Ask to share with people shows: each whole address, who typed it, and what may be wrong with it.
-import { addressNoteText, endText } from "@kitshn/core/client";
+import { addressNoteText } from "@kitshn/core/client";
 import { Address, AddressCheck } from "../primitives/Address.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { DecisionParts } from "./ApprovalCard.tsx";
@@ -24,10 +24,8 @@ function Person({ person, caller }: { readonly person: SharePerson; readonly cal
 }
 
 /** null when the Ask shares with nobody, or when the viewer may not see who is on the map. */
-export function shareParts(
-  ask: AskView,
-): Pick<DecisionParts, "title" | "musts" | "changes" | "access"> | null {
-  const { people, endsAt, timeZone } = ask.share ?? { people: null };
+export function shareParts(ask: AskView): Pick<DecisionParts, "title" | "musts" | "changes"> | null {
+  const people = ask.share?.people;
   if (!people?.length) return null;
   const labelOf = (person: SharePerson) => person.address ?? person.name ?? "";
   // A name can equal an address, or another name. Each person is a line of their own, which Approve waits for.
@@ -68,6 +66,5 @@ export function shareParts(
     changes: changesOf({ ...ask.decision, headline: null }).filter(
       (line) => ![...checks.keys()].some((note) => line === `Check the address: ${note}`),
     ),
-    ...(endsAt != null && { access: `Access ${endText(endsAt, timeZone ?? undefined)}` }),
   };
 }

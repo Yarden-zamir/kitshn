@@ -31,6 +31,7 @@ import {
   wantWords,
   effectiveWires,
   isActive,
+  endText,
   isGuest,
   mayHoldDuty,
   isRestrictedVerifier,
@@ -1169,14 +1170,13 @@ const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
 const approversOf = (graph: Graph, wire: Permission) =>
   approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
-const permission = (graph: Graph, grant: Permission) => {
+/** What the access asks for each time. */
+const termsOf = (graph: Graph, grant: Permission) => {
   const approvers = approvalsOf(graph, grant).map(
     ({ memberId, self }) =>
       showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),
   );
   return [
-    grant.level,
-    grant.ops?.join(", "),
     ...(requirementsOf(graph, grant)?.map((row) => {
       if (row.kind === "approval") return null;
       if (row.kind === "signed-check") return `with the signed check ${showValue(row.predicate)}`;
@@ -1186,11 +1186,17 @@ const permission = (graph: Graph, grant: Permission) => {
         : `with a passkey login from the last ${ageText(row.maxAgeMs)}`;
     }) ?? [grant.needsPasskey ? "with passkey" : null]),
     approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
+  ].filter((term) => term !== null);
+};
+const permission = (graph: Graph, grant: Permission) =>
+  [
+    grant.level,
+    grant.ops?.join(", "),
+    ...termsOf(graph, grant),
     grant.endsAt === null ? null : `until ${new Date(grant.endsAt).toISOString()}`,
   ]
     .filter(Boolean)
     .join(" ");
-};
 const source = (graph: Graph, grant: Grant) =>
   `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
 
@@ -1451,11 +1457,16 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
 }
 
 /** What a Wire allows and where: its level, ops, approvals and end. The words are the same for a new and an old one. */
-const wireText = (graph: Graph, grant: Permission & Target) =>
-  `${grant.ops === null ? "full " : ""}${permission(graph, grant)} on ${label(graph, grant)}${grant.endsAt === null ? " permanently" : ""}`;
+/** `can view Journal, with passkey` */
+export const canText = (graph: Graph, grant: Permission & Target) =>
+  [
+    `can ${grant.level} ${label(graph, grant)}`,
+    ...(grant.ops === null ? [] : [`only ${grant.ops.join(", ")}`]),
+    ...termsOf(graph, grant),
+  ].join(", ");
 
 export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "Remove") =>
-  `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${wireText(graph, wire)}`;
+  `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${canText(graph, wire)}, ${endText(wire.endsAt)}`;
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(
@@ -1467,7 +1478,7 @@ export function requestedWireEffects(
 ) {
   const grant = { ...wire, requirements };
   const lines: AskLine[] = [];
-  const headline = `${showValue(nameOf(graph, grant.who))} gains ${wireText(graph, grant)}.`;
+  const headline = `${showValue(nameOf(graph, grant.who))} ${canText(graph, grant)}, ${endText(grant.endsAt)}.`;
   lines.push(line.change(headline));
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));

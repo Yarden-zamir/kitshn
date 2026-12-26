@@ -80,7 +80,7 @@ describe("AskApp", () => {
       },
       { passkey: false, keepalive: false },
     );
-    expect(screen.getByText(/1 active · ends in/)).toBeTruthy();
+    expect(screen.getByText(/1 active · .* left/)).toBeTruthy();
     await press("Revoke now");
     expect(screen.getByText("Approval grants revoked")).toBeTruthy();
     expect(screen.queryByText("App access approved")).toBeNull();
@@ -130,7 +130,7 @@ describe("AskApp", () => {
       { passkey: false, keepalive: false },
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-    expect(screen.getByText(/1 active · ends in (59:5\d|1:00:00)$/)).toBeTruthy();
+    expect(screen.getByText(/1 active · (59:5\d|1:00:00) left$/)).toBeTruthy();
 
     await press("Revoke now");
     expect(source.revoke).toHaveBeenCalledWith("ask-1" as AskId);

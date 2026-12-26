@@ -488,7 +488,7 @@ it("counts the approvals of a shared request, also after your own one", () => {
   const props = { onRespond: vi.fn(), onClose: vi.fn() };
   const { rerender } = render(<RequestPrompt request={{ ...request, rows }} {...props} />);
   const bar = () => screen.getByRole("group", { name: "Your decision" }).textContent;
-  expect(bar()).toContain("Approval countsonce1 of 2 approved");
+  expect(bar()).toContain("1 of 2 approved");
   // Yours is in, and the other person has to answer.
   const waiting = { ...approval, id: "2", actions: [], nonce: null };
   rerender(<RequestPrompt request={{ ...request, rows: [rows[0]!, waiting] }} {...props} />);
@@ -931,7 +931,7 @@ it("rests both the other look and the buttons after it, and starts the reading a
 
 it("shows what is final or open of an account request, and the sentence of the Worker", async () => {
   const decision = {
-    headline: "Family gains full use on Journal permanently.",
+    headline: "Family can use Journal, with no end.",
     lines: [line.open("Anyone on the internet receives this access."), line.final("The old key stops.")],
     undo: "history",
     access: "forever",

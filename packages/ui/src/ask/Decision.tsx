@@ -83,7 +83,7 @@ export interface DecisionProps {
   readonly children?: ReactNode;
   readonly details?: ReactNode;
   readonly detailsLabel?: string;
-  /** How long the approval counts: text, or the strip that picks it. null: nothing to approve here. */
+  /** How long the approval counts: text, or the strip that picks it. null: nothing to approve here, or the button says it. */
   readonly counts: ReactNode;
   /** What Approve asks for on top, such as a passkey. */
   readonly proof?: ReactNode;
@@ -543,15 +543,15 @@ export function Decision(props: DecisionProps) {
                 {cannotApprove ?? blocked}
               </p>
             )}
-            {(props.counts !== null || shared) && (
+            {(props.counts !== null || props.proof || shared) && (
               <div className="decision-counts">
                 {props.counts !== null && (
                   <>
                     <span>Approval counts</span>
                     {props.counts}
-                    {props.proof}
                   </>
                 )}
+                {props.proof}
                 {shared && (
                   <Tag tone="info">
                     {shared.done} of {shared.total} approved

@@ -5,9 +5,10 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
+import { AccessEnds, AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
 import {
   accessText,
+  exactEnd,
   changesOf,
   leadOf,
   mustsOf,
@@ -75,11 +76,11 @@ function wireText({ newVersions }: AskView, duration: Duration, wire: WireState,
           ? "New versions ask again"
           : endsAt <= now
             ? "The day is over. New versions ask again."
-            : "New versions allowed · ends in " + countdown(endsAt - now);
+            : `New versions allowed · ${countdown(endsAt - now)} left`;
       if (revoked && active.length === 0)
         return changed.length ? "Withdrew unchanged grants. Edited Wires remain." : "Approval grants revoked";
       if (!active.length || (endsAt !== null && endsAt <= now)) return "No active grants from this approval";
-      return `${active.length} active · ${endsAt === null ? "see grants below" : "ends in " + countdown(endsAt - now)}`;
+      return `${active.length} active · ${endsAt === null ? "see grants below" : countdown(endsAt - now) + " left"}`;
     }
   }
 }
@@ -179,8 +180,6 @@ export interface DecisionParts {
   readonly musts?: readonly Must[];
   /** In place of the effects that the Worker lists. */
   readonly changes?: readonly string[];
-  /** In place of how long the access lasts. */
-  readonly access?: string;
   readonly children?: ReactNode;
   readonly details?: ReactNode;
   readonly detailsLabel?: string;
@@ -386,7 +385,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const level = ask.share?.level ?? ask.level;
   const { ms } = DURATIONS[choice.duration];
   const lasts = ask.lasting ? (ms === null ? "forever" : { ms }) : decision.access;
-  const access = share?.access ?? accessText(lasts, ask.op);
+  const access = accessText(lasts, ask.op);
+  const ends = exactEnd(lasts);
+  /** The button says all of it. */
+  const nothingToChoose = fixed || ask.oneUse === true || ask.caller.verifier === "everyone";
 
   const screen = (parts: DecisionParts) => (
     <Decision
@@ -438,6 +440,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           {!parts.details && machine}
           <AskSays ask={ask} />
           <AskDoes ask={ask} />
+          <AccessEnds at={ends} />
           <AskWho ask={ask} now={now} />
           {grants && (grants.details.length > 0 || grants.remaining.length > 0) && (
             <ul className="ask-effects" aria-label="Access now">
@@ -452,14 +455,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
       blocked={open && !ask.cannotApprove ? (placeProblem ?? parts.blocked ?? null) : null}
       notice={props.notice}
       counts={
-        ask.cannotApprove ? null : fixed ? (
-          <Tag>once</Tag>
-        ) : (
+        ask.cannotApprove || nothingToChoose ? null : (
           <Segmented
             label="Approval counts"
             options={ask.newVersions ? VERSION_OPTIONS : ask.lasting ? LASTING_OPTIONS : DURATION_OPTIONS}
             value={choice.duration}
-            disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
+            disabled={!open}
             onChange={(duration) => setChoice({ ...choice, duration })}
           />
         )

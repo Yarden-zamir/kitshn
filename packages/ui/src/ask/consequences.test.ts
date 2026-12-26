@@ -29,7 +29,7 @@ import { demoDeployAsks } from "./demo-deploy.ts";
 import { demoReleaseAsks } from "./demo-releases.ts";
 import { demoChangeAsks } from "./demo-changes.ts";
 import { makeAsk, NOW } from "./fixture.ts";
-import { initialChoice, type AskView } from "./model.ts";
+import { countdown, initialChoice, type AskView } from "./model.ts";
 import { toAskView } from "./source.ts";
 
 // The types of this module need the globals of the Worker, so the type check of the UI cannot follow the import.
@@ -77,9 +77,9 @@ describe("a Wire", () => {
     const forever = wireAsk();
     expect(initialChoice(forever).duration).toBe("once");
     expect(accessText(forever.decision.access)).toBe("Access forever");
-    expect(sentenceOf(forever).text).toMatch(/gains full use on .* permanently\.$/);
+    expect(sentenceOf(forever).text).toMatch(/can use .*, with no end\.$/);
     expect(accessText(wireAsk({ endsAt: Date.UTC(2026, 11, 24, 12) }).decision.access)).toMatch(
-      /^Access until .*24/,
+      /^Until .*24/,
     );
   });
 
@@ -328,5 +328,15 @@ it("shows a query alone, with its line breaks and every character that hides", (
   expect(musts.map(({ title, lines }) => [title, ...lines])).toEqual([
     ["The query, 2 lines", "SELECT 1↵\nWHERE 'a' = \"b\\u200b\" -- Approve once"],
     ["The values in it", "\u2068Value name, a text\u2069 · \u2068Pear\u2069"],
+  ]);
+});
+
+it("counts days while more than a day is left, and the clock after that", () => {
+  const HOUR = 3_600_000;
+  expect([72 * HOUR - 7000, 25 * HOUR, 24 * HOUR - 1000, 61_000].map(countdown)).toEqual([
+    "3 days",
+    "1 day",
+    "23:59:59",
+    "01:01",
   ]);
 });
