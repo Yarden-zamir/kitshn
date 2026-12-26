@@ -2,7 +2,11 @@
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
 import { allOf } from "./passes.ts";
-import { olderConfigs } from "./site-standing.ts";
+import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
+import { requestNeeds, standsAlso, standsFor } from "./standing.ts";
+import { eachEnds, RUNS_STAY } from "./standing-page.ts";
+import type { BroughtEvent } from "./brought-events.ts";
+import { onApprovals } from "./things.ts";
 import {
   fresh,
   askBinding,
@@ -47,6 +51,8 @@ import {
   type AskNames,
   signedInLevel,
   storageText,
+  RecipeEventsSchema,
+  type RecipeEvents,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -90,7 +96,7 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { askState, replacedBy } from "./ask-state.ts";
-import { loadGraph, daemonCaller } from "./graph.ts";
+import { loadGraph, daemonCaller, nameOf } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -116,7 +122,7 @@ import {
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
-import { isSubject, uploadHandlers } from "./pubsub.ts";
+import { isSubject, standingName, uploadHandlers } from "./pubsub.ts";
 import { timeout } from "./site-go-back.ts";
 import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -205,10 +211,18 @@ interface Plan {
   /** What it started on: an ordinary approval, or a request through combined approvals. The start used it up. */
   approvalId: AskId | null;
   combinedId?: string;
+  /** The functions and commands that its people approved with it. kitshn stores them when it is live. */
+  events?: readonly BroughtEvent[];
   preview: boolean;
   repoId: string | null;
 }
 interface ReleaseConfig extends DeployPluginConfig {
+  readonly landEvents?: (
+    cardId: CardId,
+    caller: MemberId,
+    request: string,
+    events: readonly BroughtEvent[],
+  ) => void;
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
@@ -497,6 +511,16 @@ type ReleaseTakes = (
 const STARTED = "site_releases INDEXED BY site_visible";
 const UNTIL = `state IN ('staging','activating') AND current=0
   AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.until') END`;
+/** The requests of the releases that are not live yet. What such a one brings stands in its plan and not on the card. */
+export const releasesOn = (sql: SqlStorage): string[] =>
+  sql
+    .exec<{ id: string }>(
+      `SELECT json_extract(plan,'$.combinedId') AS id FROM ${STARTED}
+        WHERE state IN ('staging','activating')
+          AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.combinedId') END IS NOT NULL`,
+    )
+    .toArray()
+    .map(({ id }) => id);
 /** When the next move runs out of time, or null while none switches. */
 export const nextHandover = (sql: SqlStorage) =>
   sql
@@ -544,14 +568,32 @@ export function releasePlugin(
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
   /**
-   * What to do about a hook that this caller may not set up alone, if several people can approve it for them. Somebody
-   * whose share asks one person, or needs a passkey, gets none: `site.configure` would not ask for them either.
+   * Whether only several people can give this caller what a hook, webhook or button needs. Somebody whose share asks one
+   * person, or needs a passkey, asks nobody for it: `site.configure` would not ask for them either.
    */
+  const onlySeveral = (memberId: MemberId, lacks: readonly Requirement[]) =>
+    lacks.some(
+      (need) =>
+        evaluateRule(loadGraph(sql), { caller: memberId, passkey: true, requirements: [need] }, Date.now())
+          .verdict === "refuse",
+    ) && !!config.combined?.()?.readers(memberId, lacks);
+  /** Where this deploy did not ask them, such as one that an event started, or whoever set it up lost a share since. */
   const hooksFirst = (memberId: MemberId) => (lacks: Requirement) =>
-    evaluateRule(loadGraph(sql), { caller: memberId, passkey: true, requirements: [lacks] }, Date.now())
-      .verdict === "refuse" && config.combined?.()?.readers(memberId, [lacks])
-      ? " A deploy brings no new or changed one on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
+    onlySeveral(memberId, [lacks])
+      ? " This deploy asked nobody for it. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
       : "";
+  /** Its features as this caller sets them up, with what the people of its request approved. */
+  const granted = (
+    memberId: MemberId,
+    cardId: CardId,
+    active: ActiveConfig,
+    graph: Graph,
+    request?: string,
+  ) =>
+    grants(cardId, active, memberId, graph, {
+      instead: hooksFirst(memberId),
+      ...(request ? { request, approved: requestNeeds(sql, request) } : {}),
+    });
   const grants = siteGrants({
     cards: sqlCards(sql),
     graph: () => loadGraph(sql),
@@ -859,6 +901,7 @@ export function releasePlugin(
     manifest: Manifest,
     /** The version that the caller means to replace, or null for none. */
     seen?: string | null,
+    subscriptions?: RecipeEvents,
   ) {
     validateFiles(manifest.files);
     const fallback = siteFallback(manifest.spa);
@@ -953,6 +996,8 @@ export function releasePlugin(
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
     const askable = config.zoneRequirements?.({ cardId, hostnames }, OP) ?? [];
     const requirements: Requirement[] = [need, ...askable];
+    /** The hooks, webhooks and buttons that rest on the approvals of this deploy, with what they need. */
+    const rests = new Map<string, readonly Requirement[]>();
     if (manifest.active) {
       const problem = placeId === PLACE_EDGE_ID ? null : machineDataProblem(manifest.active);
       if (problem) throw new PluginError("invalid", problem);
@@ -963,7 +1008,18 @@ export function releasePlugin(
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId, graph, { instead: hooksFirst(caller.memberId) });
+      grants(cardId, manifest.active, caller.memberId, graph, {
+        instead: hooksFirst(caller.memberId),
+        ...(several
+          ? {
+              rests,
+              gives: (lacks) =>
+                onlySeveral(caller.memberId, lacks) &&
+                !several.verifies(caller.memberId, lacks) &&
+                several.readers(caller.memberId, [...requirements, ...lacks]) !== null,
+            }
+          : {}),
+      });
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -1028,7 +1084,20 @@ export function releasePlugin(
     const rule = askableVerdict(graph, asker, requirements, page ? askable : [], Date.now());
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
     const combined =
-      rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps ? several : null;
+      rests.size > 0 || (rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps)
+        ? several
+        : null;
+    /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
+    const brought =
+      // The request of a release knows no login, so nobody can verify in it.
+      (combined && subscriptions && config.brought?.(caller.memberId, subscriptions, false)) || null;
+    const listed = new Set(requirements.map((each) => canonicalJson(each)));
+    for (const each of [...[...rests.values()].flat(), ...(brought?.needs ?? [])])
+      if (!listed.has(canonicalJson(each))) {
+        listed.add(canonicalJson(each));
+        requirements.push(each);
+      }
+    brought?.check();
     if (combined && !combined.readers(caller.memberId, requirements)) {
       const missing = requirements
         .filter((each) => !combined.readers(caller.memberId, [each]))
@@ -1163,7 +1232,8 @@ export function releasePlugin(
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
         : null;
     if (consentId) plan.consentId = consentId;
-    const bind = { plan, digest, requestId: id ?? null };
+    const bind = { plan, digest, requestId: id ?? null, ...(brought?.count ? { subscriptions } : {}) };
+    const who = nameOf(graph, caller.memberId);
     const after =
       retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
@@ -1239,13 +1309,14 @@ export function releasePlugin(
     /** Writes the start of the release, and uses its approval up in the same transaction. */
     const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
-      if (manifest.active?.hooks)
-        grants(cardId, manifest.active, caller.memberId, fresh.graph, {
-          instead: hooksFirst(caller.memberId),
-        });
+      const active =
+        manifest.active &&
+        granted(caller.memberId, cardId, manifest.active, fresh.graph, combinedId ?? undefined);
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
       const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
+      const events = (combinedId && brought?.on(combinedId)) || [];
+      if (events.length > 0) plan.events = events;
       const requestId = id ?? (combinedId ? "local-" + combinedId : localId);
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan,files) VALUES (?,?,?,?,?,'staging',?,?) ON CONFLICT(caller,card_id,request_id) DO NOTHING",
@@ -1269,6 +1340,14 @@ export function releasePlugin(
       if (row.revision === revision && plan.approvalId) spendApproval(sql, plan.approvalId, at);
       // Combined approvals checked everything in this transaction.
       if (!combinedId) verify(caller, row);
+      // From here on a Pause or a lost share ends what it brings, also before it is live.
+      else if (row.revision === revision) {
+        const stands = [
+          ...(active ? standingEntries(fresh.graph, active, combinedId) : []),
+          ...events.map(({ id: event, needs }) => ({ name: standingName(event), needs })),
+        ];
+        if (stands.length > 0) standsFor(sql, combinedId, stands);
+      }
       return row;
     };
     let staged: ReleaseRow;
@@ -1283,14 +1362,27 @@ export function releasePlugin(
         deploys: { cardId },
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
-        inputs: (names) => [
+        ...(brought?.count ? { found: RUNS_STAY } : {}),
+        // Going live changes the app, and may not end what it brought. Until then `before` compares the app.
+        ...(rests.size > 0 || brought?.count ? { fields: [] } : {}),
+        inputs: (names, titled, sees) => [
           ...(transition
             ? moveLines(
                 transition,
                 placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
               )
             : []),
-          ...releaseLines(view, names),
+          ...releaseLines(
+            view,
+            names,
+            rests.size === 0
+              ? undefined
+              : (settings, also) =>
+                  entriesPage(sql, graph, card, manifest.active ?? {}, rests, who, names, settings, also),
+          ),
+          ...(brought?.adds(names, titled, sees) ?? []),
+          ...(brought?.count ? [onApprovals(who)] : []),
+          ...eachEnds(rests.size + (brought?.count ?? 0)),
         ],
         ...pageSays,
       });
@@ -1370,10 +1462,7 @@ export function releasePlugin(
       return {
         card: fresh.card,
         active:
-          manifest.active &&
-          grants(card.id, manifest.active, caller.memberId, fresh.graph, {
-            instead: hooksFirst(caller.memberId),
-          }),
+          manifest.active && granted(caller.memberId, card.id, manifest.active, fresh.graph, plan.combinedId),
       };
     };
     let socket: string | null = null;
@@ -1564,8 +1653,15 @@ export function releasePlugin(
         row.revision,
       );
       if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
-      if (plan.combinedId) config.combined?.()?.confirm(plan.combinedId);
+      if (plan.combinedId) {
+        // A release that an older kitshn started noted none.
+        for (const each of active ? standingEntries(after, active, plan.combinedId) : [])
+          standsAlso(sql, plan.combinedId, each);
+        config.combined?.()?.confirm(plan.combinedId);
+      }
     });
+    if (plan.combinedId && plan.events)
+      config.landEvents?.(card.id, caller.memberId, plan.combinedId, plan.events);
     notify();
     return 0;
   }
@@ -1933,9 +2029,14 @@ export function releasePlugin(
             description:
               "The version that this one replaces, or null for none. kitshn refuses when another one is live.",
           }),
+          subscriptions: Schema.optionalKey(RecipeEventsSchema).annotate({
+            description:
+              "The functions and commands of the recipe for this app. If several people approve the release, they approve these with it. Else subscriptions.replace asks for them.",
+          }),
         }),
         output: Schema.Unknown,
-        run: ({ caller }, input) => deploy(caller, input.cardId, input.requestId, input.manifest, input.live),
+        run: ({ caller }, input) =>
+          deploy(caller, input.cardId, input.requestId, input.manifest, input.live, input.subscriptions),
       }),
       upload: callOp({
         description: "Upload one approved file into an unpublished edge revision.",

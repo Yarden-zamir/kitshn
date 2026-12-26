@@ -5519,8 +5519,7 @@ describe("parity routes", () => {
           viewer: "ana" as MemberId,
           now: Date.now(),
           includeChanges: true,
-          readsMap: true,
-          reach: [],
+          reader: { viewer: "ana" as MemberId, cards: null },
         });
         expect(await response.json(), query).toEqual({
           items: [],
@@ -5757,10 +5756,14 @@ describe("parity routes", () => {
     }
   });
 
-  it("GET /api/history: a job on a hidden card names neither its card nor its Room to a viewer", async () => {
+  it("GET /api/history: a job of the viewer on a hidden card names neither its card nor its Room", async () => {
     const object = await seed();
-    // bob reaches only `site` in `lab`; the job runs the hidden card `app` (Room `team`) on the place `site`.
-    await inDb(object, (sql) => putJob(sql, { ...job("j-hidden", "app", "failed"), placeId: "site" }));
+    // bob reaches only `site` in `lab`; his job runs the hidden card `app` (Room `team`) on the place `site`.
+    await inDb(object, (sql) => {
+      putJob(sql, { ...job("j-hidden", "app", "failed"), placeId: "site", caller: "bob" });
+      putJob(sql, { ...job("j-other", "app", "failed"), placeId: "site" });
+    });
+    expect(await keysOf(object, "bob")).toEqual(["job:j-hidden"]);
     const [entry] = (
       await getJson<{ items: { key: string; roomId: string | null }[] }>(object, "bob", "/api/history")
     ).body.items;
@@ -5769,7 +5772,7 @@ describe("parity routes", () => {
       expect(await keysOf(object, "bob", query), query).toEqual([]);
     // The place is in reach, so its name matches; an admin also finds the machine by name.
     expect(await keysOf(object, "bob", "?q=site.txt")).toEqual(["job:j-hidden"]);
-    expect(await keysOf(object, "ana", "?q=site.txt")).toEqual(["job:j-hidden"]);
+    expect(await keysOf(object, "ana", "?q=site.txt")).toEqual(["job:j-other", "job:j-hidden"]);
   });
 
   it("GET /api/history: the search matches the words that the panel shows", async () => {
@@ -9069,7 +9072,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes a failed job to the unmuted people who see it, and drops a device that is gone", async () => {
     const object = await seedPush();
-    // The stranger sees jobs of the place `vps`, but snoozed them.
+    // The stranger sees the machine `vps`, but snoozed its jobs.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
     // A script that Cloudflare refuses fails inside its job. Only ana reaches the card `worker`.
@@ -9103,13 +9106,13 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     expect(await devicesOf(object, "ana")).toEqual(["ana-phone"]);
     await takePushes(object);
 
-    // A job of `worker` on the place `vps`, as a daemon reports its end.
-    const onPlace = async (id: string, state: Job["state"]) => {
+    // A job on the place `vps`, as a daemon reports its end.
+    const onPlace = async (id: string, state: Job["state"], cardId = "worker") => {
       await runInDurableObject(stub(object), (instance, durable) => {
         putJob(durable.storage.sql, {
           id,
           placeId: "vps",
-          cardId: "worker",
+          cardId,
           kind: "deploy",
           caller: "ci",
           state,
@@ -9123,7 +9126,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
               type: "job.updated",
               jobId: id,
               state,
-              cardId: "worker",
+              cardId,
               kind: "deploy",
               progress: null,
             },
@@ -9132,25 +9135,28 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
         ]);
       });
     };
-    await onPlace("j-snoozed", "failed");
+    await onPlace("j-snoozed", "failed", "vps");
     await until(async () => (await pushes()).length === 1);
-    expect(await takePushes(object)).toEqual(["ana-phone deploy of worker failed"]);
+    expect(await takePushes(object)).toEqual(["ana-phone deploy of vps failed"]);
 
-    // Without the snooze, the stranger hears of it too, but reaches only the place, so never reads the card name.
+    // Without the snooze, the stranger hears of the jobs of the machine, but never of an app on it.
     await mute(object, "stranger", "job", null);
-    await onPlace("j-heard", "failed");
+    await onPlace("j-heard", "failed", "vps");
     await until(async () => (await pushes()).length === 2);
     expect(await takePushes(object)).toEqual([
-      "ana-phone deploy of worker failed",
-      "stranger-phone deploy failed",
+      "ana-phone deploy of vps failed",
+      "stranger-phone deploy of vps failed",
     ]);
+    await onPlace("j-app", "failed");
+    await until(async () => (await pushes()).length === 1);
+    expect(await takePushes(object)).toEqual(["ana-phone deploy of worker failed"]);
 
     // A job that ends well pushes nothing, and a mute holds for an owner too.
     await onPlace("j-fine", "succeeded");
     await mute(object, "ana", "job", "forever");
-    await onPlace("j-muted", "failed");
+    await onPlace("j-muted", "failed", "vps");
     await until(async () => (await pushes()).length === 1);
-    expect(await takePushes(object)).toEqual(["stranger-phone deploy failed"]);
+    expect(await takePushes(object)).toEqual(["stranger-phone deploy of vps failed"]);
     // bob reaches neither the card nor the place, and the agent is no person.
     expect(await devicesOf(object, "bob")).toEqual(["bob-phone"]);
     expect(await devicesOf(object, "agent")).toEqual(["agent-phone"]);
@@ -9198,8 +9204,8 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     expect(await ended("m-vps", "lost")).toEqual(["ana-phone make on worker lost"]);
     // A person hears of their own Job on their own devices.
     expect(await ended("bob", "succeeded")).toEqual(["bob-phone make on worker ended"]);
-    // A failure already reaches everybody who sees the card or the machine, so ana hears of it once.
-    const seen = ["ana-phone exec.run of worker failed", "stranger-phone exec.run failed"];
+    // A failure already reaches everybody who sees the card, so ana hears of it once. The stranger sees only the machine.
+    const seen = ["ana-phone exec.run of worker failed"];
     expect(await ended("m-thread", "failed")).toEqual(seen);
 
     // bob joined the machine and sees neither the card nor the machine: he learns only that a Job ended.
@@ -9208,7 +9214,6 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     expect(await ended("m-thread", "failed")).toEqual([
       "ana-phone exec.run of worker failed",
       "bob-phone exec.run failed",
-      "stranger-phone exec.run failed",
     ]);
     // Without --notify, the failure of an agent stays with those who see it.
     expect(await ended("m-thread", "failed", { notify: false })).toEqual(seen);

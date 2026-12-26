@@ -196,6 +196,8 @@ export interface InputLine extends AskLine {
   readonly rights?: true;
   /** The entry of a set that it is about, such as `Hook contact`. */
   readonly entry?: string;
+  /** That entry is a new one, so nothing about it changes. */
+  readonly fresh?: true;
   /** The input that it is about. */
   readonly of?: string;
   /** The call leaves this input out, so the app keeps what it has. The line does not say what that is. */
@@ -424,12 +426,13 @@ export function inputLines(
   titled: boolean,
 ): readonly InputLine[] {
   return labeledLines(contract, input, names, titled).map(
-    ({ text, kind, thing, row, entry, open, rights, same }) => ({
+    ({ text, kind, thing, row, entry, fresh, open, rights, same }) => ({
       text,
       kind,
       ...(thing ? { thing } : {}),
       ...(row === undefined ? {} : { row }),
       ...(entry === undefined ? {} : { entry }),
+      ...(fresh ? { fresh } : {}),
       ...(open ? { open } : {}),
       ...(rights ? { rights } : {}),
       ...(same ? { same } : {}),
