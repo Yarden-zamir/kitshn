@@ -2647,7 +2647,8 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await send("partner", "/api/changes")).status).toBe(403);
     expect((await send("partner", "/api/jobs")).status).toBe(200);
     const feed = (await (await send("owner", "/api/notifications")).json()) as { events: { kind: string }[] };
-    expect(feed.events.filter((event) => event.kind === "ask")).toHaveLength(2);
+    // The lockdown of the tests before ended their open Asks.
+    expect(feed.events.filter((event) => event.kind === "ask")).toEqual([]);
     expect(await (await send("partner", "/api/push")).json()).toEqual({
       vapidPublicKey: expect.any(String),
       devices: [],
@@ -7977,14 +7978,20 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ]);
       expect(starts()).toBe(0);
 
-      // During a Pause, an approval waits for Resume.
+      // A Pause ends the request, and Resume does not bring it back.
       const inPause = askIdOf(await op("partner", "exec.run", call));
       await op("owner", "pause.set", { paused: true });
       expect((await approveOnce(inPause)).status).toBe(423);
       await op("owner", "pause.set", { paused: false });
+      const over = await approveOnce(inPause);
+      expect([over.status, JSON.stringify(over.body)]).toEqual([
+        400,
+        expect.stringContaining("This request ended with a Pause"),
+      ]);
       // Once the caller's Wire is gone, the approval starts nothing.
+      const after = askIdOf(await op("partner", "exec.run", call));
       await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-asks'"));
-      const gone = await approveOnce(inPause);
+      const gone = await approveOnce(after);
       expect([gone.status, JSON.stringify(gone.body)]).toEqual([
         403,
         expect.stringContaining("Something that this request decides on changed"),

@@ -3433,7 +3433,10 @@ describe("ask.read", () => {
     const object = await seed();
     const askId = String((await op(object, "agent", "card.set_data", setNote)).body.askId);
     expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
-    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({ state: "pending" });
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
+      state: "expired",
+      next: expect.stringContaining("ended with a Pause"),
+    });
     const refused = await op(object, "ana", "card.set_data", setNote);
     expect(refused.body.error).toMatchObject({
       code: "paused",
@@ -9488,7 +9491,10 @@ describe("the top Room with the live Wire shapes", () => {
       await run("plugins.list", {});
       expect(await run("diagnostics.read", {})).toMatchObject({ scope: "system" });
       expect(await run("diagnostics.read", { cardId: "notes" })).toMatchObject({ scope: "card" });
-      expect(await run("ask.read", { askId: asked.body.askId })).toMatchObject({ state: "pending" });
+      // The Pause of the first round below ends it.
+      expect(await run("ask.read", { askId: asked.body.askId })).toMatchObject({
+        state: index === 0 ? "pending" : "expired",
+      });
       expect(await statusOf(object, who, "GET", "/api/changes")).toBe(200);
       expect(await statusOf(object, who, "GET", "/api/machines")).toBe(200);
       expect(await statusOf(object, who, "POST", "/api/machines/join-token")).toBe(201);

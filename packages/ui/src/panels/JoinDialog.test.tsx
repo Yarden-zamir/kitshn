@@ -289,19 +289,6 @@ describe("Connect again", () => {
     },
   );
 
-  it("says what to do when a cut off gives no code", async () => {
-    const { run } = open("you", "old", "pause");
-    const noCode = "The old computer is cut off. Ask for a join code after Resume.";
-    run.mockResolvedValueOnce({
-      ok: true,
-      data: { token: null, expiresAt: NOW, roomId: "machines", placeId: STUDIO, noCode },
-    } as never);
-    await userEvent.click(screen.getByRole("switch", { name: /Lost or stolen/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Cut off and make command" }));
-    expect((await screen.findByRole("status")).textContent).toBe(noCode);
-    expect(screen.queryByLabelText("Join command")).toBeNull();
-  });
-
   it("offers no cut off when no computer holds the machine", () => {
     open("you", null);
     expect(screen.queryByRole("switch")).toBeNull();

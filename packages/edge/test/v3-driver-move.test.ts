@@ -1512,6 +1512,42 @@ describe("Site release recovery", () => {
     expect(await deletes(object)).toHaveLength(2);
   });
 
+  it.each(["before its deploy", "after its start", "while it waits for its address"])(
+    "a Pause %s: an approved move asks anew, or goes on to its end",
+    async (when) => {
+      const object = await seed();
+      const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+      await inDb(object, (sql) => {
+        putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+        putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+      });
+      const pauses = async (now: string) => {
+        if (now !== when) return;
+        for (const paused of [true, false])
+          expect((await op(object, ana, "pause.set", { paused })).body.ok).toBe(true);
+      };
+      const input = toSite("web", ["web.example.com"]);
+      const deploy = async () => (await op(object, jo, "release.deploy", input)).body;
+      const { askId } = await deploy();
+      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+      await pauses("before its deploy");
+      const started = await deploy();
+      if (when === "before its deploy") {
+        expect(started).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(started.askId).not.toBe(askId);
+        return;
+      }
+      const release = { cardId: "web", revision: started.data!["revision"], manifest: input.manifest };
+      await pauses("after its start");
+      await upload(object, jo, "web", release.revision);
+      expect((await op(object, jo, "release.activate", release)).body.ok).toBe(true);
+      await pauses("while it waits for its address");
+      expect(await finish(object, jo, release)).toBe("confirmed");
+      expect(await deletes(object)).toHaveLength(2);
+    },
+  );
+
   it("deploys after the person who approved the move left, and removes the app when somebody may", async () => {
     const object = await seed();
     const jo = { verifier: "person", externalId: "jo@example.com" } as const;

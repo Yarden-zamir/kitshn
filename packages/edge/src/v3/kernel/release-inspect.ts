@@ -39,6 +39,10 @@ export function inspectReleases(
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
   const result: ReleaseProgress[] = [];
+  const endedByPause = (id: AskId) => {
+    const ask = getAsk(sql, id);
+    return ask !== null && endOf(sql, graph, ask, decodeSpec(ask.spec), Date.now()) === "paused";
+  };
   /** `accepted`: a release already runs on this approval (`spendApproval`). */
   function approvalState(
     id: AskId,
@@ -152,7 +156,9 @@ export function inspectReleases(
       return;
     }
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
-    const askId = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
+    const asked = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
+    // Nothing started, so the same call with the same files asks anew.
+    const askId = asked && !row && endedByPause(asked) ? null : asked;
     if (plan?.cancelled) state = "changed";
     else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
       state = "superseded";

@@ -212,6 +212,8 @@ const AskSpec = Schema.Struct({
   sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */
   changed: Schema.optionalKey(Schema.Boolean),
+  /** A Pause ended it, or its approval that nobody had used yet. A share that it gave goes on, and it stays approved. */
+  endedByPause: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
   answerable: Schema.optionalKey(Schema.Boolean),
   /** Lines among `effects` that may be different when the call runs (`Ready.now`). */
@@ -532,7 +534,7 @@ export function unusedApproval(
   const [row] = sql
     .exec<{ id: string }>(
       `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND json_extract(spec,'$.superseded') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
+         AND json_extract(spec,'$.superseded') IS NULL AND json_extract(spec,'$.endedByPause') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       key.caller,
       key.op,
@@ -664,7 +666,7 @@ export interface AskViewOptions {
   /** What became of the button press that asked (`pressed`). */
   readonly press?: Pick<RequestView, "ran" | "why"> | null;
   /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
-  readonly ended?: "changed" | "time" | null;
+  readonly ended?: "changed" | "paused" | "time" | null;
 }
 
 export interface AskPlaceChoice {
@@ -837,7 +839,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     chosenDuration: spec.answer?.duration ?? null,
     state: options?.ended ? ("expired" as const) : ask.state,
     /** What it decides on changed, so nobody can approve it, or use its approval, any more. */
-    changed: options?.ended === "changed",
+    changed: options?.ended === "changed" || options?.ended === "paused",
+    endedByPause: options?.ended === "paused",
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     /** A newer request for the same app took the place of this one. */
@@ -850,7 +853,14 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     run:
       viewer === undefined || viewer === ask.caller
         ? null
-        : runView(ask, spec, options?.restart, now, options?.ended === "changed"),
+        : runView(
+            ask,
+            spec,
+            // kitshn starts no run for an approval that a Pause ended.
+            options?.ended === "paused" ? undefined : options?.restart,
+            now,
+            options?.ended === "changed" || options?.ended === "paused",
+          ),
     /** What became of the button press that asked, once somebody approved it. */
     ran: options?.press?.ran ?? null,
     why: options?.press?.why ?? null,

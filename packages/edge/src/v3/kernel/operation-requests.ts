@@ -30,7 +30,8 @@ import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, COMPARES_MAP, askUrl, decodeSpec, fingerprint, repoRunOf } from "./asks.ts";
+import { awaitsRetry } from "../requests/lifecycle.ts";
 import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -64,7 +65,16 @@ import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { standingRequests } from "./standing.ts";
-import { endRestart, oweRestart, owePress, pressOf, restartOf, runState, type Run } from "./run-restarts.ts";
+import {
+  awaitsCall,
+  endRestart,
+  oweRestart,
+  owePress,
+  pressOf,
+  restartOf,
+  runState,
+  type Run,
+} from "./run-restarts.ts";
 import {
   GONE_MESSAGE,
   NO_ASK_MESSAGE,
@@ -232,6 +242,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
+    paused: () => pauseModeOf(s.sql) !== "off",
     kept: () => standingRequests(s.sql),
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
@@ -1022,6 +1033,13 @@ export const howItEnded = (sql: SqlStorage, { job, ran }: Pick<PastPage, "job" |
 export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | "why"> | null {
   const press = pressOf(sql, id);
   if (!press) return null;
+  if (press.due !== undefined) {
+    // Its next try is noted, but the approval can be over by now, as after a Pause.
+    const ask = getAsk(sql, id);
+    const now = Date.now();
+    const waits = ask ? awaitsCall(ask, decodeSpec(ask.spec), now) : awaitsRetry(sql, id, now);
+    if (!waits || pauseModeOf(sql) !== "off") return null;
+  }
   const ran = press.job
     ? (howItRan(sql, press.job) ?? "unsure")
     : press.due !== undefined
@@ -1115,15 +1133,17 @@ export async function requestStatus(
               `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
               STATUS.cancelled[2],
             ]
-          : view.disowned && view.state !== "consumed"
-            ? [
-                STATUS.cancelled[0],
-                "The person whose name this request has did not send it, so nothing ran.",
-                STATUS.cancelled[2],
-              ]
-            : code
-              ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-              : STATUS[view.state];
+          : view.endedByPause
+            ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
+            : view.disowned && view.state !== "consumed"
+              ? [
+                  STATUS.cancelled[0],
+                  "The person whose name this request has did not send it, so nothing ran.",
+                  STATUS.cancelled[2],
+                ]
+              : code
+                ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -1171,7 +1191,7 @@ const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   lost: "It started, but kitshn lost track of it. Look at its Job before you send it again.",
   unsure: "It is not known whether it started. Look at its Job before you send it again.",
 };
-const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
+const closed = (state: "denied" | "cancelled" | "stale" | "paused" | "expired" | "consumed") =>
   refusalSentence({ reason: "request-closed", state });
 const STATUS: Record<
   RequestView["state"],

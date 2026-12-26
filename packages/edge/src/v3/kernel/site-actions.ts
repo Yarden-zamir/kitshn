@@ -6,6 +6,7 @@ import { awaitsRetry } from "../requests/lifecycle.ts";
 import { askUrl, decodeSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";
 import { loadGraph } from "./graph.ts";
+import { pauseModeOf } from "./op.ts";
 import { keepPress, restartOf, type PressCall } from "./run-restarts.ts";
 
 type RecordState = {
@@ -28,7 +29,8 @@ export function severalState(sql: SqlStorage, askId: string, caller: MemberId) {
     : [];
   if (!row) return null;
   if (row.closed === "consumed" || row.closed === "denied") return row.closed;
-  if (row.closed !== null || row.end <= Date.now()) return "expired";
+  // A Pause ends it, and Resume closes it (pause-end.ts).
+  if (row.closed !== null || row.end <= Date.now() || pauseModeOf(sql) !== "off") return "expired";
   return awaitsRetry(sql, askId, Date.now()) ? "approved" : "pending";
 }
 
@@ -74,16 +76,19 @@ export class SiteAction {
     let jobId = record.jobId;
     const { askId } = record;
     const approval = askId ? { askId, approved: true } : {};
+    const restart = askId ? restartOf(this.sql, askId) : undefined;
     // kitshn presses it now, or once its machine is back. A second press would only be in its way.
-    if (askId && ["ask", "checking"].includes(record.status) && restartOf(this.sql, askId)?.due !== undefined)
-      return { ...approval, status: "checking" };
-    if (record.status === "ask" && askId) {
+    const waits = restart?.due !== undefined;
+    // kitshn stopped in the middle of its own press, so the request still says what holds.
+    const left = record.status === "checking" && restart !== undefined && !this.inFlight.has(this.scope);
+    if ((record.status === "ask" || left) && askId) {
       const ask = getAsk(this.sql, askId);
       if (!ask) {
         const state = severalState(this.sql, askId, this.caller);
         if (state === null || state === "consumed") return { status: "unknown" };
         if (state === "pending") return { status: state, askId, url: askUrl(this.host, askId) };
-        return { ...(state === "approved" ? approval : { askId }), status: state };
+        if (state !== "approved") return { askId, status: state };
+        return { ...approval, status: waits ? "checking" : state };
       }
       if (ask.caller !== this.caller) return { status: "unknown" };
       const state = askState(this.sql, loadGraph(this.sql), ask, Date.now());
@@ -93,7 +98,8 @@ export class SiteAction {
       if (!spec.run) {
         if (spec.usedAt !== null || spec.superseded || spec.revoked)
           return { ...approval, status: "unknown" };
-        return { ...approval, status: ask.expiresAt <= Date.now() ? "expired" : "approved" };
+        if (ask.expiresAt <= Date.now()) return { ...approval, status: "expired" };
+        return { ...approval, status: waits ? "checking" : "approved" };
       }
       // A detached Job starts on approval. Its acknowledgement can be lost.
       jobId = spec.jobId;

@@ -321,7 +321,7 @@ const joinRows = (sql: SqlStorage) =>
     .map((row) => ({ hash: row.scope_key, record: decodeJoin(row.blob) }));
 
 /** Drops the join codes that ended and those of `placeId`, so their rows stay few and their service tokens go. */
-export function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null) {
+function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null) {
   for (const { hash, record } of joinRows(sql))
     if (record.expiresAt <= now || record.placeId === placeId) dropJoin(sql, hash, record, now);
 }

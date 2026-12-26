@@ -80,6 +80,7 @@ type Review = KernelAsk & {
   readonly grants?: Grants;
   readonly replaced?: boolean;
   readonly changed?: boolean;
+  readonly endedByPause?: boolean;
   readonly newer?: AskId | null;
   readonly exists?: boolean;
   readonly ran?: keyof typeof ends | null;
@@ -103,6 +104,7 @@ function stateOf(
           status: "outdated",
           by: ask.answeredBy === null ? null : by,
           newer: ask.newer ?? null,
+          ...(ask.endedByPause ? { byPause: true as const } : {}),
           ...(ask.run && { run: ask.run }),
         };
       if (ask.exists === true) return { status: "exists", ...(ask.run && { run: ask.run }) };

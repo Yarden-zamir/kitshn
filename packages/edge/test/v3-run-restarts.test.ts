@@ -181,18 +181,19 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual([]);
   });
 
-  it("waits through a Pause", async () => {
+  it("starts nothing for an approval that a Pause ended, and says who starts it", async () => {
     const { object, page } = await approved((github) => github.running.add("1"));
     expect(await op(object, ana, "pause.set", { paused: true })).toMatchObject({ ok: true });
     const reads = await onGitHub(object, (github) => (github.running.clear(), github.reads));
     await later(object, MINUTE);
-    expect(await page()).toMatchObject({ state: "retries", why: "kitshn is paused." });
+    expect(await page()).toMatchObject({ state: "byHand", why: null });
     expect(await onGitHub(object, (github) => github.reads)).toBe(reads);
     expect(await op(object, { ...ana, passkey: true }, "pause.set", { paused: false })).toMatchObject({
       ok: true,
     });
     await later(object, MINUTE);
-    expect(await reruns(object)).toEqual(["777 1"]);
+    expect(await reruns(object)).toEqual([]);
+    expect(await page()).toMatchObject({ state: "byHand", why: null });
   });
 
   it("is for a person to start when its request ended because of a change (#786)", async () => {

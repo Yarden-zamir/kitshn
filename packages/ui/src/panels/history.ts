@@ -51,10 +51,16 @@ export function requestHref({ askId, several }: Pick<HistoryAskItem, "askId" | "
   return several ? page + (page.includes("?") ? "&" : "?") + "request=1" : page;
 }
 /** What a row says of a request beyond its state: where it came from, and why it ended. */
-export const requestNotes = ({ from, takenBackBy, disowned }: HistoryAskItem): readonly string[] => [
+export const requestNotes = ({
+  from,
+  takenBackBy,
+  disowned,
+  endedByPause,
+}: HistoryAskItem): readonly string[] => [
   ...(from === undefined ? [] : [`from ${from}`]),
   ...(takenBackBy === undefined ? [] : [`taken back by ${takenBackBy}`]),
   ...(disowned ? ["not sent by them"] : []),
+  ...(endedByPause ? ["ended with a Pause"] : []),
 ];
 
 export interface DayGroup {
@@ -119,6 +125,7 @@ export function statusTag(item: HistoryItem): { readonly text: string; readonly 
       return item.undoes !== null ? { text: "UNDO", tone: "violet" } : null;
     case "ask":
       if (item.canceled) return { text: "CANCELED", tone: "stone" };
+      if (item.endedByPause) return { text: "ENDED", tone: "warning" };
       if (item.changed) return { text: "CHANGED", tone: "warning" };
       return {
         text: item.state.toUpperCase(),

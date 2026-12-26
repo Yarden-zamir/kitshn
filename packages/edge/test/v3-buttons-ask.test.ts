@@ -140,16 +140,32 @@ for (const way of WAYS)
         expect(await runs(f)).toBe(0);
         expect(press.check().status).not.toMatch(/checking|started|completed|approved/);
       });
-    scenario("starts nothing during a Pause", async (f) => {
+    scenario("a Pause ends the approval of a press, and Resume starts nothing", async (f) => {
       await setUp(f, way);
       const press = prepared(f);
       const { askId } = await press.submit();
       vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
       await approve(f, way, askId);
+      const over = async () => {
+        await f.settle();
+        expect(await runs(f)).toBe(0);
+        expect(press.check()).toEqual({ status: "expired", askId });
+      };
+      const page = async () => (await pageOf(f, way, askId!)).ran ?? null;
       await f.op("jo", "pause.set", { paused: true });
       f.restart();
-      await f.settle();
-      expect(await runs(f)).toBe(0);
+      await over();
+      // It does not say that kitshn starts it.
+      expect(await page()).toBeNull();
+      await f.op("jo", "pause.set", { paused: false });
+      await over();
+      expect(await page()).toBeNull();
+      f.advance(HOUR);
+      await over();
+      // The page presses with a new ID, and that asks anew.
+      const again = await prepared(f).submit();
+      expect(again).toMatchObject({ status: "pending" });
+      expect(again.askId).not.toBe(askId);
     });
     scenario("a denied one starts nothing, and its page says so", async (f) => {
       await setUp(f, way);

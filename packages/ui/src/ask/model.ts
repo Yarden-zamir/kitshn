@@ -118,6 +118,7 @@ export type AskState =
       readonly status: "outdated";
       readonly by: string | null;
       readonly newer: AskId | null;
+      readonly byPause?: true;
       readonly run?: WaitingRun;
     }
   /** The app came to exist while the request was open. `run`: the one that asked, whose build nobody deployed. */
