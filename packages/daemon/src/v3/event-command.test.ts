@@ -621,7 +621,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         await build(forced);
         await Bun.sleep(100);
         expect(cleanups).toHaveLength(1);
-        // Few packs and many loose objects: git decides.
+        // Few packs and many loose objects that nobody used for two weeks: git decides.
         const loose = join(data, "loose");
         mkdirSync(loose);
         const files = Array.from({ length: 2000 }, (_each, n) => join(loose, String(n)));
@@ -633,6 +633,11 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
           git(mirror, "config", key, value);
         git(mirror, "hash-object", "-w", ...files);
         expect(count(mirror).loose).toBeGreaterThan(1900);
+        const longAgo = new Date(Date.now() - 15 * DAY);
+        const objects = join(mirror, "objects");
+        for (const folder of readdirSync(objects).filter((name) => /^[0-9a-f]{2}$/.test(name)))
+          for (const name of readdirSync(join(objects, folder)))
+            utimesSync(join(objects, folder, name), longAgo, longAgo);
         pass(DAY + 1);
         await build(forced);
         await until(() => cleanups.length > 1, "the second cleanup", SHIM.waitMs);
