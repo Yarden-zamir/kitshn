@@ -350,7 +350,7 @@ describe("two at once", () => {
     const both = [pair(), pair(), pair()];
     await new Promise((done) => setTimeout(done, 20));
     release();
-    const statuses = (await Promise.all(both)).map(({ status }) => status).toSorted();
+    const statuses = (await Promise.all(both)).map(({ status }) => status).toSorted((a, b) => a - b);
     expect(statuses).toEqual([200, 409, 409]);
     expect(tokens).toBe(1);
     expect((await pair()).status).toBe(404);

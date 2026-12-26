@@ -718,9 +718,16 @@ it("says for each operation on all of kitshn whether it leads to everything", ()
     setup(state.storage);
     const { sql } = state.storage;
     putWire(sql, {
-      ...{ targetKind: "room", targetId: "r1", level: "view", ops: null, endsAt: null, asks: null },
-      ...{ id: "w1", who: "alice", needsPasskey: false },
-    } as never);
+      targetKind: "room",
+      targetId: "r1",
+      level: "view",
+      ops: null,
+      endsAt: null,
+      asks: null,
+      id: "w1",
+      who: "alice",
+      needsPasskey: false,
+    });
     const graph = loadGraph(sql);
     const { ops } = looseRegistry(state.storage);
     /** The operations that a share of all of kitshn is asked for, whatever their input names. */

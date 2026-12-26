@@ -25,7 +25,6 @@ import {
   type RequestView,
   type Refusal,
   type Target,
-  type AskLine,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
