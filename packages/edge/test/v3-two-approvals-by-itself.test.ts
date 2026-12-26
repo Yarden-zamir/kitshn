@@ -4033,30 +4033,34 @@ describe("what the buttons of a Site keep to", () => {
     expect(await press(f, "kim")).toMatchObject({ status: "error", message: OVER });
   });
   for (const by of ["bot", "owner"])
-    scenario(`End while the visitor waits for an approval to run the Action, set up by ${by}`, async (f) => {
-      await ready(f);
-      f.awake.add("box");
-      if (by === "bot") await passed(f, () => set(f));
-      else expect(await set(f, active, "owner")).toMatchObject({ ok: true });
-      f.grant("app", "kim", { targetKind: "card", level: "use", asks: "jo" });
-      f.changed();
-      const asked = await press(f, "kim", {}, "restart");
-      expect(asked, JSON.stringify(asked)).toMatchObject({ status: "ask" });
-      if (by === "bot") {
-        const request = stored(f).ops.restart.approval;
-        await f.op("owner", "card.look_end", { cardId, request, action: "button:restart" });
-      } else expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
-      const answer = {
-        askId: asked.askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      };
-      // The visitor has their own right, and jo says yes to exactly this run.
-      expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
-      expect(f.sql.exec("SELECT id FROM jobs").toArray()).toHaveLength(1);
-    });
+    scenario(
+      `a button that ends while its press waits for an approval starts nothing, set up by ${by}`,
+      async (f) => {
+        await ready(f);
+        f.awake.add("box");
+        if (by === "bot") await passed(f, () => set(f));
+        else expect(await set(f, active, "owner")).toMatchObject({ ok: true });
+        f.grant("app", "kim", { targetKind: "card", level: "use", asks: "jo" });
+        f.changed();
+        const asked = await press(f, "kim", {}, "restart");
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: "ask" });
+        if (by === "bot") {
+          const request = stored(f).ops.restart.approval;
+          await f.op("owner", "card.look_end", { cardId, request, action: "button:restart" });
+        } else expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
+        const answer = {
+          askId: asked.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        };
+        // The visitor has their own right, and jo says yes to exactly this run. But only the button may start it.
+        expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
+        expect((await press(f, "kim", {}, "restart")).status).toBe("error");
+        expect(f.sql.exec("SELECT id FROM jobs").toArray()).toEqual([]);
+      },
+    );
 
   scenario("a Pause ends it for good", async (f) => {
     await ready(f);
