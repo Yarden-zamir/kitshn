@@ -82,7 +82,7 @@ async function fixture(state: DurableObjectState) {
               return true;
             },
           ),
-        disown: () => ({ name: "Test", ended: true, here: false }),
+        disown: () => ({ name: "Test", ended: true, here: false, before: null, undo: null }),
         signedChallenge: () => null,
         attest: async () => false,
       };

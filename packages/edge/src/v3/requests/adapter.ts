@@ -584,20 +584,22 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             since: review.startedBy.since,
             current: mine,
             shared: other !== null && other.digest === s.live(login.sessionRef).digest,
+            ...(mine || other ? {} : { ended: true as const }),
           },
         };
       }),
-    /** The person did not start this request: close it, and end the login that did if it still lives. */
+    /** The person did not start this request: close it if it is open, and end the login that did if it still lives. */
     disown: (id: string) =>
       s.store.transactionSync(() => {
         const result = requests.disown(id, context().actor, s.now(), (review) =>
           current(review) ? { reason: "this-login" } : null,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
-        const other = result.value && s.liveLogin(result.value.login);
+        const { startedBy, before, undo } = result.value;
+        const other = startedBy && s.liveLogin(startedBy.login);
         const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
         if (other) s.end(other);
-        return { name: result.value?.name ?? "The other login", ended: other !== null, here };
+        return { name: startedBy?.name ?? "The other login", ended: other !== null, here, before, undo };
       }),
     cancel: (call: Call, id: string) =>
       requests.cancel(

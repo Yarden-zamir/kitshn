@@ -5,6 +5,7 @@ import {
   lastsAnHour,
   lookMs,
   wantWords,
+  wentAhead,
   type RequestAction,
   type RequestResponse,
   type RequestView,
@@ -37,7 +38,7 @@ export interface RequestPromptProps {
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
-  /** The person did not start it: close it and sign out the login that did. */
+  /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
   /** Whether the map, with its Jobs, is at the address of this page. */
   readonly onMap?: boolean;
@@ -161,11 +162,16 @@ function since(at: number) {
 /** Asks once, and names the login, because it can be the person's own browser. */
 function Disown({
   device,
+  open,
+  ahead,
   shared,
   act,
   onKeep,
 }: {
   readonly device: string;
+  readonly open: boolean;
+  /** It did something, which stays. */
+  readonly ahead: boolean;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -180,7 +186,8 @@ function Disown({
   return (
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
-        Close this request and sign out <RequestText value={device} />?
+        {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
+        {ahead && " This does not take back what the request did."}
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
       </p>
       <div className="request-actions">
@@ -291,13 +298,12 @@ function Review(props: RequestPromptProps) {
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
-  // A request that another login of this person started, whoever has to answer it. It did nothing so far. One that ended
-  // because something changed counts too, because that login still goes on.
-  const foreign =
-    ["pending", "ready", "stale"].includes(request.state) &&
-    now < request.expiresAt &&
-    onDisown !== undefined &&
-    request.login?.current === false;
+  const open = request.state === "pending" || request.state === "ready";
+  const ahead = request.state === "consumed" && wentAhead(request.ran);
+  /** Another login of this person started it. */
+  const foreign = onDisown !== undefined && request.login?.current === false;
+  /** The person can close it or sign that login out, as long as one of them is left to do. */
+  const disownable = foreign && (open || request.login.ended !== true);
   /** Nothing is left for this person, and others still have to answer. */
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
@@ -538,7 +544,12 @@ function Review(props: RequestPromptProps) {
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
           {!verifies ? (
-            "Another login of yours started this request."
+            "Another login of yours started this request" +
+            (ahead
+              ? ", and it went ahead. Signing that login out does not take it back."
+              : request.login?.ended && !open
+                ? ". It is signed out."
+                : ".")
           ) : request.login?.minutes ? (
             <span>
               For {request.login.minutes} minutes after this,{" "}
@@ -551,16 +562,18 @@ function Review(props: RequestPromptProps) {
           ) : (
             "Only verify a request that you started."
           )}
-          {foreign && (
+          {disownable && (
             <Button size="sm" onClick={() => disown(true)}>
               This wasn’t me
             </Button>
           )}
         </p>
       )}
-      {disowning && foreign && (
+      {disowning && disownable && (
         <Disown
           device={request.originDevice ?? "that login"}
+          open={open}
+          ahead={ahead}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}

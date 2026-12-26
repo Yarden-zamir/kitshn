@@ -1658,7 +1658,9 @@ for (const requirements of [[approval], [approval, verification]])
       const message = "Chrome on a Mac is signed out, and the request is closed.";
       expect(await disown(sam, askId)).toEqual([200, { message }]);
       expect(await sam.inbox(askId)).toMatchObject([{ state: "cancelled" }]);
-      expect(await disown(sam, askId)).toMatchObject([409, { error: { reason: "request-closed" } }]);
+      const again = "Chrome on a Mac was signed out already.";
+      expect(await disown(sam, askId)).toEqual([200, { message: again }]);
+      expect(await sam.inbox(askId)).toMatchObject([{ login: { current: false, ended: true } }]);
       // Neither its handle nor its Access assertion works again.
       expect((await thief.post("inbox")).status).toBe(403);
       expect((await thief.post("capabilities", { version: 1 }, {}, false)).status).toBe(403);
@@ -1706,7 +1708,7 @@ describe("a request stays closed, whatever changed around it", () => {
         // A look at a request that does not count now closes it.
         if (seen)
           expect(await sam.inbox(askId)).toMatchObject([{ state: "stale", login: { current: false } }]);
-        const message = "Chrome on a Mac is signed out, and the request is closed.";
+        const message = `Chrome on a Mac is signed out${seen ? "" : ", and the request is closed"}.`;
         expect(await disown(sam, askId)).toEqual([200, { message }]);
         back();
         expect(closed(f, askId)).toBe(seen ? "stale" : "cancelled");
@@ -1759,6 +1761,54 @@ describe("a request stays closed, whatever changed around it", () => {
     back!();
     expect(closed(f, askId)).toBe("stale");
   });
+});
+
+describe("a request that ended, under the name of a person who did not send it", () => {
+  const signedOut = "Chrome on a Mac is signed out.";
+  type F = Awaited<ReturnType<typeof fixture>>;
+  type Login = Awaited<ReturnType<F["login"]>>;
+  const close = (state: string) => async (f: F, askId: string) =>
+    void f.sql.exec("UPDATE request_parents SET closed=?,closed_at=1 WHERE id=?", state, askId);
+  const answers = (action: "approve" | "deny") => async (f: F, askId: string, other: Login) => {
+    await f.admin.post("respond", { response: await f.admin.action(askId, action) });
+    if (action === "approve") expect((await other.op("room.rename", input, askId)).status).toBe(200);
+  };
+  const ways: Record<string, [(f: F, askId: string, other: Login) => Promise<void>, string, string]> = {
+    "somebody denied": [answers("deny"), "Garden", signedOut],
+    "somebody took back": [close("cancelled"), "Garden", signedOut],
+    "nobody answered": [close("expired"), "Garden", signedOut],
+    ran: [
+      answers("approve"),
+      "Orchard",
+      `${signedOut} What the request did stays. What kitshn can undo is in History.`,
+    ],
+  };
+  for (const [what, [end, room, message]] of Object.entries(ways))
+    scenario(`that ${what}: they sign its login out`, async (f) => {
+      await f.grant([approval]);
+      const other = await f.login("sam", false, 9);
+      const sam = await f.login("sam", true);
+      named(f);
+      const { askId } = await (await other.op("room.rename", input)).json<{ askId: string }>();
+      await end(f, askId, other);
+      const [{ state, login }] = (await sam.inbox(askId)) as [RequestView];
+      expect(login).toMatchObject({ current: false });
+      expect(login).not.toHaveProperty("ended");
+      expect(await disown(f.admin, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
+      expect(await disown(other, askId)).toMatchObject([409, { error: { reason: "this-login" } }]);
+      expect(await disown(sam, askId)).toEqual([200, { message }]);
+      expect((await other.post("inbox")).status).toBe(403);
+      // It ended as it did, and nothing that it did is taken back.
+      expect(await sam.inbox(askId)).toMatchObject([{ state, login: { ended: true } }]);
+      expect(f.room()).toBe(room);
+      const entries = () => f.sql.exec("SELECT id FROM changes WHERE summary='request.disown'").toArray();
+      expect(entries()).toHaveLength(1);
+      expect(await disown(sam, askId)).toEqual([
+        200,
+        { message: message.replace("is signed out", "was signed out already") },
+      ]);
+      expect(entries()).toHaveLength(1);
+    });
 });
 
 scenario("a request of a login that ended still closes, and nothing else ends", async (f) => {

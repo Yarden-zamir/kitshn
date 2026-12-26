@@ -6,12 +6,26 @@ import { readLimited } from "../shared/read-limited.ts";
 import { fingerprint, type NativeKey } from "./enrollment.ts";
 import { browserRegistration, desktop, nativeResponse, registrationChallenge } from "./http-registration.ts";
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
-import { distinctName, refusalNames, refusalText, type MemberId, type Refusal } from "@kitshn/core";
+import {
+  distinctName,
+  refusalNames,
+  refusalText,
+  type MemberId,
+  type Refusal,
+  wentAhead,
+} from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
+import { requestCommand } from "../kernel/operation-requests.ts";
 import { policyMap } from "../sharing/map.ts";
-import { decodeResponse, decodeViews, identityTag, type Transport } from "./transport.ts";
+import {
+  decodeResponse,
+  decodeViews,
+  identityTag,
+  type RequestActions,
+  type Transport,
+} from "./transport.ts";
 
 const cookie = "__Host-kitshn-login";
 const accepted = { accepted: true };
@@ -163,6 +177,27 @@ function otherSessions(s: Sessions, actor: Session) {
     )
     .toArray()
     .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
+}
+/** What the person reads after "This wasn't me". `ran`: the request did something, which stays. */
+function disowned({ name, ended, here, before, undo }: ReturnType<RequestActions["disown"]>, ran: boolean) {
+  const login = ended ? `${name} is signed out` : `${name} was signed out already`;
+  const undone =
+    undo === "history"
+      ? "What kitshn can undo is in History."
+      : undo === "nothing"
+        ? "It only read something, and nobody can take that back."
+        : typeof undo === "object" && undo !== null
+          ? "It cannot be undone."
+          : "Undo it by hand.";
+  return [
+    before !== null
+      ? `${login}.`
+      : ended
+        ? `${login}, and the request is closed.`
+        : `The request is closed. ${login}.`,
+    ...(ran ? [`What the request did stays. ${undone}`] : []),
+    ...(here ? ["You are signed out here too."] : []),
+  ].join(" ");
 }
 function revoke(runtime: Transport, actor: Session, body: Body) {
   const { sessions: s, bindings } = runtime;
@@ -369,18 +404,21 @@ export async function identityHttp(
       const actions = requests.actions(actor);
       const id = string(body.requestId);
       const message = s.store.transactionSync(() => {
-        const { name, ended, here } = actions.disown(id);
+        const done = actions.disown(id);
         // Every owner reads History, and only this person may read the name of their login.
-        addChange(s.sql, {
-          at: s.now(),
-          member: actor.member as MemberId,
-          summary: "request.disown",
-          patch: encodePatch([]),
-          undoes: null,
-          undoBlocked: "The request is closed. Send it again instead.",
-        });
-        if (!ended) return `The request is closed. ${name} was signed out already.`;
-        return `${name} is signed out, and the request is closed.${here ? " You are signed out here too." : ""}`;
+        if (done.before === null || done.ended)
+          addChange(s.sql, {
+            at: s.now(),
+            member: actor.member as MemberId,
+            summary: "request.disown",
+            patch: encodePatch([]),
+            undoes: null,
+            undoBlocked:
+              done.before === null
+                ? "The request is closed. Send it again instead."
+                : "The login is signed out. Sign in there again instead.",
+          });
+        return disowned(done, done.before === "consumed" && wentAhead(requestCommand(s.sql, id).ran));
       });
       changed();
       return json({ message });

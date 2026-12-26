@@ -51,6 +51,12 @@ function exactOrigin({ installation, caller, principal, identity, argsHash, refe
 }
 
 type Looked<T> = { readonly value: T } | { readonly refusal: Refusal };
+interface Disowned {
+  readonly startedBy: StartedBy | null;
+  /** How the request had ended. null: it was open until now. */
+  readonly before: Closed | null;
+  readonly undo: NonNullable<Review["decision"]>["undo"] | undefined;
+}
 const GONE = { refusal: { reason: "request-gone" } } as const;
 
 function check(ok: boolean): asserts ok {
@@ -571,23 +577,20 @@ export class Requests {
   }
 
   /**
-   * Closes a request for the person whose login started it, and gives that login. It closes the request as it is stored,
-   * with no `refresh`, so it works whatever changed around the request. An earlier look can have closed one that lapsed,
-   * and its login ends all the same.
+   * For a person whose other login started this request, however it ended: closes it if it is open, and gives that login.
+   * It closes the request as it is stored, with no `refresh`, so it works whatever changed around the request.
    */
   disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
-    return this.storage.transactionSync((): Looked<StartedBy | null> => {
+    return this.storage.transactionSync((): Looked<Disowned> => {
       if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
       const { review, closed } = this.load(id, now);
       const { caller, principal } = review.origin;
       if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller || actor.principal !== principal)
         return GONE;
-      const lapsed = closed === "stale" || closed === "expired";
-      if (closed && !lapsed) return { refusal: { reason: "request-closed", state: closed } };
       const refusal = refuse(review);
       if (refusal) return { refusal };
-      if (!lapsed) this.close(review, "cancelled");
-      return { value: review.startedBy ?? null };
+      if (!closed) this.close(review, "cancelled");
+      return { value: { startedBy: review.startedBy ?? null, before: closed, undo: review.decision?.undo } };
     });
   }
 

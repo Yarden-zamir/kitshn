@@ -443,6 +443,9 @@ export async function askBinding(
   return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Whether a request that is used up did something: its command can also have failed to start (`RequestView.ran`). */
+export const wentAhead = (ran: string | undefined): boolean => ran !== "unused" && ran !== "refused";
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 

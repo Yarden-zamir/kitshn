@@ -16,7 +16,14 @@ type Submission =
 // Construct per authenticated action. Only the request owner resolves the frozen attempt,
 // matches codes and records evidence atomically. No session or proof reference crosses HTTP.
 export interface RequestActions {
-  disown(requestId: string): { name: string; ended: boolean; here: boolean };
+  /** `before`: how the request had ended, or null when this closed it. `undo`: how what it does is undone. */
+  disown(requestId: string): {
+    name: string;
+    ended: boolean;
+    here: boolean;
+    before: RequestView["state"] | null;
+    undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
+  };
   answer(response: RequestResponse): boolean;
   answerRequirements(
     response: RequestResponse,

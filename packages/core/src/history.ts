@@ -130,7 +130,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.end": "Ended a subscription",
   "sharing.update": "Updated sharing",
   "identity.trust": "Updated verification settings",
-  "request.disown": "Closed a request that they did not start",
+  "request.disown": "Said that a request under their name was not theirs",
   "ask.answer": "Approved a request",
   "ask.revoke": "Withdrew approval grants",
   "change.undo": "Undid a change",
