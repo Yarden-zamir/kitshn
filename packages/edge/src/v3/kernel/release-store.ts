@@ -2,7 +2,9 @@ import {
   PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
+  workloadDriver,
   workloadIngress,
+  type AddressWait,
   type Card,
   type CardId,
   type Graph,
@@ -28,30 +30,101 @@ export function routeEvidence(graph: Graph, id: CardId, now: number, projection?
 }
 
 interface RoutePlan {
-  readonly hostnames: string[];
-  readonly placeId: CardId;
+  /** false: kitshn does not know this plan in full, so the alarm leaves its version alone and the card says so. */
+  readonly readable: boolean;
+  readonly hostnames: readonly string[];
+  readonly placeId: CardId | null;
+  readonly roomId: string | null;
+  readonly liveAt: number | undefined;
+  /** Since when its data cannot be set up. */
+  readonly dataFailed: number | undefined;
   readonly managesData: boolean;
   readonly retire: unknown;
-  readonly finishes?: boolean;
+  readonly finishes: boolean;
   readonly tunnelId: string | null;
 }
-const routePlan = (row: Pick<ReleaseRow, "plan">) => JSON.parse(row.plan) as RoutePlan;
-/** New files alone. Whoever else gets access before the address is confirmed sees the same files a moment later. */
-const takesNewAccess = ({ hostnames, retire, finishes, managesData, placeId }: RoutePlan) =>
-  hostnames.length > 0 && !retire && !finishes && !managesData && placeId === PLACE_EDGE_ID;
+const objectOf = (json: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(json);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : null;
+  } catch {
+    return null;
+  }
+};
+/** A stored plan. One that nobody can read has no fields, so it stops only its own version. */
+export const storedPlan = (row: Pick<ReleaseRow, "plan">) => objectOf(row.plan) ?? {};
+/** The same in SQL: `json_extract` stops the whole statement at text that is no JSON, also for the other Sites. */
+export const PLAN_JSON = "CASE WHEN json_valid(plan) THEN plan END";
+const timeOf = (value: unknown) => (Number.isFinite(value) ? (value as number) : undefined);
+/** The one place that decides whether kitshn knows a plan well enough to go on with its version. */
+function routePlan(row: Pick<ReleaseRow, "plan">): RoutePlan {
+  const plan = storedPlan(row);
+  const { hostnames, placeId, roomId, managesData, retire, tunnelId, finishes } = plan;
+  const times = { liveAt: timeOf(plan["liveAt"]), dataFailed: timeOf(plan["dataFailed"]) };
+  if (
+    Array.isArray(hostnames) &&
+    hostnames.every((host) => typeof host === "string") &&
+    typeof placeId === "string" &&
+    typeof roomId === "string" &&
+    typeof managesData === "boolean" &&
+    typeof retire === "object" &&
+    (tunnelId === null || typeof tunnelId === "string")
+  )
+    return {
+      readable: true,
+      hostnames,
+      placeId: placeId as CardId,
+      roomId,
+      managesData,
+      retire,
+      tunnelId,
+      finishes: finishes === true,
+      ...times,
+    };
+  // No place and an old app that waits: nothing goes on with it by itself.
+  return {
+    readable: false,
+    hostnames: [],
+    placeId: null,
+    roomId: null,
+    managesData: true,
+    retire: {},
+    tunnelId: null,
+    finishes: true,
+    ...times,
+  };
+}
+/**
+ * `deploys/finished-by-kitshn`: a live version at Cloudflare that replaces no other app. The alarm finishes it, also when
+ * somebody shares it before its address is confirmed: that is a decision of its own and changes nothing in the version.
+ * Any other one waits for its deployer: an old app goes only on their approval, and only they ask a machine what it serves.
+ */
+function finishesItself(sql: SqlStorage, row: Pick<ReleaseRow, "card_id" | "plan">) {
+  const { retire, finishes, placeId } = routePlan(row);
+  // The old app can be gone by now, so the answer is not the one of the switch.
+  return placeId === PLACE_EDGE_ID && (!(retire || finishes) || openMoves(sql, row.card_id).length === 0);
+}
+/** With visitor data, another Room stops the version. That is a check of its own, whoever can open the app there. */
+const inItsRoom = ({ managesData, roomId }: RoutePlan, card: Pick<Card, "roomId"> | undefined) =>
+  !managesData || card?.roomId === roomId;
 
 /**
  * Whether a live version still has the route that it went live on. Until its address is confirmed, somebody may share it:
  * `observeSiteRoutes` confirms it once the new access is in place.
  */
-export function keepsRoute(sql: SqlStorage, graph: Graph, row: ReleaseRow, now: number) {
+export function keepsRoute(
+  sql: SqlStorage,
+  graph: Graph,
+  row: Pick<ReleaseRow, "card_id" | "plan" | "state" | "activated">,
+  now: number,
+) {
   const evidence = routeEvidence(graph, row.card_id, now);
   if (evidence === row.activated) return true;
-  if (row.state !== "routing" || !takesNewAccess(routePlan(row))) return false;
+  if (row.state !== "routing" || !finishesItself(sql, row)) return false;
   return (
     sql
       .exec(
-        "SELECT 1 WHERE json_valid(?1) AND json_remove(?1,'$.access')=json_remove(?2,'$.access')",
+        "SELECT 1 WHERE CASE WHEN json_valid(?1) THEN json_remove(?1,'$.access')=json_remove(?2,'$.access') END",
         row.activated,
         evidence,
       )
@@ -86,8 +159,8 @@ export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60
  * A move to a machine that did not finish. The Site works at Cloudflare as before. The same deploy goes on with it for a
  * day, and nothing else waits for it.
  */
-export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(plan,'$.retire.kind') IS 'site'
-  AND json_extract(plan,'$.until') IS NULL`;
+export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(${PLAN_JSON},'$.retire.kind') IS 'site'
+  AND json_extract(${PLAN_JSON},'$.until') IS NULL`;
 
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
@@ -128,21 +201,147 @@ export const openMoves = (sql: SqlStorage, cardId: string) =>
   sql
     .exec<ReleaseRow>(
       `SELECT * FROM site_releases WHERE card_id=? AND state IN ('routing','cleanup')
-        AND json_extract(plan,'$.retire') IS NOT NULL
-        AND ifnull(json_extract(plan,'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
+        AND json_extract(${PLAN_JSON},'$.retire') IS NOT NULL
+        AND ifnull(json_extract(${PLAN_JSON},'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
       cardId,
     )
     .toArray();
 export const hasPendingRetirement = (sql: SqlStorage, cardId: string) => openMoves(sql, cardId).length > 0;
 
-/** Snapshot before the provider call. A late observation cannot confirm another release on the same hostname. */
-export function pendingSiteRoutes(sql: SqlStorage) {
-  return sql
-    .exec<Pick<ReleaseRow, "revision" | "card_id" | "plan" | "socket">>(
-      "SELECT revision,card_id,plan,socket FROM site_releases WHERE current=1 AND data_ready=1 AND state IN ('routing','cleanup')",
-    )
-    .toArray();
+interface Unconfirmed extends Pick<
+  ReleaseRow,
+  "revision" | "card_id" | "plan" | "state" | "activated" | "data_ready" | "socket"
+> {
+  /** The alarm finishes it (`finishesItself`). Never one whose plan it cannot read (`routePlan`). */
+  readonly itself: boolean;
 }
+/** The live versions whose address nobody confirmed yet. */
+export const unconfirmed = (sql: SqlStorage) =>
+  sql
+    .exec<Omit<Unconfirmed, "itself">>(
+      `SELECT revision,card_id,plan,state,activated,data_ready,socket FROM site_releases
+        WHERE current=1 AND state IN ('routing','cleanup')`,
+    )
+    .toArray()
+    .map((row): Unconfirmed => ({ ...row, itself: finishesItself(sql, row) }));
+
+/** The first look of the alarm at such a version. Each next one waits twice as long as the one before. */
+export const FIRST_LOOK_MS = 30_000;
+/** One of these looks. From then on the card says why the address is not confirmed. */
+export const SAYS_WHY_MS = 8 * FIRST_LOOK_MS;
+const liveSince = (row: Pick<ReleaseRow, "plan" | "revision">) =>
+  routePlan(row).liveAt ?? (stagedAt(row.revision) || 0);
+/** When the alarm looks next after `since`, or null when no version waits for it. */
+export function nextLook(rows: readonly Unconfirmed[], since: number): number | null {
+  const times = rows.flatMap((row) => {
+    const at = liveSince(row);
+    // Only its deployer can finish this one, so one look tells the open maps why it waits.
+    if (!row.itself) return at + SAYS_WHY_MS > since ? [at + SAYS_WHY_MS] : [];
+    // However old the version is, its data failed only then.
+    const failed = row.data_ready === 0 ? routePlan(row).dataFailed : undefined;
+    const [from, first] = failed === undefined ? [at, FIRST_LOOK_MS] : [failed, 2 * FIRST_LOOK_MS];
+    const past = Math.max(0, Math.floor(Math.log2((since - from) / first)) + 1 || 0);
+    return [from + first * 2 ** past];
+  });
+  return times.length === 0 ? null : Math.min(...times);
+}
+/** Notes the first time that the data of a live version could not be set up. `nextLook` counts from there. */
+export const setUpFailed = (sql: SqlStorage, revision: string, now: number) =>
+  void sql.exec(
+    `UPDATE site_releases SET plan=json_set(plan,'$.dataFailed',?)
+      WHERE revision=? AND current=1 AND json_extract(plan,'$.dataFailed') IS NULL`,
+    now,
+    revision,
+  );
+/** Whether a card starts to say now why its address is not confirmed, so that every open map reads it. */
+export const saysWhyNow = (rows: readonly Unconfirmed[], now: number) =>
+  rows.some((row) => {
+    const late = now - liveSince(row) - SAYS_WHY_MS;
+    return late >= 0 && late < 60_000;
+  });
+
+/** The card of a live version that is still as its deploy left it, whoever may open it now. The alarm goes on with it. */
+export function asDeployed(sql: SqlStorage, row: Unconfirmed, now: number): Card | null {
+  const plan = routePlan(row);
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(row.card_id);
+  return card?.placeId === plan.placeId &&
+    inItsRoom(plan, card) &&
+    workloadDriver(card) === "site" &&
+    activeSiteRevision(sql, card.id) === row.revision &&
+    keepsRoute(sql, graph, row, now)
+    ? card
+    : null;
+}
+
+/** Why these live versions are not finished for some minutes, by card. No words of Cloudflare. */
+export function unconfirmedWaits(
+  sql: SqlStorage,
+  graph: Graph,
+  now: number,
+  paused: boolean,
+): Map<CardId, AddressWait> {
+  const waits = new Map<CardId, AddressWait>();
+  /** Read once, because no index finds them. */
+  let failed: readonly string[] | undefined;
+  const refused = (id: CardId, { hostnames }: RoutePlan) => {
+    failed ??= sql
+      .exec<{ key: string }>("SELECT key FROM cf_objects WHERE error IS NOT NULL")
+      .toArray()
+      .map(({ key }) => key);
+    return failed.some((key) => hostnames.includes(key) || key.startsWith(`${id}:`));
+  };
+  // Nobody can deploy during a Pause.
+  const later = paused ? " after Resume" : "";
+  for (const row of unconfirmed(sql)) {
+    const card = graph.cards.get(row.card_id);
+    if (now < liveSince(row) + SAYS_WHY_MS || !card) continue;
+    const plan = routePlan(row);
+    if (!plan.readable) {
+      waits.set(card.id, {
+        text: `Its new version is live, but kitshn cannot read how it was deployed. Deploy it again${later}.`,
+      });
+      continue;
+    }
+    const [done, finish] =
+      plan.hostnames.length > 0
+        ? ["confirmed its address", "confirms its address"]
+        : ["finished it", "finishes it"];
+    const why = () => {
+      if (row.state === "cleanup")
+        return `The app from before is still there, and only a deploy may remove it. Deploy it again${later}.`;
+      if (
+        !keepsRoute(sql, graph, row, now) ||
+        !inItsRoom(plan, card) ||
+        (!row.itself && card.roomId !== plan.roomId)
+      )
+        // A share that ended by itself changed it too, so this names nobody.
+        return `${row.itself ? "Its settings or its Room" : "The app, its Room or who can open it"} changed before kitshn ${done}. Deploy it again${later}.`;
+      if (!row.itself)
+        return plan.placeId === PLACE_EDGE_ID
+          ? `The app from before is still there, and only a deploy may remove it. Run the same deploy again${later}.`
+          : `kitshn ${finish} when the same deploy runs again${later}.`;
+      if (paused) return `kitshn ${finish} after Resume.`;
+      if (row.data_ready === 0) return "kitshn could not set up its data yet. It tries again by itself.";
+      if (plan.hostnames.length === 0) return "kitshn did not finish it yet. It looks again by itself.";
+      return refused(card.id, plan)
+        ? "Cloudflare does not take all of its address yet. kitshn tries again by itself. An owner finds the reason in Health."
+        : "kitshn does not see its address at Cloudflare yet. It looks again by itself.";
+    };
+    waits.set(card.id, { text: `Its new version is live. ${why()}` });
+  }
+  return waits;
+}
+
+/**
+ * The ones whose address can be confirmed. Read them before the provider call. A late observation cannot confirm another
+ * release on the same hostname.
+ */
+export const pendingSiteRoutes = (sql: SqlStorage, live = unconfirmed(sql)) =>
+  live.filter(
+    (row) =>
+      row.data_ready === 1 && routePlan(row).readable && (row.activated === null || objectOf(row.activated)),
+  );
 
 /** All addresses must reach the same Site socket through the daemon's access gate. */
 export function siteIngress(
@@ -216,8 +415,11 @@ export function observeSiteRoutes(
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
     if (
       evidence &&
-      takesNewAccess(own) &&
+      finishesItself(sql, row) &&
       fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
+      inItsRoom(own, fresh.cards.get(row.card_id)) &&
+      // An app without an address asks Cloudflare nothing, but a Pause counts for it too.
+      settled(hostnames) &&
       activeSiteRevision(sql, row.card_id) === row.revision
     ) {
       if (

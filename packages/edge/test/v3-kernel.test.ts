@@ -3525,7 +3525,14 @@ describe("alarm", () => {
       expect(evidence).toContain(people.bob.externalId);
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES ('r','app','ana','q','m','routing',1,?,?,1)",
-        JSON.stringify({ hostnames: [], placeId: null, managesData: false, retire: null, tunnelId: null }),
+        JSON.stringify({
+          hostnames: [],
+          placeId: "box",
+          roomId: "apps",
+          managesData: false,
+          retire: null,
+          tunnelId: null,
+        }),
         evidence,
       );
       await run(now - 1);
@@ -8228,6 +8235,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
           JSON.stringify({
             hostnames: [`${cardId}.example.com`],
             placeId: "m-a",
+            roomId: "apps",
             managesData: false,
             retire: null,
             tunnelId: null,

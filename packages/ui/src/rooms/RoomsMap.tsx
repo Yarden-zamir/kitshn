@@ -173,6 +173,7 @@ import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from ".
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace, cardTitle } from "./face.ts";
+import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
@@ -3137,7 +3138,7 @@ export function RoomsMap(props: RoomsMapProps) {
     },
   });
   const cardItems = (card: Card): MenuItem[] => {
-    const address = snapshot.siteReleases[card.id]?.state === "routing" ? null : cardFace(card).address;
+    const address = checksAddress(snapshot.siteReleases[card.id]) ? null : cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       // The card panel holds the name and notes (`CardAbout`).
