@@ -141,7 +141,16 @@ export async function fixture(state: DurableObjectState) {
       const row = view.rows.find((r) => r.actions.includes(action))!;
       return { requestId, rowId: row.id, nonce: row.nonce!, action };
     }
-    const legacy = (path: string, body: unknown) => post(path, body, {}, false);
+    /** Without the marker of the Inbox. A browser sends its cookie on the passkey path by itself. */
+    const legacy = (path: string, body: unknown) =>
+      post(
+        path,
+        body,
+        path.startsWith("/op/passkey/")
+          ? { origin, cookie: headers.cookie ?? `__Host-kitshn-login=${headers["Kitshn-Login"]}` }
+          : {},
+        false,
+      );
     const state = (marked = true) =>
       worker.fetch(
         new Request(origin + "/api/state", {

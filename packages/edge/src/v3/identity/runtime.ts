@@ -1,3 +1,4 @@
+import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
@@ -16,6 +17,7 @@ import {
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
+import { openPorts, outsideOf } from "../kernel/openers.ts";
 import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
@@ -167,6 +169,22 @@ export function runtimeRequests(
       });
     },
     list(actor, opened) {
+      /** Asked before the person signs that login out. */
+      const keepsOpen = (id: string, { login }: RequestView) => {
+        if (!login || login.current || login.ended) return {};
+        const [by] = s.sql
+          .exec<{ login: string }>(
+            "SELECT json_extract(frozen,'$.startedBy.login') AS login FROM request_parents WHERE id=?",
+            id,
+          )
+          .toArray();
+        const who = {
+          logins: s.endsWith(by!.login),
+          signIns: s.signIns(by!.login).map((each) => each.digest),
+        };
+        const ports = openPorts(s.sql, outsideOf(s.sql, who, s.now()));
+        return ports.length > 0 ? { ports } : {};
+      };
       const api = actions(actor);
       const names = requestNames(s.sql, actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
@@ -187,7 +205,9 @@ export function runtimeRequests(
                 ...requestRun(s.sql, view),
                 ...requestCommand(s.sql, id),
                 ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
-                ...(view.login ? { login: { ...view.login, ...opensFor(s.sql, id) } } : {}),
+                ...(view.login
+                  ? { login: { ...view.login, ...opensFor(s.sql, id), ...keepsOpen(id, view) } }
+                  : {}),
               },
             ]
           : [];

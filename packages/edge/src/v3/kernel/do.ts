@@ -1,3 +1,4 @@
+import { openerOf } from "./openers.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
@@ -30,7 +31,7 @@ import {
   type OperationRequest,
   type DeployRequests,
 } from "./operation-requests.ts";
-import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
+import { hasLoginCookie, identityHttp, operationSession, namedLogin } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
@@ -237,7 +238,15 @@ import {
   siteEntries,
   webhookName,
 } from "./site-standing.ts";
-import { allOf, type RunsOn, prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
+import {
+  allOf,
+  type EndedAccess,
+  type RunsOn,
+  prunePasses,
+  redeemPass,
+  type StoreEnv,
+  provenBy,
+} from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
   passHash,
@@ -899,6 +908,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private announceRequests(runtime: ReturnType<typeof transport>, before: number): void {
     invalidate(this.ctx, runtime, this.requestChanges !== before);
     this.pushLater("identity request", () => this.pushRequests(runtime));
+  }
+  /** Cloudflare sends the live logs of a Worker itself, so it has to stop them. */
+  private endTails({ outside }: EndedAccess): void {
+    const account = this.accountApi();
+    for (const each of outside)
+      if (account && "tail" in each)
+        this.ctx.waitUntil(
+          account
+            .call(
+              "DELETE",
+              `/accounts/${account.accountId}/workers/scripts/${each.tail.script}/tails/${each.tail.id}`,
+            )
+            .catch((error: unknown) => console.error("v3 live logs of a Worker not ended", error)),
+        );
   }
   private identityRuntime() {
     const bindings = this.identityBindings();
@@ -3551,7 +3574,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
           machineClient: caller.machineClient,
-          login: caller.login?.login,
+          opener: openerOf(caller),
           ...(caller.basis ? { basis: caller.basis } : {}),
           preview: caller.preview,
           passkey: true,
@@ -5591,17 +5614,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Sign in first.");
       const revision = store.getMeta(sql, "graph_revision");
       let changed = false;
-      let closed: readonly store.Job[] | undefined;
+      let ended: EndedAccess | undefined;
       try {
         return await identityHttp(this.ctx, runtime, request, proof, (access) => {
           changed = true;
-          closed ??= access;
+          ended ??= access;
         });
       } finally {
         // Somebody signed a login out. The machines close what it had open, and its map asks again who it is.
-        if (closed) {
+        if (ended) {
+          this.endTails(ended);
           this.publish([
-            ...closed.map(jobEvent),
+            ...ended.jobs.map(jobEvent),
             { event: { type: "graph.changed", changeId: null }, to: "all" },
           ]);
           const member = store.leafIdOf(sql, "person", forwarded.value.externalId);
@@ -5859,6 +5883,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),
+          ...(jwt === null ? {} : { signIn: digest(jwt) }),
           preview: false,
           passkey: false,
           plugin: null,
@@ -6031,7 +6056,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
     const leaf = findLeaf(graph, verifier, externalId);
-    const caller: Caller = {
+    let caller: Caller = {
       memberId,
       current: () =>
         !signedOut() &&
@@ -6055,6 +6080,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       plugin,
     };
     const now = Date.now();
+    if (jwt !== null && !passive && (postOp || tool !== null)) {
+      const { sessions } = this.identityRuntime() ?? {};
+      const signIn = digest(jwt);
+      const login = sessions?.sender(memberId, namedLogin(request.headers), signIn);
+      // The passkey login has a sign-in of its own, so only the named login says which device this is. Pause and the turn
+      // off of combined approvals work without it.
+      if (sessions && !login && caller.passkey && opCall && !unchecked && sessions.hasLogins(memberId))
+        return error(
+          403,
+          "refused",
+          request.headers.has("origin")
+            ? "This browser has no login of kitshn. Reload the page, then try again."
+            : "This call names no login of kitshn. Update kitshn on this computer, then run kitshn login.",
+        );
+      if (sessions) caller = { ...caller, signIn, ...(login && { login }) };
+    }
 
     // Before the op dispatch: `/op/passkey/machines/join-token` is the passkey path of this route (K-1723), not an op.
     if (joinToken) {

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Refusal } from "@kitshn/core";
+import type { StartedBy } from "../requests/authority.ts";
 import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { isTokenError } from "../access-token.ts";
 
@@ -306,6 +307,28 @@ export class Sessions {
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
   }
+  /**
+   * The login that a call comes from, for a call that does not count on one: the one that it names, or else the only one
+   * on its sign-in. One whose sign-in ran out still counts, because it renews.
+   */
+  sender(member: string, handle: string | undefined, signIn: string): StartedBy | undefined {
+    const rows = this.sql
+      .exec<Login>(
+        `SELECT * FROM auth_sessions WHERE active=1 AND member=? AND ${handle === undefined ? "digest" : "handle_hash"}=?`,
+        member,
+        handle === undefined ? signIn : digest(handle),
+      )
+      .toArray()
+      .filter((row) => !this.signedOut(row.digest));
+    const [row] = rows;
+    return row && rows.length === 1
+      ? { login: row.handle_hash, name: row.name, since: row.issued }
+      : undefined;
+  }
+  /** Whether this person signed in with a client that has logins, also one that ended lately. */
+  hasLogins(member: string): boolean {
+    return this.sql.exec("SELECT 1 FROM auth_sessions WHERE member=? LIMIT 1", member).toArray().length > 0;
+  }
   /** Every sign-in at Cloudflare that a login used and that still works. A renewed one leaves the older one valid. */
   signIns(login: string): readonly Login[] {
     return this.sql
@@ -354,16 +377,6 @@ export class Sessions {
       "UPDATE auth_sessions SET active=0 WHERE active=1 AND handle_hash IN (SELECT value FROM json_each(?))",
       JSON.stringify(logins),
     );
-  }
-  /** The logins that verify with this device, and end when somebody removes it. */
-  loginsOf(device: string): readonly string[] {
-    return this.sql
-      .exec<{ login: string }>(
-        "SELECT handle_hash AS login FROM auth_sessions WHERE active=1 AND device=?",
-        device,
-      )
-      .toArray()
-      .map(({ login }) => login);
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

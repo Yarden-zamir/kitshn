@@ -1,15 +1,15 @@
-// "This wasn't me" and "Manage access" sign a login out. These tests say what that login had started or opened, and what
-// becomes of it.
+// "This wasn't me" signs a login out. These tests say what that login had started or opened, and what becomes of it.
 import { deployOperations } from "@kitshn/core";
 import { afterEach, describe, expect, vi } from "vitest";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { accessToken } from "./access.ts";
 import { manifestOf } from "./site.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { openLooks } from "../src/v3/kernel/looks.ts";
 import { revokedJobs } from "../src/v3/kernel/passes.ts";
-import { asks, both, FILES, scenario, TWO, type Answer, type Fixture } from "./two-approvals.ts";
+import { asks, both, FILES, origin, scenario, TWO, type Answer, type Fixture } from "./two-approvals.ts";
 
 afterEach(() => void vi.restoreAllMocks());
 
@@ -32,9 +32,40 @@ async function terminal(f: Fixture) {
   expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, data: { kind: "session" } });
   return opened.data as { pass: string; jobId: string };
 }
-function shed(f: Fixture) {
+/** A share that needs approvals on the Garden, and one of kim alone on the Shed with its machine. */
+function inShed(f: Fixture) {
+  f.share(TWO, { who: "kim" });
   putCard(f.sql, card("box", { roomId: "shed", capabilities: { place: {} } }));
   f.grant("shed", "kim");
+}
+/** A device of kim that decides itself whether it names its login. */
+async function device(f: Fixture) {
+  const at = Math.floor(Date.now() / 1000);
+  const time = { issuedAt: at, expiresAt: at + 300 };
+  const email = "kim@example.com";
+  const [token, proof] = [
+    await accessToken("admin", { email }, time),
+    await accessToken("step", { email }, time),
+  ];
+  const call = async (path: string, body: unknown, more: Record<string, string> = {}, jwt = token) => {
+    const headers = { "cf-access-jwt-assertion": jwt, ...more };
+    const response = await f.post("kim", path, JSON.stringify(body), headers);
+    return { status: response.status, ...(await response.json<Answer & { handle?: string }>()) };
+  };
+  const { handle } = await call("/api/identity/capabilities", { version: 1 });
+  const browser = { origin, "sec-fetch-site": "same-origin", cookie: `__Host-kitshn-login=${handle}` };
+  const login = { "Kitshn-Login": handle!, "Kitshn-Identity": "1" };
+  return {
+    own: (name: string, input: unknown) => call("/op/" + name, input, login),
+    /** Every way to call without the marker of the Inbox. */
+    ways: {
+      "no login": (name: string, input: unknown) => call("/op/" + name, input),
+      "a browser": (name: string, input: unknown) => call("/op/" + name, input, browser),
+      "a browser with a passkey": (name: string, input: unknown) =>
+        call("/op/passkey/" + name, input, browser, proof),
+    },
+    passkey: (name: string, input: unknown) => call("/op/passkey/" + name, input, {}, proof),
+  };
 }
 
 const start = (f: Fixture) =>
@@ -170,59 +201,130 @@ describe("what a login that somebody signs out had started", () => {
 });
 
 describe("what a login that somebody signs out had open", () => {
-  /** Each way to sign the other login out. */
-  const ways: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
-    "This wasn't me": disown,
-    "Manage access": async (f) => {
-      const { sessions } = await f.identity<{ sessions: { id: string }[] }>("kim", "inbox", {});
-      expect(sessions).toHaveLength(1);
-      return f.identity("kim", "revoke", { kind: "sessions", target: sessions[0]!.id });
-    },
-  };
-  for (const [way, signOut] of Object.entries(ways)) {
-    scenario(`${way}: a terminal closes, one that waits never opens, and the others stay`, async (f) => {
-      f.share(TWO, { who: "kim" });
-      shed(f);
-      const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
-      const [open, waits] = [await terminal(f), await terminal(f)];
-      expect(await f.opens(open)).toMatchObject({ ok: true });
-      f.report(open.jobId, { kind: "start" });
-      elsewhere(f);
-      const mine = await terminal(f);
-      expect(await f.opens(mine)).toMatchObject({ ok: true });
-      f.report(mine.jobId, { kind: "start" });
-      expect(closes(f)).toEqual([]);
-      const said = await signOut(f, askId!);
-      if (way === "This wasn't me")
-        expect(said).toContain("kitshn closed what it had open, such as a terminal or a port.");
-      expect(closes(f)).toEqual([open.jobId]);
-      expect(await f.opens(waits)).toMatchObject({ ok: false });
-      expect(f.sql.exec("SELECT state FROM jobs WHERE id=?", waits.jobId).one()).toEqual({
-        state: "canceled",
-      });
-      // A daemon that lost the answer asks once more.
-      expect(await f.opens(open)).toMatchObject({ ok: false });
-      f.restart();
-      expect(closes(f)).toEqual([open.jobId]);
-    });
+  scenario("a terminal closes, one that waits never opens, and the others stay", async (f) => {
+    inShed(f);
+    const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+    const [open, waits] = [await terminal(f), await terminal(f)];
+    expect(await f.opens(open)).toMatchObject({ ok: true });
+    f.report(open.jobId, { kind: "start" });
+    elsewhere(f);
+    const mine = await terminal(f);
+    expect(await f.opens(mine)).toMatchObject({ ok: true });
+    f.report(mine.jobId, { kind: "start" });
+    const minePending = await terminal(f);
+    expect(closes(f)).toEqual([]);
+    expect(await disown(f, askId)).toContain("kitshn closed what it had open, such as a terminal or a port.");
+    expect(closes(f)).toEqual([open.jobId]);
+    expect(await f.opens(waits)).toMatchObject({ ok: false });
+    expect(f.sql.exec("SELECT state FROM jobs WHERE id=?", waits.jobId).one()).toEqual({ state: "canceled" });
+    // A daemon that lost the answer asks once more.
+    expect(await f.opens(open)).toMatchObject({ ok: false });
+    f.restart();
+    expect(closes(f)).toEqual([open.jobId]);
+    expect(await f.opens(minePending)).toMatchObject({ ok: true });
+  });
 
-    scenario(`${way}: the hour of a look is over`, async (f) => {
-      f.share(TWO, { who: "kim" });
-      const look = () => f.own("kim", "card.look", { cardId: "app", ops: ["jobs.list"] });
-      const { askId } = await look();
-      await both(f, askId);
-      expect(
-        await f.own("kim", "card.look", { cardId: "app", ops: ["jobs.list"] }, { parent: askId! }),
-      ).toMatchObject({
-        ok: true,
-      });
-      expect(openLooks(f.sql, Date.now())).toHaveLength(1);
-      elsewhere(f);
-      await signOut(f, askId!);
-      expect(openLooks(f.sql, Date.now())).toEqual([]);
-      expect(await look()).toMatchObject(asks);
+  scenario("the hour of a look is over, and one of the person's own stays", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const look = (cardId = "app") => f.own("kim", "card.look", { cardId, ops: ["jobs.list"] });
+    const { askId } = await look();
+    await both(f, askId);
+    expect(await look()).toMatchObject({ ok: true });
+    elsewhere(f);
+    const own = await look("site");
+    await both(f, own.askId);
+    expect(await look("site")).toMatchObject({ ok: true });
+    expect(openLooks(f.sql, Date.now())).toHaveLength(2);
+    await disown(f, askId);
+    expect(openLooks(f.sql, Date.now())).toMatchObject([{ cardId: "site" }]);
+    expect(await look()).toMatchObject(asks);
+  });
+
+  scenario("the live logs of a Worker end at Cloudflare", async (f) => {
+    f.share(TWO, { who: "kim" });
+    f.grant("shed", "kim");
+    const workload = { driver: "cf-worker", script: "logs", hostnames: [] };
+    putCard(f.sql, card("logs", { roomId: "shed", placeId: "place-edge", capabilities: { workload } }));
+    const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+    const real = f.workers.call;
+    const called: string[] = [];
+    Object.assign(f.workers, {
+      call: async (method: string, path: string, body: unknown) => {
+        if (!path.includes("/tails")) return real(method as never, path, body as never);
+        called.push(`${method} ${path}`);
+        return { id: "tail-1", url: "wss://tail.example.com/1" };
+      },
     });
-  }
+    const logs = await f.own("kim", "cf-app.logs_live", { cardId: "logs" });
+    expect(logs, JSON.stringify(logs)).toMatchObject({ ok: true });
+    elsewhere(f);
+    await disown(f, askId);
+    await expect
+      .poll(() => called)
+      .toEqual([
+        "POST /accounts/acct/workers/scripts/logs/tails",
+        "DELETE /accounts/acct/workers/scripts/logs/tails/tail-1",
+      ]);
+  });
+
+  scenario(
+    "a port on the person's own share stays open, and the page names it before and after",
+    async (f) => {
+      f.sites.plugins = [
+        {
+          plugin: "ports",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["port"] },
+          ops: [{ name: "ports.open_door", mode: "call", level: "use" }],
+        },
+      ];
+      f.sites.real = true;
+      f.restart();
+      inShed(f);
+      const workload = { driver: "port", hostname: "game.example.com", port: 25565, protocol: "tcp" };
+      putCard(f.sql, card("game", { roomId: "shed", placeId: "box", capabilities: { workload } as never }));
+      f.restart();
+      const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+      const opened = await f.own("kim", "ports.open_door", { cardId: "game", ip: "203.0.113.7" });
+      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      elsewhere(f);
+      const ports = (await f.view("kim", askId!))!.login!.ports!;
+      expect(ports).toMatchObject([{ name: "game", ip: "203.0.113.7" }]);
+      expect(ports[0]!.until).toBeGreaterThan(Date.now() + 50 * 60_000);
+      // Nobody else reads of it.
+      expect((await f.view("owner", askId!))!.login).toBeUndefined();
+      expect(await disown(f, askId)).toMatch(/game stays open for 203\.0\.113\.7 until .* UTC/);
+    },
+  );
+
+  scenario("a terminal of the person's own closes when that login had joined it", async (f) => {
+    inShed(f);
+    const other = await device(f);
+    const { askId } = await other.own("room.rename", { roomId: "garden", name: "Orchard" });
+    elsewhere(f);
+    const mine = await terminal(f);
+    expect(await f.opens(mine)).toMatchObject({ ok: true });
+    f.report(mine.jobId, { kind: "start" });
+    const joined = await other.own("jobs.attach", { cardId: "box", jobId: mine.jobId, key: f.thumbprint });
+    expect(await f.opens(joined.data)).toMatchObject({ ok: true });
+    await disown(f, askId);
+    expect(closes(f)).toEqual([mine.jobId]);
+  });
+
+  scenario("a terminal of the person's own closes when it runs on a request of that login", async (f) => {
+    f.share(TWO, { who: "kim" });
+    box(f);
+    const input = { cardId: "box", argv: ["sh"], key: f.thumbprint };
+    const { askId } = await f.own("kim", "exec.run", input);
+    await both(f, askId);
+    elsewhere(f);
+    const mine = await f.own("kim", "exec.run", input);
+    expect(await f.opens(mine.data)).toMatchObject({ ok: true });
+    f.report(mine.data.jobId, { kind: "start" });
+    await disown(f, askId);
+    expect(closes(f)).toEqual([mine.data.jobId]);
+  });
 
   scenario("a deploy that started goes on, because a stop could leave the app half replaced", async (f) => {
     f.share(TWO, { who: "kim" });
@@ -236,4 +338,88 @@ describe("what a login that somebody signs out had open", () => {
     expect(await disown(f, askId)).toContain("The deploy that it started still goes on.");
     expect(closes(f)).toEqual([]);
   });
+});
+
+describe("a call that does not name its login as the Inbox does", () => {
+  const sh = (f: Fixture) => ({ cardId: "box", argv: ["sh"], key: f.thumbprint });
+  for (const way of ["no login", "a browser", "a browser with a passkey"] as const) {
+    scenario(`its terminal closes, and its Pass never opens (${way})`, async (f) => {
+      inShed(f);
+      const other = await device(f);
+      const { askId } = await other.own("room.rename", { roomId: "garden", name: "Orchard" });
+      const [open, waits] = [
+        await other.ways[way]("exec.run", sh(f)),
+        await other.ways[way]("exec.run", sh(f)),
+      ];
+      expect(open, JSON.stringify(open)).toMatchObject({ ok: true });
+      expect(await f.opens(open.data)).toMatchObject({ ok: true });
+      f.report(open.data.jobId, { kind: "start" });
+      elsewhere(f);
+      await disown(f, askId);
+      expect(closes(f)).toEqual([open.data.jobId]);
+      expect(await f.opens(waits.data)).toMatchObject({ ok: false });
+      expect([401, 403]).toContain((await other.ways[way]("exec.run", sh(f))).status);
+    });
+  }
+  for (const way of ["no login", "a browser"] as const)
+    scenario(`its request names the login (${way})`, async (f) => {
+      f.share(TWO, { who: "kim" });
+      box(f);
+      const other = await device(f);
+      const { askId } = await other.ways[way]("exec.run", sh(f));
+      elsewhere(f);
+      expect(await f.view("kim", askId!)).toMatchObject({ login: { current: false } });
+      await disown(f, askId);
+      expect(f.requests()).toEqual(["cancelled"]);
+    });
+
+  scenario("a passkey call has to name it, once the person has a login", async (f) => {
+    inShed(f);
+    const proof = await accessToken("step", { email: "kim@example.com" });
+    const plain = async (who = "kim", name = "exec.run", input: object = sh(f), jwt = proof) => {
+      const headers = { "cf-access-jwt-assertion": jwt };
+      return (await f.post(who, "/op/passkey/" + name, JSON.stringify(input), headers)).json<Answer>();
+    };
+    // Without one it works as before.
+    expect(await plain()).toMatchObject({ ok: true });
+    const other = await device(f);
+    expect(await other.passkey("exec.run", sh(f))).toMatchObject({
+      status: 403,
+      error: {
+        code: "refused",
+        message: "This call names no login of kitshn. Update kitshn on this computer, then run kitshn login.",
+      },
+    });
+    // Whoever owns kitshn can always stop it.
+    await f.identity("owner", "inbox", {});
+    const owner = await accessToken("step", { email: "owner@example.com" });
+    expect(await plain("owner", "pause.set", { paused: true }, owner)).toMatchObject({ ok: true });
+  });
+});
+
+describe("a Pass that its machine redeems while somebody signs the login out", () => {
+  for (const first of [true, false])
+    scenario(first ? "for the first time" : "once more, because the answer got lost", async (f) => {
+      inShed(f);
+      const { askId } = await f.own("kim", "room.rename", { roomId: "garden", name: "Orchard" });
+      const grant = await terminal(f);
+      const opens = () => {
+        vi.spyOn(crypto, "randomUUID").mockReturnValueOnce("11111111-1111-4111-8111-111111111111");
+        return f.opens(grant);
+      };
+      if (!first) expect(await opens()).toMatchObject({ ok: true });
+      elsewhere(f);
+      await f.view("kim", askId!);
+      const verify = crypto.subtle.verify.bind(crypto.subtle);
+      let pressed = false;
+      vi.spyOn(crypto.subtle, "verify").mockImplementation(async (...given) => {
+        if (!pressed) {
+          pressed = true;
+          await disown(f, askId);
+        }
+        return verify(...given);
+      });
+      expect(await opens()).toMatchObject({ ok: false });
+      expect(pressed).toBe(true);
+    });
 });

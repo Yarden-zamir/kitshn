@@ -56,7 +56,12 @@ function request(value: unknown, installation: string): value is RequestView {
         time(value.login.since) &&
         typeof value.login.current === "boolean" &&
         typeof value.login.shared === "boolean" &&
-        (value.login.ended === undefined || value.login.ended === true))) &&
+        (value.login.ended === undefined || value.login.ended === true) &&
+        (value.login.ports === undefined ||
+          (Array.isArray(value.login.ports) &&
+            value.login.ports.every(
+              (port) => isRecord(port) && string(port.name) && string(port.ip) && time(port.until),
+            ))))) &&
     (value.disowned === undefined || value.disowned === true) &&
     string(value.op) &&
     typeof value.target === "string" &&

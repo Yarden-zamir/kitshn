@@ -637,7 +637,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         const ended = startedBy !== null && s.lives(startedBy.login);
         s.end(signIns, logins);
         const name = startedBy?.name ?? "The other login";
-        return { name, ended, here, logins, ...rest };
+        return { name, ended, here, ends: { logins, signIns: signIns.map((each) => each.digest) }, ...rest };
       }),
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),

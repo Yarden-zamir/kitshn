@@ -1039,7 +1039,7 @@ describe("/connect", () => {
             "service.publish",
             { ...apply, key: "b".repeat(43) },
             {
-              login: undefined,
+              opener: {},
               machineClient: undefined,
               memberId: "owner" as never,
               preview: false,

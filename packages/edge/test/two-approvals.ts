@@ -1,5 +1,6 @@
 // Shared by the tests of approvals by several people (`v3-two-approvals-*.test.ts`): a kitshn whose agent `bot` holds one
 // share that needs both `owner` and `jo`, and the calls that they make.
+import { noteOutside, openerOf, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   type JsonObject,
   KITSHN_ROOM_ID,
@@ -173,6 +174,8 @@ export async function fixture(state: DurableObjectState) {
         accountId: "acct",
         api: workers,
         askKey: () => this.askKey(),
+        noteTail: (caller, tail) =>
+          noteOutside(sql, openerOf(caller), { tail }, Date.now() + TAIL_MS, Date.now()),
         cards: sqlCards(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
         brought: (caller, events) => this.brought(caller, events),

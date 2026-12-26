@@ -720,6 +720,15 @@ it("says that a command that runs goes on, and where to stop it", () => {
   );
 });
 
+it("names a port that stays open, before the person signs the login out", () => {
+  const until = Date.now() + 3 * 3_600_000;
+  shownTo("well", {}, { ports: [{ name: "Game server", ip: "203.0.113.7", until }] });
+  click("This wasn’t me");
+  const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
+  expect(question).toContain("A terminal or command that it joined stops too, also one of yours.");
+  expect(question).toMatch(/Game server stays open for 203\.0\.113\.7 until .+, because its machine cannot/);
+});
+
 it("says that the login behind a request that ran is signed out", () => {
   shownTo("well", { disowned: true }, { ended: true });
   expect(document.body.textContent).toContain("and it went ahead. That login is signed out.");

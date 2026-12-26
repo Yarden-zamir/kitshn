@@ -167,6 +167,7 @@ function Disown({
   open,
   ahead,
   running,
+  ports,
   shared,
   act,
   onKeep,
@@ -177,6 +178,8 @@ function Disown({
   readonly ahead: boolean;
   /** Its command did not end yet. */
   readonly running: boolean;
+  /** What stays open, because no message closes it. */
+  readonly ports: NonNullable<NonNullable<RequestView["login"]>["ports"]>;
   /** Both logins use one Cloudflare sign-in. */
   readonly shared: boolean;
   readonly act: () => Promise<void>;
@@ -192,7 +195,17 @@ function Disown({
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
         {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-        {" This also closes what it has open, such as a terminal."}
+        {
+          " This also closes what it has open, such as a terminal. A terminal or command that it joined stops too, also one of yours."
+        }
+        {ports.map(({ name, ip, until }) => (
+          <span key={name + ip}>
+            {" "}
+            <RequestText value={name} /> stays open for {ip} until{" "}
+            {new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, because
+            its machine cannot close that before.
+          </span>
+        ))}
         {ahead && " It does not take back what the request did."}
         {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
@@ -588,6 +601,7 @@ function Review(props: RequestPromptProps) {
           open={open}
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
+          ports={request.login?.ports ?? []}
           shared={request.login?.shared === true}
           act={onDisown}
           onKeep={() => disown(false)}

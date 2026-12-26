@@ -1,3 +1,4 @@
+import { noteOutside, openerOf, type Opener } from "./openers.ts";
 import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
@@ -2910,6 +2911,8 @@ export class ConnectBridge {
                 return says(done, brings);
               }
               if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
+              if (name === DOOR_OP && !plugin.external && isRecord(done) && isRecord(rawInput))
+                this.noteDoor(context.caller, cardId, String(rawInput["ip"]), done["seconds"]);
               const goesOn =
                 !plugin.external && ["service.stop", "service.remove"].includes(name)
                   ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
@@ -2935,7 +2938,7 @@ export class ConnectBridge {
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
                     machineClient: context.caller.machineClient,
-                    login: context.caller.login?.login,
+                    opener: openerOf(context.caller),
                     ...(context.caller.basis ? { basis: context.caller.basis } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
@@ -2976,8 +2979,7 @@ export class ConnectBridge {
       readonly memberId: MemberId;
       /** `Caller.machineClient` of the request, undefined when no machine signed it in. */
       readonly machineClient: string | undefined;
-      /** The login of `Caller.login`, undefined when no login of a person sent it. */
-      readonly login: string | undefined;
+      readonly opener: Opener;
       readonly preview: boolean;
       readonly passkey: boolean;
       readonly requirements: readonly Requirement[];
@@ -3042,7 +3044,7 @@ export class ConnectBridge {
           op: name,
           keyThumbprint: key,
           machineClient: call.machineClient,
-          login: call.login,
+          opener: call.opener,
           basis: call.basis ?? OWN_SHARES,
           context: {
             caller: call.memberId,
@@ -3299,6 +3301,19 @@ export class ConnectBridge {
       await this.pushTo(connected.socket, externalFacts(this.ctx.storage.sql), Date.now());
       return await this.call(placeId, message);
     });
+  }
+
+  /** A door on an own share. Nothing closes it before its time, so the person who signs its login out reads of it. */
+  private noteDoor(caller: PluginCaller, cardId: CardId, ip: string, seconds: unknown) {
+    const now = Date.now();
+    if (typeof seconds === "number")
+      noteOutside(
+        this.ctx.storage.sql,
+        openerOf(caller),
+        { door: { cardId, ip } },
+        now + seconds * 1000,
+        now,
+      );
   }
 
   /** Why nobody can open this local port on approvals. It asks nobody then. */

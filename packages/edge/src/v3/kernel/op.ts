@@ -418,6 +418,8 @@ export interface Caller {
   readonly machineClient?: string;
   /** The login of the person that sent this call. Its request and its Sessions name it, so they end with it. */
   readonly login?: import("../requests/authority.ts").StartedBy;
+  /** The digest of the Access assertion of a person, also when the client named no login. */
+  readonly signIn?: string;
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
@@ -2695,6 +2697,7 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
   ...(caller.login === undefined ? {} : { login: caller.login }),
+  ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),

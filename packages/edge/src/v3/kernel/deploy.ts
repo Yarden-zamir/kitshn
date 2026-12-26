@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
@@ -2176,7 +2177,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             {
               memberId: caller.memberId,
               machineClient: caller.machineClient,
-              login: caller.login?.login,
+              opener: openerOf(caller),
               preview: caller.preview,
               passkey: caller.passkey ?? false,
               approved: start.approved,

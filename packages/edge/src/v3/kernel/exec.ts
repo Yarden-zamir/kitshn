@@ -2,6 +2,7 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { openerOf } from "./openers.ts";
 import { storeRequirements } from "./action-needs.ts";
 import {
   type AskNames,
@@ -1579,7 +1580,15 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<
   Caller,
-  "memberId" | "machineClient" | "login" | "passkey" | "preview" | "cause" | "siteAction" | "current"
+  | "memberId"
+  | "machineClient"
+  | "login"
+  | "signIn"
+  | "passkey"
+  | "preview"
+  | "cause"
+  | "siteAction"
+  | "current"
 > & {
   readonly commandId?: string;
 };
@@ -1968,7 +1977,7 @@ function sessionPlan(input: SessionInput): Plan {
           op: input.op,
           keyThumbprint: input.keyThumbprint,
           machineClient: caller.machineClient,
-          login: caller.login?.login,
+          opener: openerOf(caller),
           basis,
           context: {
             caller: caller.memberId,
