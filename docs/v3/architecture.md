@@ -96,6 +96,8 @@ The [compiler](../../packages/core/src/compile.ts) projects eligible grants into
 
 #### External app connections
 
+An app can connect to kitshn itself with OAuth. It then is a Member with ordinary Wires, and `/oauth/mcp` runs its calls through `runOp` ([decisions](../internals/agent-rights.md#connected-apps), [guide](../user/connected-apps.md)). The rest of this section is about an app that connects to a plugin behind a Card, such as an agent surface on a machine. Both use the same parts of the consent page.
+
 A registered plugin can submit a [proposal](../../packages/edge/src/v3/kernel/client-grants.ts) for a visitor of its own Card. The plugin keeps OAuth credentials, client registration and the browser continuation. The Worker validates the return host against that plugin's accepted tunnel and returns only the connection ID. The plugin rechecks the original browser and reads the decision before it completes OAuth.
 
 The person confirms a mode, a lifetime and explicit target Cards. The kernel checks `client.grant` on each target. Confirmation must match the previewed Cards, mode, duration and approval route. An Ask routes to a common approver. Direct consent or the final answer creates one connection Member and all scoped Wires in a single transaction. A connection Member has a separate identity under the entry machine. It cannot sign in through Access or a normal plugin attestation. Editing or deleting a consent Wire on the map retires that destination. Deleting the connection Member retires every destination. These changes require fresh consent to restore access, so Undo is unavailable.

@@ -180,6 +180,7 @@ const SKILL_GUIDES = [
   "app-identity",
   "cards",
   "combined-approvals",
+  "connected-apps",
   "copy-site",
   "deploy-app",
   "events",
