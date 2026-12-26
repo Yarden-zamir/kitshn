@@ -77,6 +77,7 @@ import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { Background } from "./background.ts";
 import { manifestOf, sha256, type Files } from "./site.ts";
 
 const settings = {
@@ -118,6 +119,7 @@ async function fixture(state: DurableObjectState) {
   vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
+  const background = new Background(state);
   beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   for (const id of ["owner", "jo", "kim"])
@@ -740,7 +742,9 @@ async function fixture(state: DurableObjectState) {
     events,
     /** What the pages of a Site and its queue ask kitshn at each call. */
     site: () => map,
-    costOf: async (work: () => Promise<unknown>) => {
+    /** The rows of one call. What earlier calls left running, such as the copy of the public pages, ends first. */
+    costOf: async (work: () => unknown) => {
+      await background.done();
       const { storage } = (map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
       const plainSql = Object.getOwnPropertyDescriptor(storage, "sql");
       const { sql: value, cost } = trackSql(storage.sql);
@@ -17306,17 +17310,7 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
 
   // ── cost ──
   const costOf = async (f: Fixture, work: () => unknown) => {
-    const { storage } = (f.site() as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
-    const plain = Object.getOwnPropertyDescriptor(storage, "sql");
-    const { sql: value, cost } = trackSql(storage.sql);
-    Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
-    try {
-      await work();
-    } finally {
-      if (plain) Object.defineProperty(storage, "sql", plain);
-      else Reflect.deleteProperty(storage, "sql");
-    }
-    const { rowsRead, rowsWritten } = cost();
+    const { rowsRead, rowsWritten } = await f.costOf(work);
     return `${rowsRead}r ${rowsWritten}w`;
   };
   for (const on of [true, false])
@@ -17340,9 +17334,8 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
         press: await costOf(f, () => press(f, "lamp")),
         look: await costOf(f, () => map.endLooks()),
       };
-      // On `main`: 32, 32, 31, 146 and 51 rows with the feature on, the same as here with it off.
       const rows = Object.values(all).map((each) => Number(each.split("r")[0]));
-      const most = on ? [32, 32, 31, 146, 70] : [5, 5, 5, 68, 5];
+      const most = on ? [32, 32, 31, 90, 70] : [5, 5, 5, 39, 5];
       rows.forEach((each, at) => expect(each).toBeLessThanOrEqual(most[at]!));
       expect(Object.values(all).map((each) => each.split(" ")[1])).toEqual(["0w", "0w", "0w", "3w", "0w"]);
     });
