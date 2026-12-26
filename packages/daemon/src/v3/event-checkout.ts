@@ -4,7 +4,7 @@
 // files that a run needed: a big repository is mostly old files. Each run gets a new folder with exactly one commit, and
 // the folder goes when the run ends. A commit outside the branches and tags of the repo, such as the head of a pull
 // request from a fork, never runs.
-import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets } from "@kitshn/core";
+import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets, storageText } from "@kitshn/core";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -180,8 +180,8 @@ export function checkouts({
       );
       let said = "";
       const tell = setInterval(() => {
-        const progress = said.split(/[\r\n]+/).findLast((line) => /: +\d/.test(line)) ?? "";
-        slow?.(scrubSecrets(progress, masks).trim());
+        const progress = said.split(/[\r\n]+/).findLast((line) => /: +\d/.test(line));
+        slow?.(scrubSecrets(progress ?? (size > 0 ? storageText(size) : ""), masks).trim());
       }, slowMs);
       const decoder = new TextDecoder();
       let code: number | null;

@@ -27,7 +27,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 ## What runs
 
 - **A command** runs in the daemon user’s home folder, or for a GitHub event [in a checkout of its commit](#build-a-commit). On Unix, `sh -c` expands `~`. Windows uses `cmd.exe`. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`.
-  - **Each run is a Job** of the card that the event is about, with the name of the subscription. Read its log on the map or with `kitshn jobs logs` while it runs. It is empty while the machine gets the code. Its last lines say when kitshn puts `files` into a release. The keys of `secrets` show as `[secret]`. **Stop** ends the run, and no other machine starts it again.
+  - **Each run is a Job** of the card that the event is about, with the name of the subscription. Read its log on the map or with `kitshn jobs logs` while it runs. It says how far the machine is if getting the code takes long, and why a run never started. Its last lines say when kitshn puts `files` into a release. The keys of `secrets` show as `[secret]`. **Stop** ends the run, and no other machine starts it again.
   - Exit 0 is done. **Exit 75 means "not on this machine"**, for example on battery: the next machine of `runOn` gets it. After any other exit, kitshn runs it again later. A GitHub event has [stricter rules](#build-a-commit).
   - A Mac does not fall asleep by itself during a run, and an update of kitshn on the machine waits for its end.
   - A machine runs commands only after its own update to a version that can do this. Until then the run waits, and the Events section says so.
@@ -102,6 +102,7 @@ build: subscribe({
 - **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
   - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it without the machine if nothing else built it.
 - **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
+- **The history is there without the older files:** `git log`, `git describe` and tags work. If a command needs an older version of a file, as `git diff v1` does, Git gets it from GitHub at that moment. For a private repo that works only if the machine itself has a login.
 - **Submodules and Git LFS files** are not in the checkout, and the command gets no token for GitHub.
 - You need `use` on the repo card, because kitshn reads the code for you.
 

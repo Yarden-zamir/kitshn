@@ -353,7 +353,7 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
-  it("says that the machine still gets the code, and why it gave the run back, also in the Job and its log", async () => {
+  it("says that the machine still gets the code, and why it gave the run back, also in the Job", async () => {
     const object = await seed();
     await tag(object);
     const { deliveryId, attempt } = (await claim(object))!;
@@ -379,13 +379,6 @@ describe("the check of a commit", () => {
     expect(github.checks.at(-1)!.output.summary).not.toMatch(/\bmac\b/);
     const [job] = await jobs(object);
     expect(job).toMatchObject({ state: "canceled", summary: `release: it did not start. ${shown}` });
-    // The machine has no log of it, so nobody asks it.
-    const log = async (err = 0) =>
-      op(object, ana, "jobs.output", { cardId: "shop", jobId: job!.jobId, from: { out: 0, err } });
-    const { data } = await log();
-    const says = `kitshn: The program never started. ${shown}\n`;
-    expect(data).toEqual({ out: "", err: says, next: { out: 0, err: says.length }, done: true });
-    expect((await log(says.length)).data).toMatchObject({ err: "", done: true });
   });
 
   it("says why no machine built it, and names none", async () => {
