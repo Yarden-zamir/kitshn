@@ -1,5 +1,6 @@
 // Why a call is refused although its caller holds a Wire for it: the ordinary rules leave out a Wire whose requirements
 // only combined approvals can check. It explains a refusal that the rule already made and never decides one.
+import { canUsePasskey, effectiveWires, isActive, leavesOf } from "@kitshn/core";
 import {
   asTarget,
   coversScope,
@@ -20,6 +21,24 @@ import { policyMap } from "../sharing/map.ts";
 import { reviewGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { isEnrollment, type Share } from "./share.ts";
+
+/** The reason to add when only a share with a passkey covers `needs`, and the caller is no person. null: that is not it. */
+export function passkeyShare(graph: Graph, caller: MemberId, needs: readonly Requirement[], now: number) {
+  const leaf = graph.members.get(caller);
+  if (leaf?.kind !== "leaf" || canUsePasskey(leaf.verifier) || caller === EVERYONE_MEMBER_ID) return null;
+  const review = reviewGraph(graph);
+  const covers = (need: Requirement) =>
+    effectiveWires(review, asTarget(need)).filter(
+      (wire) =>
+        isActive(wire, now) &&
+        leavesOf(review, wire.who).has(caller) &&
+        coversScope({ level: wire.level, ops: wire.ops }, need.level, need.op),
+    );
+  const all = needs.map(covers);
+  return all.length > 0 && all.every((wires) => wires.length > 0 && wires.every((wire) => wire.needsPasskey))
+    ? refusalSentence({ reason: "share-asks-to-verify" })
+    : null;
+}
 
 /**
  * The reason to add to a refusal that misses `needs`, or null when the caller's own limited Wires would not cover all of

@@ -3,6 +3,7 @@
 // command shows only to who may read it (K-2111), so this module never decides who sees what.
 import type {
   Card,
+  CardId,
   DeliveryState,
   DeliveryView,
   EventOpOutput,
@@ -28,8 +29,11 @@ export interface EventsRead {
 }
 
 export interface EventsSource {
-  /** `subscriptions.list` and `deliveries.list`. A refusal throws `PluginOpRefused` with its text. */
-  readonly list: (call?: ReadCall) => Promise<EventsRead>;
+  /**
+   * `subscriptions.list` and `deliveries.list`. A refusal throws `PluginOpRefused` with its text. `looksAt`: the card
+   * that the viewer looks into on approvals, for the events that only the look shows.
+   */
+  readonly list: (call?: ReadCall, looksAt?: CardId) => Promise<EventsRead>;
   readonly deleteSubscription: (subscriptionId: string) => Promise<PluginOpResult>;
   readonly endSubscription: (subscriptionId: string) => Promise<PluginOpResult>;
   /** The same once more, for one whose approvals ended. */
@@ -41,10 +45,11 @@ export interface EventsSource {
 /** The deliveries that the panel reads at once: the newest of every subscription that the viewer sees. */
 export const DELIVERIES_READ = 200;
 
-async function readEvents(call: ReadCall): Promise<EventsRead> {
+async function readEvents(call: ReadCall, looksAt?: CardId): Promise<EventsRead> {
+  const card = looksAt === undefined ? {} : { cardId: looksAt };
   const [subscriptions, deliveries] = await Promise.all([
-    callPluginOp("subscriptions.list", {}, null, call),
-    callPluginOp("deliveries.list", { limit: DELIVERIES_READ }, null, call),
+    callPluginOp("subscriptions.list", card, null, call),
+    callPluginOp("deliveries.list", { ...card, limit: DELIVERIES_READ }, null, call),
   ]);
   return {
     ...(pluginData(subscriptions) as EventOpOutput<"subscriptions.list">),
@@ -53,11 +58,11 @@ async function readEvents(call: ReadCall): Promise<EventsRead> {
 }
 
 export const httpEvents: EventsSource = {
-  async list(call = BACKGROUND) {
-    const plain = await readEvents({ ...call, passkey: false });
+  async list(call = BACKGROUND, looksAt) {
+    const plain = await readEvents({ ...call, passkey: false }, looksAt);
     // The passkey route shows the rest. Without it, what needs no passkey stays on screen beside the lock.
     if (!plain.locked) return plain;
-    return readEvents({ ...call, passkey: true }).catch((error: unknown) => ({
+    return readEvents({ ...call, passkey: true }, looksAt).catch((error: unknown) => ({
       ...plain,
       refusal: message(error),
     }));

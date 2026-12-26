@@ -165,6 +165,8 @@ export interface StoreApps {
 }
 
 export interface StoresConfig {
+  /** Whether this Member has the card on their map, also through a share with several approvals. */
+  readonly sees?: (memberId: MemberId) => (cardId: string) => boolean;
   /** A Worker secret: never stored in the Durable Object or its exports. */
   readonly masterKey: string;
   readonly cards: CardReader;
@@ -1066,7 +1068,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           const env = input.env ?? stored?.env;
           if (env === undefined)
             throw new PluginError("not-found", `${input.cardId} has no stored recipe yet; pass env.`);
-          return checkAppEnv(
+          const checked = await checkAppEnv(
             {
               cardId: input.cardId,
               previewCard: apps.isPreview(input.cardId),
@@ -1082,6 +1084,21 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
             },
             viewFor(context),
           );
+          if (context.caller.basis?.kind !== "request") return checked;
+          // In a look, a binding names only cards that the caller sees.
+          const sees = config.sees?.(context.caller.memberId) ?? (() => false);
+          const { stores: from, pins, aliases, ...rest } = checked.bindings;
+          const kept = <T>(all: Readonly<Record<string, T>>, idOf: (each: T) => string) =>
+            Object.fromEntries(Object.entries(all).filter(([, each]) => sees(idOf(each))));
+          return {
+            ...checked,
+            bindings: {
+              ...rest,
+              ...(from && { stores: from.filter(sees) }),
+              ...(pins && { pins: kept(pins, (id) => id) }),
+              ...(aliases && { aliases: kept(aliases, ({ storeId }) => storeId) }),
+            },
+          };
         },
       }),
       /** `use` on the app card: the values that a deploy gives it, from the keys that the caller may read. */
@@ -1181,28 +1198,53 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           const graph = config.graph();
           const stores = viewFor(context);
           const runs = runsFor(graph, context.caller, context.now);
-          const consumerApps = apps.appCards().flatMap((appCard) => {
-            const stored = apps.envOf(appCard);
-            const bindings = apps.bindings(appCard);
-            return !runs(cardTarget(appCard), "view", "stores.consumers") ||
-              stored === null ||
-              bindings === null
-              ? []
-              : [
-                  {
-                    cardId: appCard,
-                    appKey: stored.appKey,
-                    env: stored.env,
-                    bindings,
-                    previewSwap: stored.previewStores,
-                    previewCard: false,
-                    previews: stored.previews,
-                    given: storedGiven(stored),
-                    bags: bagsOf(stored),
-                  },
-                ];
-          });
-          return storeConsumers(input.cardId, consumerApps, stores, input.candidate ?? null);
+          // Several people let this caller look into the card (`card.look`).
+          const looks = context.caller.basis?.kind === "request";
+          const sees = (looks && config.sees?.(context.caller.memberId)) || (() => false);
+          const shown = (appCard: CardId) =>
+            runs(cardTarget(appCard), "view", "stores.consumers") || sees(appCard);
+          const appsThat = (counts: (appCard: CardId) => boolean) =>
+            apps.appCards().flatMap((appCard) => {
+              const stored = apps.envOf(appCard);
+              const bindings = apps.bindings(appCard);
+              return !counts(appCard) || stored === null || bindings === null
+                ? []
+                : [
+                    {
+                      cardId: appCard,
+                      appKey: stored.appKey,
+                      env: stored.env,
+                      bindings,
+                      previewSwap: stored.previewStores,
+                      previewCard: false,
+                      previews: stored.previews,
+                      given: storedGiven(stored),
+                      bags: bagsOf(stored),
+                    },
+                  ];
+            });
+          if (!looks) return storeConsumers(input.cardId, appsThat(shown), stores, input.candidate ?? null);
+          if (input.candidate)
+            throw new PluginError("refused", "A look only shows how the keys are used now.");
+          // The look covers the names of the keys of this card. Of an app that the caller does not see, only that it is one.
+          const names = access.view(
+            // Never the right to read one, or the state of a key would tell about its value.
+            (target, level, op) =>
+              (target.targetId === input.cardId && ["stores.check", "secrets.list"].includes(op)) ||
+              runs(target, level, op),
+            (id) => graph.cards.has(id as CardId),
+          );
+          const hidden = await storeConsumers(
+            input.cardId,
+            appsThat((id) => !shown(id)),
+            names,
+            null,
+          );
+          const outside = new Set([...hidden.consumers, ...hidden.all].map(({ cardId }) => cardId)).size;
+          return {
+            ...(await storeConsumers(input.cardId, appsThat(shown), names, null)),
+            ...(outside === 0 ? {} : { outside }),
+          };
         },
       }),
     },

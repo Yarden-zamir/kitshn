@@ -485,7 +485,7 @@ export const eventOps = {
     lowersAccess: true,
   }),
   "subscriptions.list": defineEventOp({
-    input: Schema.Struct({}),
+    input: Schema.Struct({ cardId: Schema.optionalKey(CardId) }),
     output: Schema.Struct({
       subscriptions: Schema.Array(SubscriptionView),
       /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
@@ -497,17 +497,20 @@ export const eventOps = {
       lacks: Schema.optionalKey(Schema.Array(Id)),
       ...GitHubGaps,
     }),
-    description: "List your subscriptions and those about the cards and Rooms that you control.",
+    description:
+      "List your subscriptions, those about the cards and Rooms that you control, and those that you approved. cardId: also those about this card, if several people have to approve that. It asks them once, for an hour.",
     read: true,
   }),
   "deliveries.list": defineEventOp({
     input: Schema.Struct({
+      cardId: Schema.optionalKey(CardId),
       subscriptionId: Schema.optionalKey(Id),
       state: Schema.optionalKey(Schema.Literals(DELIVERY_STATES)),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
     }),
     output: Schema.Struct({ deliveries: Schema.Array(DeliveryView) }),
-    description: "List the deliveries of the subscriptions that subscriptions.list shows, newest first.",
+    description:
+      "List the deliveries of the subscriptions that subscriptions.list shows, newest first. cardId: as there.",
     read: true,
   }),
   "deliveries.replay": defineEventOp({

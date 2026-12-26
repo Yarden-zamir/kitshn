@@ -27,6 +27,7 @@ import {
   run,
   seed,
   settled,
+  shown,
   view,
   wireRepo,
   wiresOfRepo,
@@ -110,7 +111,7 @@ describe("one request", () => {
       lasting: true,
       requestedDuration: "forever",
     });
-    expect(page.effects).toEqual([
+    expect(shown(page)).toEqual([
       "Run the builds of acme/shop on your machines",
       "acme/shop already has shop here, under the same GitHub number 777.",
       "Starts when somebody pushes a tag to acme/shop.",
@@ -158,7 +159,7 @@ describe("one request", () => {
     await vault(object, "store-login");
     const more = [build({ secrets: ["mac-signing", "store-login"] })];
     const askId = await asks(object, run(4), more);
-    expect((await view(object, askId))!.effects).toEqual([
+    expect(shown((await view(object, askId))!)).toEqual([
       "Give the builds of acme/shop more keys",
       "acme/shop already has shop here, under the same GitHub number 777.",
       "Starts when somebody pushes a tag to acme/shop.",
