@@ -226,6 +226,7 @@ import { lookEnds, looksToEnd } from "./looks.ts";
 import { closedAt, endLostStanding } from "./standing.ts";
 import {
   approvedEntries,
+  buttonName,
   approvedHooks,
   entryApproval,
   entryCovers,
@@ -313,6 +314,7 @@ import { Writer } from "./changes.ts";
 import { projectionImpact } from "./projections.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
+  type OpButtonConfig,
   activeConfigOf,
   hasActiveFeatures,
   hasSiteSockets,
@@ -4097,10 +4099,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       code,
       message,
     });
-    const ops = this.siteConfig(siteId)?.ops;
-    if (ops === undefined || !Object.hasOwn(ops, button))
-      return fail(404, "not-found", `This site has no op button ${button}.`);
-    const config = ops[button]!;
+    const key = buttonName(button);
+    let found = siteEntries(this.siteConfig(siteId)).get(key);
+    const rests = found?.config.approval !== undefined;
+    const holds = rests ? await this.requestHolds() : () => false;
+    if (rests) found = siteEntries(this.siteConfig(siteId)).get(key);
+    if (found === undefined) return fail(404, "not-found", `This site has no op button ${button}.`);
+    const config = found.config as OpButtonConfig;
+    const { approval: request } = config;
     this.recordOperation(config.op, "kitshn");
     if (caller.leafId === EVERYONE_MEMBER_ID) return fail(401, "sign-in", "Sign in to use this button.");
     const forbidden = opButtonOpProblem(config.op);
@@ -4137,6 +4143,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         plugin: null,
         siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
+        ...(request !== undefined && {
+          buttonApproved: () => entryApproval(this.ctx.storage.sql, holds, Date.now())(request, key),
+        }),
       },
       config.op,
       opButtonInput(config, given),

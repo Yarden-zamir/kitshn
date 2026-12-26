@@ -1585,6 +1585,7 @@ export type AdapterOperations = {
               readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly inbound?: {
@@ -1722,6 +1723,7 @@ export type AdapterOperations = {
               readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly inbound?: {
@@ -1859,6 +1861,7 @@ export type AdapterOperations = {
               readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly inbound?: {
@@ -2188,6 +2191,7 @@ export type AdapterOperations = {
             readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
             readonly level?: "use" | "control";
             readonly grantedBy?: string;
+            readonly approval?: string;
           };
         };
         readonly inbound?: {

@@ -27,6 +27,7 @@ import {
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { contracts } from "./operations.ts";
+import { HOST_COMMAND_OPS } from "../src/v3/kernel/connect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 
 const { registry, edge, adapters, all } = contracts({} as never);
@@ -132,6 +133,47 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringif
       ...Object.entries(BUILT_IN_EVENTS).map(([name, { level }]) => ["event:" + name, level]),
     ]),
   )};
+`,
+);
+/** Whether each call needs exactly the level of the operation on the card that it names, as its own contract says. */
+function onItsCardAlone(name: string, op: (typeof entries)[number][1]): boolean {
+  if (Object.hasOwn(kernelOps, name) || Object.hasOwn(eventOps, name)) return false;
+  if (("body" in op && op.body === "bytes") || !("level" in op) || !op.level) return false;
+  if (Object.hasOwn(execOps, name)) return !("needsMore" in op);
+  if (Object.hasOwn(statsOps, name)) return true;
+  if (Object.hasOwn(machineOps, name)) return !HOST_COMMAND_OPS.has(name);
+  const contract = edge[name]!;
+  if (contract.requirementOps) return false;
+  try {
+    // Another input that the needs depend on throws here.
+    const input = new Proxy(
+      { cardId: "card" },
+      {
+        get(target, key) {
+          if (key !== "cardId") throw new Error(String(key));
+          return target.cardId;
+        },
+      },
+    );
+    const [need, ...more] = contract.requires(input);
+    return (
+      more.length === 0 &&
+      need?.targetKind === "card" &&
+      need.targetId === "card" &&
+      need.level === op.level &&
+      need.op === undefined
+    );
+  } catch {
+    return false;
+  }
+}
+await emit(
+  "packages/core/src/card-operations.generated.ts",
+  `// ${origin}
+/** The operations that need their level on the card that they name, and nothing else. */
+export const CARD_OPERATIONS: ReadonlySet<string> = new Set(${JSON.stringify(
+    entries.filter(([name, op]) => onItsCardAlone(name, op)).map(([name]) => name),
+  )});
 `,
 );
 const operations = types(

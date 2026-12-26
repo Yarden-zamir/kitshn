@@ -364,7 +364,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (entry === undefined)
       throw new PluginError(
         "not-found",
-        `The site ${cardId} has no hook or webhook ${key} (hook:<name>, webhook:<name>).`,
+        `The site ${cardId} has no ${key} (hook:<name>, webhook:<name> or button:<name>).`,
       );
     return entryRuns(config.sql, config.graph(), key, entry, Date.now());
   };
@@ -450,13 +450,22 @@ export function sitePlugin(config: SiteConfig): Plugin {
               restartsRun: true,
               inputs: (names, titled) => [
                 ...entryLines(card, next, entries, nameOf(graph, memberId), names),
-                ...lines(names, titled).map((each) =>
-                  entries.some(({ kind, name }) =>
-                    each.text.startsWith(`${kind === "hook" ? "Hook" : "Webhook"} ${name}: `),
+                ...lines(names, titled)
+                  // On approvals it works although whoever set it up may not do it.
+                  .filter(
+                    ({ text }) =>
+                      !entries.some(
+                        ({ kind, name }) =>
+                          kind === "button" && text.startsWith(`Button ${name} · Works only while`),
+                      ),
                   )
-                    ? line.detail(each.text)
-                    : each,
-                ),
+                  .map((each) =>
+                    entries.some(({ kind, name }) =>
+                      each.text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `),
+                    )
+                      ? line.detail(each.text)
+                      : each,
+                  ),
               ],
             };
           },
@@ -482,7 +491,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
               // What stays can have ended or changed since.
               if (canonicalJson(granted()) !== canonicalJson(active))
                 throw new PluginError("refused", "The Site changed during validation. Review it again.");
-              const stands = request === undefined ? [] : standingEntries(active, request);
+              const stands = request === undefined ? [] : standingEntries(config.graph(), active, request);
               if (stands.length > 0) standsFor(config.sql, request!, stands);
               return commit();
             });
@@ -495,7 +504,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       approvals: callOp({
         description:
-          "The hooks and webhooks of a Site that rest on the approvals of several people: who approved each (hook:<name> or webhook:<name>), and whether it ended. End one with card.look_end (request and action), start it again with site.configure (again).",
+          "The hooks, webhooks and buttons of a Site that rest on the approvals of several people: who approved each (hook:<name>, webhook:<name> or button:<name>), and whether it ended. End one with card.look_end (request and action), start it again with site.configure (again).",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({
           approvals: Schema.Array(Schema.Struct({ name: Schema.String, approval: ApprovalViewSchema })),

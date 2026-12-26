@@ -46,7 +46,7 @@ import {
   type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
-import { hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
+import { buttonName, hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
 const WHO = {
@@ -200,6 +200,18 @@ const inbound: Kind<InboundConfig> = {
   },
 };
 
+/** Each value of JSON with its name: `key: lamp, colors.0: red`. */
+const valuesText = (value: object, path = ""): Said =>
+  joined(
+    Object.entries(value).map(([name, each]: [string, unknown]) => {
+      const of = path === "" ? name : `${path}.${name}`;
+      if (typeof each === "object" && each !== null && Object.keys(each).length > 0)
+        return valuesText(each, of);
+      const text = typeof each === "string" ? each : JSON.stringify(each);
+      return said`${of}: ${text === "" ? said`empty` : text}`;
+    }),
+    ", ",
+  );
 const runs = ({ op, cardId }: OpButtonConfig, names: AskNames) => said`${op} on ${names.card(cardId)}`;
 const ops: Kind<OpButtonConfig> = {
   called: (name) => said`Button ${name}`,
@@ -222,8 +234,9 @@ const ops: Kind<OpButtonConfig> = {
       part(
         "decides",
         ({ fixedInput = {} }) => fixedInput,
-        (input) => (Object.keys(input).length === 0 ? null : hiddenText(input)),
-        said`Always sends (values hidden)`,
+        // Whoever sees the card reads them there too. They can be the whole point of a button.
+        (input) => (Object.keys(input).length === 0 ? null : valuesText(input)),
+        said`Always sends`,
       ),
     ],
     allowInputKeys: [
@@ -244,6 +257,7 @@ const ops: Kind<OpButtonConfig> = {
         (words) => said`Works only while ${words} may do it too`,
       ),
     ],
+    approval: [],
   },
 };
 
@@ -551,7 +565,7 @@ function stored(before: ActiveConfig, active: ActiveConfig, by: string): ActiveC
   return {
     ...active,
     ...(active.hooks && { hooks: stamped(active.hooks, hookName) }),
-    ...(active.ops && { ops: stamped(active.ops, String) }),
+    ...(active.ops && { ops: stamped(active.ops, buttonName) }),
     ...(active.inbound && { inbound: stamped(active.inbound, webhookName) }),
   };
 }
@@ -593,16 +607,26 @@ export const siteFeatures = parts((active: ActiveConfig | undefined, input: unkn
     : [deciding(said`The site keeps no feature: it only shows its files.`)];
 });
 
-/** A hook or webhook once more, as whoever set it up wrote it. */
+/** A hook, webhook or button once more, as whoever set it up wrote it. */
 export const hookAgain = parts((key: string | undefined, input: unknown, names) => {
   if (key === undefined) return [];
-  const { hooks: all = {}, inbound: calls = {}, crons = {} } = names.features(targetOf(input));
+  const {
+    hooks: all = {},
+    inbound: calls = {},
+    ops: buttons = {},
+    crons = {},
+  } = names.features(targetOf(input));
   const [kind, name = ""] = key.split(":");
   const only = <E>(entries: Readonly<Record<string, E>>, of: string): Readonly<Record<string, E>> =>
     kind === of && Object.hasOwn(entries, name) ? { [name]: entries[name]! } : {};
   const [hook, webhook] = [only(all, "hook"), only(calls, "webhook")];
   const own = Object.entries(crons).filter(([, cron]) => Object.hasOwn(hook, cron.hook));
-  const active = { hooks: hook, inbound: webhook, crons: Object.fromEntries(own) };
+  const active = {
+    hooks: hook,
+    inbound: webhook,
+    ops: only(buttons, "button"),
+    crons: Object.fromEntries(own),
+  };
   const { lines } = changesOf({}, stored({}, active, names.caller()), names);
   return lines.length === 0
     ? [deciding(said`Nothing of the app has this name: ${key}`)]

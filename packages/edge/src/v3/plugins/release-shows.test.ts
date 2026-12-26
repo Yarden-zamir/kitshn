@@ -115,6 +115,8 @@ const NEVER: Readonly<Record<string, readonly string[]>> = {
     ".active.inbound{}.approval?",
     ".active.inbound{}.grantedBy",
     ".active.inbound{}.grantedBy?",
+    ".active.ops{}.approval",
+    ".active.ops{}.approval?",
     ".active.ops{}.grantedBy",
     ".active.ops{}.grantedBy?",
   ],
@@ -128,12 +130,7 @@ const NEVER: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 /** Hidden values. The page says that there is one, and that a later one is another. */
-const HIDDEN = [
-  ".active.crons{}.payload",
-  ".active.ops{}.fixedInput{}",
-  ".files[].contentType",
-  ".files[].sha256",
-];
+const HIDDEN = [".active.crons{}.payload", ".files[].contentType", ".files[].sha256"];
 /** Which fields say nothing in any turn. `after`: against the same release without that one difference. */
 function silent(after: boolean) {
   const spoken = new Set<string>();
