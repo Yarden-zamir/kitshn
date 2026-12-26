@@ -62,6 +62,9 @@ export const utcDay = (at: number): string => new Date(at).toISOString().slice(0
  */
 export const FREE_PLAN_REFUSES = "On the free plan, Cloudflare refuses requests until 00:00 UTC.";
 export const OVER_FREE_LIMIT = `Over the free plan's limit. ${FREE_PLAN_REFUSES} kitshn still answers now.`;
+/** Whether a daily limit of the free plan is passed. */
+export const overFreeLimit = ({ quotas }: Pick<UsageSummary, "quotas">): boolean =>
+  quotas.some((quota) => quota.daily && quota.tier === 100);
 
 /** What a card or an operation spent today in the kitshn Durable Object, plus its HTTP requests on its hostnames. */
 export interface UsageRow {
