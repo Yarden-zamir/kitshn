@@ -1851,6 +1851,11 @@ export const wait = (ms: number) => new Promise<void>((done) => setTimeout(done,
 /** How often `jobs logs --follow` and `asks wait` read again. After a failure they wait longer each time, up to the most. */
 const POLL_MS = 2000;
 const POLL_MOST_MS = 10_000;
+/**
+ * A request can stay open for a day, and each read costs kitshn rows of its daily limit. So a long wait reads less often:
+ * after a tenth of the time that it has waited already, at most a minute.
+ */
+const LONG_WAIT_MOST_MS = 60_000;
 /** One of their reads gives up after this long, so a dead connection never holds the wait. */
 const READ_MS = 30_000;
 /** kitshn itself waits 30 seconds for the machine, and says so then. */
@@ -2279,7 +2284,8 @@ export async function pollAsk(
   readonly problem?: string;
   readonly waited: boolean;
 }> {
-  const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
+  const began = Date.now();
+  const until = began + (timeoutMs ?? ASK_LIFE_MS);
   const sleep = remote.io.sleep ?? wait;
   let interval = POLL_MS;
   let last: Record<string, unknown> = { askId, state: "pending" };
@@ -2303,7 +2309,8 @@ export async function pollAsk(
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
-    const delay = Math.min(interval, Math.max(0, until - Date.now()));
+    const long = Math.min(Math.floor((Date.now() - began) / 10), LONG_WAIT_MOST_MS);
+    const delay = Math.min(Math.max(interval, long), Math.max(0, until - Date.now()));
     interval = Math.min(interval * 2, POLL_MOST_MS);
     if (signal === undefined) {
       await sleep(delay);
