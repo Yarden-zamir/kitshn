@@ -10,7 +10,8 @@ export interface Account {
   fingerprint: string | null;
   expiresAt: number;
 }
-type Entry = { id: string; label: string; expiresAt: number | null };
+/** `shared`: it uses the same Cloudflare sign-in as this login, so both end together. */
+type Entry = { id: string; label: string; expiresAt: number | null; shared?: boolean };
 export interface Snapshot {
   account: Account;
   requests: RequestView[];

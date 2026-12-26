@@ -144,6 +144,9 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
   );
   wellFormed(views.every((v) => v.installation === viewer.installation));
   const login = s.live(actor.id);
+  /** Whether this login ends with one of these, because they share a sign-in. */
+  const own = s.starter(actor.id).login;
+  const ends = (logins: readonly string[]) => logins.some((each) => s.endsWith(each).includes(own));
   const devices = s.sql
     .exec<{ id: string; method: string }>(
       "SELECT id,method FROM verification_keys WHERE member=? AND authority=? AND revoked=0 ORDER BY id",
@@ -151,11 +154,12 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
       login.authority,
     )
     .toArray()
-    .map(({ id, method }) => ({ id, label: method, expiresAt: null }));
-  const sessions = otherSessions(s, actor).map(({ reference, expires }) => ({
+    .map(({ id, method }) => ({ id, label: method, expiresAt: null, shared: ends(s.loginsOf(id)) }));
+  const sessions = otherSessions(s, actor).map(({ reference, login, name, expires }) => ({
     id: reference,
-    label: "Access",
+    label: name,
     expiresAt: expires,
+    shared: ends([login]),
   }));
   return json({
     person: viewer,
@@ -171,8 +175,8 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
 function otherSessions(s: Sessions, actor: Session) {
   const login = s.live(actor.id);
   return s.sql
-    .exec<{ id: string; login: string; expires: number }>(
-      `SELECT id,handle_hash AS login,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
+    .exec<{ id: string; login: string; name: string; expires: number }>(
+      `SELECT id,handle_hash AS login,name,expires FROM auth_sessions WHERE member=? AND authority=? AND active=1 AND id<>? AND expires>? AND digest NOT IN (SELECT digest FROM auth_signouts) AND (device IS NULL OR device IN (SELECT id FROM verification_keys WHERE revoked=0)) ORDER BY expires,id`,
       actor.member,
       login.authority,
       actor.id,
@@ -237,20 +241,25 @@ function disowned(
 function revoke(runtime: Transport, actor: Session, body: Body, changed: (ended: readonly Job[]) => void) {
   const { sessions: s, bindings } = runtime;
   const target = string(body.target);
+  const own = s.starter(actor.id).login;
   const { jobs } = s.store.transactionSync(() => {
-    let logins: readonly string[];
+    let revoked: readonly string[];
     if (body.kind === "devices") {
       allow(bindings.authorizeKey?.(actor, "revoke", target) === true, { reason: "device-removed" });
       s.revokeKey(actor.id, target);
-      logins = s.loginsOf(target);
+      revoked = s.loginsOf(target);
     } else {
       wellFormed(body.kind === "sessions");
       const found = otherSessions(s, actor).find((x) => x.reference === target);
       allow(found, { reason: "session-gone" });
-      s.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", found.id);
-      logins = [found.login];
+      revoked = [found.login];
     }
-    return endAccess(s.sql, logins, s.now());
+    // The login that says it ends only with its own device, or with a sign-in that it shares.
+    const others = revoked.filter((login) => login !== own);
+    const signIns = others.flatMap((login) => s.signIns(login));
+    const logins = new Set(others.flatMap((login) => s.endsWith(login)).filter((login) => login !== own));
+    s.end(signIns, [...logins]);
+    return endAccess(s.sql, [...new Set([...revoked, ...logins])], s.now());
   });
   changed(jobs);
   return json(accepted);

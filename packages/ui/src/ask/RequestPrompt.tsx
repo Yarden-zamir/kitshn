@@ -11,6 +11,7 @@ import {
   type RequestView,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
+import { SignOut } from "./SignOut.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -159,64 +160,6 @@ function since(at: number) {
   return date.toDateString() === new Date().toDateString()
     ? "today at " + time
     : "on " + date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " at " + time;
-}
-
-/** Asks once, and names the login, because it can be the person's own browser. */
-function Disown({
-  device,
-  open,
-  ahead,
-  running,
-  shared,
-  act,
-  onKeep,
-}: {
-  readonly device: string;
-  readonly open: boolean;
-  /** It did something, which stays. */
-  readonly ahead: boolean;
-  /** Its command did not end yet. */
-  readonly running: boolean;
-  /** Both logins use one Cloudflare sign-in. */
-  readonly shared: boolean;
-  readonly act: () => Promise<void>;
-  readonly onKeep: () => void;
-}) {
-  const [busy, wait] = useState(false);
-  // On a phone it opens below the fold.
-  const question = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    question.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-  return (
-    <div role="group" aria-label="This wasn’t me" ref={question}>
-      <p>
-        {open ? "Close this request and sign out" : "Sign out"} <RequestText value={device} />?
-        {" This also closes what it has open, such as a terminal."}
-        {ahead && " It does not take back what the request did."}
-        {running && " A command that runs goes on. You can stop it in the Jobs of its card."}
-        {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}
-      </p>
-      <div className="request-actions">
-        <Button size="sm" disabled={busy} onClick={onKeep}>
-          Keep it
-        </Button>
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={busy}
-          onClick={() => {
-            wait(true);
-            void act()
-              .catch(() => {})
-              .finally(() => wait(false));
-          }}
-        >
-          Sign it out
-        </Button>
-      </div>
-    </div>
-  );
 }
 
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
@@ -583,9 +526,14 @@ function Review(props: RequestPromptProps) {
         </p>
       )}
       {disowning && disownable && (
-        <Disown
-          device={request.originDevice ?? "that login"}
-          open={open}
+        <SignOut
+          label="This wasn’t me"
+          question={
+            <>
+              {open ? "Close this request and sign out" : "Sign out"}{" "}
+              <RequestText value={request.originDevice ?? "that login"} />?
+            </>
+          }
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
           shared={request.login?.shared === true}

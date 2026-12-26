@@ -120,6 +120,8 @@ If your share needs a passkey, the command line asks for it this way: it prints 
 
 If you did not start the request, select **This wasn't me** and confirm. kitshn closes the request, signs that login out and closes its other open requests too. Their pages say why. What that login has open closes as well, such as a terminal, a forwarded port or a look inside, and a command that waits for it never starts. A command that runs without it goes on, and so does a deploy that started. The page says so, and you can stop the command in the Jobs of its card. History records under Access that the request was not yours, without the name of the login. This works on every request that another login of yours started, however it ended, for as long as its page exists: at least a week after its end. If the request ran already, signing the login out does not take back what it did. The page says so, and then where to undo it. Every other login on the same Cloudflare sign-in ends too. If yours is one of them, you are signed out here too, and kitshn says so before you confirm. The button does not show in the login that sent the request.
 
+You can also sign another login out without a request: in Kitshn Desktop, open **Manage access → Devices and sessions** and select **Revoke**. It ends the same things as **This wasn't me** and says the same before you confirm. The other browser or program then needs a new sign-in at Cloudflare. A trusted device that you remove takes the login that it is linked to along.
+
 If you do not know that login, somebody else may be able to sign in as you. Change the password of the account that you sign in with too.
 
 ## If kitshn refuses

@@ -207,6 +207,9 @@ pub struct Grant {
     pub id: String,
     label: String,
     pub expires_at: Option<u64>,
+    /// It uses the same Cloudflare sign-in as this login. Missing from an older installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<bool>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

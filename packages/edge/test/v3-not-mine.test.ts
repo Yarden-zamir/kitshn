@@ -189,3 +189,63 @@ scenario("the open map of that login closes, and cannot come back", async (f) =>
   expect((await other.state(false)).status).toBe(401);
   expect((await sam.state(false)).status).toBe(200);
 });
+
+describe("Manage access", () => {
+  type Entry = { id: string; label: string; shared: boolean };
+  const listed = async (who: Login) =>
+    (await (await who.post("inbox")).json<{ sessions: Entry[]; devices: Entry[] }>()).sessions;
+  const revoke = async (who: Login, target: string) =>
+    (await who.post("revoke", { kind: "sessions", target })).status;
+  /** Whether this browser reads the map, or can start a new login by itself. */
+  const reaches = async (who: Login) => [
+    (await who.state(false)).status,
+    (await who.post("capabilities", { version: 1 }, {}, false)).status,
+  ];
+
+  scenario("keeps the other browser out, with every login on its sign-in", async (f) => {
+    await f.grant([approval]);
+    const at = Date.now();
+    const other = await f.login("sam", true, 9, at);
+    const twin = await f.login("sam", false, 9, at);
+    const sam = await f.login("sam", true, 9, at - 60_000);
+    named(f);
+    const sessions = await listed(sam);
+    expect(sessions).toHaveLength(2);
+    for (const each of sessions) expect(each).toMatchObject({ label: "Chrome on a Mac", shared: false });
+    expect(await reaches(other)).toEqual([200, 200]);
+    expect(await revoke(sam, sessions[0]!.id)).toBe(200);
+    for (const each of [other, twin]) expect(await reaches(each)).toEqual([401, 403]);
+    expect(await listed(sam)).toEqual([]);
+    expect(await reaches(sam)).toEqual([200, 200]);
+  });
+
+  scenario("says before it that the person's own login shares the sign-in, and ends that too", async (f) => {
+    await f.grant([approval]);
+    const at = Date.now();
+    await f.login("sam", false, 9, at);
+    const sam = await f.login("sam", true, 9, at);
+    const [entry] = await listed(sam);
+    expect(entry).toMatchObject({ shared: true });
+    expect(await revoke(sam, entry!.id)).toBe(200);
+    expect((await sam.post("inbox")).status).toBe(403);
+  });
+
+  scenario("a trusted device that somebody removes takes its login and sign-in along", async (f) => {
+    await f.grant([approval]);
+    const other = await f.login("sam", true, 9);
+    const sam = await f.login("sam", true, 9, Date.now() - 60_000);
+    f.sql.exec(
+      `INSERT INTO verification_keys(id,member,authority,method,material,counter)
+        SELECT 'phone',member,authority,'native','{}',0 FROM auth_sessions WHERE member='sam' LIMIT 1`,
+    );
+    f.sql.exec(
+      "UPDATE auth_sessions SET device='phone' WHERE member='sam' AND issued=(SELECT max(issued) FROM auth_sessions WHERE member='sam')",
+    );
+    expect(await reaches(other)).toEqual([200, 200]);
+    const { devices } = await (await sam.post("inbox")).json<{ devices: Entry[] }>();
+    expect(devices).toMatchObject([{ id: "phone", shared: false }]);
+    expect((await sam.post("revoke", { kind: "devices", target: "phone" })).status).toBe(200);
+    expect(await reaches(other)).toEqual([401, 403]);
+    expect(await reaches(sam)).toEqual([200, 200]);
+  });
+});

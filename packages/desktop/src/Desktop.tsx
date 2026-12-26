@@ -1,3 +1,4 @@
+import { SignOut } from "../../ui/src/ask/SignOut.tsx";
 import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -55,6 +56,8 @@ function Connection({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [review, setReview] = useState<RequestView | null>(null);
+  /** The device or session that the person is about to sign out. */
+  const [revoking, setRevoking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const settings = useRef<HTMLDialogElement>(null);
   const initialLoad = useRef(true);
@@ -307,14 +310,34 @@ function Connection({
                       {entry.label}
                       {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
                     </div>
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      aria-label={"Revoke " + entry.label}
-                      onClick={() => void run({ type: "revoke", kind, target: entry.id })}
-                    >
-                      Revoke
-                    </Button>
+                    {revoking !== entry.id && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        aria-label={"Revoke " + entry.label}
+                        onClick={() => setRevoking(entry.id)}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                    {revoking === entry.id && (
+                      <SignOut
+                        label={"Revoke " + entry.label}
+                        question={
+                          kind === "sessions"
+                            ? `Sign out ${entry.label}?`
+                            : "Stop trusting this device, and sign out the login that it is linked to?"
+                        }
+                        running
+                        shared={entry.shared === true}
+                        confirm={kind === "sessions" ? "Sign it out" : "Remove it"}
+                        act={async () => {
+                          await run({ type: "revoke", kind, target: entry.id });
+                          setRevoking(null);
+                        }}
+                        onKeep={() => setRevoking(null)}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

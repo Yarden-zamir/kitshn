@@ -136,7 +136,7 @@ try {
                       },
                     ]
                   : [],
-              sessions: [{ id: "s", label: "Phone" }],
+              sessions: [{ id: "s", label: "Phone", expiresAt: deadline, shared: true }],
               devices: [],
             };
           }
@@ -244,6 +244,23 @@ try {
     await first.getByText("Publish the garden notes").first().waitFor();
     await first.getByRole("button", { name: "Manage access" }).click();
     await page.screenshot({ path: out + "/manage-" + colorScheme + ".png" });
+    // It asks once, says what ends and what goes on, and does nothing until the person confirms.
+    const devices = first.getByText("Devices and sessions");
+    await devices.click();
+    const acted = () => page.evaluate(() => window.acts?.includes("revoke") ?? false);
+    await first.getByRole("button", { name: "Revoke Phone" }).click();
+    const question = first.getByRole("group", { name: "Revoke Phone" });
+    await question.getByText(/^Sign out Phone\? This also closes what it has open/).waitFor();
+    await question.getByText(/This signs you out here too/).waitFor();
+    assert.equal(await acted(), false);
+    await page.screenshot({ path: out + "/revoke-" + colorScheme + ".png" });
+    await question.getByRole("button", { name: "Keep it" }).click();
+    assert.equal(await acted(), false);
+    await first.getByRole("button", { name: "Revoke Phone" }).click();
+    await question.getByRole("button", { name: "Sign it out" }).click();
+    await question.waitFor({ state: "detached" });
+    assert.equal(await acted(), true);
+    await devices.click();
     await first.getByText("Temporary access").click();
     await first.getByText("Alex · Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });
