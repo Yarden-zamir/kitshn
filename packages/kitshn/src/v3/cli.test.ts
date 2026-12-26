@@ -2806,6 +2806,33 @@ describe("kitshn deploy of a blue-green Compose app (#384)", () => {
     });
   });
 
+  it("sends the commit of the repo that the folder is in, also from a linked worktree, and none outside", async () => {
+    const app = { "kitshn.recipe.ts": recipe(apps("")), "compose.yaml": "services: {}\n" };
+    files(Object.fromEntries(Object.entries(app).map(([name, text]) => [`apps/web/${name}`, text])));
+    const sent = async (folder: string) => {
+      expect(await cli(["deploy", "--dir", join(dir, folder)], () => run({})), err.join("\n")).toBe(EXIT.ok);
+      const { bundle } = op("deploy.start")!.input as { bundle: { commit?: string } };
+      await server!.close();
+      return bundle.commit;
+    };
+    expect(await sent("apps/web")).toBeUndefined();
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      }).trim();
+    git("init", "-q");
+    git("add", "-f", "apps");
+    git("commit", "-qm", "one");
+    const first = git("rev-parse", "HEAD");
+    git("worktree", "add", "-q", "--detach", "linked");
+    git("commit", "-q", "--allow-empty", "-m", "two");
+    expect(await sent("apps/web")).toBe(git("rev-parse", "HEAD"));
+    expect(await sent("linked/apps/web")).toBe(first);
+  });
+
   it("refuses a blue-green app with a port whose Compose file never names KITSHN_PORT", async () => {
     files({
       "kitshn.recipe.ts": recipe(apps(", port: 8080")),
