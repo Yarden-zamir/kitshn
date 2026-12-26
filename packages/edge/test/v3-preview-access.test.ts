@@ -402,7 +402,11 @@ describe("the preview of a pull request whose app needs no approval", () => {
       needsPasskey: false,
       asks: null,
     };
-    const given = await op(object, ana, "wire.share", { ...share, who: [{ memberId: "shop" }], endsAt: null });
+    const given = await op(object, ana, "wire.share", {
+      ...share,
+      who: [{ memberId: "shop" }],
+      endsAt: null,
+    });
     expect(given, JSON.stringify(given)).toMatchObject({ ok: true });
     expect(text(await deploy(object, push("2")))).toBe("ran");
   });
