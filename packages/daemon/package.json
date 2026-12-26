@@ -11,7 +11,7 @@
     "@kitshn/core": "workspace:*",
     "@kitshn/edge": "workspace:*",
     "@peculiar/x509": "3.1.0",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "jose": "6.3.1",
     "kitshn": "workspace:*",
     "reflect-metadata": "0.2.2",
