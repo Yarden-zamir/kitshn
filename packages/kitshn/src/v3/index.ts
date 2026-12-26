@@ -32,7 +32,9 @@ export {
 } from "./common.ts";
 export { afterApproval, approvalWait } from "./approval.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type CliIo } from "./cli.ts";
-export { OPS_REQUEST, opLine } from "./tool.ts";
+export { OPS_REQUEST, opLine, takesFile } from "./tool.ts";
+export { operationText } from "./operation.ts";
+export { machineFacts, machineText } from "./facts.ts";
 export { runSshShim } from "./ssh-shim.ts";
 export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./cloudflared.ts";
 export { SSH_PROXY_FLAG, byName, noCommand } from "./remote.ts";

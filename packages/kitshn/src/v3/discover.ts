@@ -1,11 +1,12 @@
 import { NOT_REGISTERED, describeTarget, findTargets, type DiscoveryTarget } from "@kitshn/core/discovery";
 import { HIDDEN_PLACE_ID, parseDoDraft } from "@kitshn/core/client";
-import { NO_FILE, howToPublish } from "@kitshn/core/publish";
+import { howToPublish } from "@kitshn/core/publish";
 import { fail, usage } from "../cli-error.ts";
 import { isOidc, type CallOptions, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { paramHint } from "./completion.ts";
-import { findCard, readState } from "./remote.ts";
+import { accessFacts, cardFacts, cardLines, machineFacts, machineText } from "./facts.ts";
+import { findCard, isVault, readState, type CardRef } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
 export function supportsPassive(
@@ -66,10 +67,11 @@ export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeo
   return readState(client, { _passive: true });
 }
 
-/** The time that the name of a Site version starts with. */
-const deployedAt = (release: string) => {
-  const time = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(release);
-  return time ? ` of ${time.slice(1, 4).join("-")}T${time.slice(4).join(":")}Z` : "";
+/** The words of people for some looks of a card. */
+const LOOKS: Readonly<Record<string, (card: CardRef) => boolean>> = {
+  site: ({ look }) => look === "site",
+  page: ({ look }) => look === "site" || look === "file",
+  vault: isVault,
 };
 
 const summary = (target: DiscoveryTarget) => {
@@ -92,7 +94,8 @@ export async function discover(
   args: readonly string[],
   flags: { json?: boolean | undefined; kind?: string | undefined; cursor?: string | undefined },
 ) {
-  const state = await passiveState(client, await discoverySupport(mcp));
+  const support = await discoverySupport(mcp);
+  const state = await passiveState(client, support);
   const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
   if (command === "draft") {
     // The grammar requires --detach and rejects all execution options before this passive read.
@@ -121,8 +124,12 @@ export async function discover(
   const [text = "", action] = args;
   // state.read lists machine cards in places and excludes the edge. Filter before resolving or paging.
   const machines = flags.kind === "machine" ? new Set(state.places.map((p) => p.placeId)) : null;
-  const kind = machines || action !== undefined ? "card" : flags.kind;
-  const visible = machines ? { ...state, cards: state.cards.filter((card) => machines.has(card.id)) } : state;
+  const looks = machines ? ({ id }: CardRef) => machines.has(id) : LOOKS[flags.kind ?? ""];
+  const kind = looks || action !== undefined ? "card" : flags.kind;
+  // A machine is also a Member, with the ID of its card. That is one thing, so only `--kind member` names the Member.
+  const ids = new Set(flags.kind === "member" ? [] : state.cards.map(({ id }) => id));
+  const members = state.members.filter((member) => member.kind !== "place" || !ids.has(member.id));
+  const visible = { ...state, members, cards: looks ? state.cards.filter(looks) : state.cards };
   const search = (text: string) =>
     findTargets(visible, {
       text,
@@ -131,9 +138,17 @@ export async function discover(
     });
   const page = search(text);
   if (command === "ls") {
-    if (flags.json) json(page);
+    const facts = (id: string) => {
+      const place = machines ? state.places.find((each) => each.placeId === id) : undefined;
+      return place && machineFacts(place);
+    };
+    if (flags.json)
+      json({ ...page, matches: page.matches.map((match) => ({ ...match, ...facts(match.id) })) });
     else {
-      for (const item of page.matches) io.out(summary(item));
+      for (const item of page.matches) {
+        const machine = facts(item.id);
+        io.out(summary(item) + (machine ? "  " + machineText(machine) : ""));
+      }
       if (!page.matches.length) io.out("No visible matches.");
       if (page.cursor !== null)
         io.err("For more matches repeat the search with --cursor " + page.cursor + ".");
@@ -160,17 +175,22 @@ export async function discover(
     action === undefined ? match : { kind: "action", cardId: match.id, id: action },
   );
   if (!target) return fail("No visible description for this selection.");
-  if (flags.json) json(target);
+  const card = target.kind === "card" ? state.cards.find(({ id }) => id === target.id) : undefined;
+  const facts =
+    card &&
+    cardFacts(
+      state,
+      card,
+      supportsPassive(support, "state.access") ? await accessFacts(client, card, state.members) : "unknown",
+    );
+  if (flags.json) json({ ...target, ...facts });
   else {
     io.out(summary(target));
-    if (target.kind === "card") {
-      for (const host of target.hosts) io.out("  " + safeText(host));
-      if (target.release) io.out("  live version " + safeText(target.release) + deployedAt(target.release));
-      if (target.empty) io.out("  " + NO_FILE);
-      if (target.empty === "publish") {
-        const { configs } = state.cards.find((card) => card.id === target.id)!;
-        io.out("  " + safeText(howToPublish(target.hosts[0] ?? target.id, configs["workload"])));
-      }
+    if (target.kind === "card" && card && facts) {
+      for (const line of cardLines(state, card, facts)) io.out(line);
+      if (target.empty === "publish")
+        io.out("  " + safeText(howToPublish(target.hosts[0] ?? target.id, card.configs["workload"])));
+      if (target.actions.length) io.out("Actions");
       for (const item of target.actions) io.out("  " + nameWithId(item.label, item.id));
       if (target.actions.length) io.out("Use kitshn show <card> <action> to see inputs.");
     }

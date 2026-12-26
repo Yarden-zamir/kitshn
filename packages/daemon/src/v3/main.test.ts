@@ -1199,6 +1199,16 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.calls[0]).toMatchObject({ url: "https://kit.example/mcp", headers: token });
   });
 
+  it("kitshn ops <name> shows the input of one operation, or names a close one", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.command(["ops", "card.move", "--as-machine"]), m.io)).toBe(0);
+    expect(m.out[0]).toContain("Example:\n  kitshn op card.move");
+    expect(await runMachineCommand(m.command(["ops", "card.move", "--json", "--as-machine"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out[1]!)).toEqual({ name: "card.move" });
+    expect(await runMachineCommand(m.command(["ops", "card.mve", "--as-machine"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("kitshn op card.move");
+  });
+
   it("keeps a credential of the environment, and never sends the machine token to another server", async () => {
     const quiet = () => {};
     expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine, null, quiet).env).toMatchObject({
@@ -1780,7 +1790,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       "  folder Photos (photos)",
       "    card Groceries (groceries)  compose  on Kitchen  online",
       "      wire Partner view asks Ana (owner)",
-      "  Kitchen (vps-1)  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
+      "  Kitchen (vps-1)  online  kitshn 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
       "asks       1 to answer, 1 of mine",
       "  Check recipes: run ls  (ask-2)",
       "  waits for Owner: card.set_public groceries  (ask-1)",
