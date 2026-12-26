@@ -1,4 +1,5 @@
 import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kitshn/core/usage";
+import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
@@ -2951,11 +2952,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** Pushes a failed job to the people who see it in the bell (`jobPushes`). */
+  /** Pushes a failed job, or a backup or restore that got lost, to the people who see it in the bell (`jobPushes`). */
   private async pushFailedJob(jobId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
-    if (job === null || job.state !== "failed") return;
+    if (job === null || !FAILED_JOB_STATES.has(job.state)) return;
     await Promise.all(
       jobPushes(sql, pushGraph(sql), job, Date.now()).map(({ targets, message }) =>
         this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
@@ -6924,7 +6925,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
       const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
-      if (event.state === "failed" && !quiet)
+      const lost = event.state === "lost" && (event.kind === "backup" || event.kind === "restore");
+      if ((event.state === "failed" || lost) && !quiet)
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
       this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
       // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
