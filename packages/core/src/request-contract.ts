@@ -109,6 +109,8 @@ export const RequestView = Schema.Struct({
   target: Schema.String,
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** The person whose name it has said that they did not send it. */
+  disowned: Schema.optionalKey(Schema.Literal(true)),
   /** Why the caller asks, in its own words. */
   intent: Schema.optionalKey(Schema.String),
   /** A command, apart from the words around it, because it can hold any words itself. */

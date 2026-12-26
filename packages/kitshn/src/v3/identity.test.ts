@@ -1,5 +1,7 @@
 import { identityClient } from "./identity.ts";
+import { withApprovals } from "./approval.ts";
 import { opClient } from "./client.ts";
+import type { Remote } from "./remote.ts";
 import { readThrough, type VaultCache } from "./vault-cache.ts";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
@@ -60,6 +62,32 @@ const inbox = (changes: Partial<RequestView> = {}) =>
       },
     ],
   });
+/** What `ask.read` says of the request (`STATUS` of operation-requests.ts). */
+const asked = (state: RequestView["state"], op = "room.rename", changes: object = {}) => {
+  const closed = { denied: "denied", cancelled: "denied", expired: "expired", stale: "expired" };
+  const next = {
+    pending: { kind: "wait", onApproval: "returnToClient" },
+    ready: { kind: "retryExact" },
+    consumed: { kind: "verify", reason: "consumed" },
+    stale: { kind: "resubmit", reason: "changed" },
+  };
+  return Response.json({
+    ok: true,
+    data: {
+      askId: "req",
+      op,
+      state: state === "pending" ? state : state in closed ? closed[state as "denied"] : "approved",
+      approverName: "Robin",
+      text: "rename the Room",
+      job: null,
+      used: state === "consumed",
+      answer: state === "ready" || state === "consumed" ? { duration: "once" } : null,
+      expiresAt,
+      nextAction: next[state as "ready"] ?? { kind: "stop", reason: state },
+      ...changes,
+    },
+  });
+};
 const done = () => Response.json({ ok: true, data: { result: "done" } });
 const op = ["op", "room.rename", '{"roomId":"r1","name":"Games"}', "--intent", "reviewed"];
 
@@ -100,6 +128,9 @@ function fixture(...replies: (() => Response)[]) {
     out,
     calls,
     run: (args: string[]) => runCli(args, io),
+    /** The command waits for its approval. */
+    wait: (args: readonly string[], env = {}) =>
+      runCli([...args, "--wait-for-approval", "60"], { ...io, env: { ...io.env, ...env } }),
     save: (value: LoginTokens | null) => {
       saved = value;
     },
@@ -250,7 +281,7 @@ describe("a login from before combined approvals", () => {
     };
     const io = { err: (text: string) => says.push(text) } as unknown as CliIo;
     const client = identityClient(origin, store, fetcher, io);
-    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.renew);
     const one = ops.call("room.rename", { name: "One" });
     const two = ops.call("room.rename", { name: "Two" });
     expect(await one).toMatchObject({ ok: true });
@@ -280,7 +311,7 @@ describe("a login from before combined approvals", () => {
       return new Headers(init.headers).has("Kitshn-Login") ? done() : old();
     };
     const client = identityClient(origin, store, fetcher, { err: () => {} } as unknown as CliIo);
-    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.renew);
     const both = [ops.call("room.rename", { name: "One" }), ops.call("room.rename", { name: "Two" })];
     await new Promise((resolve) => setTimeout(resolve, 20));
     gate.resolve();
@@ -314,142 +345,129 @@ describe("a login from before combined approvals", () => {
     expect(f.saved()?.kitshn).toBe(kitshn + "x");
   });
 });
-it("retries only the ready parent with the identical command and login", async () => {
+it("ends with the link and exit 3, and the same command goes on after the approval", async () => {
+  const f = fixture(pending, done);
+  expect(await f.run(op)).toBe(3);
+  expect(f.calls).toHaveLength(1);
+  expect(f.err[0]).toContain(`Approve it here: ${origin}/ask/req?request=1`);
+  expect(f.err.at(-1)).toBe("Waits for approval. Nothing ran yet.");
+  expect(await f.run(op)).toBe(0);
+  expect(f.calls[1]!.body).toEqual(f.calls[0]!.body);
+});
+it("waits, then sends the identical command once under the same login", async () => {
   const f = fixture(
     pending,
-    () => inbox({ rows: [verification] }),
-    () => inbox({ state: "ready" }),
+    () => asked("pending"),
+    () => asked("ready"),
     done,
   );
-  expect(await f.run(op)).toBe(0);
+  expect(await f.wait(op)).toBe(0);
   expect(f.calls.map((c) => c.path)).toEqual([
     "/op/room.rename",
-    "/api/identity/inbox",
-    "/api/identity/inbox",
+    "/op/ask.read",
+    "/op/ask.read",
     "/op/room.rename",
   ]);
   const first = f.calls[0]!,
     retry = f.calls[3]!;
   expect(retry.body).toEqual(first.body);
-  expect(retry.headers.get("x-kitshn-request-parent")).toBe("req");
-  expect(first.headers.has("x-kitshn-request-parent")).toBe(false);
+  // It uses the approvals that are there, and never asks everybody again.
+  expect(retry.headers.get("x-kitshn-repeat")).toBe("1");
+  expect(first.headers.has("x-kitshn-repeat")).toBe(false);
   expect(first.headers.get("Kitshn-Identity")).toBe("1");
-  for (const [key, value] of first.headers) expect(retry.headers.get(key)).toBe(value);
+  for (const [key, value] of first.headers)
+    if (key !== "x-kitshn-request-id") expect(retry.headers.get(key)).toBe(value);
   for (const call of f.calls) {
     expect(call.headers.get("Kitshn-Login")).toBe(identity.handle);
     expect(call.headers.get("cf-access-token")).toBe(kitshn);
   }
-  expect(f.err.join()).toContain("Verify this request on a device where you are signed in.");
-  expect(f.err.join()).toContain(origin + "/ask/req?request=1");
+  expect(f.err[0]).toContain(origin + "/ask/req?request=1");
+  expect(f.err[1]).toContain("Waiting for Robin to approve: rename the Room");
   expect(f.out.join()).toContain("done");
 });
-it.each(["denied", "cancelled", "expired", "stale", "consumed"] as const)("stops on %s", async (state) => {
-  const f = fixture(pending, () => inbox({ state }));
-  expect(await f.run(op)).toBe(1);
+it.each(["denied", "cancelled", "expired", "consumed"] as const)("stops on %s", async (state) => {
+  const f = fixture(pending, () => asked(state));
+  expect(await f.wait(op)).toBe(1);
   expect(f.calls).toHaveLength(2);
-});
-it("waits for the verification of an operation that is no change of the map", async () => {
-  const f = fixture(
-    pending,
-    () => inbox({ op: "jobs.list", rows: [verification] }),
-    () => inbox({ op: "jobs.list", state: "ready" }),
-    done,
-  );
-  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
-  expect(f.calls.map(({ path }) => path)).toEqual([
-    "/op/jobs.list",
-    "/api/identity/inbox",
-    "/api/identity/inbox",
-    "/op/jobs.list",
-  ]);
-  expect(f.calls[3]!.headers.get("x-kitshn-request-parent")).toBe("req");
-  expect(f.err.join("\n")).toContain("Verify this request on a device where you are signed in.");
 });
 it("says before the wait that a command gets no input", async () => {
   const f = fixture(
     () =>
       Response.json({ ok: false, askId: "req", identityRequest: true, withoutInput: true }, { status: 202 }),
-    () => inbox({ op: "exec.run" }),
-    () => inbox({ op: "exec.run", state: "ready" }),
+    () => asked("pending", "exec.run"),
+    () => asked("ready", "exec.run"),
     done,
   );
   expect(
-    await f.run(["op", "exec.run", '{"cardId":"app","argv":["tee"],"stdin":true,"stdinByDefault":"drop"}']),
+    await f.wait(["op", "exec.run", '{"cardId":"app","argv":["tee"],"stdin":true,"stdinByDefault":"drop"}']),
   ).toBe(0);
   // Somebody can share more with its caller meanwhile, so the call itself says it now.
   expect(f.calls.at(-1)!.body).toEqual({ cardId: "app", argv: ["tee"], stdin: false });
   expect(f.err.join("\n")).toContain("This command gets no input. Stop here and add --stdin or --stdin-file");
 });
-it("does not wait for a call that its last approval starts", async () => {
-  const f = fixture(() =>
-    Response.json({ ok: false, askId: "req", identityRequest: true, startsItself: true }, { status: 202 }),
-  );
-  expect(await f.run(["op", "exec.run", '{"cardId":"app","argv":["ls"],"detach":true}'])).toBe(3);
+it("never sends a call again that its last approval starts, and names its Job", async () => {
+  const starts = () =>
+    Response.json({ ok: false, askId: "req", identityRequest: true, startsItself: true }, { status: 202 });
+  const detached = ["op", "exec.run", '{"cardId":"app","argv":["ls"],"detach":true}'];
+  const f = fixture(starts);
+  expect(await f.run(detached)).toBe(3);
   expect(f.calls).toHaveLength(1);
   expect(f.err.join("\n")).toContain("It starts by itself after the last approval. Do not send it again.");
+  const nextAction = { kind: "followJob", cardId: "app", jobId: "j1" };
+  const waits = fixture(
+    starts,
+    () => asked("pending", "exec.run"),
+    () => asked("consumed", "exec.run", { job: "j1", nextAction }),
+  );
+  expect(await waits.wait(detached)).toBe(0);
+  expect(JSON.parse(waits.out[0]!)).toEqual({ kind: "started", jobId: "j1" });
+  expect(waits.calls.map(({ path }) => path)).toEqual(["/op/exec.run", "/op/ask.read", "/op/ask.read"]);
 });
 it("waits for the hour that opens the logs, Jobs and status, and then reads", async () => {
-  const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
-  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
-  const other = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
-  expect(await other.run(["op", "room.rename", '{"roomId":"room","name":"x"}'])).not.toBe(0);
+  const f = fixture(pending, () => asked("ready", "card.look"), done);
+  expect(await f.wait(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  const other = fixture(pending, () => asked("ready", "card.look"), done);
+  expect(await other.wait(["op", "room.rename", '{"roomId":"room","name":"x"}'])).toBe(1);
+  expect(other.calls).toHaveLength(2);
 });
-
-it("waits for an Action, whose request names the Action itself", async () => {
-  const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
-  expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);
-  expect(f.calls.map(({ path }) => path)).toEqual([
-    "/op/action.run",
-    "/api/identity/inbox",
-    "/op/action.run",
-  ]);
-});
-it.each(["token", "handle", "account", "installation", "caller", "operation"])(
+it.each(["token", "handle", "account", "operation", "request"])(
   "stops before spending on a changed %s",
   async (change) => {
     const f = fixture(pending, () => {
       if (change === "token") f.save({ ...tokens, kitshn: kitshn + "x" });
       if (change === "handle") f.save({ ...tokens, identity: { ...identity, handle: "b".repeat(43) } });
       if (change === "account")
-        return Response.json({
-          person: { ...person, member: "other" },
-          requests: [{ ...view, state: "ready" }],
-        });
-      return inbox({
-        state: "ready",
-        ...(change === "caller"
-          ? { caller: "other" }
-          : change === "operation"
-            ? { op: "other" }
-            : change === "installation"
-              ? { installation: "other" }
-              : {}),
-      });
+        f.save({ ...tokens, identity: { ...identity, person: { ...person, member: "other" } } });
+      return asked(
+        "ready",
+        change === "operation" ? "other" : undefined,
+        change === "request" ? { askId: "other" } : {},
+      );
     });
-    expect(await f.run(op)).toBe(1);
+    expect(await f.wait(op)).toBe(1);
     expect(f.calls).toHaveLength(2);
   },
 );
 it("never repeats a lost exact retry or treats a recovered link as approval", async () => {
   const f = fixture(
     pending,
-    () => inbox({ state: "ready" }),
+    () => asked("ready"),
     () => {
       throw new Error("lost");
     },
     () => Response.json({ ok: true, data: { outcome: "ask", askId: "req", op: "room.rename" } }),
   );
-  expect(await f.run(op)).toBe(1);
+  expect(await f.wait(op)).toBe(1);
   expect(f.calls.map((c) => c.path)).toEqual([
     "/op/room.rename",
-    "/api/identity/inbox",
+    "/op/ask.read",
     "/op/room.rename",
     "/op/command.status",
   ]);
 });
 it("does not loop when another request arrives on retry", async () => {
-  const f = fixture(pending, () => inbox({ state: "ready" }), pending);
-  expect(await f.run(op)).toBe(1);
+  const f = fixture(pending, () => asked("ready"), pending);
+  expect(await f.wait(op)).toBe(3);
   expect(f.calls).toHaveLength(3);
 });
 it("keeps the request ID and unknown outcome when the daily limit blocks a receipt or answer", async () => {
@@ -558,22 +576,6 @@ it("does not resend an answer after a lost reply", async () => {
   expect(f.out).toEqual([]);
 });
 
-function clientFor(io: CliIo) {
-  const client = identityClient(origin, io.login!, io.fetch!, io);
-  return opClient(origin, client.credentials, io.fetch, {}, client.wait);
-}
-
-it("does not send a ready retry after a local cancellation", async () => {
-  const stop = new AbortController();
-  const f = fixture(pending, () => {
-    stop.abort();
-    return inbox({ state: "ready" });
-  });
-  await expect(
-    clientFor(f.io).call("room.rename", {}, { requestWait: { signal: stop.signal } }),
-  ).rejects.toThrow();
-  expect(f.calls).toHaveLength(2);
-});
 it("drops a vault copy when review begins and never caches the protected result", async () => {
   let dropped = false,
     kept = false;
@@ -591,11 +593,14 @@ it("drops a vault copy when review begins and never caches the protected result"
     pending,
     () => {
       expect(dropped).toBe(true);
-      return inbox({ state: "ready", op: "secrets.inject" });
+      return asked("ready", "secrets.inject");
     },
     () => Response.json({ ok: true, data: { values: { key: "value" }, offlineCacheTtlMs: 3600 } }),
   );
-  await readThrough(clientFor(f.io), cache, { id: "id", title: "test" }, null, Date.now());
+  const login = identityClient(origin, f.io.login!, f.io.fetch!, f.io);
+  const client = opClient(origin, login.credentials, f.io.fetch);
+  const remote = { client, io: f.io, approvalMs: 60_000 } as unknown as Remote;
+  await readThrough(withApprovals(remote).client, cache, { id: "id", title: "test" }, null, Date.now());
   expect(dropped).toBe(true);
   expect(kept).toBe(false);
 });
@@ -618,11 +623,6 @@ it.each<Refusal>([
   expect(f.err.join()).toContain(refusalSentence(refusal));
   expect(f.err.join()).not.toContain("unconfirmed");
 });
-it("refuses a ready view with unanswered rows", async () => {
-  const f = fixture(pending, () => inbox({ state: "ready", rows: [verification] }));
-  expect(await f.run(op)).toBe(1);
-  expect(f.calls).toHaveLength(2);
-});
 it("returns a service approval link without a login or personal wait", async () => {
   for (const extra of [{}, { continuation: "private" }, { askId: "../bad" }]) {
     const f = fixture(() =>
@@ -634,7 +634,7 @@ it("returns a service approval link without a login or personal wait", async () 
     expect(f.calls[0]!.headers.has("Kitshn-Login")).toBe(false);
     expect(f.calls[0]!.headers.has("Kitshn-Identity")).toBe(false);
     expect(f.err.join(" ")).not.toMatch(/private|verify|--passkey/i);
-    if (code === 3) expect(f.err.join(" ")).toMatch(/kitshn asks wait req\b.*\/ask\/req\?request=1/s);
+    if (code === 3) expect(f.err.join(" ")).toMatch(/\/ask\/req\?request=1/);
   }
 });
 
@@ -647,7 +647,6 @@ function sharingFixture() {
   const mode = {
     viewer: person.member as string,
     revision: "v1",
-    interrupted: false,
     effect: "Grant use",
     lose: false,
     pending: false,
@@ -702,7 +701,6 @@ function sharingFixture() {
           return Response.json({ state: receipt });
         }
         case "inbox":
-          if (mode.interrupted) throw new Error("interrupted");
           return inbox({ op: "wire.set", state: "ready" });
         case "status":
           return Response.json({ state: receipt, ...(receipt === "pending" ? { parent: "req" } : {}) });
@@ -726,6 +724,7 @@ function sharingFixture() {
   };
   const grant = ["grant", "book", "sam", "--level", "use", "--permanent"];
   const run = (args: string[]) => runCli(["access", ...args, "--json"], io);
+  const wait = (args: string[]) => run([...args, "--wait-for-approval"]);
   async function preview(args = grant) {
     expect(await run([...args, "--preview"]), f.err.join(" ")).toBe(0);
     const review = JSON.parse(f.out.at(-1)!);
@@ -733,7 +732,7 @@ function sharingFixture() {
     expect(review).not.toHaveProperty("revisionProof");
     return [...args, "--confirm", review.confirm];
   }
-  return { ...f, paths, commits, mode, io, run, preview, grant };
+  return { ...f, paths, commits, mode, io, run, wait, preview, grant };
 }
 
 it("requires explicit consent and verifies personal grants and revocations without legacy previews", async () => {
@@ -783,7 +782,7 @@ it.each([false, true])(
   async (lose) => {
     const f = sharingFixture();
     Object.assign(f.mode, { pending: true, lose });
-    expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
+    expect(await f.wait(await f.preview()), f.err.join(" ")).toBe(0);
     expect(f.paths.slice(f.paths.indexOf("commit"))).toEqual([
       "commit",
       "inbox",
@@ -850,10 +849,16 @@ it("never dispatches a login handle with service credentials", async () => {
 it("resumes an already reserved sharing review after an unrelated revision changes", async () => {
   const f = sharingFixture();
   const args = await f.preview();
-  Object.assign(f.mode, { pending: true, interrupted: true });
-  expect(await f.run(args)).toBe(1);
+  Object.assign(f.mode, { pending: true });
+  expect(await f.run(args)).toBe(3);
+  expect(JSON.parse(f.out.at(-1)!)).toEqual({
+    state: "waiting",
+    askId: "req",
+    askUrl: `${origin}/ask/req?request=1`,
+  });
+  expect(f.paths).not.toContain("inbox");
   expect(f.commits).toHaveLength(1);
-  Object.assign(f.mode, { revision: "v2", interrupted: false });
+  Object.assign(f.mode, { revision: "v2" });
   expect(await f.run(args)).toBe(0);
   expect(f.commits).toHaveLength(2);
   expect(f.commits[1]).toEqual(f.commits[0]);
@@ -867,28 +872,13 @@ for (const [name, args, data] of [
 ] as const) {
   const answer = () => Response.json({ ok: true, data });
   it("a login waits for a look inside, then goes on with " + name, async () => {
-    const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), answer);
-    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
-    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/api/identity/inbox", "/op/" + name]);
-    expect(f.calls.at(-1)!.headers.get("x-kitshn-request-parent")).toBe("req");
+    const f = fixture(pending, () => asked("ready", "card.look"), answer);
+    expect(await f.wait(args), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/op/ask.read", "/op/" + name]);
   });
   it("an agent waits for a look inside, then goes on with " + name, async () => {
-    const approved = () =>
-      Response.json({
-        ok: true,
-        data: {
-          askId: "req",
-          op: "card.look",
-          job: null,
-          used: false,
-          state: "approved",
-          answer: { duration: "once" },
-          expiresAt,
-          nextAction: { kind: "retryExact" },
-        },
-      });
-    const f = fixture(pending, approved, approved, answer);
-    const code = await runCli([...args], { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
+    const f = fixture(pending, () => asked("ready", "card.look"), answer);
+    const code = await f.wait(args, { KITSHN_TOKEN: "service:secret" });
     expect(code, f.calls.map(({ path }) => path).join(" ")).toBe(0);
   });
   it("a login reads at once where nobody has to approve: " + name, async () => {
@@ -912,7 +902,12 @@ const lookDenied = () =>
       nextAction: { kind: "stop" },
     },
   });
-const agent = { KITSHN_SERVER: origin, KITSHN_TOKEN: "service:secret" };
+const agent = {
+  KITSHN_SERVER: origin,
+  KITSHN_TOKEN: "service:secret",
+  // The whole shell of an agent waits, with no flag on any command.
+  KITSHN_WAIT_FOR_APPROVAL: "60",
+};
 const jobFinished = () => Response.json({ ok: true, data: { state: "succeeded", exitCode: 0 } });
 const jobPage = () =>
   Response.json({ ok: true, data: { out: "line", err: "", next: { out: 4, err: 0 }, done: true } });
@@ -923,15 +918,15 @@ for (const args of [
   ["stats", "app", "--kind", "compose", "--json"],
 ])
   it("stops on a denied " + args[0], async () => {
-    const f = fixture(pending, lookDenied, lookDenied);
+    const f = fixture(pending, lookDenied);
     const code = await runCli(args, { ...f.io, env: agent });
     expect(code).toBe(1);
     expect(f.out).toEqual([]);
-    expect(f.calls).toHaveLength(3);
+    expect(f.calls).toHaveLength(2);
     expect(f.err.join(" ")).toMatch(/denied/i);
   });
 it("jobs logs --follow stops on a denial, even if the Job succeeded", async () => {
-  const f = fixture(pending, lookDenied, lookDenied, jobFinished, () =>
+  const f = fixture(pending, lookDenied, jobFinished, () =>
     Response.json({ ok: false, error: { code: "refused", message: "Denied" } }, { status: 403 }),
   );
   const written: string[] = [];
@@ -943,7 +938,7 @@ it("jobs logs --follow stops on a denial, even if the Job succeeded", async () =
     },
   });
   expect({ paths: f.calls.map((c) => c.path), written, code }).toEqual({
-    paths: ["/op/jobs.output", "/op/ask.read", "/op/ask.read"],
+    paths: ["/op/jobs.output", "/op/ask.read"],
     written: [],
     code: 255,
   });
@@ -977,26 +972,12 @@ it("logs of a service that may not read the recipe go by the kind that its Card 
   ]);
 });
 it("an agent goes on with its approvals, and never asks everybody again by itself", async () => {
-  const approved = () =>
-    Response.json({
-      ok: true,
-      data: {
-        askId: "req",
-        op: "card.look",
-        job: null,
-        used: false,
-        state: "approved",
-        expiresAt,
-        answer: { duration: "once" },
-        nextAction: { kind: "retryExact" },
-      },
-    });
   const gone = () =>
     Response.json(
       { ok: false, error: { code: "approval", message: "Another window used this." } },
       { status: 403 },
     );
-  const f = fixture(pending, approved, approved, gone);
+  const f = fixture(pending, () => asked("ready", "card.look"), gone);
   expect(await runCli(["jobs", "app", "--json"], { ...f.io, env: agent })).not.toBe(0);
   const sent = f.calls.filter(({ path }) => path === "/op/jobs.list");
   expect(sent.map(({ headers }) => headers.get("x-kitshn-repeat"))).toEqual([null, "1"]);

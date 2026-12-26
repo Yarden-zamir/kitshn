@@ -10,7 +10,7 @@
 import type { EventOpInput, EventOpOutput, Printed, RunEnd } from "@kitshn/core";
 import { NO_RECIPE_RUNTIME, namesCommit, namesUpload } from "@kitshn/core";
 import { KEEPALIVE_MS, LEASE_MS, type JobId } from "@kitshn/core/client";
-import { CommitRefused } from "./event-checkout.ts";
+import { CommitRefused, NoCode } from "./event-checkout.ts";
 import type { EventFile, EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused, isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
@@ -35,6 +35,8 @@ export interface HandlerRun {
   releaseToken(): Promise<NonNullable<Credentials["repo"]>>;
   /** Extends the lease now and keeps `checkpoint` when given. Throws when kitshn cannot be reached. */
   heartbeat(checkpoint?: unknown): Promise<HeartbeatStatus>;
+  /** Whether the machine still gets the code. kitshn hears it with the next heartbeat, and the commit shows it. */
+  gettingCode(is: boolean): void;
   /** What the commit of the event shows of the output. It goes to kitshn with the end of the run. */
   printed(printed: Printed): void;
 }
@@ -86,6 +88,7 @@ interface Running {
 const notStarted = (error: unknown): RunEnd => ({
   _tag: "not-started",
   reason: errorText(error).slice(0, 1000),
+  ...(error instanceof NoCode && { shown: error.shown }),
 });
 
 export class DeliveryWorker {
@@ -206,7 +209,9 @@ export class DeliveryWorker {
       /** The last checkpoint of the handler, until kitshn keeps it. Each heartbeat carries it until then. */
       checkpoint: { readonly value: Checkpoint } | null;
       printed: Printed | null;
-    } = { stopped: null, checkpoint: null, printed: null };
+      /** Whether the machine still gets the code, and what kitshn knows of it. */
+      code: { readonly getting: boolean; readonly told: boolean };
+    } = { stopped: null, checkpoint: null, printed: null, code: { getting: false, told: false } };
     const stop = (why: Stop, text: string) => {
       if (state.stopped !== null) return;
       state.stopped = why;
@@ -228,6 +233,7 @@ export class DeliveryWorker {
     const heartbeat = async (next?: unknown): Promise<HeartbeatStatus> => {
       if (next !== undefined) state.checkpoint = { value: next as Checkpoint };
       const carried = state.checkpoint;
+      const { getting, told } = state.code;
       const sentAt = this.#now;
       let status: HeartbeatStatus;
       let remainingMs: number | undefined;
@@ -235,6 +241,7 @@ export class DeliveryWorker {
         ({ status, remainingMs } = await ops("deliveries.heartbeat", {
           ...fence,
           ...(carried === null ? {} : { checkpoint: carried.value }),
+          ...(getting === told ? {} : { gettingCode: getting }),
         }));
       } catch (error) {
         // A checkpoint that kitshn refuses (too large, no JSON) would fail every later heartbeat and lose the lease;
@@ -244,6 +251,7 @@ export class DeliveryWorker {
       }
       if (status === "ok") {
         if (state.checkpoint === carried) state.checkpoint = null;
+        state.code = { ...state.code, told: getting };
         if (state.stopped === null) holdUntil(sentAt, remainingMs ?? Math.floor(leaseMs / 2));
       } else stop(status, `kitshn answered ${status}`);
       return status;
@@ -269,6 +277,12 @@ export class DeliveryWorker {
       outcome = await this.#outcome(lease, controller.signal, heartbeat, {
         printed: (printed) => void (state.printed = printed),
         commandEnded: () => clearTimeout(timeout),
+        gettingCode: (getting) => {
+          if (state.code.getting === getting) return;
+          state.code = { ...state.code, getting };
+          // The heartbeat right before the start of the command says the other one.
+          if (getting) void beat();
+        },
       });
     } finally {
       clearInterval(ticker);
@@ -283,7 +297,13 @@ export class DeliveryWorker {
     }
     if (state.stopped === "timeout") {
       // A command that ended by itself in time keeps its end, also when the removal of its checkout took too long.
-      if (outcome._tag === "not-started") outcome = notStarted("getting ready took longer than the timeout");
+      if (outcome._tag === "not-started")
+        outcome = notStarted(
+          new NoCode(
+            "getting ready took longer than the timeout",
+            "Getting the code took longer than the timeout of the run.",
+          ),
+        );
       else if (outcome._tag !== "exited") outcome = { _tag: "retry" };
       else if (outcome.code === null) outcome = { ...outcome, timedOut: true };
     } else if (state.stopped !== null) return;
@@ -299,7 +319,7 @@ export class DeliveryWorker {
     lease: Lease,
     signal: AbortSignal,
     heartbeat: HandlerRun["heartbeat"],
-    tell: Pick<HandlerRun, "printed" | "commandEnded">,
+    tell: Pick<HandlerRun, "printed" | "commandEnded" | "gettingCode">,
   ): Promise<RunEnd> {
     const { handler } = lease;
     if (

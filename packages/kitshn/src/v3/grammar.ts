@@ -13,7 +13,10 @@ import {
 } from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
+  APPROVAL_MAX_S,
   COMMAND_SPECS,
+  WAIT_FLAG,
+  withDefaults,
   flagsOf,
   isServerUrl,
   serverUrlError,
@@ -61,7 +64,8 @@ export function logLimitError(kind: string) {
 }
 
 /** A null result permits parsing by the handler. This never reads files, credentials or server state. */
-export function validateCommand(argv: readonly string[], scope: Scope): string | null {
+export function validateCommand(typed: readonly string[], scope: Scope): string | null {
+  const argv = withDefaults(typed);
   const at = argv.indexOf("--");
   const own = at < 0 ? argv : argv.slice(0, at);
   const tail = at < 0 ? [] : argv.slice(at + 1);
@@ -208,9 +212,10 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     const max = has("json") ? WAIT_MAX_TIMEOUT_MS : 2_147_483_647;
     if (ms < 1 || ms > max) return `--timeout takes 0.001 to ${max / 1000} seconds.`;
   }
-  if (has("wait-for-approval")) {
-    const ms = Math.round(Number(v["wait-for-approval"]) * 1000);
-    if (!(ms > 0 && ms <= 86400000)) return "--wait-for-approval takes positive seconds up to 86400.";
+  if (has(WAIT_FLAG)) {
+    const ms = Math.round(Number(v[WAIT_FLAG]) * 1000);
+    if (!(ms > 0 && ms <= APPROVAL_MAX_S * 1000))
+      return `--${WAIT_FLAG} takes positive seconds up to ${APPROVAL_MAX_S}.`;
   }
   if (has("port") && !validPort(Number(v.port))) return "--port takes a number from 1 to 65535.";
   if (typeof v.plugin === "string" && !PLUGIN_KIND.test(v.plugin)) return "--plugin takes a plugin kind.";
@@ -291,8 +296,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "Name the machine once with --card or a machine flag.";
   if (name === "share" && has("card")) {
     if (!has("hostname")) return "A localhost card needs --hostname.";
-    if (["ttl", "room", "public", "machine", "wait-for-approval"].some(has))
-      return "Only a temporary share takes --ttl, --room, --public, --machine and --wait-for-approval. Omit --card.";
+    if (["ttl", "room", "public", "machine"].some(has))
+      return "Only a temporary share takes --ttl, --room, --public and --machine. Omit --card.";
   }
   if (name === "ssh-agent") {
     if (has("ask-timeout") && !(Number.isFinite(Number(v["ask-timeout"])) && Number(v["ask-timeout"]) > 0))

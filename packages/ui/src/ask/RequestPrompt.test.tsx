@@ -617,7 +617,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   source.disown.mockImplementationOnce(async () => {
     source.load.mockResolvedValue({
       ...account,
-      requests: [foreign({ state: "cancelled" }, { ended: true })],
+      requests: [foreign({ state: "cancelled", disowned: true }, { ended: true })],
     });
     throw new Error("no answer");
   });
@@ -629,7 +629,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   click("Sign it out");
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/^It was taken back/);
+  await screen.findByText("The person whose name it has did not send it, so nothing happened.");
   await screen.findByText(/It is signed out\.$/);
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
@@ -665,6 +665,14 @@ it.each([
   source.load.mockResolvedValue({ ...account, requests: [own] });
   render(<RequestInbox source={source} opened="one" />);
   await screen.findByRole("button", { name: /Back|Close/ });
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it("tells everybody when the person did not send a request that ran", () => {
+  const ran = foreign({ state: "consumed", ran: "well", disowned: true });
+  const { login: _, ...theirs } = ran;
+  render(<RequestPrompt request={theirs} onRespond={async () => {}} onClose={() => {}} />);
+  screen.getByText("It ran and ended without an error. The person whose name it has did not send it.");
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 

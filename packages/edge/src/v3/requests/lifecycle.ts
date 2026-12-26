@@ -56,6 +56,8 @@ interface Disowned {
   /** How the request had ended. null: it was open until now. */
   readonly before: Closed | null;
   readonly undo: NonNullable<Review["decision"]>["undo"] | undefined;
+  /** How many other open requests of that login ended with it. */
+  readonly others: number;
 }
 const GONE = { refusal: { reason: "request-gone" } } as const;
 
@@ -432,6 +434,7 @@ export class Requests {
         op: review.op,
         target: review.target,
         text: review.text,
+        ...(review.disowned ? { disowned: true as const } : {}),
         effects: decides ? review.effects : [],
         ...(decision
           ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
@@ -577,20 +580,39 @@ export class Requests {
   }
 
   /**
-   * For a person whose other login started this request, however it ended: closes it if it is open, and gives that login.
-   * It closes the request as it is stored, with no `refresh`, so it works whatever changed around the request.
+   * For a person whose other login started this request, however it ended: closes it if it is open, with the other open
+   * requests of that login, and gives the login. It closes them as they are stored, with no `refresh`, so it works
+   * whatever changed around them. One that lapsed counts as cancelled from now on. Only the leaf names the person: an
+   * owner can group their sign-ins into one account later.
    */
   disown(id: string, actor: Actor, now: number, refuse: (review: Review) => Refusal | null) {
     return this.storage.transactionSync((): Looked<Disowned> => {
       if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return GONE;
       const { review, closed } = this.load(id, now);
-      const { caller, principal } = review.origin;
-      if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller || actor.principal !== principal)
-        return GONE;
+      if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== review.origin.caller) return GONE;
       const refusal = refuse(review);
       if (refusal) return { refusal };
       if (!closed) this.close(review, "cancelled");
-      return { value: { startedBy: review.startedBy ?? null, before: closed, undo: review.decision?.undo } };
+      else if (closed === "stale" || closed === "expired")
+        this.sql.exec("UPDATE request_parents SET closed='cancelled' WHERE id=?", id);
+      const startedBy = review.startedBy ?? null;
+      const others = startedBy
+        ? this.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+                AND json_extract(frozen,'$.startedBy.login')=?`,
+              actor.leaf,
+              startedBy.login,
+            )
+            .toArray()
+        : [];
+      for (const other of others) this.close(this.load(other.id, now).review, "cancelled");
+      for (const each of [id, ...others.map((other) => other.id)])
+        this.sql.exec(
+          "UPDATE request_parents SET frozen=json_set(frozen,'$.disowned',json('true')) WHERE id=? AND json_extract(frozen,'$.disowned') IS NULL",
+          each,
+        );
+      return { value: { startedBy, before: closed, undo: review.decision?.undo, others: others.length } };
     });
   }
 

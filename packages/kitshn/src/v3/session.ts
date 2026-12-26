@@ -156,7 +156,7 @@ const LOST = 1006;
  * Whether the same work can go on over a new Session: the connection broke, or the machine updates, restarts or lost
  * kitshn for a moment. No other Session gets past these three.
  */
-const isPassing = (code: number) =>
+export const isPassing = (code: number) =>
   code !== SESSION_CLOSE.pass && code !== SESSION_CLOSE.revoked && code !== SESSION_CLOSE.protocol;
 
 /** What one close code of a Session means to the caller. */

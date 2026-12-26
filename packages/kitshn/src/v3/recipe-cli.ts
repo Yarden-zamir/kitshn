@@ -10,8 +10,8 @@ import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema 
 import { Schema } from "effect";
 import { fail } from "../cli-error.ts";
 import type { Inputs } from "../index.ts";
-import type { OpClient } from "./client.ts";
-import { callData, type CliIo } from "./common.ts";
+import type { OpAnswer, OpClient } from "./client.ts";
+import { askedError, callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
 import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, repoOf } from "./evaluate.ts";
 import {
@@ -197,6 +197,13 @@ export function jsonDiff(before: unknown, after: unknown): string[] {
  * The optional keys of an app that a card gives of which it takes every key (`secrets` and `stores`), by name only. A
  * deploy keeps them before the card of the app (`givenByBag`).
  */
+/** An answer that this command can go on without. One that asks still ends it, because its request is open now. */
+async function answered(client: OpClient, name: string, input: object) {
+  const answer: OpAnswer = await client.call(name, input);
+  if (!answer.ok && "askId" in answer) throw askedError(client.server, name, answer);
+  return answer;
+}
+
 async function baggedKeys(key: string, app: App, cardId: string, io: CliIo, client: OpClient) {
   const optional = Object.entries(app.env ?? {}).flatMap(([name, spec]) =>
     spec.kind !== "literal" && spec.optional === true ? [name] : [],
@@ -293,7 +300,9 @@ export async function check(
 
   const repo = repoOf(dir, io.env);
   const answer =
-    repo === null ? null : await client.call("deploy.recipe_read", { repo: `${repo.owner}/${repo.name}` });
+    repo === null
+      ? null
+      : await answered(client, "deploy.recipe_read", { repo: `${repo.owner}/${repo.name}` });
   const stored = answer?.ok === true ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : null;
   const current = stored !== null && stored._tag === "Some" ? stored.value.current : null;
   const preflight = contextPreflight(loaded.apps, context, current?.cards ?? {});
@@ -318,7 +327,7 @@ export async function check(
         );
       continue;
     }
-    const checked = await client.call("stores.check", {
+    const checked = await answered(client, "stores.check", {
       cardId,
       env: app.env,
       previewStores: app.previews?.stores ?? {},
@@ -330,9 +339,7 @@ export async function check(
       },
     });
     if (!checked.ok) {
-      io.err(
-        `kitshn: ${key}: stores.check: ${"error" in checked ? checked.error.message : "waits for approval"}`,
-      );
+      io.err(`kitshn: ${key}: stores.check: ${checked.error.message}`);
       continue;
     }
     const result = Schema.decodeUnknownSync(AppEnvCheck)(checked.data);

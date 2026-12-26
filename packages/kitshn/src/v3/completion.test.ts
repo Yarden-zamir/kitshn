@@ -599,6 +599,15 @@ describe("names from kitshn", () => {
     ]);
     expect((await tab(["do", "climbing-log", "migrate", "area=dairy", ""])).names).toEqual([]);
     expect((await tab(["ls", "--kind", "action", ""])).names).toEqual(["migrate"]);
+    // The number is optional, so a flag or a word can follow at once.
+    const open = (await tab(["deploy", "--wait-for-approval", ""])).found.map((line) => line.split("\t")[0]);
+    expect(open).toEqual(expect.arrayContaining(["120", "600", "--app"]));
+    expect((await tab(["restart", "--wait-for-approval", "120", ""])).names).toEqual(
+      (await tab(["restart", ""])).names,
+    );
+    expect((await tab(["restart", "--wait-for-approval", "clim"])).names).toEqual(["climbing-log"]);
+    expect((await tab(["ls", "--kind", "page", ""])).names).toEqual(["q1w2e3r4"]);
+    expect((await tab(["show", "--kind", "vault", ""])).names).toEqual(["personal-tokens"]);
     expect((await tab(["share", "3000", "--room", ""])).names).toEqual(["Home"]);
     expect((await tab(["op", ""])).names).toEqual(["state.read", "secrets.names", "action.run"]);
     expect((await tab(["access", "edit", "wire-1", "--op", ""])).names).toEqual([

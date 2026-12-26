@@ -77,6 +77,7 @@ const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
+const NOT_THEIRS = "The person whose name it has did not send it";
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
   verification: ["verify"],
@@ -242,7 +243,9 @@ function Review(props: RequestPromptProps) {
             ]
               .filter(Boolean)
               .join(" ")
-          : outcomes[request.state]
+          : request.disowned && request.state === "cancelled"
+            ? `${NOT_THEIRS}, so nothing happened.`
+            : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))
@@ -310,7 +313,7 @@ function Review(props: RequestPromptProps) {
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
       ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
       : null;
-  const outcome = ended ?? waits;
+  const outcome = ended && request.disowned && ahead ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
   const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"

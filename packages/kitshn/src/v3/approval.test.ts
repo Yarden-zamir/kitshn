@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runApproved } from "./approval.ts";
+import { runApproved, withApprovals } from "./approval.ts";
 import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";
 
@@ -104,7 +104,11 @@ describe("a call that waits for its approval", () => {
 
 describe("an agent that runs an Action", () => {
   const answers = { ok: true, data: { kind: "done", exitCode: 0, signal: null, stdout: "", stderr: "" } };
-  const act = async (state: "approved" | "denied", startsItself = false) => {
+  const act = async (
+    state: "approved" | "denied",
+    startsItself = false,
+    approvalMs: number | null = 60_000,
+  ) => {
     const said: string[] = [];
     const calls: string[] = [];
     let reads = 0;
@@ -139,11 +143,17 @@ describe("an agent that runs an Action", () => {
       sh: undefined,
       timeoutMs: null,
     };
-    const code = await doAction({ client, io } as unknown as Remote, "shop", "migrate", [], {
-      ...flags,
-      detach: startsItself,
-      json: !startsItself,
-    }).catch((error: Error) => error.message);
+    const code = await doAction(
+      withApprovals({ client, io, approvalMs } as unknown as Remote),
+      "shop",
+      "migrate",
+      [],
+      {
+        ...flags,
+        detach: startsItself,
+        json: !startsItself,
+      },
+    ).catch((error: Error) => error.message);
     return { code, calls: calls.filter((name) => name !== "ask.read"), said: said.join("\n") };
   };
 
@@ -163,8 +173,8 @@ describe("an agent that runs an Action", () => {
     });
   });
 
-  it("never waits for a command that starts by itself", async () => {
-    const { code, calls } = await act("approved", true);
+  it("never sends a command again that starts by itself", async () => {
+    const { code, calls } = await act("approved", true, null);
     expect(code).toContain("It starts by itself after the last approval.");
     expect(calls).toEqual(["action.migrate"]);
   });

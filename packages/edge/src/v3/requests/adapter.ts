@@ -540,6 +540,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     const initial = signed(response, providerId);
     const result = await verifySignedCheck(jwt, initial.provider, initial.c, s.now());
     allow(result, { reason: "check-failed" });
+    // As in `issueProof`: a look of its own.
+    signed(response, providerId);
     return s.store.transactionSync(() => {
       const current = signed(response, providerId);
       const id = reserveSignedCheck(s.sql, result, current.provider, current.c, s.now());
@@ -578,13 +580,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       requests.read(id, context().actor, s.now(), (review) => {
         if (!login || !review.startedBy) return {};
         const mine = current(review);
-        const other = mine ? null : s.liveLogin(review.startedBy.login);
+        const signIns = mine ? [] : s.signIns(review.startedBy.login);
         return {
           login: {
             since: review.startedBy.since,
             current: mine,
-            shared: other !== null && other.digest === s.live(login.sessionRef).digest,
-            ...(mine || other ? {} : { ended: true as const }),
+            shared: !mine && s.shares(login.sessionRef, signIns),
+            ...(mine || signIns.length ? {} : { ended: true as const }),
           },
         };
       }),
@@ -595,11 +597,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
           current(review) ? { reason: "this-login" } : null,
         );
         if ("refusal" in result) throw new Refused(result.refusal);
-        const { startedBy, before, undo } = result.value;
-        const other = startedBy && s.liveLogin(startedBy.login);
-        const here = other !== null && login !== null && other.digest === s.live(login.sessionRef).digest;
-        if (other) s.end(other);
-        return { name: startedBy?.name ?? "The other login", ended: other !== null, here, before, undo };
+        const { startedBy, before, undo, others } = result.value;
+        const signIns = startedBy ? s.signIns(startedBy.login) : [];
+        const here = login !== null && s.shares(login.sessionRef, signIns);
+        for (const each of signIns) s.end(each);
+        const name = startedBy?.name ?? "The other login";
+        return { name, ended: signIns.length > 0, here, before, undo, others };
       }),
     cancel: (call: Call, id: string) =>
       requests.cancel(

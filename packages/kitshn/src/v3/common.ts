@@ -68,10 +68,43 @@ export const missing = (text: string): never => {
   throw new UsageError(text, false);
 };
 
-/** An op that waits for an Ask. Read the decision before considering another call. */
+/** The page of a request. Several people answer on the same page in another form. */
+export const askUrlOf = (
+  server: string,
+  ask: { readonly askId: string; readonly identityRequest?: true | undefined },
+) => askLink(server, ask.askId) + (ask.identityRequest ? "?request=1" : "");
+
+/** The last line of a command that ends with exit 3. A pipe loses the code, so the text says it too. */
+export const waitsText = (later: boolean) =>
+  `Waits for approval. ${later ? "This step did not run yet." : "Nothing ran yet."}`;
+
+/** A call that waits for its approval: exit 3. The link is in the first line, and `runCli` prints the last one. */
 export class AskedError extends CliError {
-  constructor(message: string, askId?: string) {
-    super(askId ? `Run kitshn asks wait ${shellQuote(safeText(askId))}\n${message}` : message);
+  /** What `--json` prints, the same fields for every command. `detail` adds what only this command knows. */
+  readonly json: Readonly<Record<string, unknown>>;
+  /** Something else of this command ran already. */
+  readonly later: boolean;
+  readonly #op: string;
+  readonly #ask: { readonly askId: string; readonly askUrl: string };
+  readonly #lines: readonly string[];
+  /** `lines` come after the link. */
+  constructor(
+    op: string,
+    ask: { readonly askId: string; readonly askUrl: string },
+    lines: readonly string[],
+    later = false,
+    detail: object = {},
+  ) {
+    super([`${op} waits for approval. Approve it here: ${ask.askUrl}`, ...lines].join("\n"));
+    this.json = { ...detail, state: "waiting", ...ask };
+    this.later = later;
+    this.#op = op;
+    this.#ask = ask;
+    this.#lines = lines;
+  }
+  /** The same with other lines, such as a command that has to change before it runs again. */
+  with(lines: readonly string[] | undefined, detail: object): AskedError {
+    return new AskedError(this.#op, this.#ask, lines ?? this.#lines, this.later, detail);
   }
 }
 
@@ -94,37 +127,56 @@ export const askStaysOpen = (reason: string) =>
 
 export { isRecord };
 
-/** The answer's data, or a `CliError` that names the Ask link or the error. */
 /** Before the wait, so nobody approves a command that then empties a file. */
 export const NO_INPUT =
   "This command gets no input. Stop here and add --stdin or --stdin-file if it needs some.";
 
+/** What an approval covers where its name does not say it. */
+function askScope(name: string, severalApprove: boolean): string | null {
+  switch (name) {
+    case "card.create":
+      return "This decision covers what its page lists. It never covers a later upload or public access.";
+    case "member.set":
+      return "Finish this change before another change of the same people. Their access is part of what this request shows.";
+    case "cf-app.deploy":
+    case "deploy.start":
+      return "It covers the whole deploy, and nothing is uploaded yet.";
+    case "deploy.ensure_card":
+      return severalApprove ? "It only makes the app. The deploy can ask again, for the files." : null;
+    default:
+      return null;
+  }
+}
+
+/** The error of an answer that asks. `askUrl`: its page, when kitshn named it. */
+export function askedError(
+  server: string,
+  name: string,
+  answer: Extract<OpAnswer, { readonly askId: string }>,
+  askUrl = askUrlOf(server, answer),
+): AskedError {
+  const lines = [
+    askScope(name, answer.identityRequest === true),
+    answer.withoutInput ? NO_INPUT : null,
+    answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT : null,
+    answer.startsItself
+      ? `It starts by itself after the last approval. Do not send it again. To see how it goes: kitshn asks show ${shellQuote(safeText(answer.askId))}`
+      : answer.later
+        ? "This command asks more than once. Add --wait-for-approval, and it goes on by itself."
+        : "Run the same command again after the approval, or add --wait-for-approval to wait here.",
+  ];
+  return new AskedError(
+    name,
+    { askId: answer.askId, askUrl },
+    lines.filter((line) => line !== null),
+    answer.later === true,
+  );
+}
+
+/** The answer's data, or a `CliError` that names the Ask link or the error. */
 export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
   if (answer.ok) return answer.data;
-  if ("askId" in answer) {
-    const scope =
-      name === "card.create"
-        ? "This decision covers what its page lists. It never covers a later upload or public access.\n"
-        : name === "member.set"
-          ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
-          : name === "cf-app.deploy" || name === "deploy.start"
-            ? "It covers the whole deploy, and nothing is uploaded yet. After the approval, run the same command again.\n" +
-              (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
-            : name === "deploy.ensure_card" && answer.identityRequest
-              ? "It only makes the app. The deploy can ask again, for the files.\n"
-              : name === "release.deploy" && !answer.identityRequest
-                ? "To wait here instead, add --wait-for-approval 120.\n"
-                : "";
-    throw new AskedError(
-      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
-        scope +
-        (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
-        (answer.startsItself
-          ? "It starts by itself after the last approval. Do not send it again."
-          : "Check the decision before repeating the call. Approval can start a Job."),
-      answer.askId,
-    );
-  }
+  if ("askId" in answer) throw askedError(client.server, name, answer);
   const hint =
     answer.error.code === "passkey"
       ? "\nSign in with your passkey, then run the same command again with --passkey:\n  kitshn login --passkey"

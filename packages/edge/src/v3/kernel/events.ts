@@ -76,6 +76,18 @@ export function deliveryCause(sql: SqlStorage, deliveryId: string): ExecutionCau
   };
 }
 
+/**
+ * What a Job says of a run that never started. Whoever sees the card reads its Jobs, and the reason can name a machine or
+ * a vault, so it stays with the delivery.
+ */
+const NOT_STARTED = "it did not start.";
+export const notStarted = (shown = "The Events of the card say why.") => `${NOT_STARTED} ${shown}`;
+/** Why the program of this Job never started, or null. The Job of a run says it at the end of its summary. */
+export const neverStarted = ({ summary, exitCode, signal }: Job): string | null => {
+  const at = exitCode == null && signal == null ? (summary?.lastIndexOf(`: ${NOT_STARTED}`) ?? -1) : -1;
+  return at < 0 ? null : summary!.slice(at + 2 + NOT_STARTED.length + 1);
+};
+
 /** The id of one attempt. It is also the id of the Job of that attempt, so it keeps to the characters of an id. */
 export const deliveryExecutionId = (deliveryId: string, attempt: number) => `${deliveryId}_${attempt}`;
 

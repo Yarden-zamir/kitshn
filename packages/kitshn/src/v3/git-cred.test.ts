@@ -116,7 +116,7 @@ describe("kitshn git-cred", () => {
     expect(
       await cli(["git-cred", "get"], "protocol=https\nhost=github.com\npath=owner/site\n", () => ask("a1")),
     ).toBe(EXIT.asked);
-    expect(err.at(-1)).toContain("/ask/a1");
+    expect(err[0]).toContain("/ask/a1");
   });
 });
 

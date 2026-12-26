@@ -179,7 +179,10 @@ function otherSessions(s: Sessions, actor: Session) {
     .map((row) => ({ ...row, reference: digest("revoke:" + row.id) }));
 }
 /** What the person reads after "This wasn't me". `ran`: the request did something, which stays. */
-function disowned({ name, ended, here, before, undo }: ReturnType<RequestActions["disown"]>, ran: boolean) {
+function disowned(
+  { name, ended, here, before, undo, others }: ReturnType<RequestActions["disown"]>,
+  ran: boolean,
+) {
   const login = ended ? `${name} is signed out` : `${name} was signed out already`;
   const undone =
     undo === "history"
@@ -196,6 +199,11 @@ function disowned({ name, ended, here, before, undo }: ReturnType<RequestActions
         ? `${login}, and the request is closed.`
         : `The request is closed. ${login}.`,
     ...(ran ? [`What the request did stays. ${undone}`] : []),
+    ...(others === 0
+      ? []
+      : [
+          `${others === 1 ? "Its other open request is" : `Its ${others} other open requests are`} closed too.`,
+        ]),
     ...(here ? ["You are signed out here too."] : []),
   ].join(" ");
 }
@@ -406,7 +414,7 @@ export async function identityHttp(
       const message = s.store.transactionSync(() => {
         const done = actions.disown(id);
         // Every owner reads History, and only this person may read the name of their login.
-        if (done.before === null || done.ended)
+        if (done.before === null || done.ended || done.others > 0)
           addChange(s.sql, {
             at: s.now(),
             member: actor.member as MemberId,

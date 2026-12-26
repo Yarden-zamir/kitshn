@@ -2233,7 +2233,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         return call.path === `/op/${session}` ? ask(session) : answer(call);
       });
       expect(code).toBe(EXIT.asked);
-      expect(err.join("\n")).toContain("timed out");
+      expect(err.join("\n")).toContain("Nobody approved cf-app.deploy within 0.05 s.");
       expect(calls(session)).toHaveLength(1);
       expect(op("cf-app.assets_upload")).toBeUndefined();
     });
@@ -3005,7 +3005,9 @@ describe("kitshn op", () => {
     ["member.set", true],
   ])("says for %s whether another change has to wait for this one: %s", async (name, waits) => {
     expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
-    expect(err[0]?.split("\n")[0]).toBe("kitshn: Run kitshn asks wait first");
+    expect(err[0]?.split("\n")[0]).toBe(
+      `kitshn: ${name} waits for approval. Approve it here: ${server.url}/ask/first`,
+    );
     expect(err.join(" ").includes("Finish this change")).toBe(waits);
     expect(err.join(" ")).toContain("/ask/first");
   });

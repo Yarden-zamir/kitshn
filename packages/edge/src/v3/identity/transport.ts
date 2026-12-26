@@ -23,6 +23,7 @@ export interface RequestActions {
     here: boolean;
     before: RequestView["state"] | null;
     undo: NonNullable<RequestView["decision"]>["undo"] | undefined;
+    others: number;
   };
   answer(response: RequestResponse): boolean;
   answerRequirements(
