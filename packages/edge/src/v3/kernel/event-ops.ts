@@ -799,6 +799,7 @@ function run(
       );
       const changeId = storage.transactionSync(() => {
         const stand: StandingNeeds[] = [];
+        const edited: { readonly id: string; readonly stopped: readonly string[] }[] = [];
         for (const step of steps) {
           if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
           if (step.kind === "delete") continue;
@@ -807,12 +808,21 @@ function run(
           const needs = approved?.specs.get(step.spec);
           if (needs) stand.push({ name: standingName(id), needs });
           const createdAt = old?.createdAt ?? now;
-          engine.putSubscription(id, caller.memberId, step.spec, now, createdAt, requestOf(step.spec));
+          const stopped = engine.putSubscription(
+            id,
+            caller.memberId,
+            step.spec,
+            now,
+            createdAt,
+            requestOf(step.spec),
+          );
+          edited.push({ id, stopped });
         }
         if (approved) {
           approved.use(now);
           standsFor(storage.sql, approved.id, stand);
         }
+        for (const { id, stopped } of edited) engine.startAgain(graph, id, stopped, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),
@@ -846,7 +856,9 @@ function run(
           approved.use(now);
           standsFor(storage.sql, approved.id, [{ name: standingName(id), needs }]);
         }
-        engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now, approved?.id);
+        const createdAt = old?.createdAt ?? now;
+        const stopped = engine.putSubscription(id, caller.memberId, spec, now, createdAt, approved?.id);
+        engine.startAgain(graph, id, stopped, now, isOnline);
         return commit(
           storage.sql,
           new Writer(storage.sql),

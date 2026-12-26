@@ -2264,6 +2264,19 @@ describe("a command as a Job", () => {
     }));
 });
 
+it("ends the runs of an edited subscription that builds no commit, and says why", () =>
+  withWorld((world) => {
+    const id = world.subscribe({});
+    world.publish({});
+    world.publish({});
+    const lease = claim(world, MAC)!;
+    world.subscribe({ timeout: 60_000 }, id);
+    const ended = { state: "canceled", error: "The settings of this subscription changed." };
+    // One had started, and one waited.
+    expect(world.rows()).toEqual([expect.objectContaining(ended), expect.objectContaining(ended)]);
+    expect(world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(lease), NOW)).toBe("canceled");
+  }));
+
 describe("a run that no machine takes", () => {
   const tagged = (id = "t-1", tag = "v1"): Partial<EventEnvelope> => ({
     id,

@@ -1871,6 +1871,49 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(claimed.data.delivery).toMatchObject({ handler: { revision: A } });
       });
 
+      scenario(
+        "a deploy that edits a build starts it again when the app is live, and else leaves it alone",
+        async (f) => {
+          prepared(f);
+          const build = (run: string) => ({
+            on: "github.tagged",
+            where: { subject: "app" },
+            runOn: "studio",
+            handler: { kind: "command", run },
+            recipe: { source: "acme/shop", name: "release" },
+          });
+          const claims = async () =>
+            (
+              await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+                pinnedRecipes: true,
+              })
+            ).data.delivery;
+          const beats = async ({ deliveryId, attempt }: { deliveryId: string; attempt: number }) =>
+            (
+              await f.as({ verifier: "place", externalId: "box" }, "deliveries.heartbeat", {
+                deliveryId,
+                attempt,
+              })
+            ).data.status;
+          const first = await deployed(f, [build("make one")]);
+          await lands(f, first.data);
+          const data = { repo: "acme/shop", repoId: "777", tag: "v1", sha: "a".repeat(40) };
+          f.hears({ id: "t1", type: "github.tagged", subject: "app", data });
+          const run = await claims();
+          const same = await send(f, [build("make one")], {}, "b");
+          const second = same.askId ? await deployed(f, [build("make one")], {}, "b") : same;
+          await lands(f, second.data);
+          expect(await beats(run)).toBe("ok");
+          f.awake.add("box");
+          const third = await deployed(f, [build("make two")], {}, "c");
+          // The app is not live yet.
+          expect(await beats(run)).toBe("ok");
+          await lands(f, third.data);
+          expect(await beats(run)).toBe("canceled");
+          expect(await claims()).toMatchObject({ attempt: 1, handler: { run: "make two" }, event: { data } });
+        },
+      );
+
       scenario("each of a deploy ends for itself, and what stays goes on running", async (f) => {
         prepared(f);
         putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
@@ -11811,6 +11854,46 @@ describe("an event that runs something by itself on the approvals of several peo
     const [ordinary, several] = [await costs("owner"), await costs("bot")];
     expect(several[0]! - ordinary[0]!).toBeLessThanOrEqual(2);
     expect(several[1]! - ordinary[1]!).toBeLessThanOrEqual(2);
+  });
+
+  scenario("an edit starts a build again only once its people approved the new one", async (f) => {
+    ready(f);
+    const { id } = await approved(f);
+    const edited = { handler: { kind: "command", run: "make other" } };
+    f.awake.add("box");
+    tag(f);
+    const run = await claim(f);
+    tag(f, "v2");
+    const asked = await update(f, id, edited);
+    expect(asked).toMatchObject(asks);
+    // Nobody approved it yet, so the old version goes on.
+    expect((await beat(f, run)).data.status).toBe("ok");
+    await both(f, asked.askId);
+    expect(await update(f, id, edited)).toMatchObject({ ok: true });
+    expect((await beat(f, run)).data.status).toBe("canceled");
+    const old = "canceled: The settings of this build changed, so it started again.";
+    expect(deliveries(f).toSorted()).toEqual([old, old, "pending", "pending"]);
+    expect(await claim(f)).toMatchObject({ attempt: 1, handler: edited.handler });
+    // What waits for the new version ends with its approvals too, and no later edit brings it back.
+    expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+    const again = await update(f, id);
+    await both(f, again.askId);
+    expect(await update(f, id)).toMatchObject({ ok: true });
+    expect(deliveries(f).toSorted()).toEqual([old, old, old, "dropped: Its approvals ended.", "pending"]);
+  });
+
+  scenario("an edit of the time limit leaves a run alone, and its new approvals count for it", async (f) => {
+    ready(f);
+    const { id } = await approved(f);
+    tag(f);
+    const run = await claim(f);
+    const asked = await update(f, id, { timeout: 120_000 });
+    if (asked.askId) {
+      await both(f, asked.askId);
+      expect(await update(f, id, { timeout: 120_000 })).toMatchObject({ ok: true });
+    }
+    expect((await beat(f, run)).data.status).toBe("ok");
+    expect(deliveries(f)).toEqual(["leased"]);
   });
 
   scenario("End drops what waits, says so at a new commit, and lets a run go on", async (f) => {

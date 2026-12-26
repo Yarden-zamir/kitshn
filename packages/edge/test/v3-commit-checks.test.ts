@@ -2016,7 +2016,7 @@ describe("GitHub Actions without a free machine", () => {
     expect(await seconds(object)).toEqual([null, null]);
   });
 
-  it.each(["update", "delete", "card", "machine"])("ends a waiting round with its %s", async (how) => {
+  it.each(["delete", "card", "machine"])("ends a waiting round with its %s", async (how) => {
     const object = await seed(FALLBACK);
     await tag(object);
     await complete(object, (await claim(object))!, 75);
@@ -2024,10 +2024,6 @@ describe("GitHub Actions without a free machine", () => {
     await passes(object, 20 * MINUTE);
     const { data } = await op(object, ana, "subscriptions.list", {});
     const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
-    if (how === "update") {
-      const spec = { ...release, ...FALLBACK, timeout: 60_000 };
-      await op(object, ana, "subscriptions.update", { subscriptionId, spec });
-    }
     if (how === "delete") await op(object, ana, "subscriptions.delete", { subscriptionId });
     if (how === "card") await op(object, ana, "card.delete", { cardId: "shop" });
     if (how === "machine") await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'mac'"));
@@ -2089,5 +2085,267 @@ describe("GitHub Actions without a free machine", () => {
     await settle(object);
     await passes(object, MINUTE);
     expect(github.runs).toHaveLength(2);
+  });
+});
+
+describe("an edit of a build", () => {
+  const FALLBACK = { fallback: "build.yml" };
+  const OTHER = { handler: { kind: "command", run: "make other" } };
+  const AGAIN = "in_progress: The settings of this build changed, so it starts again";
+  const listOf = async (object: string) => {
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    return data!["subscriptions"] as { id: string; version: number; spec: object }[];
+  };
+  /** Changes the only subscription, as its owner does. */
+  async function edits(object: string, more: object) {
+    const [{ id: subscriptionId, spec }] = (await listOf(object)) as unknown as [
+      { id: string; spec: object },
+    ];
+    const { error } = await op(object, ana, "subscriptions.update", {
+      subscriptionId,
+      spec: { ...spec, ...more },
+    });
+    expect(error?.message).toBeUndefined();
+    await settle(object);
+  }
+  type Open = { id: string; state: string; error: string | null; attempt: number; version: number };
+  const runs = (object: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<Open>(
+          "SELECT id, state, error, attempt, subscription_version AS version FROM deliveries ORDER BY subscription_version, created_at",
+        )
+        .toArray(),
+    );
+  const ended = async (object: string) => {
+    expect((await checksDue(object)).every((due) => due === null)).toBe(true);
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM jobs WHERE state IN ('queued','running')").toArray(),
+      ),
+    ).toEqual([]);
+  };
+
+  /** Brings a build into each state that it can have while it goes on. */
+  const STATES: Record<string, { online: boolean; reach(object: string): Promise<Lease | null> }> = {
+    "waits for a machine": { online: true, reach: async () => null },
+    "runs on a machine": { online: true, reach: (object) => claim(object) },
+    "waits for the next machine": {
+      online: true,
+      async reach(object) {
+        await complete(object, (await claim(object))!, 75);
+        github.nobody();
+        await passes(object, 20 * MINUTE);
+        return null;
+      },
+    },
+    "runs on GitHub Actions": { online: false, reach: async () => null },
+  };
+
+  it.each(Object.entries(STATES))(
+    "starts it again in the same check when it %s",
+    async (_name, { online, reach }) => {
+      const object = await seed(FALLBACK, online);
+      await tag(object);
+      const lease = await reach(object);
+      const before = github.runs.length;
+      await edits(object, OTHER);
+      if (online) expect(github.said).toContain(AGAIN);
+      else
+        expect(github.checks[0]!.output.summary).toContain(
+          "The settings of this build changed, so it started again.",
+        );
+      if (lease !== null) {
+        // Nothing of the old version counts any more.
+        expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+          data: { status: "canceled" },
+        });
+        expect(await complete(object, lease, 0)).toBe("fenced");
+        expect(github.said.at(-1)).toBe(AGAIN);
+      }
+      if (online) {
+        const next = (await claim(object))!;
+        expect(next).toMatchObject({ attempt: 1, handler: OTHER.handler });
+        expect(await complete(object, next, 0)).toBe("ok");
+      } else {
+        await passes(object, 5 * MINUTE);
+        expect(github.runs.map(({ conclusion }) => conclusion)).toEqual(["cancelled", null]);
+        github.end("success");
+      }
+      for (let turn = 0; turn < 3; turn++) await passes(object, 20 * MINUTE);
+      expect(github.checks).toHaveLength(1);
+      expect(github.said.at(-1)).toBe(online ? "success: Passed" : "success: Passed on GitHub Actions");
+      expect(github.said.filter((said) => said.startsWith("cancelled"))).toEqual([]);
+      expect(github.runs).toHaveLength(before + (online ? 0 : 1));
+      expect((await runs(object)).map(({ state, error }) => [state, error])).toEqual([
+        ["canceled", "The settings of this build changed, so it started again."],
+        ["succeeded", null],
+      ]);
+      await ended(object);
+    },
+  );
+
+  it.each(Object.entries(STATES))(
+    "leaves it alone when only a limit changed and it %s",
+    async (_name, { online, reach }) => {
+      const object = await seed(FALLBACK, online);
+      await tag(object);
+      const lease = await reach(object);
+      const [said, [before]] = [[...github.said], await runs(object)];
+      await edits(object, { timeout: 1_800_000, notify: "always" });
+      expect(github.said).toEqual(said);
+      expect(await runs(object)).toEqual([{ ...before, version: 2 }]);
+      if (online) expect(await complete(object, lease ?? (await claim(object))!, 0)).toBe("ok");
+      else github.end("success");
+      await passes(object, 20 * MINUTE);
+      expect(github.said.at(-1)).toMatch(/^success/);
+      await ended(object);
+    },
+  );
+
+  it("counts its rounds from the start again", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    for (let round = 0; round < 2; round++) {
+      github.nobody();
+      await passes(object, 20 * MINUTE);
+    }
+    await edits(object, OTHER);
+    for (let round = 0; round < 3; round++) {
+      await passes(object, 20 * MINUTE);
+      github.nobody();
+    }
+    await passes(object, 20 * MINUTE);
+    expect(github.runs).toHaveLength(6);
+    expect(github.said.at(-1)).toBe("failure: No machine was free");
+    expect(github.checks).toHaveLength(1);
+  });
+
+  it("ends with the reason when it does not take the commit any more", async () => {
+    const object = await seed({ ...FALLBACK, on: "github.pushed" }, false);
+    await push(object, "main");
+    await edits(object, { where: { subject: "shop", match: { branch: "release" } } });
+    await passes(object, 5 * MINUTE);
+    expect(github.said.at(-1)).toBe("cancelled: The settings of this build changed");
+    expect(github.checks[0]!.output.summary).toContain("it does not take this commit any more");
+    expect(github.runs.map(({ conclusion }) => conclusion)).toEqual(["cancelled"]);
+    expect(await runs(object)).toHaveLength(1);
+    await ended(object);
+  });
+
+  it("starts nothing that a new event would not start either, and names no reason on the commit", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await inDb(object, relink);
+    await edits(object, OTHER);
+    expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+      data: { status: "canceled" },
+    });
+    expect(await claim(object)).toBeNull();
+    expect(github.said.at(-1)).toBe("cancelled: The settings of this build changed");
+    expect(github.checks[0]!.output.summary).toContain("It did not start again.");
+    expect(github.checks[0]!.output.summary).not.toContain("another repository");
+    expect((await runs(object)).map(({ error }) => error)).toEqual([
+      expect.stringContaining("another repository"),
+    ]);
+  });
+
+  it("ends a run with its right also after an edit that left it alone", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await edits(object, { timeout: 1_800_000 });
+    const beat = async () => (await op(object, mac, "deliveries.heartbeat", lease)).data;
+    expect(await beat()).toMatchObject({ status: "ok" });
+    await inDb(object, relink);
+    expect(await beat()).toMatchObject({ status: "canceled" });
+  });
+
+  it("stops at once on a machine that the new version does not name", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    await tag(object);
+    const lease = (await claim(object))!;
+    await edits(object, { runOn: "pi" });
+    expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({
+      data: { status: "canceled" },
+    });
+    expect(await claim(object)).toBeNull();
+    const pi = { verifier: "place", externalId: "pi" };
+    const { data } = await op(object, pi, "deliveries.claim", { pinnedRecipes: true });
+    expect(data).toMatchObject({ delivery: { attempt: 1 } });
+  });
+
+  it("keeps the order of a queue", async () => {
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" } });
+    for (const letter of ["a", "b", "c"]) {
+      offset += 1000;
+      const more = { after: letter.repeat(40), pusher: { name: "ann" } };
+      await sends(object, "push", { ref: "refs/heads/main", ...more });
+    }
+    await edits(object, OTHER);
+    const order: string[] = [];
+    for (let turn = 0; turn < 3; turn++) {
+      const lease = (await claim(object)) as Lease & { event: { data: { sha: string } } };
+      order.push(lease.event.data.sha[0]!);
+      await complete(object, lease, 0);
+    }
+    expect(order).toEqual(["a", "b", "c"]);
+    expect(github.checks).toHaveLength(3);
+  });
+
+  it("finds its check when the answer to the first one got lost, and Re-run on GitHub finds the run", async () => {
+    const object = await seed();
+    github.loses = /POST .*check-runs/;
+    await tag(object);
+    await edits(object, OTHER);
+    await passes(object, 5 * MINUTE);
+    await edits(object, { handler: { kind: "command", run: "make third" } });
+    await passes(object, 5 * MINUTE);
+    await complete(object, (await claim(object))!, 1);
+    expect(github.checks).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("failure: Failed with exit code 1");
+    const check = { external_id: github.checks[0]!.external_id, head_sha: SHA };
+    expect(await sends(object, "check_run", { action: "rerequested", check_run: check })).toBe(1);
+    expect(await claim(object)).toMatchObject({ handler: { run: "make third" } });
+  });
+
+  it("does not touch it with a deploy that changes nothing, or only the code of the function", async () => {
+    const REVISION = "c".repeat(40);
+    const fn = (revision: string) => ({
+      handler: { kind: "recipe", repo: "shop", path: "kitshn.recipe.ts", export: "release", revision },
+    });
+    for (const [first, second, changed] of [
+      [{}, {}, 0],
+      [fn(SHA), fn(SHA), 0],
+      [fn(SHA), fn(REVISION), 1],
+    ] as const) {
+      const recipe = { source: "acme/shop", name: "release" };
+      const deploys = async (object: string, more: object) => {
+        const expected = (await listOf(object)).map(({ id, version }) => ({ id, version }));
+        const input = { source: "acme/shop", expected, keep: [], specs: [{ ...release, recipe, ...more }] };
+        const { data, error } = await op(object, ana, "subscriptions.replace", input);
+        expect(error?.message).toBeUndefined();
+        await settle(object);
+        return data!["changed"];
+      };
+      github = new GitHub();
+      vi.stubGlobal("fetch", github.fetch);
+      const object = await seed();
+      const [{ id: subscriptionId }] = (await listOf(object)) as unknown as [{ id: string }];
+      await op(object, ana, "subscriptions.delete", { subscriptionId });
+      expect(await deploys(object, first)).toBe(1);
+      await tag(object);
+      const lease = (await claim(object))!;
+      const said = [...github.said];
+      expect(await deploys(object, second)).toBe(changed);
+      expect(await op(object, mac, "deliveries.heartbeat", lease)).toMatchObject({ data: { status: "ok" } });
+      expect(github.said).toEqual(said);
+      expect(await complete(object, lease, 0)).toBe("ok");
+      expect(github.said.at(-1)).toBe("success: Passed");
+      expect(await runs(object)).toHaveLength(1);
+    }
   });
 });

@@ -604,6 +604,10 @@ const startsDeliveries = (name: string, data: unknown) =>
       // The machine can have given its run back. The end of a run leaves room for the next one.
       name === "deliveries.complete" ||
       name === "deliveries.cancel" ||
+      // An edit starts a build again, and its old runs leave room.
+      name === "subscriptions.update" ||
+      name === "subscriptions.replace" ||
+      name === "subscriptions.delete" ||
       name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
@@ -1974,7 +1978,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (events.length === 0) return false;
     try {
       const stored = storage.transactionSync(() => {
-        const count = landEvents(this.events(), sql, caller, request, events, now);
+        const isOnline = (placeId: CardId) => this.machineStatus(placeId).online;
+        const count = landEvents(
+          this.events(),
+          sql,
+          caller,
+          request,
+          events,
+          now,
+          unattendedGraph(sql),
+          isOnline,
+        );
         if (count > 0)
           commit(sql, new Writer(sql), caller, `subscriptions.replace ${count} changes`, now, null);
         return count;
@@ -1988,6 +2002,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const bridge = this.bridge();
     if (bridge) this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(sql), now));
+    // An edit can have started a build again.
+    this.notifyEnded();
+    this.deliveriesDue();
+    this.planInBackground(null);
     return true;
   }
 

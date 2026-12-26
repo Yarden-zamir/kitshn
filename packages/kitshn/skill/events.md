@@ -152,6 +152,7 @@ Each run shows on GitHub as one check of the commit, `kitshn / build` for a subs
 - **The log:** the check holds the last part of it. Its link opens the whole log on your map, for whoever may see it.
 - **Notes on lines of the diff:** print them as in GitHub Actions, at most 50: `echo "::error file=src/a.ts,line=3::no such name"`. `warning` and `notice` work too.
 - **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. That is a new run with a check and a log of its own, and every machine gets its chance again. For `concurrency` it is the newest run, so `cancel-previous` stops the run that goes on. `debounce` and `throttle` do not count for it.
+- **After you edit the build,** each open run starts again with the new settings, in the same check. If the build does not take that commit any more, the check ends with that reason. If you change only the time limit or `notify`, or deploy new code of the function, a run goes on and keeps the limit and the code that it started with.
 - **Everybody who sees the commit reads the check.** Keys show as `[secret]`, paths start at the checkout, and your home folder is `~`. Whatever else the command prints near its end is public in a public repo.
 - The check needs **Checks (write)** of the GitHub App. If you subscribe yourself and not through a deploy of the repo, it also needs `control` on the card. Without them the run goes on, and nothing shows on the commit.
 

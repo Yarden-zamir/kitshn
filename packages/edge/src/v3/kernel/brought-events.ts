@@ -30,6 +30,7 @@ import {
   writesCheck,
   type EventEngine,
   type Subscription,
+  type IsOnline,
 } from "./pubsub.ts";
 import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
@@ -302,6 +303,8 @@ export function landEvents(
   request: string,
   brought: readonly BroughtEvent[],
   now: number,
+  graph: Graph,
+  isOnline: IsOnline,
 ): number {
   let stored = 0;
   for (const { id, spec, needs, old } of brought) {
@@ -312,8 +315,10 @@ export function landEvents(
     if (own && !old!.ended && pressedEnd(sql, own)) continue;
     if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
     if (own && own.id !== id) engine.deleteSubscription(own.id, now);
-    engine.putSubscription(id, owner, spec, now, own?.id === id ? own.createdAt : now, request);
+    const createdAt = own?.id === id ? own.createdAt : now;
+    const stopped = engine.putSubscription(id, owner, spec, now, createdAt, request);
     standsAlso(sql, request, { name: standingName(id), needs });
+    engine.startAgain(graph, id, stopped, now, isOnline);
     stored += 1;
   }
   return stored;
