@@ -1302,7 +1302,10 @@ export function reviewKey(
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
   // The grants of a target name its people, so they miss a group that holds nobody yet.
   const membership =
-    spec.op === "member.set" || spec.op === "member.delete" || spec.op === "device.invite"
+    spec.op === "member.set" ||
+    spec.op === "member.delete" ||
+    spec.op === "device.invite" ||
+    (spec.op === "change.undo" && spec.subjects !== undefined)
       ? membershipContext(graph, subjects, now)
       : undefined;
   // A grant only describes combined requirements, so the exact ones go in beside it.

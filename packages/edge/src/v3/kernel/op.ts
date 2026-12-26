@@ -30,7 +30,15 @@ import {
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
-import { memberGains, memberHeadline, memberLines, memberReview } from "./member-page.ts";
+import {
+  memberGains,
+  memberHeadline,
+  memberLines,
+  memberReview,
+  tokensBack,
+  undoGains,
+  undoLines,
+} from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
@@ -1809,6 +1817,13 @@ async function run(
             return write(null);
           })
       : undefined;
+  /** The people whom an Undo puts back as they were. */
+  const people =
+    call.op === "change.undo"
+      ? (readChange(sql, changeNumber(call.input.changeId))?.patch.filter(
+          (entry) => entry.table === "members" && !createdGuest(entry),
+        ) ?? [])
+      : [];
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -1816,7 +1831,25 @@ async function run(
           storage,
           graph,
           caller,
-          { ...request, tryOut: attempt },
+          {
+            ...request,
+            tryOut: attempt,
+            ...(people.length > 0 && attempt
+              ? {
+                  subjects: people.map(({ id }) => id),
+                  lines: tokensBack(sql, graph, people),
+                  gains: () => {
+                    try {
+                      return undoGains(graph, attempt(), now);
+                    } catch (error) {
+                      // The call itself says why it cannot work, once its caller may know.
+                      if (error instanceof OpFailure) return [];
+                      throw error;
+                    }
+                  },
+                }
+              : {}),
+          },
           paused,
           now,
           plugins.command,
@@ -2445,8 +2478,13 @@ export function gate(
     }
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
-  const gains = call.gains?.() ?? [];
-  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
+  const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  // Nobody is asked for what runs at once.
+  const gains = bare.verdict === "run" ? [] : (call.gains?.() ?? []);
+  const rule =
+    gains.length === 0
+      ? bare
+      : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
   // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
   const verifies =
     rule.verdict === "refuse" &&
@@ -2466,10 +2504,7 @@ export function gate(
           rule,
         );
   if (gated) return gated;
-  if (gains.length > 0 && rule.verdict === "refuse") {
-    const without = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
-    if (without.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
-  }
+  if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -3716,7 +3751,12 @@ export function describeAsk(
   const lines = [
     ...(ask.lead ?? []),
     ...proposal.lines,
-    ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
+    ...(next && op === "change.undo"
+      ? [
+          ...undoLines(graph, next, caller.memberId, allSee(graph, readers, now), now),
+          ...settingsBack(graph, next, names),
+        ]
+      : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
     // An ordinary Ask shows its text, as before.
