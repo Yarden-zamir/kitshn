@@ -488,10 +488,12 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         expect(error).toBeInstanceOf(NoCode);
         expect((error as NoCode).shown).toContain("The fetch of the repository stopped: no data came");
         expect(last - begun).toBeGreaterThan(idleMs * 2);
-        // A git that nobody knows of any more could still write to it, so it goes when it is old.
-        expect(packs(mirror())).toEqual(["tmp_pack_mine"]);
+        // What it got so far goes at once. One that a daemon before left goes when it is old.
+        expect(packs(mirror())).toEqual([]);
+        const old = join(mirror(), "objects", "pack", "tmp_pack_old");
+        writeFileSync(old, "x");
         const hourAgo = new Date(Date.now() - 3_600_000);
-        utimesSync(join(mirror(), "objects", "pack", "tmp_pack_mine"), hourAgo, hourAgo);
+        utimesSync(old, hourAgo, hourAgo);
         const next = world(repo.dir);
         mkdirSync(join(next.data, "repos"));
         renameSync(mirror(), join(next.data, "repos", "shop.git"));
