@@ -1088,9 +1088,9 @@ scenario("an approver reads what a change does to combined access, and approves 
     [
       "member.set",
       { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bob", "alice"] },
-      `person alice@example.com gains view ${terms} on garden via Crew`,
+      `garden through Crew: view ${terms}`,
     ],
-    ["member.delete", { memberId: "crew" }, `person bob@example.com loses view ${terms} on garden via Crew`],
+    ["member.delete", { memberId: "crew" }, `garden through Crew: view ${terms}`],
     ["card.move", { cardId: "shed", toRoomId: "yard" }, `bob loses view ${terms} via Crew on garden`],
     ["room.move", { roomId: "yard", toParentRoomId: "garden" }, `bob gains view ${terms} via Crew on garden`],
     ["card.delete", { cardId: "path" }, `bob loses view ${terms} via Crew on path`],

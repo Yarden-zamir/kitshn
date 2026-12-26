@@ -11,6 +11,7 @@ import {
   getWire,
   isRestrictedVerifier,
   leavesOf,
+  principalOf,
   roomTarget,
   targetKey,
   type CardId,
@@ -41,6 +42,8 @@ export interface CallRequest {
   /** The session proved a passkey (K-1723). */
   readonly passkey: boolean;
   readonly requirements: readonly Requirement[];
+  /** Who gets more by it, so nobody of them approves it. */
+  readonly gains?: readonly MemberId[] | undefined;
 }
 
 export interface Missing {
@@ -157,7 +160,7 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     // An approver with nobody who can answer does not count.
     const approvers = [...asks.keys()].filter((approver) =>
       [...leavesOf(graph, approver)].some((id) =>
-        isApprover(graph, id, approver, request.caller, asks.get(approver)!),
+        isApprover(graph, id, approver, request.caller, asks.get(approver)!, request.gains),
       ),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
@@ -251,6 +254,10 @@ export interface AnswerRequest {
     /** A one-use request to create a specific Wire on the approver's authority. */
     readonly requestedWire?: WireGrant | undefined;
     readonly requirements: readonly Requirement[];
+    /** Who gets more by it. */
+    readonly gains?: readonly MemberId[] | undefined;
+    /** The approvers when somebody asked. Whoever became one since does not count. Missing: in an older request. */
+    readonly counts?: readonly MemberId[] | undefined;
   };
   /** The Wire that a timed or permanent approval creates; null for a one-shot approval. */
   readonly grant: GrantShape | null;
@@ -266,7 +273,15 @@ export const mayApprove = (
   approver: MemberId,
   ask: AnswerRequest["ask"],
   now: number,
-): boolean => isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now));
+): boolean => {
+  const principal = (id: MemberId) => (graph.members.has(id) ? principalOf(graph, id).id : null);
+  // Another login of the same person counts as that person.
+  const then = ask.counts?.some((id) => principal(id) === principal(approver)) ?? true;
+  return (
+    then &&
+    isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now), ask.gains)
+  );
+};
 
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that
@@ -311,6 +326,32 @@ export const isGraphGated = (op: OpName): op is GraphGatedOp =>
 export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
+
+/**
+ * What somebody can do who controls all of kitshn only for one of these operations: `true` where that leads to the
+ * control of everything. Each operation that always needs the top Room stands here, and each that shares access. A test
+ * goes through all operations, so a new one has to say it.
+ */
+export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
+  // They put somebody into any group, also the one of the owners.
+  "member.set": true,
+  "device.invite": true,
+  // It brings back any right that somebody had, also their own.
+  "change.undo": true,
+  "member.delete": false,
+  "device.revoke": false,
+  "wire.delete": false,
+  "machine.join": false,
+  "pause.set": false,
+  "room.create": false,
+  "room.turn_into_room": false,
+  "identity.set": false,
+  "github.link_repo": false,
+  // Nobody shares more than they hold themselves (`capWire`).
+  "wire.set": false,
+  "wire.share": false,
+  "organize.createRoomAndMove": false,
+};
 
 /** What creating a Member needs, in `member.set`, a first deploy and a share alike. */
 export const ENROLL_REQUIREMENT: Requirement = {

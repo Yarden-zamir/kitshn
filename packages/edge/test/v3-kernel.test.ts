@@ -1185,14 +1185,15 @@ describe("Asks", () => {
     };
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
     const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
-    expect(effects).toEqual(
-      expect.arrayContaining([
-        "Sign-in · person bob@example.com → person new@example.com",
-        "person bob@example.com loses control with passkey on lab via bob",
-        "person new@example.com gains view on team via crew",
-        "person new@example.com gains approval duty for ci · use with approval from crew on team via crew",
-      ]),
-    );
+    expect(effects).toEqual([
+      "Whoever signs in as new@example.com then acts as bob, and bob@example.com no longer does.",
+      "bob can then approve requests for: team",
+      "bob gets: lab (control), team (view)",
+      // The exact terms are folded.
+      "lab through bob: control with passkey",
+      "team through crew: view",
+      "Approves for team: requests of ci",
+    ]);
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
@@ -1219,6 +1220,7 @@ describe("Asks", () => {
       return (await (await request(object, "ana", `/api/asks/${askId}`)).json()) as {
         text: string;
         effects: string[];
+        decision: { headline: string };
       };
     };
     const empty = await view({
@@ -1228,18 +1230,19 @@ describe("Asks", () => {
       memberIds: [],
     });
     expect(empty.text).toBe('create a group named "family and friends (public)"');
-    expect(empty.effects).toEqual(['Create empty group "family and friends (public)"']);
+    expect(empty.decision.headline).toBe('Create the group "family and friends (public)"');
+    expect(empty.effects).toEqual([]);
     const filled = await view({ memberId: null, kind: "set", name: "Team", memberIds: ["bob"] });
     expect(filled.text).toBe("create a group named Team");
-    expect(filled.effects.slice(0, 2)).toEqual(["Create group Team", "Add bob to Team"]);
+    expect(filled.decision.headline).toBe("Create the group Team with bob");
+    expect(filled.effects).toEqual(["bob gets nothing yet."]);
     const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", memberIds: [] });
     expect(renamed.text).toBe('update the group crew named "Crew mates"');
-    expect(renamed.effects).toEqual(['Rename crew → "Crew mates"']);
-    // Only a null memberId creates: an unknown id says update, and no effect claims a creation.
-    const ghost = await view({ memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] });
-    expect(ghost.text).toBe("update the group ghost named Ghosts");
-    expect(ghost.effects.filter((line) => line.startsWith("Create"))).toEqual([]);
-    for (const each of [empty, filled, renamed, ghost]) {
+    expect(renamed.decision.headline).toBe('Rename crew to "Crew mates"');
+    // Only a null memberId creates. Nobody is asked about a Member that is not there.
+    const ghost = { memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] };
+    expect((await op(object, "agent", "member.set", ghost)).body.error).toMatchObject({ code: "not-found" });
+    for (const each of [empty, filled, renamed]) {
       expect(each.text).not.toContain("(none)");
       expect(each.text).not.toMatch(/set the set/);
     }

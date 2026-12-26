@@ -16,6 +16,8 @@ export const mapOperations = [
   "card.set_place",
   "card.set_capability",
   "card.remove_capability",
+  "member.set",
+  "member.delete",
   "place.set_ingress",
   "place.set_mesh",
   "place.set_local_network",

@@ -38,6 +38,8 @@ export interface VerificationSettings {
 export interface PolicyCall {
   readonly caller: MemberId;
   readonly requirements: readonly Requirement[];
+  /** Who gets more by it, so nobody of them approves it. */
+  readonly gains?: readonly MemberId[] | undefined;
   readonly requestedWire?: PolicyGrant;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
@@ -202,7 +204,7 @@ export function buildWirePolicy(
         return members.filter(
           (leaf) =>
             leaf !== EVERYONE_MEMBER_ID &&
-            isApprover(graph, leaf, memberId, caller, self) &&
+            isApprover(graph, leaf, memberId, caller, self, call.gains) &&
             canAnswer(leaf, needs),
         );
       });

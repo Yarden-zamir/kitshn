@@ -154,7 +154,7 @@ it("says that a group opens its Wires to the internet when Everyone joins it", a
     asks: "ana",
   });
   show(await ask("member.set", { memberId: "crew", kind: "set", name: "crew", memberIds: ["everyone"] }));
-  expect(open()).toMatch(/everyone everyone gains view on Team/);
+  expect(open()).toMatch(/gets: Team \(view\)/);
   expect(pill("Access forever")).toBe(true);
 });
 

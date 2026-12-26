@@ -7,6 +7,7 @@ import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { AccessEnds, AskDoes, AskSays, AskWho, askLinks, type AskNav } from "./AskParts.tsx";
 import {
+  aboutPeople,
   accessText,
   exactEnd,
   changesOf,
@@ -400,7 +401,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       pills={
         <>
           {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}
-          {!ask.lasting && (
+          {!ask.lasting && !aboutPeople(ask.op) && (
             <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
               {targetName(ask)}
             </Pill>
@@ -427,7 +428,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !aboutPeople(ask.op) && <Pill icon="undo">Undo by hand</Pill>}
         </>
       }
       lead={leadOf(decision)}

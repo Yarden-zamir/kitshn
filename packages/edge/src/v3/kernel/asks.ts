@@ -26,13 +26,11 @@ import {
   getLeaf,
   childrenOf,
   type OpInput,
-  type Member,
   effectiveAudience,
   wantWords,
   effectiveWires,
   isActive,
   endText,
-  isGuest,
   mayHoldDuty,
   isRestrictedVerifier,
   opPatternCovers,
@@ -90,7 +88,6 @@ import {
 import { oneForAll, quoted, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
-import { automaticMemberships } from "../db/schema.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -284,6 +281,10 @@ const AskSpec = Schema.Struct({
   jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
+  /** Who could approve it when somebody asked, by their logins. Whoever becomes an approver later does not count. */
+  counts: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Who gets more by it, so they do not approve it (`memberGains`). */
+  gains: Schema.optionalKey(Schema.Array(Schema.String)),
   /** A computer used the join code that this approval gave. */
   codeUsed: Schema.optionalKey(Schema.Literal(true)),
   /**
@@ -746,6 +747,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             caller: ask.caller as MemberId,
             passkey: spec.callerPasskey ?? false,
             approverId: ask.approver as MemberId,
+            counts: spec.counts as readonly MemberId[] | undefined,
+            gains: spec.gains as readonly MemberId[] | undefined,
             requirements: spec.requirements,
             requestedWire: requestedGrant(spec),
           },
@@ -1069,6 +1072,8 @@ export const leafCanAnswer = (
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
+      gains: spec.gains as readonly MemberId[] | undefined,
       requestedWire: requestedGrant(spec),
     },
     [spec.requirements],
@@ -1096,6 +1101,8 @@ export function approvalProblem(
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
+      gains: spec.gains as readonly MemberId[] | undefined,
       requirements: [...spec.requirements, ...added],
     },
     viewer,
@@ -1164,7 +1171,7 @@ const requirementsOf = (graph: Graph, grant: Permission) => {
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
 /** Every approval that a Wire needs. A combined Wire can need several. */
-const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
+export const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
   requirementsOf(graph, wire)?.filter((row) => row.kind === "approval") ??
   (wire.asks === null ? [] : [{ memberId: wire.asks, self: wire.self !== false }]);
 const approversOf = (graph: Graph, wire: Permission) =>
@@ -1188,7 +1195,7 @@ const termsOf = (graph: Graph, grant: Permission) => {
     approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
   ].filter((term) => term !== null);
 };
-const permission = (graph: Graph, grant: Permission) =>
+export const permission = (graph: Graph, grant: Permission) =>
   [
     grant.level,
     grant.ops?.join(", "),
@@ -1234,107 +1241,6 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
       (wire) => isActive(wire, now) && [wire.who, ...approversOf(graph, wire)].some((id) => ids.has(id)),
     ),
   };
-}
-
-/** Describe changes to each Wire, including alternate membership paths and approval duties. */
-export function memberReview(
-  sql: SqlStorage,
-  ordinary: Graph,
-  input: OpInput<"member.set"> | OpInput<"member.delete">,
-  now: number,
-) {
-  const graph = reviewGraph(ordinary);
-  const id = input.memberId ?? (crypto.randomUUID() as MemberId);
-  const before = graph.members.get(id);
-  const next = "kind" in input ? input : null;
-  const lines: AskLine[] = [];
-  const gained: Wire[] = [];
-  const add = (text: string) => lines.push(line.change(text));
-  const children = next?.kind === "identity" ? next.leafIds : next?.kind === "set" ? next.memberIds : [];
-  const previous = before ? childrenOf(before) : [];
-  const guest = next?.kind === "leaf" && isGuest(before) && next.guest !== false;
-  const auto = new Set(
-    next?.kind === "leaf" ? automaticMemberships(sql, next.verifier, next.externalId, guest) : [],
-  );
-  const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
-  const name = (key: MemberId) => showValue(nameOf(graph, key));
-  // Say what the Member becomes first, so a new empty group still shows a change. Only a null memberId creates one,
-  // as the Ask text says (`kernelAskContext`).
-  if (next !== null && input.memberId === null)
-    add(
-      next.kind === "set"
-        ? (children.length ? "Create group " : "Create empty group ") + showValue(next.name)
-        : "Create " + (next.kind === "identity" ? "account " : "Member ") + showValue(next.name),
-    );
-  if (next !== null && before !== undefined && before.name !== next.name)
-    add("Rename " + showValue(before.name) + " → " + showValue(next.name));
-  if (next !== null && isGuest(before) && !guest)
-    add("Make the guest " + name(id) + " a full Member, who stays when shares end.");
-  for (const child of previous)
-    if (!children.includes(child)) add("Remove " + name(child) + " from " + name(id));
-  for (const child of children)
-    if (!previous.includes(child)) add("Add " + name(child) + " to " + showValue(next!.name));
-  const login = (leaf: Pick<Extract<Member, { kind: "leaf" }>, "verifier" | "externalId">) =>
-    leaf.verifier + " " + showValue(leaf.externalId);
-  const oldLogin = before?.kind === "leaf" ? login(before) : null;
-  const newLogin = next?.kind === "leaf" ? login(next) : null;
-  if (oldLogin !== newLogin) add("Sign-in · " + (oldLogin ?? "none") + " → " + (newLogin ?? "none"));
-  if (next === null)
-    lines.push(
-      line.final("Delete " + name(id) + " and its direct Wires and requests. Undo cannot restore requests."),
-    );
-  const members = new Map(graph.members);
-  members.delete(id);
-  if (next?.kind === "leaf")
-    members.set(id, {
-      kind: "leaf",
-      id,
-      name: next.name,
-      verifier: next.verifier,
-      externalId: next.externalId,
-      ...(guest ? { guest } : {}),
-    });
-  if (next?.kind === "set") members.set(id, { kind: "set", id, name: next.name, memberIds: children });
-  if (next?.kind === "identity")
-    members.set(id, { kind: "identity", id, name: next.name, leafIds: children });
-  for (const group of members.values()) {
-    if (group.kind !== "set" || group.managedBy?.plugin !== "kernel") continue;
-    const memberIds = group.memberIds.filter((child) => child !== id);
-    if (auto.has(group.id)) memberIds.push(id);
-    members.set(group.id, { ...group, memberIds });
-  }
-  const logins = (all: ReadonlyMap<MemberId, Member>, root: MemberId) => {
-    const result = new Map<string, boolean>();
-    const visit = new Set([root]);
-    for (const key of visit) {
-      const member = all.get(key);
-      if (member?.kind === "leaf") result.set(login(member), member.verifier === "everyone");
-      else if (member) for (const child of childrenOf(member)) visit.add(child);
-    }
-    return result;
-  };
-  for (const wire of membershipContext(graph, subjects, now).wires) {
-    const describe = (key: MemberId, duty: boolean) => {
-      const prior = logins(graph.members, key);
-      const after = logins(members, key);
-      const detail =
-        (duty ? "approval duty for " + name(wire.who) + " · " : "") +
-        permission(graph, wire) +
-        " on " +
-        label(graph, wire) +
-        " via " +
-        name(key);
-      for (const who of prior.keys()) if (!after.has(who)) add(who + " loses " + detail);
-      for (const [who, everyone] of after) {
-        if (prior.has(who)) continue;
-        lines.push(line[everyone && !duty ? "open" : "change"](who + " gains " + detail));
-        if (!duty) gained.push(wire);
-      }
-    };
-    describe(wire.who, false);
-    for (const approver of approversOf(graph, wire)) describe(approver, true);
-  }
-  return { subjects, lines, gained };
 }
 
 /** What a request decides on, so that it ends when one of these is another one: who asks, whom it names, and the parts of

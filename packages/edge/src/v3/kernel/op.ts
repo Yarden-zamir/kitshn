@@ -24,10 +24,20 @@ import {
   tryOut,
   type OperationRequest,
   type SeveralCall,
-  CODE,
+  codeText,
+  GIVES_CODE,
+  ONLY_GAINERS,
   requestedAt,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import {
+  memberGains,
+  memberHeadline,
+  memberLines,
+  memberReview,
+  readsOf,
+  reviewedFor,
+} from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
@@ -217,6 +227,7 @@ import * as store from "../db/store.ts";
 import { iconProblem, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
+  type Reviewed,
   checksCallerItself,
   PluginError,
   UnconfirmedCall,
@@ -246,7 +257,6 @@ import {
   proposedEffects,
   COMPARES_MAP,
   type Proposal,
-  memberReview,
   fingerprint,
   readsAsk,
   askAudience,
@@ -1606,21 +1616,27 @@ async function run(
     kernelOps[call.op];
   // `bindDrop` lets a page name nothing but its Room, address and files. Its request says the first two in its own lines.
   const pageDraft = draft?.siteDrop;
-  const inputs: Inputs = pageDraft
+  const inputs: Inputs | undefined = pageDraft
     ? () => pageFiles(pageDraft.files)
     : call.op === "machine.join"
       ? // Its title says the inputs.
-        (names) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, now)
-      : changeInputs(call, { shows: shows ?? {}, ask });
+        (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
+      : call.op === "member.set" || call.op === "member.delete"
+        ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
+          undefined
+        : changeInputs(call, { shows: shows ?? {}, ask });
   const request = {
     op: call.op,
     text,
     hash,
     requirements,
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
-    inputs,
+    ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
+    ...(call.op === "member.set" || call.op === "member.delete"
+      ? { headline: memberHeadline(sql, graph, call.input) }
+      : {}),
     // Two requests for the notes and the icon of a card do not touch each other.
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
@@ -1690,7 +1706,9 @@ async function run(
           beforeAsk: () => checkShare(graph, share, now),
         }
       : {}),
-    ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+    ...(call.op === "member.set" || call.op === "member.delete"
+      ? { memberChange: call.input, gains: () => memberGains(sql, graph, call.input, now) }
+      : {}),
     ...(call.op === "machine.join" && call.input.placeId !== undefined
       ? {
           beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
@@ -1843,7 +1861,7 @@ async function run(
           hash,
           requirements,
           after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
-          inputs,
+          ...(inputs ? { inputs } : {}),
           recheckOnly: true,
         },
         false,
@@ -2338,11 +2356,11 @@ export function gate(
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     /** What the call sends, in the words of its contract. The op may not leave it out. */
-    inputs: Inputs;
+    inputs?: Inputs;
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
     named?: (names: AskNames) => string;
-    oneTimeReview?: () => readonly AskLine[];
+    oneTimeReview?: () => Reviewed;
     /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
@@ -2350,6 +2368,8 @@ export function gate(
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
+    /** Who gets more by it, so they do not approve it. */
+    gains?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
@@ -2433,7 +2453,8 @@ export function gate(
     }
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
-  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  const gains = call.gains?.() ?? [];
+  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
   // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
   const verifies =
     rule.verdict === "refuse" &&
@@ -2442,8 +2463,21 @@ export function gate(
     askableVerdict(graph, { ...asker, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
       .verdict === "run";
   const gated =
-    rule.verdict === "run" || verifies ? null : several?.({ ...call, personPasskey: false }, rule);
+    rule.verdict === "run" || verifies
+      ? null
+      : several?.(
+          {
+            ...call,
+            personPasskey: false,
+            gaining: gains,
+          },
+          rule,
+        );
   if (gated) return gated;
+  if (gains.length > 0 && rule.verdict === "refuse") {
+    const without = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+    if (without.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
+  }
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -2466,7 +2500,7 @@ export function gate(
     !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
-  const lines = call.oneTimeReview?.();
+  const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
   const personAsks =
@@ -2511,7 +2545,7 @@ export function gate(
     storage,
     graph,
     caller,
-    { ...call, needsPerson, personAsks, reviewed: lines },
+    { ...call, needsPerson, personAsks, review },
     verdict,
     paused,
     now,
@@ -2527,7 +2561,7 @@ function askOne(
   call: Parameters<typeof gate>[3] & {
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
-    readonly reviewed: readonly AskLine[] | undefined;
+    readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
   paused: boolean,
@@ -2535,7 +2569,7 @@ function askOne(
   command?: Command,
   ended?: string,
 ): Gated {
-  const { needsPerson, personAsks, reviewed: lines, wireChange: wire } = call;
+  const { needsPerson, personAsks, review, wireChange: wire } = call;
   // A shared identity never looks up an approval by input alone. First calls always mint their own token.
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
@@ -2556,11 +2590,21 @@ function askOne(
     decodeSpec(approval.spec).sources === sources &&
     // The run compares all of such a page with what really happens (`OtherMap`).
     ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
+      // Without such lines, the review alone binds it (`reviewKey`).
+      call.inputs === undefined ||
       saysTheSame(
         approval,
         call.inputs,
         askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
         allSee(graph, approval.approver as MemberId, now),
+        reviewedFor(review, () =>
+          readsOf(
+            storage.sql,
+            graph,
+            { op: call.op, readers: approval.approver as MemberId, caller: caller.memberId },
+            now,
+          ),
+        ),
       ))
   ) {
     command?.requireExactAsk(approval.id);
@@ -2624,8 +2668,9 @@ function askOne(
               ],
             }
           : {}),
-        ...(lines ? { oneUse: true, lines: [...(call.lines ?? []), ...lines] } : {}),
+        ...(review ? { oneUse: true, review } : {}),
         ...(call.joins ? { subjects: call.joins() } : {}),
+        ...(call.gains ? { gaining: call.gains() } : {}),
         personPasskey: needsPerson,
         personAsks,
         pending,
@@ -3067,6 +3112,7 @@ async function runPrepared(
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
               : {}),
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
+            ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
@@ -3569,6 +3615,8 @@ export interface Describing {
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
+  /** What the op says in its one-time review. */
+  review?: Reviewed | undefined;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
   headline?: string | ((names: AskNames) => string);
@@ -3579,6 +3627,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
 }
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
@@ -3603,6 +3652,7 @@ export function describeAsk(
   const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
+  const reads = () => readsOf(sql, graph, { op, readers, caller: caller.memberId }, now);
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
@@ -3639,6 +3689,7 @@ export function describeAsk(
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.share ? { share: ask.share } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
@@ -3665,7 +3716,10 @@ export function describeAsk(
   };
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
-    member ??
+    (member && {
+      lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, reads(), now),
+      gained: member.gained,
+    }) ??
     (approver === null && isDeploy(op)
       ? { lines: [], gained: [] }
       : proposedEffects(
@@ -3683,6 +3737,7 @@ export function describeAsk(
     ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
+    ...reviewedFor(ask.review, reads),
     // An ordinary Ask shows its text, as before.
     ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];
@@ -3796,8 +3851,29 @@ export function createAsk(
       needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
     })),
   };
+  const logins = leavesOf(graph, approver);
   const spec: AskSpec = {
     ...base,
+    // A sign-in of anybody has no such list.
+    ...(logins.has(EVERYONE_MEMBER_ID)
+      ? {}
+      : {
+          // Another login of the caller is in the group too, but may not approve it now, so also not later.
+          counts: [...logins].filter((id) =>
+            mayApprove(
+              graph,
+              id,
+              {
+                caller: caller.memberId,
+                passkey: caller.passkey,
+                approverId: approver,
+                requirements: base.requirements,
+                gains: base.gains as readonly MemberId[] | undefined,
+              },
+              now,
+            ),
+          ),
+        }),
     ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
       ? { answerable: true }
       : {}),
@@ -4200,9 +4276,10 @@ export function askableVerdict(
   askable: readonly Requirement[],
   now: number,
   share?: Share,
+  gains?: readonly MemberId[],
 ): Run | AskVerdict | Refuse {
   if (share) return shareVerdict(graph, { caller, passkey }, requirements, share, now);
-  const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
+  const verdict = evaluateRule(graph, { caller, passkey, requirements, gains }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
     !verdict.missing.every(({ requirement }) =>
@@ -4240,6 +4317,8 @@ export const approverStillMay = (
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
       approverId: ask.approver as MemberId,
+      counts: spec.counts as readonly MemberId[] | undefined,
+      gains: spec.gains as readonly MemberId[] | undefined,
       requirements: spec.answer!.requirements ?? spec.requirements,
     },
     now,
@@ -4295,6 +4374,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
     spec.askable ?? [],
     now,
     spec.share,
+    spec.gains as readonly MemberId[] | undefined,
   );
   const verdict =
     spec.personAsks && rule.verdict === "run"
@@ -4330,9 +4410,12 @@ function saysTheSame(
   inputs: Inputs,
   names: AskNames,
   sees: Parameters<Inputs>[2],
+  /** The lines that the op gives itself (`oneTimeReview`). They can stand in the details and are no input either. */
+  reviewed: readonly AskLine[] = [],
 ): boolean {
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
+  const own = new Set([STORES_RECIPE, ...reviewed.map(({ text }) => text)]);
   const { effects = [], kinds = [], headline } = spec;
   // As the page says them, with one line for what is true for several things.
   const now = new Set(
@@ -4340,7 +4423,7 @@ function saysTheSame(
   );
   // `createAsk` leaves out an input that another line says already.
   return (
-    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || text === STORES_RECIPE) &&
+    effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text) || own.has(text)) &&
     [...now].every((text) => effects.includes(text))
   );
 }
@@ -4410,6 +4493,8 @@ export function reusable(
           caller: ask.caller as MemberId,
           passkey: spec.callerPasskey ?? false,
           approverId: ask.approver as MemberId,
+          counts: spec.counts as readonly MemberId[] | undefined,
+          gains: spec.gains as readonly MemberId[] | undefined,
           requirements: answer.requirements,
           requestedWire: requestedGrant(spec),
         },
@@ -4759,6 +4844,8 @@ async function answer(
           caller: askCaller,
           passkey: spec.callerPasskey ?? false,
           approverId,
+          counts: spec.counts as readonly MemberId[] | undefined,
+          gains: spec.gains as readonly MemberId[] | undefined,
           requirements: allRequirements,
           requestedWire: requestedGrant(spec),
         },
@@ -4913,6 +5000,8 @@ async function answer(
                   caller: askCaller,
                   passkey: spec.callerPasskey ?? false,
                   approverId,
+                  counts: spec.counts as readonly MemberId[] | undefined,
+                  gains: spec.gains as readonly MemberId[] | undefined,
                   requirements: allRequirements,
                 },
               },
@@ -4952,6 +5041,17 @@ async function answer(
   return { result: { ok: true, data }, events };
 }
 
+/** What nobody can start any more once its approval is taken back. The approval itself gave nothing yet. */
+const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
+  "wire.set",
+  "wire.share",
+  "wire.delete",
+  "machine.join",
+  "member.set",
+  "member.delete",
+  "device.invite",
+  "device.revoke",
+]);
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
@@ -4963,10 +5063,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
     if (
-      (spec.op === "wire.set" ||
-        spec.op === "wire.share" ||
-        spec.op === "wire.delete" ||
-        spec.op === "machine.join") &&
+      TAKEN_BACK_UNUSED.has(spec.op) &&
       spec.answer?.duration === "once" &&
       !spec.answer.grants?.length &&
       spec.usedAt === null &&
@@ -5082,8 +5179,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
-      if (spec.usedAt !== null && spec.op === "machine.join")
-        return step(CODE[codeOf(sql, ask.id, now)], { kind: "verify", reason: "consumed" });
+      if (spec.usedAt !== null && GIVES_CODE.has(spec.op))
+        return step(codeText(spec.op, codeOf(sql, ask.id, now)), { kind: "verify", reason: "consumed" });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",

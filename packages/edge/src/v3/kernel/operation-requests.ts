@@ -56,7 +56,8 @@ import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { codeOf, endCode } from "./join.ts";
 import { recipeLine } from "./run-approvals.ts";
-import type { Found } from "../plugins/contract.ts";
+import { readsOf, reviewedFor } from "./member-page.ts";
+import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
@@ -332,6 +333,9 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** What the page says about a call of its own kind, and whom it names (`callOp`). Only after somebody can be asked. */
+  readonly oneTimeReview?: (() => Reviewed) | undefined;
+  readonly joins?: (() => readonly MemberId[]) | undefined;
   /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
@@ -425,8 +429,14 @@ export function gateSeveral(
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
   const maintenance = requestMaintenance(s, operationKernel(hooks));
   const readers = call.requirements.every((need) => exists(graph, need))
-    ? maintenance.readers(caller.memberId, call.requirements, s.now())
+    ? maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining)
     : null;
+  if (
+    call.gaining?.length &&
+    !readers?.length &&
+    maintenance.readers(caller.memberId, call.requirements, s.now())?.length
+  )
+    throw new OpFailure("refused", ONLY_GAINERS);
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
@@ -461,7 +471,14 @@ export function gateSeveral(
     ...call,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
-    lines: [...(call.lines ?? []), ...recipeLine(op, asks)],
+    lines: [
+      ...(call.lines ?? []),
+      ...reviewedFor(call.oneTimeReview?.(), () =>
+        readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
+      ),
+      ...recipeLine(op, asks),
+    ],
+    ...(call.joins ? { subjects: call.joins() } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };
@@ -655,6 +672,9 @@ function mayGoOn(s: Sessions, id: string, login: OperationRequest["login"]) {
   );
 }
 
+/** Nobody approves what gives them more. Said before anybody is asked. */
+export const ONLY_GAINERS =
+  "Refused: everybody who could approve this would get more by it themselves. Ask somebody who controls all of kitshn.";
 /** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
@@ -1019,7 +1039,7 @@ export function requestCommand(
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(restart?.why ? { why: restart.why } : {}),
-    ...(stored?.review.spec.op === "machine.join" && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
+    ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
 
@@ -1078,7 +1098,7 @@ export async function requestStatus(
                 STATUS.cancelled[2],
               ]
             : code
-              ? [STATUS.consumed[0], CODE[code], STATUS.consumed[2]]
+              ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
               : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
@@ -1104,12 +1124,17 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
-/** What became of the join code that a request gave. */
-export const CODE: Record<NonNullable<RequestView["code"]>, string> = {
-  open: "It gave a code for a machine. No computer has used the code yet.",
-  used: "It gave a code for a machine, and a computer used it.",
-  ended: "No computer joined with it, and it gives no way in any more. The next call asks again.",
-};
+/** The operations that give a code, which rests on its approval until somebody uses it. */
+export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
+/** What became of the code that a request gave. */
+export function codeText(op: string, code: NonNullable<RequestView["code"]>): string {
+  const [what, who] = op === "device.invite" ? ["device", "device"] : ["machine", "computer"];
+  return {
+    open: `It gave a code for a ${what}. No ${who} has used the code yet.`,
+    used: `It gave a code for a ${what}, and a ${who} used it.`,
+    ended: `No ${who} joined with it, and it gives no way in any more. The next call asks again.`,
+  }[code];
+}
 const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. The one who asked has not started it yet.",
   starts: "Everybody approved. kitshn starts it now.",

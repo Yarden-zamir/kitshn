@@ -266,6 +266,21 @@ export function namedGraph(
   return named;
 }
 
+/** `reviewGraph` for lines that somebody reads who does not manage the Members: no address of a person. */
+export function withoutAddresses(graph: Graph): Graph {
+  const review = reviewGraph(graph);
+  const members = new Map(
+    [...review.members].map(([id, each]) => [
+      id,
+      each.kind === "leaf" && each.verifier === "person" ? { ...each, externalId: "" } : each,
+    ]),
+  );
+  const shown = { ...review, members };
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(shown, recorded);
+  return shown;
+}
+
 /**
  * The graph for a passkey login that an Ask recorded at `provedAt`. The proof of a combined Wire ends after its window,
  * so an old one no longer opens that Wire. A Wire of the older kind asks for a passkey once, at the call or the answer.

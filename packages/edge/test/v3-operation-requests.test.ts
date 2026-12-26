@@ -82,6 +82,7 @@ async function setup(storage: DurableObjectStorage) {
       body: id === "repo" ? { repoId: "123" } : {},
     });
   store.putMember(sql, { kind: "set", id: "reviewers", body: {} });
+  store.putMember(sql, { kind: "set", id: "leavers", body: { name: "Leavers" } });
   store.addMemberEdge(sql, "reviewers", "owner");
   store.putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
   store.putCard(sql, {
@@ -627,6 +628,8 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
 const changes: Record<(typeof mapOperations)[number], object> = {
   "room.rename": { roomId: "garden", name: "Orchard" },
+  "member.set": { kind: "set", memberId: null, name: "Crew", memberIds: [] },
+  "member.delete": { memberId: "leavers" },
   "card.look": { cardId: "apple", ops: ["jobs.list"] },
   "card.look_end": { cardId: "apple", request: "r1" },
   "card.set_tags": { cardId: "apple", tags: ["archived"] },

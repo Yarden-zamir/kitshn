@@ -24,10 +24,7 @@ import {
   type OpInput,
   type Requirement,
   type RoomId,
-  type Said,
   type Target,
-  type Wire,
-  atLeast,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
@@ -40,6 +37,8 @@ import { decodeSpec } from "./asks.ts";
 import { isGone } from "./ask-state.ts";
 import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
+import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
+import { type Sees, named, places } from "./member-page.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
@@ -148,7 +147,7 @@ export interface JoinContext {
   readonly prepare: () => Promise<unknown>;
 }
 /** It throws when kitshn cannot tell now. */
-type Holds = (request: string, now: number) => boolean;
+export type Holds = (request: string, now: number) => boolean;
 
 /** What the Durable Object does after a join route: push the change, and make the daemon of a place connect again. */
 export interface JoinAnswer {
@@ -246,16 +245,32 @@ function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type,
   if (record.token !== undefined) orphan(sql, record.token.id, now);
 }
 
-/** The requests of several people whose codes nobody used yet. */
+/** The requests whose codes nobody used yet: of machines, and of phones and desktop apps. */
 export const codeRequests = (sql: SqlStorage): readonly string[] =>
-  joinRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
+  codeRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
 /** Ends the unused codes that `ends` names, for good, and returns them. */
 export function endCodes(sql: SqlStorage, now: number, ends: (record: Unused) => boolean): readonly Unused[] {
-  const over = joinRows(sql).filter(({ record }) => ends(record));
-  for (const { hash, record } of over) dropJoin(sql, hash, record, now);
+  const over = codeRows(sql).filter(({ record }) => ends(record));
+  for (const { drop } of over) drop(now);
   return over.map(({ record }) => record);
 }
-type Unused = typeof JoinRecord.Type;
+/** What ends a code, whatever it lets in. */
+type Unused = Pick<
+  typeof JoinRecord.Type,
+  "request" | "login" | "signIn" | "createdBy" | "createdAt" | "expiresAt" | "placeId"
+>;
+const codeRows = (
+  sql: SqlStorage,
+): readonly { readonly record: Unused; readonly drop: (now: number) => void }[] => [
+  ...joinRows(sql).map(({ hash, record }) => ({
+    record,
+    drop: (now: number) => dropJoin(sql, hash, record, now),
+  })),
+  ...inviteRows(sql).map(({ hash, record }) => ({
+    record: { ...record, createdAt: record.expiresAt - DEVICE_INVITE_TTL_MS },
+    drop: () => store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash),
+  })),
+];
 /** Ends the unused code of this request. Whether there was one. */
 export const endCode = (sql: SqlStorage, request: string, now: number): boolean =>
   endCodes(sql, now, (record) => record.request === request).length > 0;
@@ -263,7 +278,7 @@ function usedIn(sql: SqlStorage, request: string): boolean {
   const ask = store.getAsk(sql, request);
   return (ask === null ? operationReference(sql, request) : decodeSpec(ask.spec))?.codeUsed === true;
 }
-function noteUsed(sql: SqlStorage, request: string) {
+export function noteUsed(sql: SqlStorage, request: string) {
   if (store.getAsk(sql, request) === null)
     return changeReference(sql, request, "json_set(projection,'$.codeUsed',json('true'))");
   sql.exec("UPDATE asks SET spec=json_set(spec,'$.codeUsed',json('true')) WHERE id=?", request);
@@ -292,7 +307,7 @@ export function codeHolds(
 export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
   usedIn(sql, request)
     ? "used"
-    : joinRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
+    : codeRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
       ? "open"
       : "ended";
 
@@ -564,6 +579,23 @@ async function provision(
 
 /** The codes that a trade uses now. In memory: after a restart no trade runs, and each code still works. */
 const trading = new Set<string>();
+/**
+ * One trade of a code at a time. The code stays in the database meanwhile, so whatever ends codes finds it there. The
+ * trade reads it again in the transaction that uses it up.
+ */
+export async function tradeOnce(
+  hash: string,
+  busy: string,
+  trade: () => Promise<JoinAnswer>,
+): Promise<JoinAnswer> {
+  if (trading.has(hash)) return answer(refuse(409, busy));
+  trading.add(hash);
+  try {
+    return await trade();
+  } finally {
+    trading.delete(hash);
+  }
+}
 
 /**
  * Public route (K-602, K-1703): trades a join code, once and before it ends, for the sealed machine secrets. The trade
@@ -589,9 +621,28 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   if (record instanceof Response) return answer(record);
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
-  if (trading.has(hash))
-    return answer(refuse(409, "Another computer uses this join code now. Each code connects one computer."));
-  trading.add(hash);
+  return tradeOnce(hash, "Another computer uses this join code now. Each code connects one computer.", () =>
+    connect(request, context, account, { code, hash, publicKey, record }),
+  );
+}
+
+async function connect(
+  request: Request,
+  { storage, holds }: JoinContext,
+  account: AccountApi,
+  {
+    code,
+    hash,
+    publicKey,
+    record,
+  }: {
+    readonly code: string;
+    readonly hash: string;
+    readonly publicKey: NonNullable<ReturnType<typeof parsePublicKey>>;
+    readonly record: typeof JoinRecord.Type;
+  },
+): Promise<JoinAnswer> {
+  const sql = storage.sql;
   const made = new Map<string, Retired["kind"]>();
   try {
     // A code from before `machine.join` named its place, or with no pre-made token, makes them here.
@@ -617,7 +668,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     // The time of the commit: a timed Wire of the maker, or the code, can end while Cloudflare answers.
     const now = Date.now();
     const done = storage.transactionSync(() => {
-      const current = readCode(sql, hash, now, context.holds);
+      const current = readCode(sql, hash, now, holds);
       if (current instanceof Response)
         return current.status === 404
           ? refuse(
@@ -643,7 +694,6 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
     made.clear();
     return answer(Response.json(box), done, record.again ? placeId : null);
   } finally {
-    trading.delete(hash);
     // The alarm ends what a failed trade made, and tries again while Cloudflare refuses.
     for (const [id, kind] of made) retire(sql, id, kind, Date.now());
   }
@@ -702,24 +752,6 @@ function addMachine(
   return commit(sql, writer, record.createdBy as MemberId, `machine.join ${name} ${placeId}`, now, null);
 }
 
-const SHOWN = 4;
-/**
- * Some names, and how many more there are. What somebody who reads this may not see only counts: its name is its ID.
- * `after` says more about one that shows.
- */
-function named(
-  ids: Iterable<string>,
-  name: (id: string) => Said,
-  [one, many]: readonly [string, string],
-  after: (id: string) => Said = () => said``,
-) {
-  const all = [...new Set(ids)];
-  const known = all.filter((id) => name(id).text !== id);
-  const shown = known.slice(0, SHOWN).map((id) => said`${name(id)}${after(id)}`);
-  const more = all.length - shown.length;
-  if (more === 0) return shown.length === 0 ? null : said`${shown}`;
-  return shown.length === 0 ? said`${more} ${more === 1 ? one : many}` : said`${shown} and ${more} more`;
-}
 /** Whoever may run a command on this machine once it is there. The people of a group count one by one. */
 const commanders = (graph: Graph, target: Target, now: number) =>
   effectiveAudience(graph, target, now).grants.flatMap((grant) =>
@@ -743,6 +775,7 @@ export function joinLines(
   caller: MemberId,
   { roomId, placeId, cutOff = false }: OpInput<"machine.join">,
   names: Pick<AskNames, "member" | "card" | "room">,
+  sees: Sees,
   now: number,
 ): readonly AskLine[] {
   const asker = graph.members.get(caller);
@@ -759,16 +792,16 @@ export function joinLines(
     said`The code goes to ${names.member(caller)}${what}. It lets one computer in, within an hour.`.text,
   );
   const target = placeId === undefined ? roomTarget(roomId ?? KITSHN_ROOM_ID) : cardTarget(placeId);
-  const who = named(commanders(graph, target, now), names.member, ["person", "people"]);
+  const who = named(
+    commanders(graph, target, now),
+    names.member,
+    ["person", "people"],
+    // An unseen Member has its ID for a name.
+    (id) => names.member(id).text !== id,
+  );
   const commands = who === null ? [] : [line.decides(said`Can run commands on it: ${who}`.text)];
   if (placeId === undefined) {
-    const wires = machineWires(graph, now);
-    const reaches = named(
-      wires.keys(),
-      (id) => (graph.rooms.has(id as RoomId) ? names.room(id) : names.card(id)),
-      ["place", "places"],
-      (id) => said` (${wires.get(id)!.level}${wires.get(id)!.ops === null ? said`` : said`, in part`})`,
-    );
+    const reaches = places(graph, machineWires(graph, now), sees);
     return [
       code,
       ...commands,
@@ -796,23 +829,12 @@ export function joinLines(
         ]),
   ];
 }
-/** What every machine may do by the shares of their group: the strongest one for each place. */
-function machineWires(graph: Graph, now: number): ReadonlyMap<string, Wire> {
-  const best = new Map<string, Wire>();
-  for (const wire of graph.wires.values()) {
-    if (
-      wire.who !== KERNEL_SETS.machines.id ||
-      !isActive(wire, now) ||
-      wire.asks !== null ||
-      wire.needsPasskey
-    )
-      continue;
-    const old = best.get(wire.targetId);
-    const more = !old || !atLeast(old.level, wire.level) || (old.level === wire.level && wire.ops === null);
-    if (more) best.set(wire.targetId, wire);
-  }
-  return best;
-}
+/** What every machine may do by the shares of their group. */
+const machineWires = (graph: Graph, now: number) =>
+  [...graph.wires.values()].filter(
+    (wire) =>
+      wire.who === KERNEL_SETS.machines.id && isActive(wire, now) && wire.asks === null && !wire.needsPasskey,
+  );
 
 const NO_UNDO = "Undo cannot give a computer its access back. Use Connect again on the machine.";
 

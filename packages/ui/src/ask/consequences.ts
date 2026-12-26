@@ -203,6 +203,7 @@ export function warningsOf(decision: AskDecision): Must[] {
   const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
+    { title: "More than it seems", icon: "warn", tone: "coral", lines: linesOf(decision, "power") },
     { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
@@ -389,6 +390,9 @@ export function mustsOf(ask: AskView): Must[] {
 /** Whether Undo in History takes all of the change back. */
 export const undoable = ({ undo, lines }: AskDecision) =>
   undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
+
+/** People, groups and devices belong to the whole kitshn, so the page names no Room. Undo has no button for them either. */
+export const aboutPeople = (op: string) => /^(member|device)\./.test(op);
 
 const HOUR = 3_600_000;
 const span = (ms: number) => {

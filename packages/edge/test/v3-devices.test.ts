@@ -212,39 +212,31 @@ describe("device invites (K-1601)", () => {
       const { data } = (await op(object, ana, "ask.read", { askId })).body;
       return { askId, text: data?.text, effects: data?.effects as string[], decision: data?.decision };
     };
-    const FULL = (joins: string) =>
-      `The device "My phone" ${joins}, so it gets full control of kitshn without asking.`;
+    const FULL = '"My phone" can then do everything here.';
+    const AS_BOB = '"My phone" then acts as Bob.';
 
     it.each([
-      ["a set that controls kitshn", { memberSetId: "helpers" }, FULL("joins Helpers"), "Helpers"],
-      ["an identity in such a set", { identityId: "bob-all" }, FULL("counts as Bob"), "Bob"],
-      [
-        "both",
-        { identityId: "bob-all", memberSetId: "guests" },
-        FULL("counts as Bob and joins Guests"),
-        "Bob and Guests",
-      ],
-      [
-        "a set with less",
-        { memberSetId: "guests" },
-        'The device "My phone" joins Guests and gets the same access.',
-        "Guests",
-      ],
+      ["a set that controls kitshn", { memberSetId: "helpers" }, [FULL], "Helpers"],
+      ["an identity in such a set", { identityId: "bob-all" }, [FULL, AS_BOB], "Bob"],
+      ["both", { identityId: "bob-all", memberSetId: "guests" }, [FULL, AS_BOB], "Bob, Guests"],
+      ["a set with nothing", { memberSetId: "guests" }, ['"My phone" gets nothing yet.'], "Guests"],
       [
         "the set of the caller, which must ask",
         {},
-        'The device "My phone" joins Agents and gets the same access.',
+        ['"My phone" can then ask to do everything here.'],
         "Agents",
       ],
-    ])("says whose access the device gets: %s", async (_, home, effect, homes) => {
+    ])("says whose access the device gets: %s", async (_, home, first, homes) => {
       const object = await asking();
       const { text, effects } = await ask(object, "device.invite", { name: "My phone", ...home });
       expect(text).toBe('add the device "My phone"');
-      expect(effects).toEqual([
-        effect,
-        `Its login lasts one year. What it may do changes with ${homes}.`,
-        "Claude gets the link and can use it instead of a device.",
-      ]);
+      expect(effects.slice(0, first.length)).toEqual(first);
+      expect(effects).toEqual(
+        expect.arrayContaining([
+          "Claude gets the link and can use it instead. It works once, for 15 minutes.",
+          `It can always do what ${homes} can.`,
+        ]),
+      );
     });
 
     it("needs a new look when the group gets full control after the request or after the answer", async () => {
@@ -263,7 +255,7 @@ describe("device invites (K-1601)", () => {
       await grow(after);
       const again = await ask(after, "device.invite", input);
       expect(again.askId).not.toBe(approved.askId);
-      expect(again.effects[0]).toBe(FULL("joins Guests"));
+      expect(again.effects[0]).toBe(FULL);
     });
 
     it("counts for one invite", async () => {
@@ -287,7 +279,7 @@ describe("device invites (K-1601)", () => {
     it("says which device a removal takes away", async () => {
       const object = await asking();
       const { effects } = await ask(object, "device.revoke", { memberId: "agent" });
-      expect(effects).toContain("Claude loses its access.");
+      expect(effects).toContainEqual(expect.stringMatching(/^Claude loses: /));
     });
   });
 

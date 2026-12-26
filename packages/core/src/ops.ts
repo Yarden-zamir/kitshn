@@ -287,7 +287,7 @@ export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<
 
 /** Why an input has no line of its own: the lines that the Worker computes from it say more. */
 const IN_EFFECTS =
-  "kitshn says what it does in its own lines, with names (`proposedEffects`, `memberReview`).";
+  "kitshn says what it does in its own lines, with names (`proposedEffects`, `memberLines`).";
 /** The one part that a Wire opens beyond its own target: a full one can let strangers start a command with an upload. */
 const OPENS_UPLOADS = always(
   parts(
