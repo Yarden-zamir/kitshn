@@ -594,7 +594,11 @@ function leafHeadline(sql: SqlStorage, plan: Plan, input: Extract<MemberChange, 
 export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChange): string {
   const plan = planOf(sql, graph, input);
   const name = nameIn(plan.graph, plan.before);
-  const list = (ids: readonly MemberId[]) => named(ids, name, ["person", "people"]) ?? said`nobody`;
+  // The lines name each one. A title with some of them would hide the others.
+  const list = (ids: readonly MemberId[]) =>
+    ids.length > SHOWN
+      ? oneOf(`${ids.length} people`)
+      : (named(ids, name, ["person", "people"]) ?? said`nobody`);
   if (!("kind" in input)) return said`Delete ${name(input.memberId)}`.text;
   if (input.memberId === null) {
     if (input.kind === "leaf") return said`Add ${nameIn(plan.graph, plan.after)(NEW)}`.text;
