@@ -380,7 +380,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
   ],
   "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
     "exec.ssh.user",
-    "exec.ssh_key.fingerprint",
     "github.set_check_run.title",
     "routes.configure.serveOffline",
   ],
@@ -666,10 +665,7 @@ it.each([
   const { shows } = all["pause.set"]!;
   expect(Object.keys(shows!).sort()).toEqual(["lockdown", "paused", "restartPages"]);
   expect(pauseHeadline(input)).toBe(title);
-  const [final, ...changes] = pauseLines(input);
-  // The first screen has room for three changes. The others wait in its details.
-  expect(changes.every(({ kind }) => kind === "change")).toBe(true);
-  const first = [final!, ...changes.slice(0, 3)];
+  const first = pauseLines(input).filter(({ kind }) => kind !== "detail");
   expect(first.map(({ text }) => text)).toEqual([
     expect.stringMatching(/^What rests on approvals ends: /),
     "Changes and new requests wait.",

@@ -234,6 +234,9 @@ export const inputsOf = (decision: AskDecision): Must => ({
   lines: linesOf(loose(decision), "decides"),
 });
 
+/** What only Details show. A row opens its own. */
+export const detailsOf = (decision: AskDecision): readonly string[] => linesOf(loose(decision), "detail");
+
 /** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
 const isBare = (op: string, text: string) =>
   lastsAnHour(op) ||

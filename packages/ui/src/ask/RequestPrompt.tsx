@@ -31,6 +31,7 @@ import {
   leadOf,
   rowsOf,
   decisionOf,
+  detailsOf,
   differsOf,
   exactly,
   inputsOf,
@@ -256,6 +257,7 @@ function Review(props: RequestPromptProps) {
       : {}),
   };
   const access = accessText(decision.access, request.op);
+  const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
     ...row,
@@ -473,6 +475,13 @@ function Review(props: RequestPromptProps) {
                 <RequestText value={request.intent} />
               </p>
             </section>
+          )}
+          {more.length > 0 && (
+            <ul className="decision-changes" aria-label="More about it">
+              {more.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
           )}
           <AccessEnds at={exactEnd(decision.access)} />
           <section className="ask-part" aria-label="Requirements">
