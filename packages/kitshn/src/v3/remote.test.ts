@@ -3646,3 +3646,35 @@ describe("a Session right after a join", () => {
     expect([run.dials.length, started]).toEqual([1, 1]);
   });
 });
+
+describe.skipIf(process.platform === "win32")("the local tar of kitshn run --sync", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  /** A `tar` that closes its output, as GNU tar does, and then runs `then`. */
+  const sync = async (then: string, exit: number) => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    mkdirSync(join(dir, "work"));
+    const script = `#!/bin/sh\nPATH='${process.env["PATH"]}' tar "$@" || exit $?\nexec >&-\n${then}\n`;
+    writeFileSync(join(bin, "tar"), script, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env["PATH"]}`);
+    const machine = fakeMachine(echoJob(exit));
+    const argv = ["run", "box", "--sync", "--dir", join(dir, "work"), "--", "ls"];
+    return cli(argv, (call) => machine.grant(call), machine);
+  };
+
+  it("may end after the command, which keeps its exit code", async () => {
+    expect(await sync("sleep 0.2", 0)).toBe(0);
+    expect(lines.join("\n")).not.toContain("tar failed");
+  });
+
+  it("still fails the call when it fails by itself, however late", async () => {
+    expect(await sync("sleep 0.2; exit 2", 0)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain("the local tar failed (exit 2)");
+  });
+
+  it("is stopped when the command failed", async () => {
+    const started = Date.now();
+    expect(await sync("exec sleep 4", 7)).toBe(7);
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+});
