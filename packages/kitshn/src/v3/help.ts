@@ -77,7 +77,7 @@ export function overview(scope: Scope, color = false): string {
 }
 
 const flagLabel = (flag: FlagSpec) =>
-  `${flag.short === undefined ? "    " : `-${flag.short}, `}--${flag.name}${flag.value === undefined ? "" : ` <${flag.value}>`}`;
+  `${flag.short === undefined ? "    " : `-${flag.short}, `}--${flag.name}${flag.value === undefined ? "" : flag.bare === undefined ? ` <${flag.value}>` : ` [${flag.value}]`}`;
 
 function specHelp(spec: CommandSpec, scope: Scope, style: Style): string[] {
   const flags = flagsFor(spec, scope);

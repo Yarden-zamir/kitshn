@@ -45,10 +45,12 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
-import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
+import { HttpAnswerError, type OpAnswer } from "./client.ts";
 import {
   EXIT,
   askStaysOpen,
+  askUrlOf,
+  waitsText,
   dataOf,
   isRecord,
   nameWithId,
@@ -69,7 +71,6 @@ export interface PublishOptions {
   readonly public: boolean;
   readonly fresh: boolean;
   readonly json: boolean;
-  readonly approvalMs: number | null;
 }
 
 type State = Awaited<ReturnType<typeof readState>>;
@@ -314,11 +315,14 @@ class Waiting extends Error {
   readonly op: string;
   readonly askId: string;
   readonly lost: boolean;
-  constructor(op: string, askId: string, lost: boolean) {
+  /** Several people answer it. */
+  readonly identityRequest: true | undefined;
+  constructor(op: string, answer: Extract<OpAnswer, { readonly askId: string }>) {
     super("Waiting for approval.");
     this.op = op;
-    this.askId = askId;
-    this.lost = lost;
+    this.askId = answer.askId;
+    this.lost = answer.requestRecovery === "unavailable";
+    this.identityRequest = answer.identityRequest;
   }
 }
 /** The files, the page or its viewers are no longer what this request covers. */
@@ -348,8 +352,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     return usage("A workflow run remembers no page. Name the page with --to.");
 
   const settle = (name: string, answer: OpAnswer): unknown => {
-    if (!answer.ok && "askId" in answer && !answer.identityRequest)
-      throw new Waiting(name, answer.askId, answer.requestRecovery === "unavailable");
+    if (!answer.ok && "askId" in answer) throw new Waiting(name, answer);
     if (!answer.ok && "error" in answer && answer.error.message === RELEASE_CHANGED) throw new Changed();
     return dataOf(client, name, answer);
   };
@@ -474,10 +477,14 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     const requestId = workflow === null ? randomUUID() : await numbered(from.cardId);
     return save({ ...from, requestId, digest, live: false, host: live ? null : from.host });
   };
-  const declined = (from: Saved): never => {
+  const declined = (from: Saved, next?: string): never => {
     if (from.cardId) save({ ...from, digest: "", live: from.host === null });
     else store?.forget();
-    return fail(`The request for the page ${from.name} was declined. The same command asks again.`);
+    return fail(
+      next === undefined
+        ? `The request for the page ${from.name} was declined. The same command asks again.`
+        : `The page ${from.name}: ${next}`,
+    );
   };
 
   let saved: Saved = page;
@@ -546,11 +553,13 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     return release;
   };
 
+  let identityRequest: true | undefined;
+  const urlOf = (askId: string) => askUrlOf(client.server, { askId, identityRequest });
   const waiting = (askId: string, lost: boolean) => {
-    say(`Waiting for approval: ${askLink(client.server, askId)}`);
+    say(`Waiting for approval: ${urlOf(askId)}`);
     if (lost) say(ASK_RECOVERY_LIMIT);
   };
-  const next = options.approvalMs === null ? null : approvals(remote, { ms: options.approvalMs, waiting });
+  const next = remote.approvalMs === null ? null : approvals(remote, { ms: remote.approvalMs, waiting });
   let retried = false;
   const approved = new Set<string>();
   let release: SiteRelease | null = null;
@@ -575,6 +584,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       if (!(error instanceof Waiting)) throw error;
       const address = saved.host ? `https://${saved.host}` : null;
       let { askId } = error;
+      ({ identityRequest } = error);
       let problem: string | undefined;
       // One approval that does not run the step never starts a loop.
       if (next === null || approved.has(askId)) waiting(askId, error.lost);
@@ -595,7 +605,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
               : await restart(saved);
           continue;
         }
-        if (step.stopped === "denied") return declined(saved);
+        if (step.stopped === "denied") return declined(saved, step.next);
         if (step.stopped === "verify") {
           // The approval ran something. The request says what, and the same request ID only continues it.
           row = await inspect(saved.requestId, saved.cardId);
@@ -607,10 +617,10 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
           continue;
         }
         if (step.stopped === "resubmit" || step.stopped === "expired")
-          return fail(stoppedText("the page", step.stopped));
+          return fail(stoppedText("the page", { ...step, stopped: step.stopped }));
         ({ askId, problem } = step);
       }
-      const askUrl = askLink(client.server, askId);
+      const askUrl = urlOf(askId);
       if (problem !== undefined) say(askStaysOpen(problem));
       say(
         `${address ? `The page ${JSON.stringify(saved.name)} will be at ${address}` : `The new version of ${JSON.stringify(saved.name)} is not live yet`}. Run the same command again after the approval.`,
@@ -632,6 +642,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
             askUrl,
           }),
         );
+      say(waitsText(false));
       return EXIT.asked;
     }
   }

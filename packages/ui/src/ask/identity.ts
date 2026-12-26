@@ -55,7 +55,9 @@ function request(value: unknown, installation: string): value is RequestView {
       (isRecord(value.login) &&
         time(value.login.since) &&
         typeof value.login.current === "boolean" &&
-        typeof value.login.shared === "boolean")) &&
+        typeof value.login.shared === "boolean" &&
+        (value.login.ended === undefined || value.login.ended === true))) &&
+    (value.disowned === undefined || value.disowned === true) &&
     string(value.op) &&
     typeof value.target === "string" &&
     (value.names === undefined ||

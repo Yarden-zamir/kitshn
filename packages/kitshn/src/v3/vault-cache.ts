@@ -473,11 +473,9 @@ export async function readThrough(
       "secrets.inject",
       { cardId: card.id, keys },
       {
-        requestWait: {
-          pending: async () => {
-            reviewed = true;
-            await cache?.drop(card.id);
-          },
+        asked: async () => {
+          reviewed = true;
+          await cache?.drop(card.id);
         },
       },
     );

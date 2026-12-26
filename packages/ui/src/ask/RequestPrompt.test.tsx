@@ -602,27 +602,77 @@ it("offers it while others still have to answer, and says when it signs out this
   );
 });
 
+/** A request that another login of this person sent. */
+const foreign = (more: Partial<RequestView>, login: object = {}): RequestView => ({
+  ...request,
+  originDevice: "Chrome on a Mac",
+  login: { since: Date.now() - 60_000, current: false, shared: false, ...login },
+  rows: [{ ...approval, answered: more.state !== "pending", actions: [], nonce: null }],
+  ...more,
+});
+
 it.each(["pending", "ready"] as const)("offers to close a request until it is closed (%s)", async (state) => {
   const { source } = fixture();
-  const row = { ...approval, answered: state === "ready", actions: [], nonce: null };
-  const mine = {
-    ...request,
-    state,
-    originDevice: "Chrome on a Mac",
-    login: { since: Date.now() - 60_000, current: false, shared: false },
-    rows: [row],
-  };
-  source.load.mockResolvedValue({ ...account, requests: [mine] });
+  source.load.mockResolvedValue({ ...account, requests: [foreign({ state })] });
   source.disown.mockImplementationOnce(async () => {
-    source.load.mockResolvedValue({ ...account, requests: [{ ...mine, state: "cancelled" }] });
+    source.load.mockResolvedValue({
+      ...account,
+      requests: [foreign({ state: "cancelled", disowned: true }, { ended: true })],
+    });
     throw new Error("no answer");
   });
   render(<RequestInbox source={source} opened="one" />);
   fireEvent.click(await screen.findByRole("button", { name: "This wasn’t me" }));
+  expect(screen.getByRole("group", { name: "This wasn’t me" }).textContent).toContain(
+    "Close this request and sign out Chrome on a Mac?",
+  );
   click("Sign it out");
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/^It was taken back/);
+  await screen.findByText("The person whose name it has did not send it, so nothing happened.");
+  await screen.findByText(/It is signed out\.$/);
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it.each([
+  [{ state: "denied" }, false],
+  [{ state: "cancelled" }, false],
+  [{ state: "stale" }, false],
+  [{ state: "expired" }, false],
+  [{ state: "consumed", ran: "refused" }, false],
+  [{ state: "consumed" }, true],
+  [{ state: "consumed", ran: "badly" }, true],
+] as const)("offers to sign out the login behind a request that ended: %j", async (more, ahead) => {
+  const { source } = fixture();
+  // Long after its time to answer.
+  const ended = foreign({ ...more, expiresAt: Date.now() - 86_400_000 });
+  source.load.mockResolvedValue({ ...account, requests: [ended] });
+  source.disown.mockResolvedValue("Chrome on a Mac is signed out.");
+  const own = { ...ended, login: { ...ended.login!, current: true } };
+  const view = render(<RequestInbox source={source} opened="one" />);
+  const button = await screen.findByRole("button", { name: "This wasn’t me" });
+  expect(
+    /and it went ahead\. Signing that login out does not take it back\./.test(document.body.textContent!),
+  ).toBe(ahead);
+  fireEvent.click(button);
+  const question = screen.getByRole("group", { name: "This wasn’t me" }).textContent!;
+  expect(question).toMatch(/^Sign out Chrome on a Mac\?/);
+  expect(question.includes("This does not take back what the request did.")).toBe(ahead);
+  click("Sign it out");
+  await screen.findByText(/^Chrome on a Mac is signed out\. If you don't know/);
+  expect(source.disown).toHaveBeenCalledExactlyOnceWith("one");
+  view.unmount();
+  source.load.mockResolvedValue({ ...account, requests: [own] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByRole("button", { name: /Back|Close/ });
+  expect(screen.queryByText("This wasn’t me")).toBeNull();
+});
+
+it("tells everybody when the person did not send a request that ran", () => {
+  const ran = foreign({ state: "consumed", ran: "well", disowned: true });
+  const { login: _, ...theirs } = ran;
+  render(<RequestPrompt request={theirs} onRespond={async () => {}} onClose={() => {}} />);
+  screen.getByText("It ran and ended without an error. The person whose name it has did not send it.");
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 

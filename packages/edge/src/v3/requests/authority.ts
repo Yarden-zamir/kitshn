@@ -31,7 +31,7 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly paths: readonly string[];
     /** The login of the person who started it, kept apart from the attempt to verify. */
     readonly startedBy?: StartedBy;
-    /** That person said that it was not theirs (`disown`). */
+    /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
     readonly completion: "retry" | "job" | "client" | "oauth";
   };

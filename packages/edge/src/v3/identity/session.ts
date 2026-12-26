@@ -306,7 +306,19 @@ export class Sessions {
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
   }
-  /** Ends a login, and keeps its Access assertion from starting a new one. */
+  /** Every sign-in at Cloudflare that a login used and that still works. A renewed one leaves the older one valid. */
+  signIns(login: string): readonly Login[] {
+    return this.sql
+      .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND expires>?", login, this.now())
+      .toArray()
+      .filter((row) => !this.signedOut(row.digest));
+  }
+  /** Whether the login of this session goes on one of these sign-ins, so that it ends with them. */
+  shares(id: string, signIns: readonly Login[]) {
+    const { digest } = this.live(id);
+    return signIns.some((each) => each.digest === digest);
+  }
+  /** Ends a sign-in, and keeps its Access assertion from starting a new login. */
   end({ id, digest, expires }: Login) {
     this.sql.exec("INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING", digest, expires);
     this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", id);

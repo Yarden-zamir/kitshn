@@ -31,6 +31,8 @@ export type OpAnswer<T = unknown> =
       readonly startsItself?: true;
       /** The command will get no input, although this client offered some, as it always does. */
       readonly withoutInput?: true;
+      /** An earlier call of the same command did something already (`withApprovals`). */
+      readonly later?: true;
       readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
@@ -46,14 +48,12 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
-  /** The time for each answer of kitshn. A wait for approvals between two of them has its own (`requestWait`). */
+  /** The time for each answer of kitshn. A wait for approvals between two of them has its own. */
   readonly limitMs?: number;
-  /** Stop waiting without aborting an operation that may already have committed. */
-  readonly requestWait?: {
-    readonly signal?: AbortSignal | undefined;
-    readonly timeoutMs?: number | undefined;
-    readonly pending?: () => Promise<void>;
-  };
+  /** Runs before the command waits for the approval of this call (`withApprovals`). */
+  readonly asked?: () => Promise<void>;
+  /** Ends such a wait, and never the call itself, which may have committed already. */
+  readonly stopWaiting?: AbortSignal;
   /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
   readonly noAsk?: true;
   /** This call goes out again on its approvals: never ask anew (`REPEAT_HEADER`). */
@@ -83,7 +83,14 @@ export function checkPlan(response: Response, body?: unknown) {
 }
 
 /** A write reached the transport and receipt recovery could not confirm its outcome. */
-export class UnconfirmedCommandError extends HttpAnswerError {}
+export class UnconfirmedCommandError extends HttpAnswerError {
+  /** The call whose receipt says later what became of it. */
+  readonly requestId: string;
+  constructor(message: string, requestId: string, options?: ErrorOptions) {
+    super(message, options);
+    this.requestId = requestId;
+  }
+}
 
 /**
  * The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token.
@@ -174,7 +181,6 @@ export function opClient(
   headers: Credentials,
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
-  waitForRequest?: (name: string, id: string, signal: AbortSignal, withoutInput: boolean) => Promise<void>,
   /** Makes a login of kitshn from one that is from before combined approvals. False: there is nothing to make. */
   renew?: () => Promise<boolean>,
 ): OpClient {
@@ -229,22 +235,15 @@ export function opClient(
       limitMs === undefined
         ? (stopped ?? null)
         : AbortSignal.any([AbortSignal.timeout(limitMs), ...(stopped ? [stopped] : [])]);
-    async function send(parent?: string, body = init.body): Promise<OpAnswer> {
+    async function send(): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
         const transportFailure = (error: unknown): never => {
-          if (parent && !hasCommandReceipt(name))
-            return fail("Lost request reply. Verify the target before acting again.");
           if (sendsAgain && !options.signal?.aborted && error instanceof TypeError)
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
-        const response = await fetcher(url, {
-          ...init,
-          body,
-          signal: signalNow(),
-          ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
-        }).catch(transportFailure);
+        const response = await fetcher(url, { ...init, signal: signalNow() }).catch(transportFailure);
         const again = async () =>
           !renewed && !personal && !service && !oidc && !options.passkey && (await renew?.())
             ? attempt(name, input, { ...own, requestId }, true)
@@ -272,7 +271,6 @@ export function opClient(
         checkPlan(response, raw);
         if (isRecord(raw) && "identityRequest" in raw) {
           if (
-            parent ||
             raw["identityRequest"] !== true ||
             response.status !== 202 ||
             raw["ok"] !== false ||
@@ -285,40 +283,24 @@ export function opClient(
             return fail("Cannot continue this identity request. Check the request before acting again.");
           if (raw["startsItself"] === true)
             return { ok: false, askId: raw["askId"], identityRequest: true, startsItself: true };
-          if ((service || oidc) && !("handle" in raw))
-            return {
-              ok: false,
-              askId: raw["askId"],
-              identityRequest: true,
-              ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
-            };
-          // The new login finds the same request, and waits for it.
-          const answer = await again();
-          if (answer) return answer;
-          if (!personal)
-            return fail(
+          const asked = {
+            ok: false,
+            askId: raw["askId"],
+            identityRequest: true,
+            ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
+          } as const;
+          if (((service || oidc) && !("handle" in raw)) || personal || !renew) return asked;
+          // The new login finds the same request.
+          return (
+            (await again()) ??
+            fail(
               `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,
-            );
-          if (!waitForRequest)
-            return fail("Cannot continue this identity request. Check the request before acting again.");
-          const wait = options.requestWait;
-          const signals = [AbortSignal.timeout(wait?.timeoutMs ?? 15 * 60_000)];
-          if (options.signal) signals.push(options.signal);
-          if (wait?.signal) signals.push(wait.signal);
-          const stop = AbortSignal.any(signals);
-          await wait?.pending?.();
-          await waitForRequest(name, raw["askId"], stop, raw["withoutInput"] === true);
-          if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
-          return send(
-            raw["askId"],
-            raw["withoutInput"] === true ? JSON.stringify(withoutStdin(input)) : init.body,
+            )
           );
         }
         const answer = toAnswer(raw);
         if (personal && !response.ok && (answer?.ok || (answer && "askId" in answer)))
           return fail("Inconsistent operation response. Check the target before acting again.");
-        if (parent && answer && !answer.ok && "askId" in answer)
-          return fail("Request still pending after exact retry.");
         if (answer === null)
           throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`, {
             status: response.status,
@@ -341,7 +323,7 @@ export function opClient(
           return recovered;
         }
         const reason = error instanceof DailyLimitError ? error.message + " " : "";
-        throw new UnconfirmedCommandError(reason + recovered, { cause: error });
+        throw new UnconfirmedCommandError(reason + recovered, requestId, { cause: error });
       }
     }
     return send();

@@ -573,3 +573,35 @@ test("a revoked longer answer proof cannot shadow a valid shorter replacement", 
   expect(bob.answer(action)).toBe(true);
   expect(count("dispatch")).toBe(1);
 });
+
+test("a signed check that finds a paused request closes it for good", async ({
+  s,
+  state,
+  keys,
+  alice,
+  api,
+  start,
+  response,
+}) => {
+  state.wires = [grant("caller", "alice", check, verify)];
+  const ci = api("ci");
+  const { id } = start();
+  const action = response(ci, id, "attest");
+  const { nonce, effectDigest, audience } = ci.signedChallenge(action, "build")!;
+  const { predicate, parameters } = check;
+  const jwt = await new SignJWT({ nonce, effect_digest: effectDigest, predicate, parameters })
+    .setProtectedHeader({ alg: "RS256" })
+    .setAudience(audience)
+    .setIssuer("build.example")
+    .setSubject(check.subject)
+    .setIssuedAt(s.now() / 1000)
+    .setExpirationTime(s.now() / 1000 + 60)
+    .setJti("late")
+    .sign(keys.privateKey);
+  const sent = ci.attest(action, "build", jwt);
+  // The first look is over. The Pause comes while the signature is checked.
+  state.paused = true;
+  await expect(sent).rejects.toThrow();
+  state.paused = false;
+  expect(alice.read(id)!.state).toBe("stale");
+});

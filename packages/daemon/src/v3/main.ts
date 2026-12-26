@@ -4,6 +4,8 @@
 import {
   commandFirst,
   commandIndex,
+  WAIT_FLAG,
+  withDefaults,
   isAppRun,
   isServerUrl,
   serverUrlError,
@@ -63,6 +65,10 @@ export type Command =
       readonly config: DaemonConfig;
       readonly json: boolean;
       readonly asMachine: boolean;
+      /** The seconds of `--wait-for-approval`. */
+      readonly wait?: string;
+      /** The operation of `kitshn ops <name>`. */
+      readonly op?: string;
       readonly cardId: string | null;
       readonly argv: readonly string[];
     }
@@ -123,7 +129,7 @@ export function parseCommand(
   os: string,
   home?: string,
 ): Command {
-  const words = commandFirst(argv);
+  const words = commandFirst(withDefaults(argv));
   const [name, ...rest] = words;
   if (name === "--version" || name === "-v" || name === "version") {
     if (name === "version" && isHelp(rest)) return { kind: "help", command: "version" };
@@ -196,6 +202,7 @@ export function parseCommand(
         socket: { type: "string" },
         json: { type: "boolean" },
         "as-machine": { type: "boolean" },
+        [WAIT_FLAG]: { type: "string" },
       },
     });
   } catch {
@@ -213,7 +220,9 @@ export function parseCommand(
     return usage(`${name} takes no --server.`);
   if (name === "mesh" && seen.has("config"))
     return usage("mesh takes no --config. Use --socket to select the daemon.");
-  const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
+  if (seen.has(WAIT_FLAG) && (!isReadCommand(name) || name === "ops"))
+    return usage(`${name} takes no --${WAIT_FLAG}.`);
+  const positionals = name === "inspect" || name === "ops" ? parsed.positionals.slice(1) : parsed.positionals;
   if (positionals.length > 0) return usage(`${name} takes no extra arguments.`);
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return usage("run takes no --json");
@@ -254,7 +263,9 @@ export function parseCommand(
     config,
     json: values.json ?? false,
     asMachine: values["as-machine"] ?? false,
+    ...(values[WAIT_FLAG] === undefined ? {} : { wait: values[WAIT_FLAG] }),
     cardId: name === "inspect" ? (parsed.positionals[0] ?? null) : null,
+    ...(name === "ops" && parsed.positionals[0] !== undefined ? { op: parsed.positionals[0] } : {}),
     argv: words.filter((word) => word !== AS_MACHINE),
   };
 }

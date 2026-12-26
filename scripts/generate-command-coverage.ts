@@ -205,12 +205,12 @@ const coverage: Record<string, Coverage> = {
   ],
   "app:ls": [
     "Searches visible targets without running an Action.",
-    "Check each match and its visible context. Follow the cursor for more.",
+    "Check each match and its visible context. A machine says whether it is online. Follow the cursor for more.",
     "Needs advertised passive discovery. No authority follows from a match.",
   ],
   "app:show": [
-    "Describes one visible selection.",
-    "Check the target ID and available Action inputs.",
+    "Answers what a card or machine does now, without a request.",
+    "Check the target ID, the status, and hidden for what you may not see.",
     "No diagnostics or command execution. Ambiguous matches require a selection.",
   ],
   "app:access": [
@@ -255,7 +255,7 @@ const coverage: Record<string, Coverage> = {
   ],
   "daemon:ops": [
     "Reads the server's MCP tool catalog.",
-    "Check the exact tool name and input schema in JSON output.",
+    "Check the exact name, then the input and the example of kitshn ops <name>.",
     "Excludes operations unavailable through remote MCP.",
   ],
   "daemon:status": [
@@ -362,7 +362,7 @@ function checkExamples(spec: CommandSpec, scopes: readonly Scope[]) {
 
 function flagLabel(flag: FlagSpec) {
   const name = `${flag.short ? `-${flag.short}, ` : ""}--${flag.name}`;
-  const value = flag.value ? ` <${flag.value}>` : "";
+  const value = !flag.value ? "" : flag.bare ? ` [${flag.value}]` : ` <${flag.value}>`;
   const only = flag.requiresTarget ? "with --target" : flag.only?.map((sub) => sub || "main form").join(", ");
   return `\`${name}${value}${flag.multiple ? "..." : ""}\`${only ? ` (${only} only)` : ""}`;
 }
