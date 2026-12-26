@@ -64,7 +64,7 @@ import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { standingRequests } from "./standing.ts";
-import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
+import { endRestart, oweRestart, owePress, pressOf, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   GONE_MESSAGE,
   NO_ASK_MESSAGE,
@@ -248,6 +248,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
+      else if (change.ready) owePress(s.sql, change.requestId, s.now());
       return hooks.stage(change);
     },
     identity({ id, origin }) {
@@ -1017,6 +1018,22 @@ export const howItEnded = (sql: SqlStorage, { job, ran }: Pick<PastPage, "job" |
   (job === undefined ? null : howItRan(sql, job)) ??
   (ran === "runs" || ran === "starts" || ran === "waits" ? "unsure" : ran);
 
+/** What became of the button press that made a request to one person or to several, whoever still has its page open. */
+export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | "why"> | null {
+  const press = pressOf(sql, id);
+  if (!press) return null;
+  const ran = press.job
+    ? (howItRan(sql, press.job) ?? "unsure")
+    : press.due !== undefined
+      ? "starts"
+      : press.failed
+        ? "badly"
+        : press.started
+          ? "well"
+          : "refused";
+  return { ran, ...(press.why ? { why: press.why } : {}) };
+}
+
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
 export function requestCommand(
   sql: SqlStorage,
@@ -1033,12 +1050,19 @@ export function requestCommand(
       )
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
-  const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
+  const press = stored && !cancelled() ? pressed(sql, id) : null;
+  const ran = stored?.job
+    ? howItRan(sql, stored.job)
+    : restart
+      ? restart.due
+        ? "starts"
+        : "refused"
+      : (press?.ran ?? null);
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
-    ...(restart?.why ? { why: restart.why } : {}),
+    ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
     ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }

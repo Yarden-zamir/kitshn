@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import type { MemberId } from "@kitshn/core";
 import type { ButtonProgress } from "@kitshn/core/active-site";
-import { getAsk, getJob } from "../db/store.ts";
+import { getAsk, getJob, identityEnabled } from "../db/store.ts";
+import { awaitsRetry } from "../requests/lifecycle.ts";
 import { askUrl, decodeSpec } from "./asks.ts";
 import { askState } from "./ask-state.ts";
 import { loadGraph } from "./graph.ts";
+import { keepPress, restartOf, type PressCall } from "./run-restarts.ts";
 
 type RecordState = {
   status: "checking" | "ask" | "started" | "completed" | "failed" | "unknown";
@@ -12,6 +14,23 @@ type RecordState = {
   jobId?: string;
   claimedAt?: number;
 };
+
+/** A request to several people, for the page of the button that asked. null: this caller made none. */
+export function severalState(sql: SqlStorage, askId: string, caller: MemberId) {
+  const [row] = identityEnabled(sql)
+    ? sql
+        .exec<{ closed: string | null; end: number }>(
+          "SELECT closed, expires_at AS end FROM request_parents WHERE id=? AND caller=?",
+          askId,
+          caller,
+        )
+        .toArray()
+    : [];
+  if (!row) return null;
+  if (row.closed === "consumed" || row.closed === "denied") return row.closed;
+  if (row.closed !== null || row.end <= Date.now()) return "expired";
+  return awaitsRetry(sql, askId, Date.now()) ? "approved" : "pending";
+}
 
 /** A claim reaches its policy decision without waiting on a machine. A longer `checking` lost its press. */
 export const CLAIM_STALE_MS = 60_000;
@@ -30,6 +49,8 @@ export class SiteAction {
     site: string,
     button: string,
     private readonly host: string | null,
+    /** What the last approval presses again. Missing where the action only reads. */
+    private readonly press?: PressCall,
   ) {
     this.scope =
       "button:" +
@@ -53,9 +74,18 @@ export class SiteAction {
     let jobId = record.jobId;
     const { askId } = record;
     const approval = askId ? { askId, approved: true } : {};
+    // kitshn presses it now, or once its machine is back. A second press would only be in its way.
+    if (askId && ["ask", "checking"].includes(record.status) && restartOf(this.sql, askId)?.due !== undefined)
+      return { ...approval, status: "checking" };
     if (record.status === "ask" && askId) {
       const ask = getAsk(this.sql, askId);
-      if (!ask || ask.caller !== this.caller) return { status: "unknown" };
+      if (!ask) {
+        const state = severalState(this.sql, askId, this.caller);
+        if (state === null || state === "consumed") return { status: "unknown" };
+        if (state === "pending") return { status: state, askId, url: askUrl(this.host, askId) };
+        return { ...(state === "approved" ? approval : { askId }), status: state };
+      }
+      if (ask.caller !== this.caller) return { status: "unknown" };
       const state = askState(this.sql, loadGraph(this.sql), ask, Date.now());
       if (state === "pending") return { status: "pending", askId, url: askUrl(this.host, askId) };
       if (state !== "approved") return { status: state, askId };
@@ -91,6 +121,24 @@ export class SiteAction {
     return { ...approval, status: record.status === "ask" ? "unknown" : record.status };
   }
 
+  /** For kitshn after the last approval. It may have stopped in the middle of the try before. */
+  claimAgain(askId: string): boolean {
+    const record = this.read();
+    if (
+      this.inFlight.has(this.scope) ||
+      record?.askId !== askId ||
+      !["ask", "checking"].includes(record.status)
+    )
+      return false;
+    this.write({ status: "checking", askId, claimedAt: Date.now() });
+    this.inFlight.add(this.scope);
+    return true;
+  }
+  /** kitshn could not start it: it tries again (`ask`), or nobody will. */
+  notStarted(askId: string, status: "ask" | "failed") {
+    if (this.read()?.askId === askId) this.write({ status, askId });
+  }
+
   // No await between reading the previous decision and claiming it. A second press sees checking.
   claim(): string | null | false {
     const previous = this.progress();
@@ -117,7 +165,9 @@ export class SiteAction {
 
   // Reads the stored claim, so a slow decision still records its Ask after progress() reports unknown.
   asked(askId: string) {
-    if (this.read()?.status === "checking") this.write({ status: "ask", askId });
+    if (this.read()?.status !== "checking") return;
+    this.write({ status: "ask", askId });
+    if (this.press) keepPress(this.sql, askId, this.press, Date.now());
   }
   started(askId?: string) {
     this.write({ status: "started", ...(askId ? { askId } : {}) });

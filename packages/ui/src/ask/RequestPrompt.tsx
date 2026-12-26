@@ -39,7 +39,7 @@ import {
   warningsOf,
 } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
-import { countdown, runNeedsYou, runText } from "./model.ts";
+import { countdown, ends, runNeedsYou, runText } from "./model.ts";
 import "./request.css";
 
 export interface RequestPromptProps {
@@ -81,18 +81,6 @@ const codeText = (op: string, code: NonNullable<RequestView["code"]>): string =>
     used: `Everybody approved, and a ${who} used the code.`,
     ended: `Everybody approved, but the code ended before a ${who} used it.`,
   }[code];
-};
-const ends: Record<NonNullable<RequestView["ran"]>, string> = {
-  waits: "Everybody approved. It waits for the one who asked to start it.",
-  starts: "Everybody approved. kitshn starts it now.",
-  runs: "Everybody approved. It runs now.",
-  well: "It ran and ended without an error.",
-  badly: "It ran and ended with an error.",
-  stopped: "It ran until somebody stopped it.",
-  unused: "Everybody approved, but the one who asked never started it.",
-  refused: "Everybody approved, but it could not start.",
-  lost: "It started, but kitshn lost track of it. It is not known how it ended.",
-  unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
 const NOT_THEIRS = "The person whose name it has did not send it";
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {

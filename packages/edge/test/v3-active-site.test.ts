@@ -2787,10 +2787,10 @@ describe("an Active Site op button", () => {
       ).ok,
     ).toBe(true);
     expect(await json(await status(emails.bob))).toEqual({ status: 200, body: { status: "approved" } });
-    expect(await check(emails.bob)).toMatchObject({ status: "approved", askId });
+    // The approval presses it. A page that presses again changes nothing.
     await Promise.all([submit(), submit()]);
     const finished = { status: "completed", approved: true, askId };
-    expect(await check(emails.bob)).toEqual(finished);
+    await vi.waitFor(async () => expect(await check(emails.bob)).toEqual(finished));
     expect(await (await submit()).json()).toEqual(finished);
     expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 1 });
     expect(await targetKey(target, "status")).toBe("amber");
@@ -2807,7 +2807,7 @@ describe("an Active Site op button", () => {
       expect(await (await submit("blue")).json()).toEqual(expected);
       expect(await targetKey(target, "status")).toBe("amber");
     }
-    // A longer approval installs a Wire. The original handle can still continue exactly once.
+    // A longer approval installs a Wire. The first press goes on exactly once.
     handle = await prepare();
     const grant = (await (await submit("green")).json()) as { askId: string };
     const original = handle;
@@ -2826,9 +2826,10 @@ describe("an Active Site op button", () => {
         })
       ).ok,
     ).toBe(true);
-    expect(await check(emails.bob)).toMatchObject({ status: "approved", askId: grant.askId });
     await Promise.all([submit("green"), submit("green")]);
-    expect(await check(emails.bob)).toEqual({ status: "completed", approved: true, askId: grant.askId });
+    await vi.waitFor(async () =>
+      expect(await check(emails.bob)).toEqual({ status: "completed", approved: true, askId: grant.askId }),
+    );
     handle = duplicate;
     expect(await (await submit("green")).json()).toEqual({
       status: "unknown",

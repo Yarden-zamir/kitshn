@@ -361,6 +361,12 @@ export async function fixture(state: DurableObjectState) {
       }),
       bindings,
     );
+  /** The page of a request to one person. */
+  const page = async (who: string, id: string) => {
+    const login = await accessToken("admin", { email: who + "@example.com" });
+    const headers = { "cf-access-jwt-assertion": login };
+    return worker.fetch(new Request(`${origin}/api/asks/${id}`, { headers }), bindings);
+  };
   const op = async (who: string, name: string, input: unknown, body?: string) =>
     (
       await post(
@@ -654,6 +660,7 @@ export async function fixture(state: DurableObjectState) {
     },
     share,
     post,
+    page,
     own,
     unshare: () =>
       changeIdentity(

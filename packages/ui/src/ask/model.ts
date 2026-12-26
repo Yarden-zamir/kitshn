@@ -1,4 +1,5 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
+import type { RequestView } from "@kitshn/core/client";
 import {
   wantWords,
   type AddressNote,
@@ -75,6 +76,20 @@ export function runText({ state, why }: WaitingRun): string {
   }
 }
 
+/** What became of a command or of a button press after its approvals. */
+export const ends: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. It waits for the one who asked to start it.",
+  starts: "Everybody approved. kitshn starts it now.",
+  runs: "Everybody approved. It runs now.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error.",
+  stopped: "It ran until somebody stopped it.",
+  unused: "Everybody approved, but the one who asked never started it.",
+  refused: "Everybody approved, but it could not start.",
+  lost: "It started, but kitshn lost track of it. It is not known how it ended.",
+  unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
+};
+
 /** Where the Ask stands. */
 export type AskState =
   | { readonly status: "pending" }
@@ -85,6 +100,8 @@ export type AskState =
       readonly wire: WireState;
       readonly job?: string;
       readonly run?: WaitingRun;
+      /** What became of the button press that asked. */
+      readonly ran?: string;
     })
   | (Answerer & { readonly status: "denied" })
   | { readonly status: "canceled" }
