@@ -848,6 +848,10 @@ const STILL_STOPPING = "state NOT IN ('pending', 'leased') AND next_at IS NOT NU
  * at the runs that no machine had yet, which all wait for the same machine.
  */
 const FIRST_IN_LINE = 0;
+/** Whether a build had its first lease. It keeps its room from then on. */
+const hasStarted = (row: DeliveryRow, spec: SubscriptionSpec) => oneChance(spec) && row.attempt > 0;
+/** A build that started and waits for its next machine or its next round. The index `deliveries_queue` finds it at once. */
+const STARTED_AND_WAITS = `state = 'pending' AND target IN ('machine', 'edge-fallback') AND place_id IS NULL AND next_at = ${FIRST_IN_LINE}`;
 /** Marks a Job as `requestJobStop` does, until its machine says that the process is gone. */
 const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
 
@@ -1798,10 +1802,10 @@ export class EventEngine {
       }
       const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
       if (limit !== null) {
-        const room = JSON.stringify([sub.id, row.concurrency_key]);
+        const room = JSON.stringify([sub.id, row.concurrency_key, hasStarted(row, sub.spec)]);
         let busy = leasedOf.get(room);
         if (busy === undefined) {
-          busy = this.#leasedBeside(row);
+          busy = this.#beside(row, sub.spec);
           leasedOf.set(room, busy);
         }
         if (busy >= limit) {
@@ -1812,7 +1816,7 @@ export class EventEngine {
           continue;
         }
       }
-      if (sub.spec.files !== undefined && this.#writesTag(sub.id, rowEvent)) continue;
+      if (sub.spec.files !== undefined && this.#writesTag(row, sub.spec)) continue;
       if (sub.request !== undefined && holds) {
         let stand: boolean;
         try {
@@ -1871,39 +1875,50 @@ export class EventEngine {
     return null;
   }
 
-  /** The runs that go on with the `concurrency.key` of this one. */
-  #leasedBeside(row: DeliveryRow): number {
-    return this.#sql
-      .exec(
-        "SELECT 1 FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
-        row.subscription_id,
-        row.concurrency_key,
-      )
-      .toArray().length;
+  /**
+   * The other runs with the `concurrency.key` of this one that have a room. A build that started keeps its room until it
+   * ends, also while it waits for its next machine or its next round. Otherwise a newer commit could build before an
+   * older one ends, and the older one would be the last. A build that started itself looks only at the runs that go on,
+   * so two of them never wait for each other.
+   */
+  #beside(row: DeliveryRow, spec: SubscriptionSpec): number {
+    const runs = (where: string) =>
+      this.#sql
+        .exec(
+          `SELECT 1 FROM deliveries WHERE subscription_id = ? AND ${where} AND concurrency_key IS ?`,
+          row.subscription_id,
+          row.concurrency_key,
+        )
+        .toArray().length;
+    return (
+      runs("state = 'leased'") + (oneChance(spec) && !hasStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0)
+    );
   }
 
   /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
-  #waitsForRoom(row: DeliveryRow, { concurrency, files }: SubscriptionSpec): boolean {
+  #waitsForRoom(row: DeliveryRow, spec: SubscriptionSpec): boolean {
+    const { concurrency, files } = spec;
     return (
-      (concurrency?.mode === "queue" && this.#leasedBeside(row) >= (concurrency.limit ?? 1)) ||
-      (files !== undefined && this.#writesTag(row.subscription_id, JSON.parse(row.event) as EventEnvelope))
+      (concurrency?.mode === "queue" && this.#beside(row, spec) >= (concurrency.limit ?? 1)) ||
+      (files !== undefined && this.#writesTag(row, spec))
     );
   }
 
   /**
-   * Whether a run of this tag may still write its release: it has its lease, or somebody stopped it and its machine did
-   * not say yet that it is gone. So a newer event and "Run again" both wait for it.
+   * Whether another run of this tag may still write its release: it has its lease, or somebody stopped it and its machine
+   * did not say yet that it is gone, or it started and waits (`#beside`). So a newer event and "Run again" both wait for it.
    */
-  #writesTag(subscriptionId: string, event: EventEnvelope): boolean {
+  #writesTag(row: DeliveryRow, spec: SubscriptionSpec): boolean {
     // Each index holds only the runs that go on, so the ended ones of the week cost nothing.
     const one = (index: string, where: string) =>
       `SELECT 1 FROM deliveries INDEXED BY ${index} WHERE ${where} AND subscription_id = ?1 AND json_extract(event, '$.data.tag') = ?2`;
     return (
       this.#sql
         .exec(
-          `${one("deliveries_lease", "state = 'leased'")} UNION ALL ${one("deliveries_stopping", STILL_STOPPING)} LIMIT 1`,
-          subscriptionId,
-          (event.data as EventPayload<"github.tagged">).tag,
+          `${one("deliveries_lease", "state = 'leased'")} UNION ALL ${one("deliveries_stopping", STILL_STOPPING)}
+           ${hasStarted(row, spec) ? "" : `UNION ALL ${one("deliveries_queue", STARTED_AND_WAITS)}`} LIMIT 1`,
+          row.subscription_id,
+          ((JSON.parse(row.event) as EventEnvelope).data as EventPayload<"github.tagged">).tag,
         )
         .toArray().length > 0
     );
@@ -2289,8 +2304,10 @@ export class EventEngine {
   /** Gives a run that no machine started to GitHub Actions. `place-edge` claims it, as it claims an op. */
   #toGitHub(exec: Exec, row: Pick<DeliveryRow, "id" | "attempt">, now: number) {
     exec(
-      `UPDATE deliveries SET target = 'edge-fallback', place_id = NULL, last_place_id = NULL, next_at = ?, start_by = NULL,
-         updated_at = ? WHERE id = ? AND state = 'pending' AND attempt = ?`,
+      // One that started keeps its place before the runs that did not.
+      `UPDATE deliveries SET target = 'edge-fallback', place_id = NULL, last_place_id = NULL, start_by = NULL,
+         next_at = CASE WHEN attempt > 0 THEN ${FIRST_IN_LINE} ELSE ? END, updated_at = ?
+       WHERE id = ? AND state = 'pending' AND attempt = ?`,
       now,
       now,
       row.id,
@@ -2330,7 +2347,7 @@ export class EventEngine {
     const giveBack = (exec: Exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'pending', target = 'machine', attempt_base = attempt, lease_until = NULL,
+          `UPDATE deliveries SET state = 'pending', target = 'machine', attempt_base = attempt, snoozes = 0, lease_until = NULL,
              next_at = ${FIRST_IN_LINE}, start_by = ?, place_id = NULL, last_place_id = NULL, error = NULL, attempts = ?,
              updated_at = ? WHERE id = ? AND state = 'leased' AND target = 'edge-fallback' AND attempt = ? RETURNING id`,
           startBy(sub.spec, now),

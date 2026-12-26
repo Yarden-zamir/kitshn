@@ -20,8 +20,10 @@ interface Workflow {
   readonly url?: string;
   /** Since when kitshn wants it to stop. */
   readonly stop?: number;
-  /** How it ended, in the words of GitHub, `refused`, `unnamed` or `no-machine`. */
+  /** How it ended, in the words of GitHub, `refused`, `unnamed`, `no-machine` or `no-branch`. */
   readonly conclusion?: string;
+  /** With `no-machine`: some of its jobs got one and passed. */
+  readonly partly?: true;
   /** Why GitHub refused to start it. */
   readonly why?: string;
 }
@@ -139,11 +141,13 @@ export function whyFailed(
   attempt: number,
 ): "failure" | "no-machine" | "goes-on" {
   if (jobs === null) return "failure";
-  if (jobs.some((job) => !job.ended || job.attempt > attempt)) return "goes-on";
+  if (jobs.some((job) => job.attempt > attempt)) return "goes-on";
   const others = jobs.filter(({ conclusion }) => conclusion !== "success" && conclusion !== "skipped");
-  return others.length > 0 && others.every(({ taken, conclusion }) => !taken && conclusion === "cancelled")
-    ? "no-machine"
-    : "failure";
+  // A real failure stands, whatever becomes of the other jobs.
+  if (others.some(({ ended, taken, conclusion }) => ended && (taken || conclusion !== "cancelled")))
+    return "failure";
+  if (others.some(({ ended }) => !ended)) return "goes-on";
+  return others.length > 0 ? "no-machine" : "failure";
 }
 
 /** Whether GitHub Actions has this run, and did not say yet that it started. */
@@ -210,7 +214,7 @@ const ended = (
   summary = "",
 ): Words => ({ status: "completed", conclusion, title, summary });
 
-function workflowWords({ conclusion, why }: Workflow, round: number): Words {
+function workflowWords({ conclusion, why, partly }: Workflow, round: number): Words {
   switch (conclusion) {
     case "success":
       return ended("success", "Passed on GitHub Actions");
@@ -226,7 +230,13 @@ function workflowWords({ conclusion, why }: Workflow, round: number): Words {
       return ended(
         "failure",
         "No machine was free",
-        `GitHub had none for it${round > 1 ? `, ${round} times` : ""}, so nothing was built.`,
+        `GitHub had none for it${round > 1 ? `, ${round} times` : ""}, so ${partly ? "the build is not complete" : "nothing was built"}.`,
+      );
+    case "no-branch":
+      return ended(
+        "cancelled",
+        "Cancelled",
+        "GitHub had no machine free, and its branch was gone before the next try.",
       );
     case "skipped":
       return ended("failure", "GitHub Actions skipped it", "The workflow ran none of its jobs.");
@@ -276,6 +286,7 @@ function wordsOf(delivery: Delivery | null, { workflow, rounds = [] }: Kept): Wo
           );
     case "canceled":
     case "dropped":
+      if (onGitHub && workflow?.conclusion === "no-branch") return workflowWords(workflow, round);
       if (delivery.error === APPROVALS_ENDED)
         return ended(
           "cancelled",
@@ -479,6 +490,15 @@ class Turn {
       } catch (error) {
         // After a lost answer kitshn starts it again. A search could find the run of another commit.
         if (!refuses(error)) throw error;
+        // Somebody merged it, for example. In the first round it is as wrong as any other start.
+        if (
+          this.kept.rounds !== undefined &&
+          error instanceof GitHubError &&
+          /no ref found/i.test(error.said ?? "")
+        ) {
+          this.#note({ conclusion: "no-branch" });
+          return this.#ended();
+        }
         const gone = error instanceof GitHubError && error.status === 404;
         this.#note({
           conclusion: "refused",
@@ -496,6 +516,7 @@ class Turn {
     const state = await this.#read(workflow.id);
     if (state.ended) {
       let { conclusion } = state;
+      let partly = false;
       // Only a run that failed costs one more call.
       if (conclusion === "failure") {
         const jobs = await this.ports.calls
@@ -508,8 +529,9 @@ class Turn {
         const why = whyFailed(jobs, state.attempt);
         if (why === "goes-on") return waitAfter(clock() - workflow.since);
         conclusion = why;
+        partly = why === "no-machine" && jobs!.some((job) => job.conclusion === "success");
       }
-      this.#note({ conclusion: conclusion ?? "failure" });
+      this.#note({ conclusion: conclusion ?? "failure", ...(partly && { partly }) });
       return this.#ended();
     }
     deliveries.keep(this.run);

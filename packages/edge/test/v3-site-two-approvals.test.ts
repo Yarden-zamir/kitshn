@@ -13925,6 +13925,27 @@ describe("an event on approvals, step by step", () => {
     await f.op("owner", "subscriptions.end", { subscriptionId: id });
     expect(keeps(f, leased)).toBe(true);
   });
+  for (const [when, early] of [
+    ["while its workflow runs", true],
+    ["between two rounds", false],
+  ] as const)
+    scenario(`starts no round after End ${when}`, async (f) => {
+      ready(f);
+      const { id } = await approved(f, { fallback: "build.yml" });
+      f.sites.gone = true;
+      tag(f);
+      const deliveryId = lease(f).row.id;
+      f.sql.exec("UPDATE commit_checks SET record=json_set(record,'$.workflow.id',7)");
+      const end = () => f.op("owner", "subscriptions.end", { subscriptionId: id });
+      if (early) await end();
+      expect(f.events().nextRound(deliveryId, Date.now())).toBe(true);
+      expect(f.events().nextRound(deliveryId, Date.now())).toBe(false);
+      if (!early) await end();
+      // A claim comes before the sweep, and then what each wake does first (`wakeDaemons`).
+      expect(await claim(f)).toBeNull();
+      f.events().dropEnded(Date.now());
+      expect(rows(f)).toEqual(["dropped/machine: Its approvals ended."]);
+    });
   scenario("ordinary events do not wait behind one on approvals that cannot start yet", async (f) => {
     ready(f);
     await subscribe(f, {}, "owner");

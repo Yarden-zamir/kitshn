@@ -330,7 +330,9 @@ export function workflowRun(
       };
     },
     async jobs() {
-      const { total_count: total, jobs } = record(await send("GET", "/jobs?per_page=100"));
+      const answer = await send("GET", "/jobs?per_page=100");
+      if (!isRecord(answer)) return null;
+      const { total_count: total, jobs } = answer;
       if (!Array.isArray(jobs) || jobs.length !== total) return null;
       const all = jobs.map(workflowJob);
       return all.every((job) => job !== null) ? all : null;
