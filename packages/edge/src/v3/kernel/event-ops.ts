@@ -57,7 +57,7 @@ import {
   standsFor,
   type StandingNeeds,
 } from "./standing.ts";
-import type { RecipePart } from "./operation-references.ts";
+import { readOnce, type RecipePart } from "./operation-references.ts";
 import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
@@ -906,24 +906,28 @@ function run(
         const old = kept.get(spec);
         return old ? approvedOf(storage.sql, old) : NOT_APPROVED;
       };
-      for (const spec of input.specs) {
-        const old = kept.get(spec);
-        // Nothing of it runs, so what it lacks by now holds up no other one.
-        if (old && !approvalStands(storage.sql, old.request, standingName(old.id))) continue;
-        try {
-          validate(storage.sql, graph, caller.memberId, spec, now, givenTo(spec));
-        } catch (error) {
-          throw withName(spec, error);
+      const { stopped, texts } = readOnce(storage.sql, () => {
+        for (const spec of input.specs) {
+          const old = kept.get(spec);
+          // Nothing of it runs, so what it lacks by now holds up no other one.
+          if (old && !approvalStands(storage.sql, old.request, standingName(old.id))) continue;
+          try {
+            validate(storage.sql, graph, caller.memberId, spec, now, givenTo(spec));
+          } catch (error) {
+            throw withName(spec, error);
+          }
         }
-      }
-      const stopped = [...kept].flatMap(([spec, { id, request }]) =>
-        approvalStands(storage.sql, request, standingName(id)) ? [] : [spec.recipe!.name],
-      );
+        return {
+          stopped: [...kept].flatMap(([spec, { id, request }]) =>
+            approvalStands(storage.sql, request, standingName(id)) ? [] : [spec.recipe!.name],
+          ),
+          texts: (steps.length === 0 ? [] : input.specs).flatMap(
+            (spec) => missedSites(graph, caller.memberId, spec, now, givenTo(spec))?.text ?? [],
+          ),
+        };
+      });
       const says = stopped.length === 0 ? {} : { stopped };
       if (!steps.length) return plain({ changed: 0, ...says });
-      const texts = input.specs.flatMap(
-        (spec) => missedSites(graph, caller.memberId, spec, now, givenTo(spec))?.text ?? [],
-      );
       const changeId = storage.transactionSync(() => {
         const stand: StandingNeeds[] = [];
         for (const step of steps) {
@@ -1050,14 +1054,19 @@ function run(
         ? []
         : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
-        subscriptions: shown.map((sub) => ({
-          ...seenView(sub),
-          ...(sub.request === undefined
-            ? {}
-            : {
-                approval: approvalSeen(approvalView(storage.sql, sub.request, standingName(sub.id)), seen()),
-              }),
-        })),
+        subscriptions: readOnce(storage.sql, () =>
+          shown.map((sub) => ({
+            ...seenView(sub),
+            ...(sub.request === undefined
+              ? {}
+              : {
+                  approval: approvalSeen(
+                    approvalView(storage.sql, sub.request, standingName(sub.id)),
+                    seen(),
+                  ),
+                }),
+          })),
+        ),
         ...(locked.length > 0 && {
           locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
         }),

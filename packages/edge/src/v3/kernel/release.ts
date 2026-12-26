@@ -1655,8 +1655,7 @@ export function releasePlugin(
       if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
       if (plan.combinedId) {
         // A release that an older kitshn started noted none.
-        for (const each of active ? standingEntries(after, active, plan.combinedId) : [])
-          standsAlso(sql, plan.combinedId, each);
+        if (active) standsAlso(sql, plan.combinedId, standingEntries(after, active, plan.combinedId));
         config.combined?.()?.confirm(plan.combinedId);
       }
     });
