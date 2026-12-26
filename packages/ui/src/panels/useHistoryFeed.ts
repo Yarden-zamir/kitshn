@@ -5,6 +5,10 @@ import { resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, usePanelRead } from "./load.tsx";
 import type { PanelsSource } from "./source.ts";
 
+/** A page without an entry that still has a next one: kitshn looked at the newest rows only. */
+export const NOTHING_NEW = "Nothing among the newest entries. Older ones can follow.";
+export const LOOK_BACK = "Look further back";
+
 type Feed =
   | { readonly status: "loading" }
   | { readonly status: "failed"; readonly message: string }

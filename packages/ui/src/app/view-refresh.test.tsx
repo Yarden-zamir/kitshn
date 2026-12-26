@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import type { LiveEvent } from "../rooms/source.ts";
+import { LIVE_GAP_MS } from "../panels/load.tsx";
+import { LOOK_BACK, NOTHING_NEW } from "../panels/useHistoryFeed.ts";
 import { App } from "./App.tsx";
 
 afterEach(() => {
@@ -78,9 +80,44 @@ it("groups job transitions but still renders slow Activity replies during a sust
   history.mockReturnValueOnce(latest.promise);
   await act(async () => slow.resolve({ ...page, counts: { running: 1, failed: 1 } }));
   expect(failed(1)).toBeTruthy();
+  await advance(LIVE_GAP_MS);
   await act(async () => latest.resolve({ ...page, counts: { running: 0, failed: 2 } }));
   expect(failed(2)).toBeTruthy();
   expect(history).toHaveBeenCalledTimes(3);
+});
+
+it("reads Activity once for the Jobs of a build that come one after the other", async () => {
+  const { history, push } = await openView("activity");
+  for (let each = 0; each < 40; each++) {
+    await push(job(each % 2 ? "succeeded" : "running", `card${each}`));
+    await advance(100);
+  }
+  // One when it opened, and one soon after the first Job.
+  expect(history).toHaveBeenCalledTimes(2);
+  await advance(LIVE_GAP_MS);
+  expect(history).toHaveBeenCalledTimes(3);
+  await advance(10 * LIVE_GAP_MS);
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
+it("says that older entries can follow a page without one, and looks further back on request", async () => {
+  const { history, page, push } = await openView("activity");
+  history.mockResolvedValue({
+    ...page,
+    items: [],
+    next: "5:1:x",
+    counts: { running: 0, failed: 2, moreFailed: true },
+  });
+  await push(job("failed"));
+  await advance(500);
+  expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Problems 2+" })).toBeTruthy();
+  expect(screen.queryByText(/Jobs are kept for/)).toBeNull();
+  history.mockResolvedValue({ ...page, next: null, counts: null });
+  await act(async () => screen.getByRole("button", { name: LOOK_BACK }).click());
+  expect(history).toHaveBeenLastCalledWith(expect.objectContaining({ before: "5:1:x" }));
+  expect(screen.queryByText(NOTHING_NEW)).toBeNull();
+  expect(screen.getByText(/Jobs are kept for/)).toBeTruthy();
 });
 
 it("bypasses a stuck read and ignores its late reply", async () => {
@@ -91,7 +128,7 @@ it("bypasses a stuck read and ignores its late reply", async () => {
   await advance(500);
   history.mockResolvedValue({ ...page, counts: { running: 0, failed: 2 } });
   await push(job("failed"));
-  await advance(11_000);
+  await advance(LIVE_GAP_MS + 11_000);
   expect(failed(2)).toBeTruthy();
   await act(async () => stuck.resolve({ ...page, counts: { running: 1, failed: 0 } }));
   expect(failed(2)).toBeTruthy();

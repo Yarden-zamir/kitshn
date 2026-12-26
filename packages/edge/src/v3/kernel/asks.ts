@@ -533,8 +533,9 @@ export function unusedApproval(
 ): store.Ask | null {
   const [row] = sql
     .exec<{ id: string }>(
+      // "+" keeps SQLite from the index of the states, where it reads each approval that did not expire.
       `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND json_extract(spec,'$.superseded') IS NULL AND json_extract(spec,'$.endedByPause') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
+         AND json_extract(spec,'$.superseded') IS NULL AND json_extract(spec,'$.endedByPause') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND +expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       key.caller,
       key.op,

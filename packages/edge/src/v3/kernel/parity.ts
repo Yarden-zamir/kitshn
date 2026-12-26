@@ -42,7 +42,7 @@ import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history, type HistoryContext } from "./history.ts";
+import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
@@ -158,26 +158,39 @@ function changes(request: Request, context: ParityContext): Response {
   const before = intParam(url, "before", null, Number.MAX_SAFE_INTEGER);
   if (limit === "bad" || limit === null || before === "bad")
     return error(400, "invalid", `limit is 1 to ${PAGE_MAX}; before is a change id.`);
-  const rows = changeRows(context.sql, context.graph, {
-    before,
-    cardId: url.searchParams.get("cardId"),
-    limit,
-  });
+  const cardId = url.searchParams.get("cardId");
+  // A quiet card would else cost a look into every change. The page then ends early, and `next` goes on from there.
+  const [newest] = context.sql
+    .exec<{ id: number }>("SELECT id FROM changes ORDER BY id DESC LIMIT 1")
+    .toArray();
+  const after = cardId === null ? 0 : Math.min(before ?? Infinity, (newest?.id ?? 0) + 1) - HISTORY_LOOKS;
+  const rows = changeRows(context.sql, context.graph, { before, after, cardId, limit });
   const last = rows.at(-1);
-  return Response.json({ changes: rows, next: rows.length === limit && last !== undefined ? last.id : null });
+  const older =
+    after > 0 && context.sql.exec("SELECT 1 FROM changes WHERE id < ? LIMIT 1", after).toArray().length > 0;
+  return Response.json({
+    changes: rows,
+    next: rows.length === limit && last !== undefined ? last.id : older ? String(after) : null,
+  });
 }
 
 /**
- * The newest changes first, before the change id `before`, touching the card `cardId` (both optional). Known limit: a
+ * The newest changes first, before the change id `before`, touching the card `cardId` (both optional), and none before
+ * the id `after`. A change that writes neither the ID of the card nor a Wire is left out without a look into it. Known limit: a
  * Wire that a later change deleted no longer tells its target, so the card filter misses the change that created it.
  * Revisit when a patch entry records the target of a created Wire.
  */
 export function changeRows(
   sql: SqlStorage,
   graph: Graph,
-  filter: { readonly before: number | null; readonly cardId: string | null; readonly limit: number },
+  filter: {
+    readonly before: number | null;
+    readonly after?: number;
+    readonly cardId: string | null;
+    readonly limit: number;
+  },
 ) {
-  const { before, cardId, limit } = filter;
+  const { before, after = 0, cardId, limit } = filter;
   const rows = sql
     .exec<{
       id: number;
@@ -190,17 +203,18 @@ export function changeRows(
       `SELECT c.id, c.at, c.member, c.summary, c.undoes,
          (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by
        FROM changes c
-       WHERE (? IS NULL OR c.id < ?)
-         AND (? IS NULL OR EXISTS (
+       WHERE c.id < ? AND c.id >= ?
+         AND (? IS NULL OR (instr(c.patch, ?) > 0 OR instr(c.patch, '"wires"') > 0) AND EXISTS (
            SELECT 1 FROM json_each(c.patch) e
            WHERE (json_extract(e.value, '$.table') = 'cards' AND json_extract(e.value, '$.id') = ?)
               OR (json_extract(e.value, '$.table') = 'wires'
                   AND (json_extract(e.value, '$.before.targetId') = ?
                        OR EXISTS (SELECT 1 FROM wires w WHERE w.id = json_extract(e.value, '$.id') AND w.target_id = ?)))))
        ORDER BY c.id DESC LIMIT ?`,
-      before,
-      before,
+      before ?? Number.MAX_SAFE_INTEGER,
+      after,
       cardId,
+      JSON.stringify(cardId),
       cardId,
       cardId,
       cardId,
@@ -228,11 +242,11 @@ function jobs(request: Request, context: ParityContext): Response {
   const cardId = url.searchParams.get("cardId");
   const ids = context.sql
     .exec<{ id: string }>(
-      `SELECT id FROM jobs WHERE ${SHOWN_JOB} AND (? IS NULL OR card_id = ?)
+      // "or no card is asked for" in the query itself would keep SQLite from the index of the card.
+      `SELECT id FROM jobs WHERE ${SHOWN_JOB} ${cardId === null ? "" : "AND card_id = ?"}
        ORDER BY created_at DESC, id LIMIT ?`,
       ...shownJobArgs(jobReader(context.graph, context.viewer, context.now)),
-      cardId,
-      cardId,
+      ...(cardId === null ? [] : [cardId]),
       limit,
     )
     .toArray();

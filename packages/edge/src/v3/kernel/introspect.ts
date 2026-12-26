@@ -42,6 +42,7 @@ import {
   PROBLEM_EFFECTS,
   unknownEffect,
   decides,
+  details,
   said,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
@@ -755,7 +756,14 @@ function jobViews(sql: SqlStorage, graph: Graph, query: string, ...bindings: Sql
     }));
 }
 
-function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, cardId: CardId, now: number) {
+function diagnoseCard(
+  source: IntrospectSource,
+  graph: Graph,
+  viewer: MemberId,
+  cardId: CardId,
+  now: number,
+  changes = true,
+) {
   const registry = source.registry();
   const card = graph.cards.get(cardId);
   // The rule checked `view` on the card, so it exists.
@@ -805,11 +813,12 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
       place === undefined || !visible.cards.some((item) => item.id === place.id)
         ? null
         : machineInfo(place, source.machine(place.id), canCheckRoute(graph, viewer, place.id, now)),
-    changes: full
-      ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
-          changeView,
-        )
-      : [],
+    changes:
+      full && changes
+        ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
+            changeView,
+          )
+        : [],
     jobs: jobViews(
       source.sql,
       graph,
@@ -975,7 +984,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           description:
             "Diagnose one card (its Wires, Cloudflare objects, machine, changes and jobs), or without cardId the whole system (owners only).",
           /** Without `cardId`, the whole system. */
-          input: Schema.Struct({ cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)) }),
+          input: Schema.Struct({
+            cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
+            /**
+             * `false` leaves out the changes of the card, and the answer has none. They cost by far the most: kitshn
+             * looks into each change of the map, back to the twentieth of this card.
+             */
+            changes: Schema.optionalKey(Schema.Boolean),
+          }),
           output: Diagnostics,
           level: "view",
           read: "rule",
@@ -985,11 +1001,12 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
                 ? said`Reads the state of the whole kitshn.`
                 : said`Reads the state of ${names.card(id)}.`,
             ),
+            changes: details.when("With its changes.", "Without its changes."),
           },
           after: READS,
           requires: ({ cardId = null }) =>
             cardId === null ? onTopRoom() : [{ ...cardTarget(cardId), level: "view" as const }],
-          run: async (context, { cardId = null }) => {
+          run: async (context, { cardId = null, changes = true }) => {
             // As `stores.check`: the Jobs, changes and Cloudflare objects of a card are not for the public, even of a public card.
             if (context.caller.memberId === EVERYONE_MEMBER_ID)
               throw new PluginError("refused", "Sign in to diagnose a card.");
@@ -998,7 +1015,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
               ? sampleSql(sql, "diagnostics.system", (measured) =>
                   diagnoseSystem({ ...source, sql: measured }, graph, context.caller.memberId, context.now),
                 )
-              : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
+              : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now, changes);
           },
         }),
       },

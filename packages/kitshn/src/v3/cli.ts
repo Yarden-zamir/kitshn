@@ -928,7 +928,7 @@ const ROUTE_WAIT_MS = 60_000;
 
 /** Whether a card runs on a machine, also on one that the caller may not see, and not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
-  const { card } = (await callData(client, "diagnostics.read", { cardId })) as {
+  const { card } = (await callData(client, "diagnostics.read", { cardId, changes: false })) as {
     card?: { placeId?: string | null };
   };
   return typeof card?.placeId === "string" && card.placeId !== PLACE_EDGE_ID;

@@ -22,7 +22,7 @@ import {
 } from "@kitshn/core/history";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { roomPath, roomMenuItems } from "../primitives/room-path.tsx";
-import { useHistoryFeed } from "./useHistoryFeed.ts";
+import { LOOK_BACK, NOTHING_NEW, useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -220,10 +220,13 @@ export function HistoryPanel(props: HistoryPanelProps) {
     actor: filter.actor,
     q: serverQuery,
   };
+  /** The live events that read the feed again: only while the viewer reads the top. */
+  const [readTick, setReadTick] = useState(liveTick);
   const { feed, stale, setStale, notice, setNotice, reload, loadMore, loadChange, undoOne } = useHistoryFeed(
     source,
     baseQuery,
     undo,
+    readTick,
   );
 
   // New activity: refresh at once when the viewer reads the top, else offer a refresh without moving rows.
@@ -233,7 +236,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
     // On a phone the whole feed scrolls; on a desktop only the list does.
     const feedTop = scroller.current?.parentElement?.scrollTop ?? 0;
     const atTop = (scroller.current?.scrollTop ?? 0) + feedTop === 0;
-    if (atTop && openKey === null) reload();
+    if (atTop && openKey === null) setReadTick(liveTick);
     else setStale(true);
   }, [liveTick]);
 
@@ -549,7 +552,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           </div>
         )}
         {feed.status === "ready" && shown.length === 0 && (
-          <p className="muted history-empty">No entry matches.</p>
+          <p className="muted history-empty">{page?.next == null ? "No entry matches." : NOTHING_NEW}</p>
         )}
         {shown.length > 0 && (
           <ul className="history-list" aria-label="History">
@@ -587,7 +590,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
                 disabled={feed.status === "ready" && feed.more === "loading"}
                 onClick={() => void loadMore()}
               >
-                {feed.status === "ready" && feed.more === "loading" ? "Loading…" : "Load more"}
+                {feed.status === "ready" && feed.more === "loading"
+                  ? "Loading…"
+                  : shown.length === 0
+                    ? LOOK_BACK
+                    : "Load more"}
               </Button>
             ) : (
               <span className="muted">End of history (30d jobs · 90d changes)</span>
