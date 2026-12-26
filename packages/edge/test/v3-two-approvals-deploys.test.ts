@@ -4241,3 +4241,74 @@ describe("the recipe of a deploy that people approved", () => {
       expect(stored(f)).toBe(true);
     });
 });
+
+describe("the preview of a pull request, whose app asks one person", () => {
+  /** Each push is a run of its own. */
+  const push = (oidcRunId: string) => ({
+    ...REPO,
+    preview: true,
+    oidcPr: 12,
+    oidcHeadRef: "fix/cart",
+    oidcRunId,
+    oidcRunAttempt: "1",
+    oidcEvent: "pull_request",
+    oidcRef: "refs/pull/12/merge",
+  });
+  const hostname = "pr-12.example.com";
+  const NOBODY = "Nobody approved this run for the preview";
+  /** The preview of this app that the owner approved for run 1. */
+  const approved = async (f: Fixture, cardId: string) => {
+    f.unshare();
+    f.grant("garden", "shop", { asks: "owner" });
+    f.shareWith("shop", { targetId: "zone-example_com" });
+    f.changed();
+    const ensure = () => f.as(push("1"), "deploy.preview_ensure", { cardId, pr: 12, hostname });
+    const { askId } = await ensure();
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await ensure()).toMatchObject({ ok: true });
+  };
+
+  scenario("a Compose app starts on its machine in that run only", async (f) => {
+    machineOf(f);
+    const workload = { driver: "compose", hostnames: ["shop.example.com"], status: "online" };
+    putCard(f.sql, card("shopapp", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    await approved(f, "shopapp");
+    const start = (run: string) =>
+      f.as(push(run), "deploy.start", {
+        cardId: "shopapp-pr-12",
+        key: f.thumbprint,
+        hostnames: [hostname],
+        bundle: {
+          file: "compose.yaml",
+          port: null,
+          environment: "pr-12",
+          recipeKey: "app",
+          dump: null,
+          files: { count: 1, digest: "a".repeat(64) },
+          envNames: [],
+        },
+      });
+    expect((await start("2")).error?.message).toContain(NOBODY);
+    const { data } = await start("1");
+    f.changed();
+    expect(await f.opens(data)).toMatchObject({ ok: true, job: { spec: { cardId: "shopapp-pr-12" } } });
+  });
+
+  scenario(
+    "a Worker uploads its files in that run only, and goes when the pull request closes",
+    async (f) => {
+      await approved(f, "api");
+      const plan = { ...(await f.workerPlan(FILES)), cardId: "api-pr-12", hostnames: [hostname] };
+      const send = (run: string) => f.as(push(run), "cf-app.deploy", plan);
+      expect((await send("2")).error?.message).toContain(NOBODY);
+      expect(await send("1")).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+      const closed = { ...push("3"), oidcPr: null, oidcRef: "refs/heads/main" };
+      expect(await f.as(closed, "cf-app.teardown", { cardId: "api-pr-12" })).toMatchObject({ ok: true });
+      expect(await f.as(closed, "deploy.preview_remove", { cardId: "api", pr: 12 })).toMatchObject({
+        ok: true,
+        data: { removed: true },
+      });
+    },
+  );
+});
