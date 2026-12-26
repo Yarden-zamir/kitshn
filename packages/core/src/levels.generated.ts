@@ -2,9 +2,6 @@
 import type { Level } from "./model.ts";
 /** The lowest level that each operation and each event asks for. Without one, its contract decides by the call. */
 export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
-  "accounts.configure": "control",
-  "accounts.login": "control",
-  "accounts.logout": "control",
   "action.run": "use",
   "actions.configure": "control",
   "actions.schedules": "view",
@@ -208,8 +205,4 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "event:action.recovered": "control",
   "event:value.expiring": "control",
   "event:value.expired": "control",
-  "event:accounts.logged_out": "control",
-  "event:accounts.stale": "control",
-  "event:accounts.expiring": "control",
-  "event:accounts.ready": "control",
 };

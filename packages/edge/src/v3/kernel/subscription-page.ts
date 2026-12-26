@@ -117,16 +117,6 @@ const WORDS: Readonly<
   "action.recovered": ["each Action that works again", (of) => `an Action of ${of} works again`],
   "value.expiring": ["each key that expires soon", (of) => `a key of ${of} is about to expire`],
   "value.expired": ["each key that expired", (of) => `a key of ${of} expires`],
-  "accounts.logged_out": ["each account that loses its login", (of) => `an account of ${of} loses its login`],
-  "accounts.stale": [
-    "each account that gets stale",
-    (of) => `an account of ${of} was not refreshed for too long`,
-  ],
-  "accounts.expiring": [
-    "each login that ends soon",
-    (of) => `the login of an account of ${of} is about to end`,
-  ],
-  "accounts.ready": ["each account that signs in", (of) => `an account of ${of} signs in or works again`],
 };
 /** What the sentence of an event says already. */
 const SAYS: Readonly<Partial<Record<EventType, string>>> = {

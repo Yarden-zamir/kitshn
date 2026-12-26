@@ -38,7 +38,6 @@ import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
 import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
-import { httpAccounts, type AccountsSource } from "../viewers/AccountsPanel.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpActionSchedules, httpRunAction, type ActionSchedulesSource, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -98,7 +97,7 @@ export interface RoomsSnapshot {
   /** The cards with expiring or expired keys or failing checks; `card.alerts` reloads them. A missing card has none. */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
-   * The active issues that card managers and external plugins report (`accounts.*`, `<plugin>.<kind>`), kept live by
+   * The active issues that external plugins report (`<plugin>.<kind>`), kept live by
    * `card.issue`. A missing card has none. Optional: a Worker before protocol 4.6 sends none.
    */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
@@ -201,8 +200,6 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
-  /** The `accounts` capability: Sign in (`accounts.login`) and Log out of its slots. Missing: the Worker ops. */
-  readonly accounts?: AccountsSource;
   readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
 }
 
@@ -386,7 +383,6 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
-  accounts: httpAccounts,
   async linkRepo(cardId, repo) {
     pluginData(await callPluginOp("github.link_repo", { cardId, repo }));
   },

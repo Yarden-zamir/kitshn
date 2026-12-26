@@ -36,7 +36,7 @@ it("names only what the share covers", () => {
   expect(
     limit(TWO, { level: "control", ops: ["card.*", "room.rename", "release.deploy", "wire.*"] }),
   ).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["card.*", "accounts.login", "deploy.preview_ensure"] })).toBe(
+  expect(limit(TWO, { level: "control", ops: ["card.*", "deploy.preview_ensure"] })).toBe(
     "With these requirements, kitshn refuses this without asking anyone: previews.",
   );
   // A pattern that is wider or narrower than the one of the list.

@@ -94,7 +94,7 @@ describe("machine policy", () => {
     const { policy, initial, snapshot, grants, clock } = setup(async () => store.pruneCards(grants, place));
     expect(await policy.apply(snapshot, initial)).toBe(true);
     store.report("kitshn", place, issue("machine_disk"));
-    store.report("t3", cardId, issue("accounts.logged_out"));
+    store.report("t3", cardId, issue("t3.offline"));
     clock.now += LEASE_MS;
     clock.elapsed += LEASE_MS;
     expect(policy.fresh()).toBe(false);

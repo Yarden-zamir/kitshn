@@ -11,7 +11,6 @@ import {
 } from "@kitshn/core";
 import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { cfAppPlugin } from "../plugins/cf-app.ts";
 import { clipboardPlugin } from "../plugins/clipboard.ts";
@@ -185,7 +184,6 @@ describe("a request that nobody classified", () => {
 describe("what each operation leaves behind", () => {
   const inert = {} as never;
   const registry = createRegistry([
-    accountsPlugin(inert),
     actionsPlugin(inert),
     cfAppPlugin(inert),
     clipboardPlugin(inert),
@@ -232,7 +230,6 @@ describe("what each operation leaves behind", () => {
     ["site.import", {}],
     ["site.rows_mutate", { action: "delete" }],
     ["clipboard.read", { clear: true }],
-    ["accounts.logout", {}],
     ["secrets.set", {}],
     ["cf-app.teardown", {}],
   ])("%s cannot be undone", (name, input) => {
