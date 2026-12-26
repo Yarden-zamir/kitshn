@@ -5,7 +5,7 @@ import { approval, input, scenario, type Fixture } from "./identity-login.ts";
 
 const MADE =
   "SELECT type, name FROM sqlite_master WHERE name GLOB 'request_history*' OR name='request_audiences' ORDER BY name";
-const made = (f: Fixture) => f.sql.exec(MADE).toArray();
+const made = (f: Fixture) => f.sql.exec<{ type: string; name: string }>(MADE).toArray();
 const stamp = (f: Fixture) => f.sql.exec("SELECT value FROM meta WHERE key='v3_additions'").one()["value"];
 /** One request that somebody denied and one that is open, in the database as the release before this one leaves it. */
 async function before(f: Fixture) {
@@ -19,9 +19,9 @@ async function before(f: Fixture) {
   const now = made(f);
   expect(now.length).toBeGreaterThan(0);
   for (const { type, name } of now.toSorted((a, b) =>
-    a["type"] === "trigger" ? -1 : b["type"] === "trigger" ? 1 : 0,
+    a.type === "trigger" ? -1 : b.type === "trigger" ? 1 : 0,
   ))
-    if (type !== "index") f.sql.exec(`DROP ${String(type).toUpperCase()} IF EXISTS ${String(name)}`);
+    if (type !== "index") f.sql.exec(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
   expect(made(f)).toEqual([]);
   f.sql.exec("UPDATE request_parents SET frozen=json_remove(frozen,'$.audience','$.holder')");
   f.sql.exec("UPDATE meta SET value='additions-before' WHERE key='v3_additions'");
