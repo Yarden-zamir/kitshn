@@ -67,7 +67,7 @@ export interface Kernel {
   /** The closed requests that something still runs on. */
   kept?(): readonly string[];
   /** What the page of a request shows beside the request itself. */
-  past?(id: string): Pick<PastPage, "command" | "intent" | "ran" | "why" | "takenBackBy" | "job">;
+  past?(id: string): Pick<PastPage, "command" | "intent" | "ran" | "why" | "code" | "takenBackBy" | "job">;
   stage(
     change: Change & {
       ready: boolean;

@@ -10,7 +10,17 @@ import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
 /** The page of a request that ended. It names Members and targets by ID, so each reader gets the names of their own map. */
 export interface PastPage extends Pick<
   RequestView,
-  "op" | "target" | "text" | "effects" | "decision" | "command" | "intent" | "ran" | "why" | "disowned"
+  | "op"
+  | "target"
+  | "text"
+  | "effects"
+  | "decision"
+  | "command"
+  | "intent"
+  | "ran"
+  | "why"
+  | "code"
+  | "disowned"
 > {
   readonly caller: string;
   readonly state: RequestState;
