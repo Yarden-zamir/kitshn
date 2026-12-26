@@ -392,7 +392,7 @@ describe("Connect again", () => {
     const askId = asked.body.askId;
     const read = await op(object, "ana", "ask.read", { askId });
     expect(JSON.stringify(read.body)).toContain("let another computer take the place of the machine");
-    expect(JSON.stringify(read.body)).toContain("The present computer loses its access as soon as");
+    expect(JSON.stringify(read.body)).toContain("The present computer loses its access when");
     const approve = { askId, answer: "approve", targetScope: "card", opScope: "op" };
     expect((await op(object, "ana", "ask.answer", { ...approve, duration: "1h" })).body.ok).toBe(false);
     expect((await op(object, "ana", "ask.answer", { ...approve, duration: "once" })).body.ok).toBe(true);
@@ -828,5 +828,66 @@ describe("Connect again", () => {
     await report([row("app", 9090)]);
     await reconciled(String(tunnelId));
     await expect.poll(served).toEqual([["app.example.com", "http://localhost:9090"], late]);
+  });
+});
+
+describe("a code that one person approved", () => {
+  const approved = async (object: string, input: object = { placeId: "mac" }) => {
+    const { askId } = (await op(object, "agent", "machine.join", input)).body;
+    const answer = { askId, answer: "approve", targetScope: "card", opScope: "op", duration: "once" };
+    expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
+    const made = await op(object, "agent", "machine.join", input);
+    expect(made.body.ok).toBe(true);
+    return { askId, token: made.body.data?.["token"] };
+  };
+  const share = (object: string, asks: string) =>
+    inDb(object, (sql) => putWire(sql, wire("w-agent", { who: "agent", targetId: "team", asks })));
+  const ends: Record<string, (object: string, askId: string | undefined) => unknown> = {
+    "the approver of the share changes": (object) => share(object, "bob"),
+    "a Pause": async (object) => {
+      await op(object, "ana", "pause.set", { paused: true });
+      await op(object, "ana", "pause.set", { paused: false });
+    },
+    "a later request for the same machine": (object) =>
+      op(object, "agent", "machine.join", { placeId: "mac" }),
+    "the one who asked takes it back": async (object, askId) =>
+      expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(true),
+    "the share goes and comes back": async (object) => {
+      await op(object, "ana", "wire.delete", { wireId: "w-agent" });
+      await share(object, "ana");
+    },
+  };
+  for (const [why, end] of Object.entries(ends))
+    it(`ends with: ${why}`, async () => {
+      const object = await seed();
+      const { token, askId } = await approved(object);
+      await end(object, askId);
+      expect((await trade(object, token)).status).not.toBe(200);
+    });
+  it("says whether a computer used it", async () => {
+    const object = await seed();
+    const { token, askId } = await approved(object);
+    const next = async () => (await op(object, "ana", "ask.read", { askId })).body.data?.["next"];
+    expect(await next()).toContain("No computer has used the code yet");
+    expect((await trade(object, token)).status).toBe(200);
+    expect(await next()).toContain("a computer used it");
+    expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(false);
+  });
+  it("ends with Sign out everywhere, and so does the code of an owner, which waits through a Pause", async () => {
+    const object = await seed();
+    const { token } = await approved(object);
+    const own = async () =>
+      (await op(object, "ana", "machine.join", { name: "new", roomId: "team" })).body.data?.["token"];
+    const waits = await own();
+    await op(object, "ana", "pause.set", { paused: true });
+    await op(object, "ana", "pause.set", { paused: false });
+    expect((await trade(object, waits)).status).toBe(200);
+    const late = await own();
+    expect((await send(object, "ana", "/api/sessions/sign-out-all", {})).status).toBe(200);
+    expect([(await trade(object, token)).status, (await trade(object, late)).status]).toEqual([404, 404]);
+    const entries = await inDb(object, (sql) =>
+      sql.exec<{ member: string }>("SELECT member FROM changes WHERE summary='login.sign_out_all'").toArray(),
+    );
+    expect(entries).toEqual([{ member: "ana" }]);
   });
 });

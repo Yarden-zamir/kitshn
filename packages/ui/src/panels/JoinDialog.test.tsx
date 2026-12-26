@@ -252,6 +252,56 @@ describe("Connect again", () => {
     expect(screen.getByText(/until you resume kitshn and run the command/)).toBeTruthy();
   });
 
+  it.each([
+    ["one person", ["you"], true],
+    ["two people", ["you", "robin"], false],
+  ])(
+    "offers the cut off on a share that asks %s: kitshn asks no more than one",
+    (_who, approvers, offered) => {
+      const share = { id: "sams", who: "sam", targetKind: "card", targetId: STUDIO, level: "control" };
+      const input = {
+        ...withKey("old"),
+        wires: [...base.wires, { ...share, ops: null, asks: "you", needsPasskey: false, endsAt: null }],
+      } as GraphInput;
+      const graph = buildGraph(input);
+      const snapshot = {
+        graph: input,
+        pauseMode: "off",
+        viewer: "sam",
+        admin: true,
+        approvers: { sams: approvers },
+      };
+      render(
+        <JoinDialog
+          again={graph.cards.get(STUDIO)}
+          graph={graph}
+          snapshot={snapshot as unknown as RoomsSnapshot}
+          now={NOW}
+          run={vi.fn() as unknown as JoinDialogProps["run"]}
+          origin="https://kit.example.com"
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole("switch") !== null).toBe(offered);
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Make join command" }).disabled).toBe(
+        false,
+      );
+    },
+  );
+
+  it("says what to do when a cut off gives no code", async () => {
+    const { run } = open("you", "old", "pause");
+    const noCode = "The old computer is cut off. Ask for a join code after Resume.";
+    run.mockResolvedValueOnce({
+      ok: true,
+      data: { token: null, expiresAt: NOW, roomId: "machines", placeId: STUDIO, noCode },
+    } as never);
+    await userEvent.click(screen.getByRole("switch", { name: /Lost or stolen/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Cut off and make command" }));
+    expect((await screen.findByRole("status")).textContent).toBe(noCode);
+    expect(screen.queryByLabelText("Join command")).toBeNull();
+  });
+
   it("offers no cut off when no computer holds the machine", () => {
     open("you", null);
     expect(screen.queryByRole("switch")).toBeNull();

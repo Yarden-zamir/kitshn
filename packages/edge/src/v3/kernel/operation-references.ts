@@ -70,6 +70,8 @@ export type Projection = {
   standsUntil?: StandingEnd;
   /** Who took the request back before it ran. */
   takenBackBy?: MemberId;
+  /** A computer used the join code that the request gave. */
+  codeUsed?: true;
 };
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
 export interface RecipePart {

@@ -38,6 +38,8 @@ import { joinCommand, windowsJoinCommand } from "./source.ts";
 type Join =
   | { readonly status: "form"; readonly error: string | null }
   | { readonly status: "sending" }
+  /** The old computer is cut off, and there is no code. */
+  | { readonly status: "cut"; readonly noCode: string }
   | {
       readonly status: "shown";
       readonly token: string;
@@ -80,6 +82,13 @@ export const mayConnectAgain = (graph: Graph, snapshot: RoomsSnapshot, placeId: 
     complete: snapshot.admin,
     pauseMode: snapshot.pauseMode,
   }).kind !== "deny";
+
+/** Cutting off asks one person at most: a stolen computer cannot wait for several. */
+const mayCutOff = (graph: Graph, snapshot: RoomsSnapshot, placeId: CardId, now: number) => {
+  const call = { op: "machine.join", input: { placeId, cutOff: true } } as const;
+  const gate = kernelGate(graph, snapshot.viewer, call, now, gateOptionsOf(snapshot));
+  return gate.kind !== "deny" && !(gate.kind === "ask" && gate.several);
+};
 
 export interface JoinDialogProps {
   /** The machine that connects again; without it, a new machine joins. */
@@ -133,7 +142,10 @@ export function JoinDialog(props: JoinDialogProps) {
     const more = again === undefined ? {} : { oldKey: machineKey(again) };
     try {
       const result = await run("machine.join", input);
-      if (result.ok) setJoin({ status: "shown", ...result.data, ...more });
+      if (result.ok) {
+        const { token, noCode = "", ...made } = result.data;
+        setJoin(token === null ? { status: "cut", noCode } : { status: "shown", token, ...made, ...more });
+      }
       // The store shows the Ask notice; close so a second click cannot open a duplicate Ask.
       else if ("askId" in result) onClose();
       else setJoin({ status: "form", error: resultNotice(result) });
@@ -162,7 +174,9 @@ export function JoinDialog(props: JoinDialogProps) {
       onClose={onClose}
       heading={title === null ? "Add a machine" : `Connect ${title} again`}
       footer={
-        join.status === "shown" ? (
+        join.status === "cut" ? (
+          <Button onClick={onClose}>Close</Button>
+        ) : join.status === "shown" ? (
           stage === "online" && onOpenMachine !== undefined ? (
             <Button variant="primary" onClick={() => onOpenMachine(join.placeId)}>
               Open machine
@@ -184,7 +198,11 @@ export function JoinDialog(props: JoinDialogProps) {
         )
       }
     >
-      {command !== null && join.status === "shown" && stage !== null ? (
+      {join.status === "cut" ? (
+        <p className="join-text" role="status">
+          {join.noCode}
+        </p>
+      ) : command !== null && join.status === "shown" && stage !== null ? (
         <div className="ops-panel">
           <JoinProgress
             stage={stage}
@@ -260,6 +278,7 @@ export function JoinDialog(props: JoinDialogProps) {
               card={again}
               connected={connected}
               paused={paused}
+              mayCutOff={mayCutOff(graph, snapshot, again.id, now)}
               cutOff={cutOff}
               onCutOff={setCutOff}
             />
@@ -301,10 +320,11 @@ function ConnectAgain(props: {
   readonly card: Card;
   readonly connected: boolean;
   readonly paused: boolean;
+  readonly mayCutOff: boolean;
   readonly cutOff: boolean;
   readonly onCutOff: (cutOff: boolean) => void;
 }) {
-  const { card, connected, paused, cutOff, onCutOff } = props;
+  const { card, connected, paused, mayCutOff, cutOff, onCutOff } = props;
   const { title } = cardFace(card);
   return (
     <>
@@ -316,7 +336,7 @@ function ConnectAgain(props: {
         {connected && !cutOff && `${title} stays connected until then. `}
         Apps on the same computer keep running. On another computer, deploy them again.
       </p>
-      {machineKey(card) !== null && (
+      {machineKey(card) !== null && mayCutOff && (
         <>
           <Switch
             label="Lost or stolen? Cut the old computer off now"

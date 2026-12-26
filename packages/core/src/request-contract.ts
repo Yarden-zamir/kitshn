@@ -145,6 +145,8 @@ export const RequestView = Schema.Struct({
       "unsure",
     ]),
   ),
+  /** What became of the join code of a machine that this request gave. */
+  code: Schema.optionalKey(Schema.Literals(["open", "used", "ended"])),
   /** Why a command that everybody approved did not start yet. */
   why: Schema.optionalKey(Schema.String),
   /** Who took it back before it ran, as this reader knows them. */

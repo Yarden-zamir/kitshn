@@ -970,9 +970,17 @@ export const kernelOps = {
       cutOff: Schema.optionalKey(Schema.Boolean),
     }),
     /** `placeId`: the id of the place card that the machine gets when it trades the code. */
-    output: Schema.Struct({ token: Schema.String, expiresAt: Time, roomId: RoomId, placeId: CardId }),
+    output: Schema.Struct({
+      /** null: a cut off on an approval during a Pause gives no code, because the Pause ends it. */
+      token: Schema.NullOr(Schema.String),
+      expiresAt: Time,
+      roomId: RoomId,
+      placeId: CardId,
+      /** What to do then. */
+      noCode: Schema.optionalKey(Schema.String),
+    }),
     description:
-      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff makes kitshn refuse the present computer at once, also during a Pause. Its public addresses close as soon as Cloudflare confirms.",
+      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`. With placeId, connect that machine again: the computer that uses the code takes over its card and the present computer loses access. This needs full control of the card. cutOff makes kitshn refuse the present computer at once, also during a Pause. If that needed an approval during a Pause, token is null: ask for a code after Resume. Its public addresses close as soon as Cloudflare confirms.",
     ask: { text: "{join}[ named {name}][ to the Room {roomId}]" },
     shows: {
       name: decides("Name"),
@@ -1020,7 +1028,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
     description:
-      "Take back your pending Ask, or abandon an unused one-time Wire approval. A request that several people approve can also be taken back by an owner of what it is about, until it runs. Every approval given so far ends with it.",
+      "Take back your pending Ask, or abandon an unused one-time Wire approval. A request that several people approve can also be taken back by an owner of what it is about, until it runs, and one for a machine until a computer uses its code, which then ends. Every approval given so far ends with it.",
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),

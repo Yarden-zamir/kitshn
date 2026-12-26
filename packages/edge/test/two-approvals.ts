@@ -149,13 +149,17 @@ export async function fixture(state: DurableObjectState) {
     wait: null as Promise<void> | null,
     /** The SSH keys that the machine offers. */
     keys: [] as object[],
+    /** The Jobs that the update of the machine waits for. */
+    updateWaits: null as string[] | null,
+    /** What Cloudflare answers, instead of the Workers of the tests. */
+    cloudflare: null as null | typeof workers.call,
     /** The bridge uses its own `call`, and the machine is gone. */
     real: false,
     gone: false,
   };
   class Integrated extends ProductionKitshnV3 {
     protected override accountApi() {
-      return { accountId: "acct", call: workers.call };
+      return { accountId: "acct", call: sites.cloudflare ?? workers.call };
     }
     protected override machineStatus(placeId: string) {
       const online = awake.has(placeId);
@@ -204,6 +208,22 @@ export async function fixture(state: DurableObjectState) {
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
       bridge.connected = () => !sites.offline;
+      const update = bridge.update.bind(bridge);
+      bridge.update = (...of) =>
+        sites.updateWaits === null
+          ? update(...of)
+          : {
+              why: "open",
+              since: 1,
+              count: sites.updateWaits.length,
+              open: sites.updateWaits.map((jobId) => ({ jobId: jobId as never })),
+            };
+      const close = bridge.closeForUpdate.bind(bridge);
+      bridge.closeForUpdate = (place, jobs) => {
+        if (sites.updateWaits === null) return close(place, jobs);
+        sites.calls.push(`closes ${jobs.join()}`);
+        return !sites.gone;
+      };
       if (sites.plugins) {
         let attachment = {
           phase: "v3",
