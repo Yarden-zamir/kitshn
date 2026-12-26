@@ -36,8 +36,6 @@ export interface Must {
   readonly mono?: boolean;
   /** What stands behind each line, one tap away. The line itself says that there is more. */
   readonly rows?: readonly Row[];
-  /** Right above the buttons, after everything else. */
-  readonly last?: true;
   /** After the title, such as what holds for all rows. */
   readonly note?: string;
   /** Shows a line that must stay whole, such as an address. It has to fit on a phone. */
@@ -50,6 +48,7 @@ export interface Row {
   readonly name: string;
   readonly kind: string | null;
   readonly news: string | null;
+  readonly command: string | null;
   readonly more: readonly string[];
 }
 
@@ -108,7 +107,7 @@ export const hasRows = (decision: AskDecision) => (decision.things ?? []).length
  * shows without an icon of its own.
  */
 export function rowsOf(decision: AskDecision, op: string): Must[] {
-  const { things = [], lines } = decision;
+  const { things = [], lines, shared = {} } = decision;
   const block = (group: AskThing["group"], title: string, note?: string): Must => {
     const own = things.flatMap((thing, at) => (thing.group === group ? [{ thing, at }] : []));
     return {
@@ -125,7 +124,10 @@ export function rowsOf(decision: AskDecision, op: string): Must[] {
             ? null
             : thing.kind,
         news: thing.news ?? null,
-        more: lines.flatMap((each) => (each.of === at && mayFold(each.kind) ? [each.row ?? each.text] : [])),
+        command: thing.command ?? null,
+        more: lines.flatMap((each) =>
+          each.of === at && mayFold(each.kind) && each.row !== "" ? [each.row ?? each.text] : [],
+        ),
       })),
     };
   };
@@ -133,9 +135,16 @@ export function rowsOf(decision: AskDecision, op: string): Must[] {
   const first = things.some(({ group }) => group === "now");
   return [
     block("now", now),
-    block("runs", first ? "Then runs by itself" : "Runs by itself", "nobody is asked again"),
+    block(
+      "runs",
+      `${first ? "Then runs by itself" : "Runs by itself"}${shared.on === undefined ? "" : ` on ${shared.on}`}`,
+      "nobody is asked again",
+    ),
   ];
 }
+/** What stands once under the title, because it is true for each row. */
+export const leadOf = ({ shared }: AskDecision) =>
+  shared?.code === undefined ? null : `New code from commit ${shared.code}`;
 /** What stands open above the buttons of a page with rows: all that no row holds and that is no plain input. */
 export const careOf = (decision: AskDecision): Must => {
   const { undo } = decision;
@@ -147,7 +156,6 @@ export const careOf = (decision: AskDecision): Must => {
     open.some(({ kind }) => kind === "final") || undo === null || typeof undo !== "object" ? [] : [undo.lost];
   return {
     title: "Before you approve",
-    last: true,
     icon: "warn",
     tone: open.some(({ kind }) => kind === "public") ? "coral" : "warning",
     lines: [...open.filter(({ kind }) => kind === "public"), ...open.filter(({ kind }) => kind !== "public")]

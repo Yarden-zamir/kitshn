@@ -242,12 +242,14 @@
 .ask-rows > ul > li + li {
   border-top: 1px solid var(--hairline);
 }
-.ask-rows summary {
+.ask-row {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 48px;
   padding: 8px 10px;
+}
+summary.ask-row {
   list-style: none;
   cursor: pointer;
 }
@@ -290,6 +292,29 @@
 .ask-row-short {
   font-size: 0.88rem;
   color: var(--muted);
+}
+.ask-row-command {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.ask-row-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--ink);
+}
+.ask-row-command small {
+  flex: none;
+  font-weight: 700;
+}
+.decision-lead {
+  margin: 0;
+  font-weight: 700;
 }
 .ask-rows details > ul {
   display: grid;

@@ -12,7 +12,7 @@ import {
   saysValue,
   showValue,
   type AskLine,
-  type AskThing,
+  type ThingFacts,
   type AskTemplate,
   type LineKind,
 } from "./ask.ts";
@@ -203,7 +203,7 @@ interface Shown<V, I> {
   /** The placeholder of `ask` that says this input, when it has another name. */
   readonly as?: string;
   /** The row that holds its lines on a page with rows. */
-  thing?(value: V, input: I, names: AskNames): AskThing | null;
+  thing?(value: V, input: I, names: AskNames): ThingFacts | null;
 }
 /** The place of one input. */
 export type Place<V = never, I = never> =
@@ -368,10 +368,17 @@ export const detail = (each: Said): InputLine => inputLine("detail", "", each);
 /** The lines of `place`, in a row of the page. */
 export const asRow = <V, I>(
   place: Shown<V, I>,
-  thing: { of(value: V, input: I, names: AskNames): AskThing | null }["of"],
+  thing: { of(value: V, input: I, names: AskNames): ThingFacts | null }["of"],
 ): Shown<V, I> => ({ ...place, thing });
-const inRow = (thing: AskThing | null, lines: Lines): Lines =>
-  thing === null ? lines : lines.map((each) => ({ thing, ...each }));
+const inRow = (thing: ThingFacts | null, lines: Lines): Lines =>
+  thing === null
+    ? lines
+    : lines.map((each) => ({
+        thing,
+        // The short line can say all of it, such as an address.
+        ...(each.text.endsWith(`: ${thing.short}`) ? { row: "" } : {}),
+        ...each,
+      }));
 
 function linesOf(
   shows: AnyShows,

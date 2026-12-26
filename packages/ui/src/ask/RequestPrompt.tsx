@@ -19,6 +19,7 @@ import {
   careOf,
   changesOf,
   hasRows,
+  leadOf,
   rowsOf,
   decisionOf,
   differsOf,
@@ -342,6 +343,7 @@ function Review(props: RequestPromptProps) {
           <RequestText value={sent.headline} />
         )
       }
+      lead={leadOf(decision)}
       why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>

@@ -8,7 +8,7 @@ import {
   said,
   type AskLine,
   type AskNames,
-  type AskThing,
+  type ThingFacts,
   type Said,
   type SiteArtifactFile,
 } from "@kitshn/core";
@@ -272,7 +272,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
         : all.lines.length > 0
           ? [...all.lines, deciding(rest)]
           : [deciding(said`Changes nothing: the app has the same files and settings already.`)];
-  const files: AskThing = {
+  const files: ThingFacts = {
     kind: "files",
     name: manifest.files.length === 1 ? "1 file" : `${manifest.files.length} files`,
     short:

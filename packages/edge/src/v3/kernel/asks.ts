@@ -10,8 +10,8 @@ import {
   DecisionSchema,
   mayFold,
   thingKey,
+  SharedSchema,
   ThingSchema,
-  type AskThing,
   type DecisionLine,
   LineKindSchema,
   workloadDriver,
@@ -86,6 +86,7 @@ import {
   isFullGrant,
   type Inherited,
 } from "@kitshn/core";
+import { oneForAll, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
@@ -242,6 +243,7 @@ const AskSpec = Schema.Struct({
   kinds: Schema.optionalKey(Schema.Array(LineKindSchema)),
   /** What the page shows as rows, and for each text of `effects` its row and what it says there. */
   things: Schema.optionalKey(Schema.Array(ThingSchema)),
+  shared: Schema.optionalKey(SharedSchema),
   rows: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.Tuple([Schema.Number, Schema.String])))),
   headline: Schema.optionalKey(Schema.String),
   /** Missing: nobody said, so the screen must not look harmless. */
@@ -408,43 +410,6 @@ export type AskSpec = typeof AskSpec.Type;
 export const requestedGrant = (spec: Pick<AskSpec, "requestedWire" | "share">) =>
   spec.requestedWire ?? (spec.share && shareGrant(spec.share));
 
-/** Lines that say the same about several things become one that names all of them, where the first of them stood. */
-function oneForAll(lines: readonly AskLine[]): readonly AskLine[] {
-  const groups = Map.groupBy(
-    lines.filter(({ same }) => same),
-    ({ same }) => same!.key,
-  );
-  const merged = lines.flatMap((each) => {
-    if (!each.same) return [each];
-    const group = groups.get(each.same.key)!;
-    if (group[0] !== each) return [];
-    const union = (of: (line: AskLine) => readonly string[] | undefined) => [
-      ...new Set(group.flatMap((one) => of(one) ?? [])),
-    ];
-    const text = each.same.says(
-      union(({ same }) => same!.names),
-      union(({ same }) => same!.does),
-    );
-    return [{ ...each, text }];
-  });
-  const last = (each: AskLine) => each.same?.last === true;
-  return [...merged.filter((each) => !last(each)), ...merged.filter(last)];
-}
-/** What still fits on one screen as plain lines needs no rows. */
-const PLAIN_LINES = 5;
-function thingsOf(lines: readonly AskLine[]): ReadonlyMap<string, AskThing> {
-  const things = new Map<string, AskThing>();
-  for (const { thing } of lines)
-    if (thing && !things.has(thingKey(thing))) {
-      const { kind, name, short, group, news } = thing;
-      things.set(thingKey(thing), { kind, name, short, group, ...(news === undefined ? {} : { news }) });
-    }
-  const simple =
-    lines.filter(({ kind }) => kind !== "detail").length <= PLAIN_LINES &&
-    [...things.values()].every(({ group }) => group === "now");
-  return simple ? new Map() : things;
-}
-
 /**
  * The effect lines of an Ask as it stores them. The texts stay apart from their kinds, because the CLI, MCP, History
  * and the review key read them as plain texts.
@@ -457,17 +422,17 @@ export function classified(
     readonly headline?: string | undefined;
   },
 ) {
-  const texts = new Map(oneForAll(lines).map((each) => [each.text, each]));
+  const { things, shared, at } = rowsOf(lines);
+  const texts = new Map(oneForAll(lines, things.length).map((each) => [each.text, each]));
   const all = [...texts.values()];
-  const things = thingsOf(all);
-  const at = new Map([...things.keys()].map((key, index) => [key, index]));
   return {
     effects: [...texts.keys()],
     kinds: all.map(({ kind }) => kind),
-    ...(things.size === 0
+    ...(things.length === 0
       ? {}
       : {
-          things: [...things.values()],
+          things,
+          ...(shared ? { shared } : {}),
           rows: all.map(({ thing, row, text, kind }): readonly [number, string] | null =>
             thing && mayFold(kind) ? [at.get(thingKey(thing))!, row ?? text] : null,
           ),
@@ -481,7 +446,7 @@ export type Classified = ReturnType<typeof classified>;
 
 /** What the decision screen shows. A line that nobody classified, such as one of an older Ask, counts as final. */
 export const decisionOf = (
-  spec: Pick<AskSpec, "effects" | "kinds" | "things" | "rows" | "headline" | "undo" | "access">,
+  spec: Pick<AskSpec, "effects" | "kinds" | "things" | "shared" | "rows" | "headline" | "undo" | "access">,
 ) =>
   ({
     headline: spec.headline ?? null,
@@ -495,6 +460,7 @@ export const decisionOf = (
       };
     }),
     ...(spec.things ? { things: spec.things } : {}),
+    ...(spec.shared ? { shared: spec.shared } : {}),
     undo: spec.undo ?? null,
     access: spec.access ?? null,
   }) satisfies AskDecision;
@@ -1876,9 +1842,13 @@ export function decisionDetails(
   const full = decisionOf(withKnownRepo(graph, spec));
   const seen = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
   // A row says what the call sends.
-  const { things, ...plain } = full;
+  const { things, shared, ...plain } = full;
   const lines = decides ? seen : seen.map(({ text, kind }) => ({ text, kind }));
-  const decision = { ...plain, ...(things && decides ? { things } : {}), lines };
+  const decision = {
+    ...plain,
+    ...(things && decides ? { things, ...(shared ? { shared } : {}) } : {}),
+    lines,
+  };
   return {
     effects: lines.map(({ text }) => text),
     /** Who may not see the effects still learns that nothing brings them back. */

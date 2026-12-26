@@ -10,7 +10,7 @@ import {
   said,
   type AskLine,
   type AskNames,
-  type AskThing,
+  type ThingFacts,
   type InputLine,
   type Said,
 } from "@kitshn/core";
@@ -39,7 +39,9 @@ export interface Kind<E extends object> {
   readonly line: (name: string, entry: E, names: AskNames) => Said;
   readonly parts: Parts<E>;
   /** Its row on the page. Without one, the page of the whole call says where it belongs (`InputLine.entry`). */
-  readonly thing?: (name: string, entry: E, names: AskNames, news: string | undefined) => AskThing;
+  readonly thing?: (name: string, entry: E, names: AskNames, news: string | undefined) => ThingFacts;
+  /** What its open row says of `line`: all that the short line does not say. */
+  readonly row?: (name: string, entry: E, names: AskNames) => string;
 }
 
 export const part = <E, V>(
@@ -101,7 +103,7 @@ export function differenceOf<E extends object>(
     const own = (each: InputLine, row = each.text): InputLine => ({
       ...each,
       entry: called.text,
-      row: row[0]!.toUpperCase() + row.slice(1),
+      row: row.replace(/^./, (first) => first.toUpperCase()),
       ...(thing ? { thing } : {}),
     });
     const within = (text: string) =>
@@ -111,11 +113,11 @@ export function differenceOf<E extends object>(
       if (text === null) same.push(name);
       else {
         decide.push(own(deciding(said`${called}: ${text}`), text.text));
-        rest.push(own(detail(said`After this: ${line}`)));
+        rest.push(own(detail(said`After this: ${line}`), kind.row?.(name, entry, names)));
       }
       continue;
     }
-    decide.push(own(deciding(line), within(line.text)));
+    decide.push(own(deciding(line), kind.row?.(name, entry, names) ?? within(line.text)));
     for (const { at, value, words, says } of partsOf(kind)) {
       const shown = at === "line" ? null : words(entry, names);
       if (

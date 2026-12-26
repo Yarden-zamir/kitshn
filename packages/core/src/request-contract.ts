@@ -30,6 +30,11 @@ export const ThingSchema = Schema.Struct({
   short: Schema.String,
   group: Schema.Literals(["now", "runs"]),
   news: Schema.optionalKey(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+});
+export const SharedSchema = Schema.Struct({
+  on: Schema.optionalKey(Schema.String),
+  code: Schema.optionalKey(Schema.String),
 });
 /** `AskDecision` of ask.ts on the wire. */
 export const DecisionSchema = Schema.Struct({
@@ -43,6 +48,7 @@ export const DecisionSchema = Schema.Struct({
     }),
   ),
   things: Schema.optionalKey(Schema.Array(ThingSchema)),
+  shared: Schema.optionalKey(SharedSchema),
   undo: Schema.NullOr(
     Schema.Union([Schema.Literals(["history", "call", "nothing"]), Schema.Struct({ lost: Schema.String })]),
   ),

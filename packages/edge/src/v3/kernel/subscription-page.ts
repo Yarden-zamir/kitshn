@@ -12,7 +12,7 @@ import {
   spanText,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
-  type AskThing,
+  type ThingFacts,
   type Said,
   type AskNames,
   type EventType,
@@ -32,6 +32,7 @@ import {
   codePower,
   fullAccess,
   joinsLater,
+  keyUse,
   listed,
   onApprovals,
   quoted,
@@ -121,8 +122,14 @@ const SAYS: Readonly<Partial<Record<EventType, string>>> = {
   "github.tagged": "tag",
 };
 
+/** The same in a few words, for a row. */
+const BRIEF: Readonly<Partial<Record<EventType, (of: string, match: Match) => string>>> = {
+  "github.pushed": (of, { branch }) => `Push to ${oneOf("branch", branch)} of ${of}`,
+  "github.pr_synced": (of) => `Pull request of ${of}`,
+  "github.tagged": (of, { tag }) => `Push of ${oneOf("tag", tag)} to ${of}`,
+};
 /** When it runs, in the words of a page. */
-function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
+function wordsOf({ on, where }: SubscriptionSpec, names: AskNames, brief: boolean): string {
   const match: Match = where.match ?? {};
   const of =
     typeof where.subject === "string"
@@ -131,8 +138,13 @@ function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
   const only = Object.entries(match).flatMap(([field, value]) =>
     field === SAYS[on] ? [] : [said`, only with ${field} ${String(value)}`.text],
   );
-  return `${WORDS[on][1](of, match)}${only.join("")}`;
+  const words = brief
+    ? (BRIEF[on]?.(of, match) ?? `When ${WORDS[on][1](of, match)}`)
+    : WORDS[on][1](of, match);
+  return `${words}${only.join("")}`;
 }
+const whenOf = (spec: SubscriptionSpec, names: AskNames) => wordsOf(spec, names, false);
+const briefOf = (spec: SubscriptionSpec, names: AskNames) => wordsOf(spec, names, true);
 
 const times = (count: number, one: string) => (count === 1 ? `one ${one}` : `${count} ${one}s`);
 
@@ -229,7 +241,7 @@ function changedParts({ spec, asks, before }: Entry): string[] {
 function newsOf(
   entry: Entry,
   all: readonly Entry[],
-): { readonly mark: string; readonly says: string } | null {
+): { readonly mark?: string; readonly says: string; readonly code?: true } | null {
   const { before, spec, places } = entry;
   if (all.every((each) => each.before === null)) return null;
   if (before === null) return { mark: "new", says: "It is new." };
@@ -244,12 +256,13 @@ function newsOf(
   const others = [...parts, ...(joined && !parts.includes("its machines") ? ["where it can run"] : [])];
   if (others.length > 0)
     return {
+      ...(code.length > 0 ? { code: true } : {}),
       mark: `changed: ${listed(others)}`,
       says: `Changes ${listed([...others, ...code])}.`,
     };
   return code.length > 0
-    ? { mark: "new code", says: "Only its code is new." }
-    : { mark: "as before", says: "The recipe changes nothing about it." };
+    ? { mark: "new code", says: "Only its code is new.", code: true }
+    : { says: "The recipe changes nothing about it." };
 }
 /** They run until everybody approved. */
 const removedLine = (gone: readonly string[]) =>
@@ -276,7 +289,6 @@ function entryLines(
   all: readonly Entry[],
   who: string,
   names: AskNames,
-  within: boolean,
 ): AskLine[] {
   const { spec, places, tells } = entry;
   const { handler, on, where, fallback, files, secrets = [], recipe } = spec;
@@ -285,20 +297,23 @@ function entryLines(
     handler.kind === "recipe" ? (["Function", "function"] as const) : (["Command", "command"] as const);
   const name = recipe?.name ?? title;
   const called = recipe ? quoted(name) : `This ${kind}`;
-  /** A deploy says more than this, so its page names them. */
-  const whom = (test: (each: Entry) => boolean) =>
-    !within && all.length > 2 && all.every(test) ? "All of them" : called;
   const at = places
     .map((id) => names.card(id))
     .reduce<Said | null>((some, one) => (some ? said`${some} or ${one}` : one), null);
   const when = whenOf(spec, names);
   const news = newsOf(entry, all);
-  const thing: AskThing = {
+  const brief = briefOf(spec, names);
+  const commit7 = handler.kind === "recipe" ? (handler.revision ?? "").slice(0, 7) : null;
+  const thing: ThingFacts = {
     kind,
     name,
-    short: `Runs ${at ? `on ${at.text}` : "at GitHub Actions"} when ${when}`,
+    short: `${brief}, ${at ? `on ${at.text}` : "at GitHub Actions"}`,
     group: "runs",
-    ...(news ? { news: news.mark } : {}),
+    brief,
+    ...(at ? { on: at.text } : {}),
+    ...(news?.mark ? { news: news.mark } : {}),
+    ...(news?.code && commit7 ? { code: commit7 } : {}),
+    ...(handler.kind === "command" ? { command: said`${handler.run}`.text } : {}),
   };
   const commit = namesCommit(on);
   const { subject } = where;
@@ -306,18 +321,25 @@ function entryLines(
   return [
     ...about(thing, [
       ...(news ? [line.decides(news.says)] : []),
-      line.decides(`Runs when ${when}, as ${as}, however often that is.`),
+      {
+        ...line.decides(`Runs when ${when}, as ${as}, however often that is.`),
+        row: `As ${as}, however often that is.`,
+      },
       ...(handler.kind === "recipe"
         ? [
-            line.decides(
-              `Comes from the recipe of ${names.card(handler.repo).text}, commit ${(handler.revision ?? "").slice(0, 7)}.`,
-            ),
+            line.decides(`Comes from the recipe of ${names.card(handler.repo).text}, commit ${commit7}.`),
             line.detail("A function from another commit needs approvals of its own."),
           ]
         : handler.kind === "command"
           ? [line.decides(`Runs the command ${said`${handler.run}`.text}`)]
           : []),
-      ...(at ? [line.decides(`Runs directly on ${at.text}, not in a container.`)] : []),
+      ...(at
+        ? [
+            line.decides(
+              `Runs directly on ${at.text}, not in a container. It can do everything there that the user of kitshn can.`,
+            ),
+          ]
+        : []),
       ...(commit
         ? []
         : [line.differs("Runs the programs and scripts as they are on the machine at that moment.")]),
@@ -347,11 +369,7 @@ function entryLines(
     ...(commit
       ? [
           typeof subject === "string"
-            ? codePower(
-                subject,
-                whom((each) => namesCommit(each.spec.on) && each.spec.where.subject === subject),
-                names.card(subject),
-              )
+            ? codePower(subject, called, names.card(subject))
             : codePower(subject.room, called, said`a repository in Room ${names.room(subject.room)}`),
         ]
       : []),
@@ -359,14 +377,7 @@ function entryLines(
       ? []
       : [joinsLater(subject.room, said`Room ${names.room(subject.room)}`, commit)]),
     ...secrets.map((id) => storeDiffers(sql, id, names, called)),
-    ...places.map((id) =>
-      fullAccess(
-        id,
-        whom((each) => each.places.includes(id)),
-        names.card(id),
-        as,
-      ),
-    ),
+    ...places.map((id) => fullAccess(id, called, names.card(id), as)),
   ];
 }
 
@@ -395,9 +406,10 @@ export function subscriptionPage(
           : `Run a ${one.handler.kind === "recipe" ? "function" : "command"} for ${WORDS[one.on][0]}`,
     inputs: (names): AskLine[] => [
       ...removedLine(gone),
-      ...all.flatMap((entry) => entryLines(sql, graph, entry, all, who, names, within !== null)),
+      ...all.flatMap((entry) => entryLines(sql, graph, entry, all, who, names)),
       staysDone("a run did"),
       ...(within === null ? [onApprovals(who)] : []),
+      ...[...new Set(all.flatMap(({ places }) => places))].map((id) => keyUse(names.card(id), who)),
       ...(machine ? [line.detail("Any other machine that comes later needs approvals of its own.")] : []),
       ...(one === null ? [] : [line.detail(`kitshn calls this event ${one.on}.`)]),
       ...(within === null ? eachEnds(all.length) : []),

@@ -15,7 +15,7 @@ import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/sr
 import { keysDiffer } from "./action-needs.ts";
 import { coversNothing } from "./command-page.ts";
 import { actionThing, removes } from "../plugins/action-shows.ts";
-import { about, fullAccess, onApprovals, quoted, staysDone } from "./things.ts";
+import { about, fullAccess, keyUse, onApprovals, quoted, staysDone } from "./things.ts";
 import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
 import { approvalStands, runsAlone, whenOf } from "./standing.ts";
@@ -87,10 +87,13 @@ export const standingLines =
           ? "Runs the programs and scripts as they are on the machine at that moment."
           : "Runs the programs of the version that the app has at that moment.";
         return [
-          ...about(actionThing(name, action), [
-            line.decides(`Runs by itself, ${whenOf(action)}, as ${as}.`),
-            ...(action.kind === "http" ? [] : [line.differs(code)]),
-          ]),
+          ...about(
+            actionThing(name, action, undefined, onMachine(action) ? names.card(placeId!).text : undefined),
+            [
+              { ...line.decides(`Runs by itself, ${whenOf(action)}, as ${as}.`), row: "" },
+              ...(action.kind === "http" ? [] : [line.differs(code)]),
+            ],
+          ),
           ...(action.trigger === "webhook"
             ? [
                 line.differs(
@@ -105,6 +108,7 @@ export const standingLines =
         onMachine(action) ? [fullAccess(placeId!, quoted(name), names.card(placeId!), as)] : [],
       ),
       ...(all.length === 0 ? [] : [staysDone("a run did")]),
+      ...(all.some(([, action]) => onMachine(action)) ? [keyUse(names.card(placeId!), who)] : []),
       ...(alone.length === 0 ? [] : [onApprovals(who), ENDS]),
     ];
   };

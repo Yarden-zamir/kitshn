@@ -12,7 +12,7 @@ import {
   secretReadOp,
   wantWords,
   type AskLine,
-  type AskThing,
+  type ThingFacts,
   type InputLine,
   type AskNames,
   type Card,
@@ -256,7 +256,7 @@ const ENDS = {
   more: "Each of them ends for itself: with its own End, with a change of it, or when a share that it rests on changes or ends, also one of somebody who approved it. Only a Pause ends them all.",
   waits: " A call that waits then is not sent any more.",
 };
-const entryThing = ({ kind, name }: SiteEntry, short: string): AskThing => ({
+const entryThing = ({ kind, name }: SiteEntry, short: string): ThingFacts => ({
   kind,
   name,
   short,
@@ -291,7 +291,7 @@ function hookLines(
         line.decides(
           target.kind === "card"
             ? said`Sends to ${answers}, at the path ${addressText(target.path)}.`.text
-            : said`The address is in the key ${target.urlStore.key} of ${names.card(target.urlStore.storeId)}. It is secret, so nobody sees it here.`
+            : said`Sends a ${target.method ?? "POST"} to the address in the key ${target.urlStore.key} of ${names.card(target.urlStore.storeId)}. It is secret, so nobody sees it here.`
                 .text,
         ),
         line.differs(
@@ -427,7 +427,7 @@ export function entriesPage(
           // The row says it in words of its own already.
           kind: each.text.startsWith(`${each.entry}: `) ? "detail" : each.kind,
           ...(thing ? { thing } : {}),
-          row: each.row ?? each.text,
+          row: each.text.startsWith(`${each.entry}: `) ? "" : (each.row ?? each.text),
         })),
     ]),
     ...(names.uses(card.id) ? [] : [opensLater]),
@@ -440,7 +440,7 @@ export function settingsRow(lines: readonly InputLine[], also: readonly string[]
   const named = lines.filter(({ kind }) => kind !== "detail");
   if (named.length === 0) return lines.map(({ text, kind }) => ({ text, kind }));
   const entries = [...new Set(named.flatMap(({ entry }) => entry ?? []))];
-  const thing: AskThing = {
+  const thing: ThingFacts = {
     kind: "settings",
     name: named.length === 1 ? "1 setting" : `${named.length} settings`,
     short: listed([...entries, ...also]) || "How the app works",

@@ -3,9 +3,12 @@
 // several things become one (`SameLine`).
 import {
   line,
+  thingKey,
   said,
   type AskLine,
   type AskThing,
+  type SharedFacts,
+  type ThingFacts,
   type Said,
   type SameLine,
   type ThingKind,
@@ -32,16 +35,16 @@ const KIND_WORDS: Readonly<Record<ThingKind, string>> = {
 const calledIn = ({ kind, name }: AskThing) =>
   name === KIND_WORDS[kind] ? name : `${KIND_WORDS[kind]} ${said`${name}`.text}`;
 /** Lines in the row of `thing`. In a plain list, as the command line prints it, each one names what it is about. */
-export const about = (thing: AskThing, lines: readonly AskLine[]): AskLine[] =>
+export const about = (thing: ThingFacts, lines: readonly AskLine[]): AskLine[] =>
   lines.map((each) => ({
     ...each,
     thing,
-    row: each.text,
+    row: each.row ?? each.text,
     text: `${calledIn(thing)} · ${each.text}`,
   }));
 
 const same = (kind: "differs" | "final", how: SameLine): AskLine => ({
-  ...line[kind](how.says(how.names, how.does ?? [])),
+  ...line[kind](how.says(how.names, how.does ?? [], how.names.length > 1)),
   same: how,
 });
 
@@ -51,7 +54,7 @@ export const fullAccess = (id: string, it: string, machine: Said, who: string): 
     key: `machine:${id}`,
     names: [it],
     says: (names) =>
-      `${listed(names)} can do everything on ${machine.text} that the user of kitshn there can. ${who} could copy the key of ${machine.text} and act as ${machine.text} until an owner connects it again.`,
+      `${listed(names)} can do everything on ${machine.text}, and ${who} could copy the key of ${machine.text}.`,
   });
 /** `what`: `a run did`, or `a call sent`. */
 export const staysDone = (...what: readonly string[]): AskLine =>
@@ -68,8 +71,7 @@ export const keyPower = (id: string, key: string, store: Said, does: string): As
     key: `key:${id}`,
     names: [said`${key}`.text],
     does: [does],
-    says: (names, all) =>
-      `Whoever can change ${either(names)} in ${store.text} decides ${listed(all)}, and nobody is asked again.`,
+    says: (names, all) => `Whoever can change ${either(names)} in ${store.text} decides ${listed(all)}.`,
   });
 /** `does`: `give it another address`. */
 export const controlPower = (id: string, card: Said, does: string): AskLine =>
@@ -77,7 +79,7 @@ export const controlPower = (id: string, card: Said, does: string): AskLine =>
     key: `control:${id}`,
     names: [],
     does: [does],
-    says: (_names, all) => `Whoever controls ${card.text} can ${listed(all)}, and nobody is asked again.`,
+    says: (_names, all) => `Whoever controls ${card.text} can ${listed(all)}.`,
   });
 /** The code of a push or a tag is the code that somebody pushed. */
 export const codePower = (id: string, it: string, repository: Said): AskLine =>
@@ -85,7 +87,7 @@ export const codePower = (id: string, it: string, repository: Said): AskLine =>
     key: `code:${id}`,
     names: [it],
     says: (names) =>
-      `Whoever can push to ${repository.text} writes the code of ${listed(names).replace(/^All/, "all")}. If an owner links ${repository.text} to another repository, the code of that one runs.`,
+      `Whoever can push to ${repository.text} writes the code of ${listed(names).replace(/^(All|Both)/, (first) => first.toLowerCase())}. So can another repository, if an owner links it.`,
   });
 export const joinsLater = (id: string, room: Said, code: boolean): AskLine =>
   same("differs", {
@@ -99,12 +101,84 @@ export const getsKeys = (id: string, it: string, store: Said, now: string): AskL
   same("differs", {
     key: `keys:${id}`,
     names: [it],
-    says: (names) =>
-      `${listed(names)} ${names.length > 1 ? "get" : "gets"} every key of ${store.text}, also a new one, with what it holds then. Now: ${now}`,
+    says: (names, _does, many) =>
+      `${listed(names)} ${many ? "get" : "gets"} every key of ${store.text}, also new ones. Now: ${now}`,
   });
 export const opensLater = line.differs(
-  "Who may open and use the app can change later, also to everybody on the internet.",
+  "Who may use the app can change later, also to everybody on the internet.",
 );
 /** Once for all that runs by itself. The page says it above the rows. */
 export const onApprovals = (who: string) =>
   line.detail(`What runs by itself works on your approvals, as ${said`${who}`.text}. Nobody is asked again.`);
+/** What a copy of the key of a machine is good for. `fullAccess` says that somebody could make one. */
+export const keyUse = (machine: Said, who: string) =>
+  line.detail(
+    `With the key of ${machine.text}, ${said`${who}`.text} can act as ${machine.text} until an owner connects it again.`,
+  );
+
+/**
+ * Lines that say the same about several things become one that names all of them, where the first of them stood.
+ * `count`: the rows of the page, so it says "All" only when it is true for each of them.
+ */
+export function oneForAll(lines: readonly AskLine[], count: number): readonly AskLine[] {
+  const groups = Map.groupBy(
+    lines.filter(({ same }) => same),
+    ({ same }) => same!.key,
+  );
+  const merged = lines.flatMap((each) => {
+    if (!each.same) return [each];
+    const group = groups.get(each.same.key)!;
+    if (group[0] !== each) return [];
+    const union = (of: (line: AskLine) => readonly string[] | undefined) => [
+      ...new Set(group.flatMap((one) => of(one) ?? [])),
+    ];
+    const names = union(({ same }) => same!.names);
+    const whole = names.length > 1 && names.length === count;
+    const text = each.same.says(
+      whole ? [count === 2 ? "Both" : `All ${count}`] : names,
+      union(({ same }) => same!.does),
+      names.length > 1,
+    );
+    return [{ ...each, text }];
+  });
+  const last = (each: AskLine) => each.same?.last === true;
+  return [...merged.filter((each) => !last(each)), ...merged.filter(last)];
+}
+/** What still fits on one screen as plain lines needs no rows. */
+const PLAIN_LINES = 5;
+/** The one value that all of them have. */
+const shared = <T>(all: readonly (T | undefined)[]): T | undefined =>
+  all.length > 0 && all.every((each) => each !== undefined && each === all[0]) ? all[0] : undefined;
+/** The rows of a page, and what stands once above them. */
+export function rowsOf(lines: readonly AskLine[]) {
+  const all = new Map<string, ThingFacts>();
+  for (const { thing } of lines)
+    if (thing) all.set(thingKey(thing), { ...all.get(thingKey(thing)), ...thing });
+  const facts = [...all.values()];
+  const simple =
+    lines.filter(({ kind }) => kind !== "detail").length <= PLAIN_LINES &&
+    facts.every(({ group }) => group === "now");
+  if (simple) return { things: [], shared: null, at: new Map<string, number>() };
+  const runs = facts.filter(({ group }) => group === "runs");
+  const on = shared(runs.map((each) => each.on));
+  // A new one, or one that starts again, has code that nobody read about, and its own mark says so.
+  const known = runs.filter(
+    ({ kind, news }) => kind === "function" && news !== "new" && news !== "starts again",
+  );
+  const code = known.length > 1 ? shared(known.map((each) => each.code)) : undefined;
+  const things = facts.map(({ on: _on, brief, code: own, ...thing }): AskThing => {
+    const { news: mark, ...rest } = thing;
+    const news = own !== undefined && own === code && mark === "new code" ? undefined : mark;
+    return {
+      ...rest,
+      ...(on !== undefined && brief !== undefined && thing.group === "runs" ? { short: brief } : {}),
+      ...(news === undefined ? {} : { news }),
+    };
+  });
+  const both: SharedFacts = { ...(on === undefined ? {} : { on }), ...(code === undefined ? {} : { code }) };
+  return {
+    things,
+    shared: Object.keys(both).length === 0 ? null : both,
+    at: new Map([...all.keys()].map((key, index) => [key, index])),
+  };
+}

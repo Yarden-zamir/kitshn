@@ -18,7 +18,7 @@ import {
   wireText,
   type AskLine,
   type AskNames,
-  type AskThing,
+  type ThingFacts,
   type InputLine,
   type NewApp,
   type NewAppWire,
@@ -212,7 +212,7 @@ export const bundlePlace = parts((_bundle: BundleCall["bundle"], call: BundleCal
 });
 
 /** The rows of a Compose deploy: its addresses, and what the machine starts. */
-export const addressThing = (hosts: readonly string[]): AskThing | null =>
+export const addressThing = (hosts: readonly string[]): ThingFacts | null =>
   hosts.length === 0
     ? null
     : {
@@ -221,7 +221,7 @@ export const addressThing = (hosts: readonly string[]): AskThing | null =>
         short: said`${hosts}`.text,
         group: "now",
       };
-export function bundleThing(bundle: Readonly<Record<string, unknown>>): AskThing {
+export function bundleThing(bundle: Readonly<Record<string, unknown>>): ThingFacts {
   const { file, envNames, files } = bundle;
   const variables = Array.isArray(envNames) ? envNames.length : 0;
   const count = isRecord(files) && typeof files["count"] === "number" ? files["count"] : null;

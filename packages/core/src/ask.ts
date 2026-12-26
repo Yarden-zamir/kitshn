@@ -76,13 +76,28 @@ export interface AskThing {
   readonly group: "now" | "runs";
   /** What differs from the last approvals: `new`, `changed: when it starts`. */
   readonly news?: string;
+  /** What it runs. The row shows its start, and that there is more. */
+  readonly command?: string;
+}
+/** What the kernel knows of a thing besides its row, so the page can say once what all rows share (`SharedFacts`). */
+export interface ThingFacts extends AskThing {
+  /** The machine that it runs on, and `short` without it. */
+  readonly on?: string;
+  readonly brief?: string;
+  /** Only its code is another one than at the last approvals: the commit. */
+  readonly code?: string;
+}
+/** What the page says above the rows, because it is true for each thing that runs by itself. */
+export interface SharedFacts {
+  readonly on?: string;
+  readonly code?: string;
 }
 export interface AskLine {
   readonly text: string;
   readonly kind: LineKind;
   /** The thing that it is about. Its row opens it. A line without one always shows, and so does each that `mayFold` refuses. */
-  readonly thing?: AskThing;
-  /** The text inside of that row, where nobody has to read the name again. */
+  readonly thing?: ThingFacts;
+  /** The text inside of that row, where nobody has to read the name again. Empty: the row says it without a tap. */
   readonly row?: string;
   /** It says the same as another line of this key, so both become one line that names all of them. */
   readonly same?: SameLine;
@@ -94,7 +109,7 @@ export interface SameLine {
   /** It comes after all other lines. */
   readonly last?: true;
   /** The sentence about all of them. */
-  readonly says: (names: readonly string[], does: readonly string[]) => string;
+  readonly says: (names: readonly string[], does: readonly string[], many: boolean) => string;
 }
 /** What nobody can take back and what opens to strangers never folds, whatever it is about. */
 export const mayFold = (kind: LineKind) => kind !== "final" && kind !== "public";
@@ -121,6 +136,7 @@ export interface AskDecision {
   readonly lines: readonly DecisionLine[];
   /** The rows of the page. Missing: it is about one simple thing, or an older Worker sent it. */
   readonly things?: readonly AskThing[];
+  readonly shared?: SharedFacts;
   readonly undo: Undo | null;
   readonly access: Access | null;
 }
