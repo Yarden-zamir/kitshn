@@ -19,7 +19,6 @@ type Old = {
   id: string;
   created_at: number;
   shape: string;
-  state: string;
   ends: number;
   /** Somebody answered the first deploy of an app. */
   first: number;
@@ -42,12 +41,14 @@ const ids = (sql: SqlStorage, query: string): ReadonlySet<string> =>
 
 function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
   // A release that is not done goes on with its approval, and a move needs it until the workload from before is gone
-  // (release.ts). The start of a deploy names its approval too (starts.ts).
+  // (release.ts). A plan has only one of the two IDs today, but both count here, whatever an older version wrote. The
+  // start of a deploy names its approval too (starts.ts).
   const named = lazily(() =>
     ids(
       sql,
-      `SELECT coalesce(json_extract(plan,'$.approvalId'), json_extract(plan,'$.consentId')) AS id FROM site_releases
-         WHERE (state<>'confirmed' OR json_extract(plan,'$.retire') IS NOT NULL) AND id IS NOT NULL
+      `SELECT e.value AS id FROM site_releases r, json_each(r.plan) e
+         WHERE (r.state<>'confirmed' OR json_extract(r.plan,'$.retire') IS NOT NULL)
+           AND e.key IN ('approvalId','consentId') AND e.value IS NOT NULL
        UNION SELECT approval FROM deploy_starts WHERE approval IS NOT NULL`,
     ),
   );
@@ -60,8 +61,9 @@ function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
     ),
   );
   return (ask) => {
-    // It waits for an answer, or its approval of new versions of a page goes on.
-    if (ask.state === "pending" || ask.ends >= cutoff) return true;
+    // It ended less than 90 days ago, or its approval of new versions of a page did. One that nobody answered can still
+    // say `pending`: only the next new request writes down that the time of the others is over (`createAsk`).
+    if (ask.ends >= cutoff) return true;
     // The next first deploy of the app goes by what its approver changed or refused (first-deploy.ts).
     if (ask.first === 1) return true;
     // Whoever approved a share that still stands takes all of it back on the page of the request.
@@ -87,7 +89,7 @@ export function pruneAsks(sql: SqlStorage, now: number): boolean {
   const [at, id] = JSON.parse(store.getMeta(sql, CURSOR) ?? '[0,""]') as [number, string];
   const old = sql
     .exec<Old>(
-      `SELECT id, created_at, shape, state, max(expires_at, coalesce(json_extract(spec,'$.answer.until'), 0)) AS ends,
+      `SELECT id, created_at, shape, max(expires_at, coalesce(json_extract(spec,'$.answer.until'), 0)) AS ends,
          coalesce(json_type(spec,'$.answer')='object', 0)
            AND (json_type(spec,'$.app') IS NOT NULL OR json_type(spec,'$.deploy') IS NOT NULL) AS first,
          json_extract(spec,'$.publish.cardId') AS page, json_extract(spec,'$.answer.grants') AS grants

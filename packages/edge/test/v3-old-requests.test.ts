@@ -102,6 +102,10 @@ it("deletes a request after 90 days, however it ended, and none before", async (
   for (const id of [denied, used]) await age(id, 95);
   await age(expired, 95, {}, "state='expired'");
   await age(young, 89, {}, "state='expired'");
+  // Nobody asked again, so nothing wrote down that their time is over.
+  const [forgotten, late] = [await asked(), await asked()];
+  await age(forgotten, 95);
+  await age(late, 89);
   expect(await prune()).toBe(false);
   expect(await Promise.all([denied, used, expired, young, open].map(has))).toEqual([
     false,
@@ -110,6 +114,7 @@ it("deletes a request after 90 days, however it ended, and none before", async (
     true,
     true,
   ]);
+  expect([await has(forgotten), await has(late)]).toEqual([false, true]);
   // Its page and its command say what kitshn can still know.
   expect((await dev(`/api/asks/${used}`)).status).toBe(404);
   expect((await op("ask.read", { askId: used })).error).toEqual({
@@ -153,6 +158,8 @@ it("keeps each request that something else still reads, and deletes it once noth
     release: await old({ answer: by }),
     move: await old({ answer: by }),
     consent: await old({ answer: by }),
+    "approval beside a consent": await old({ answer: by }),
+    "consent beside an approval": await old({ answer: by }),
     start: await old({ answer: by }),
     "empty page": await old({ publish: { cardId: "page" } }, "state='approved', shape='card.create'"),
   };
@@ -177,6 +184,10 @@ it("keeps each request that something else still reads, and deletes it once noth
     release("r1", "routing", { approvalId: kept.release });
     release("r2", "confirmed", { approvalId: kept.move, retire: { kind: "worker" } });
     release("r3", "staging", { approvalId: null, consentId: kept.consent });
+    release("r5", "staging", {
+      approvalId: kept["approval beside a consent"],
+      consentId: kept["consent beside an approval"],
+    });
     // It is live, and nothing asks for its approval any more.
     release("r4", "confirmed", { approvalId: over });
     sql.exec(
