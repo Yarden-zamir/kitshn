@@ -561,10 +561,21 @@ export class Requests {
     });
   }
 
-  cancel(id: string, origin: Origin, now: number) {
+  /**
+   * Closes an open request for the one who asked, or for whom `owns` accepts. Every approval so far ends with it. One
+   * that ran already stays as it is. Whoever may not see the request hears that there is none.
+   */
+  takeBack(id: string, actor: Actor, now: number, owns: () => boolean): true | Refusal {
     return this.storage.transactionSync(() => {
-      const { review, closed } = this.exact(id, origin, now);
-      if (closed) return false;
+      const found = this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length > 0;
+      if (!found || actor.leaf === EVERYONE_MEMBER_ID) return GONE.refusal;
+      const { review, closed } = this.refresh(this.load(id, now));
+      const { caller, principal } = review.origin;
+      if (!(actor.leaf === caller && actor.principal === principal) && !owns())
+        return this.authority.visible(review, actor) === true
+          ? { reason: "not-yours-to-take-back" }
+          : GONE.refusal;
+      if (closed) return { reason: "request-closed", state: closed };
       this.close(review, "cancelled");
       return true;
     });

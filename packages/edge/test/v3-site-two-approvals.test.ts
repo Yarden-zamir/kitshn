@@ -3636,6 +3636,10 @@ describe("a detached command that waits for its machine", () => {
       });
       expect(closed.status).toBe(200);
     },
+    "took it back": async (f, askId) =>
+      expect(await f.own("kim", "ask.cancel", { askId })).toMatchObject({ ok: true }),
+    "lost it to an owner, who took it back": async (f, askId) =>
+      expect(await f.own("owner", "ask.cancel", { askId })).toMatchObject({ ok: true }),
   };
   for (const [why, end] of Object.entries(ends))
     scenario(`never starts once the login that asked ${why}`, async (f) => {
@@ -3646,6 +3650,25 @@ describe("a detached command that waits for its machine", () => {
       expect([started(), open()]).toEqual([0, 0]);
       expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
     });
+
+  scenario("neither starts nor asks anew when somebody takes it back while kitshn starts it", async (f) => {
+    const { askId, page, back, open, started } = await waiting(f);
+    let taken: unknown;
+    // kitshn sends the command itself, and somebody is faster than its check.
+    const looks = vi
+      .spyOn(ProductionKitshnV3.prototype as unknown as { lookUpNames(): Promise<void> }, "lookUpNames")
+      .mockImplementation(async () => {
+        looks.mockRestore();
+        taken = await f.own("owner", "ask.cancel", { askId });
+      });
+    await back();
+    const closed = (await page())!;
+    await back(HOUR / 4);
+    expect(taken).toMatchObject({ ok: true });
+    expect([started(), open(), f.requests()]).toEqual([0, 0, ["cancelled"]]);
+    expect(closed).toMatchObject({ state: "cancelled", takenBackBy: expect.any(String) });
+    expect(closed).not.toHaveProperty("ran");
+  });
 
   scenario("starts nothing when its login ends while the keys are read", async (f) => {
     const { back, started } = await waiting(f);

@@ -593,12 +593,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         if (other) s.end(other);
         return { name: result.value?.name ?? "The other login", ended: other !== null, here };
       }),
-    cancel: (call: Call, id: string) =>
-      requests.cancel(
-        id,
-        context().source.origin(identity, s.auth.installation, bound(call, call.continuation)),
-        s.now(),
-      ),
+    /** For the one who asked, or an owner of what it is about (`owns`). */
+    takeBack: (id: string, owns: () => boolean) => requests.takeBack(id, context().actor, s.now(), owns),
     answerRequirements: (response: RequestResponse) =>
       inspect(response, (...args) => {
         const { proofs, ready } = approval(response.action, ...args);

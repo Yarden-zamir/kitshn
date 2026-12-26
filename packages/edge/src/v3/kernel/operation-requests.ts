@@ -22,10 +22,12 @@ import {
   refusalSentence,
   type OpOutput,
   type RequestView,
+  type Refusal,
+  type Target,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { getJob, identityEnabled } from "../db/store.ts";
+import { addChange, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -45,6 +47,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
@@ -330,7 +333,11 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
+  Partial<Pick<Caller, "ask" | "onlyOn">> & {
+    noAsk?: boolean;
+    repeats?: boolean;
+    oidcRunAttempt?: string | null;
+  };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -355,6 +362,9 @@ export function gateSeveral(
 ): Gated | null {
   const { sessions: s } = hooks;
   const { sql } = s;
+  // kitshn was about to start it. Without this, the same call would ask everybody anew.
+  if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy)
+    throw refused({ reason: "request-closed", state: "cancelled" });
   const graph = loadGraph(sql);
   const { op, deploys } = call;
   const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
@@ -731,6 +741,50 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       if (used && hasStart(sessions.sql, id) && stoppedSince(sessions.sql, used)) return null;
       return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
     },
+    /**
+     * Takes back a request that did not run, for the one who asked or an owner of what it is about. Runs in the
+     * transaction of its call. null: kitshn knows no such request here.
+     */
+    takeBack(
+      caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
+      id: string,
+    ): true | Refusal | null {
+      const { sql } = sessions;
+      const asked = hooks.enabled() ? operationReference(sql, id) : null;
+      if (!asked) return null;
+      // A pull request and a plugin act with less than their Member.
+      if (caller.plugin !== null || caller.preview) return { reason: "not-yours-to-take-back" };
+      const { memberId, passkey } = caller;
+      const now = sessions.now();
+      const graph = loadGraph(sql);
+      const { app, spec } = asked.review;
+      const { targetKind, targetId } =
+        app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
+      const target = { targetKind, targetId } as Target;
+      // All of the control, alone. A share that needs an approval is not in this map.
+      const owns = () => runs(graph, memberId, passkey, { ...target, level: "control", op: null }, now);
+      const identity = { memberId, plugin: null, preview: false };
+      const result = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).takeBack(
+        id,
+        owns,
+      );
+      if (result !== true) return result;
+      endRestart(sql, id);
+      sql.exec(
+        "UPDATE request_operation_refs SET projection=json_set(projection,'$.takenBackBy',?) WHERE parent=?",
+        memberId,
+        id,
+      );
+      addChange(sql, {
+        at: now,
+        member: memberId,
+        summary: `request.cancel ${asked.identity.memberId} ${targetKey(target)}`,
+        patch: encodePatch([]),
+        undoes: null,
+        undoBlocked: "The request is closed. Send it again instead.",
+      });
+      return true;
+    },
     confirm: (id: string) => requests().confirm(id),
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
@@ -792,6 +846,18 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
   });
 }
 
+/** Who took a request back, for this reader. Everybody knows who asked, and an owner stays unnamed where the map hides them. */
+export function takenBack(sql: SqlStorage, reader: MemberId, id: string, now: number) {
+  const stored = operationReference(sql, id);
+  const by = stored?.takenBackBy;
+  if (by === undefined) return {};
+  const known =
+    by === reader ||
+    by === stored!.identity.memberId ||
+    policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
+  return { takenBackBy: known ? nameOf(loadGraph(sql), by) : "An owner" };
+}
+
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
 export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
   if (basis.kind !== "request") return;
@@ -838,7 +904,9 @@ export function requestCommand(
 ): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  const restart = stored?.start && !stored.job ? restartOf(sql, id) : undefined;
+  // One that somebody took back never tried to start.
+  const waited = stored?.start && !stored.job && !stored.takenBackBy;
+  const restart = waited ? restartOf(sql, id) : undefined;
   const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
@@ -871,6 +939,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
     start &&
@@ -888,7 +957,13 @@ export async function requestStatus(
             RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
             { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
           ]
-        : STATUS[view.state];
+        : takenBackBy
+          ? [
+              STATUS.cancelled[0],
+              `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
+              STATUS.cancelled[2],
+            ]
+          : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
