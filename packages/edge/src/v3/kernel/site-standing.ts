@@ -1,6 +1,7 @@
 // The hooks, webhooks and buttons of a Site that rest on the approvals of several people (`approval`), as Actions do
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
+  mayFold,
   addressText,
   CARD_OPERATIONS,
   OPERATION_LEVELS,
@@ -263,6 +264,10 @@ const entryThing = ({ kind, name }: SiteEntry, short: string): ThingFacts => ({
   group: "runs",
 });
 
+/** A plain list has no short line, so the first one says it there. */
+const entryRow = (thing: ThingFacts, lines: readonly AskLine[]) =>
+  about(thing, [{ ...line.decides(`${thing.short}.`), row: "" }, ...lines]);
+
 function hookLines(
   entry: SiteEntry & { readonly config: HookConfig },
   active: ActiveConfig,
@@ -282,7 +287,7 @@ function hookLines(
   const sender = envelopeOf(config.envelope) !== "raw";
   const goes = `where the data of ${quoted(name)} goes`;
   return [
-    ...about(
+    ...entryRow(
       entryThing(
         entry,
         `${who} can send data to ${target.kind === "card" ? answers.text : "an address outside"}${crons.length > 0 ? ". kitshn also sends some at set times" : ""}`,
@@ -335,7 +340,7 @@ function webhookLines(
   const { key, storeId } = auth.secretStore;
   const into = said`${target.kind === "collection" ? target.collection : target.key}`.text;
   return [
-    ...about(
+    ...entryRow(
       entryThing(
         entry,
         said`Whoever has the key ${key} ${target.kind === "collection" ? said`adds to` : said`changes`} `
@@ -372,7 +377,7 @@ function buttonLines(
   const who =
     level === "control" ? "Whoever controls the app and is signed in" : "Signed-in visitors with that right";
   return [
-    ...about(entryThing(entry, `${who} can ${does}`), [
+    ...entryRow(entryThing(entry, `${who} can ${does}`), [
       line.decides(
         "Only for somebody who may do that without the button too. Whoever presses gets the answer.",
       ),
@@ -436,9 +441,12 @@ export function entriesPage(
   ];
 }
 /** The settings of a Site that no approval has to stand for, as one row. */
-export function settingsRow(lines: readonly InputLine[], also: readonly string[] = []): AskLine[] {
-  const named = lines.filter(({ kind }) => kind !== "detail");
-  if (named.length === 0) return lines.map(({ text, kind }) => ({ text, kind }));
+export function settingsRow(all: readonly InputLine[], also: readonly string[] = []): AskLine[] {
+  const plain = ({ text, kind }: InputLine): AskLine => ({ text, kind });
+  const open = all.filter((each) => each.open);
+  const lines = all.filter((each) => !each.open);
+  const named = lines.filter(({ kind }) => kind !== "detail" && mayFold(kind));
+  if (named.length === 0) return all.map(plain);
   const entries = [...new Set(named.flatMap(({ entry }) => entry ?? []))];
   const thing: ThingFacts = {
     kind: "settings",
@@ -446,5 +454,5 @@ export function settingsRow(lines: readonly InputLine[], also: readonly string[]
     short: listed([...entries, ...also]) || "How the app works",
     group: "now",
   };
-  return lines.map(({ text, kind }) => ({ text, kind, thing, row: text }));
+  return [...open.map(plain), ...lines.map((each) => ({ ...plain(each), thing, row: each.text }))];
 }

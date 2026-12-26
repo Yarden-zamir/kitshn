@@ -130,6 +130,7 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
         value: ({ level }) => level,
         words: (action) => lower(whoStarts(action)),
         says: (words) => said`${words} can now start it`,
+        access: true,
       },
     ],
     schedule: [

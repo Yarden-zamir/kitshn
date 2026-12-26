@@ -186,6 +186,8 @@ export interface AskNames {
 export interface InputLine extends AskLine {
   readonly label?: string;
   readonly items?: readonly string[];
+  /** It changes who can do something, so no row holds it. */
+  readonly open?: true;
   /** The entry of a set that it is about, such as `Hook contact`. */
   readonly entry?: string;
   /** The input that it is about. */
@@ -415,12 +417,13 @@ export function inputLines(
   names: AskNames,
   titled: boolean,
 ): readonly InputLine[] {
-  return labeledLines(contract, input, names, titled).map(({ text, kind, thing, row, entry }) => ({
+  return labeledLines(contract, input, names, titled).map(({ text, kind, thing, row, entry, open }) => ({
     text,
     kind,
     ...(thing ? { thing } : {}),
     ...(row === undefined ? {} : { row }),
     ...(entry === undefined ? {} : { entry }),
+    ...(open ? { open } : {}),
   }));
 }
 /** The same lines with what `versionChanges` compares. */

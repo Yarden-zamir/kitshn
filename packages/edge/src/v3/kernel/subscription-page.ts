@@ -249,7 +249,11 @@ function newsOf(
     handler.kind === "recipe" ? handler.revision : undefined;
   const code = revision(spec) !== undefined && revision(spec) !== revision(before.spec) ? ["its code"] : [];
   // It can have taken a commit since then that nobody approved.
-  if (before.ended) return { mark: "starts again", says: "Its approvals ended, and it starts again." };
+  if (before.ended)
+    return {
+      mark: "starts again",
+      says: `Its approvals ended, and it starts again${revision(spec) === undefined ? "" : `, from commit ${revision(spec)!.slice(0, 7)}`}.`,
+    };
   const parts = changedParts(entry);
   // A machine that the caller holds alone can join a label, and no right of the request says so.
   const joined = places.some((id) => !before.needs.has(canonicalJson(runNeed(id))));

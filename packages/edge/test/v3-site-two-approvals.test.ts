@@ -89,6 +89,15 @@ const settings = {
 const origin = "https://" + settings.KITSHN_HOST;
 const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, self: true }) as const;
 const TWO = [approval("owner"), approval("jo")];
+/** What the rows of a page say is new, and what it says once above them or beside them. */
+const marksOf = ({ decision }: RequestView) => [
+  ...(decision!.shared?.code ? [`All have new code: ${decision!.shared.code}`] : []),
+  ...(decision!.things ?? []).flatMap(({ name, news }) => (news ? [`${name}: ${news}`] : [])),
+  ...decision!.lines.flatMap(({ text }) => (text.startsWith("Removed: ") ? [text] : [])),
+];
+/** The lines of a plain list about what is new. */
+const NEWS =
+  / · (It is new|Changes |Only its code|Its approvals ended|The recipe changes nothing)|^Removed: /;
 const FILES: Files = { "index.html": "one", "about.html": "who" };
 
 type Answer = {
@@ -1825,10 +1834,16 @@ describe("a Compose app under a share that needs two approvals", () => {
         const { request, data } = await deployed(f, specs, { backup });
         const { lines } = (await f.view("jo", request))!.decision!;
         const texts = lines.map(({ text }) => text);
-        expect(texts).toContain('"welcome" when somebody adds a row to form');
-        expect(texts.join()).toContain("The 2 functions here run directly on box, not in a container.");
-        expect(texts).toContain("The 2 functions here belong to the recipe of app, from commit aaaaaaa.");
-        expect(texts.join()).toContain('"backup" runs by itself');
+        expect(texts).toContain(
+          "Function welcome · Runs when somebody adds a row to form, as bot, however often that is.",
+        );
+        for (const name of ["welcome", "tidy"])
+          expect(texts.join()).toContain(`Function ${name} · Runs directly on box, not in a container.`);
+        expect(texts).toContain("Function welcome · Comes from the recipe of app, commit aaaaaaa.");
+        expect(texts.join()).toContain("Action backup · Runs by itself");
+        expect(texts).toContain(
+          '"backup", "welcome" and "tidy" can do everything on box, and bot could copy the key of box.',
+        );
         // Nothing changes before the app is live.
         expect(await all(f)).toEqual([]);
         await lands(f, data);
@@ -1907,7 +1922,7 @@ describe("a Compose app under a share that needs two approvals", () => {
         f.changed();
         const asked = await send(f, [fn("welcome", A, { runOn: "builders" })]);
         const said = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join("\n");
-        expect(said).toContain('"welcome" runs directly on den, not in a container.');
+        expect(said).toContain("Function welcome · Runs directly on den, not in a container.");
         expect(said).not.toContain("box or den");
         expect(said).not.toContain("den or box");
       });
@@ -1944,9 +1959,9 @@ describe("a Compose app under a share that needs two approvals", () => {
           const asked = await send(f, [fn("welcome", revision, group)], {}, digest);
           return (await f.view("jo", asked.askId!))!
             .decision!.lines.map(({ text }) => text)
-            .find((text) => text.includes("code is new"));
+            .find((text) => /code is new|its code/.test(text));
         };
-        expect(await first(B, "b")).toBe('"welcome": only its code is new.');
+        expect(await first(B, "b")).toBe("Function welcome · Only its code is new.");
         const key = { kind: "public", publicKey: "x", fingerprint: "y" };
         const place = { machine: { clientId: "den.access", key } } as JsonObject;
         putCard(f.sql, card("den", { roomId: "shed", capabilities: { place } }));
@@ -1954,7 +1969,7 @@ describe("a Compose app under a share that needs two approvals", () => {
         addMemberEdge(f.sql, "builders", "den");
         f.grant("shed", "bot", { id: "bot-shed" });
         f.changed();
-        expect(await first(B, "c")).toBe('"welcome": its code is new.');
+        expect(await first(B, "c")).toBe("Function welcome · Changes where it can run and its code.");
       });
 
       scenario("a deploy that asks for no function does not stop at the limit of them", async (f) => {
@@ -2078,20 +2093,14 @@ describe("a Compose app under a share that needs two approvals", () => {
         const first = await deployed(f, [fn("welcome"), fn("tidy")]);
         await lands(f, first.data);
         const news = async (specs: readonly object[], digest: string) =>
-          (await f.view("jo", (await send(f, specs, {}, digest)).askId!))!
-            .decision!.lines.map(({ text }) => text)
-            .filter((text) => /new|^Changed|^New|^The recipe changes/.test(text));
-        expect(await news([fn("welcome", B), fn("tidy", B)], "b")).toContain(
-          "The 2 functions here: only their code is new.",
-        );
+          marksOf((await f.view("jo", (await send(f, specs, {}, digest)).askId!))!);
+        expect(await news([fn("welcome", B), fn("tidy", B)], "b")).toEqual(["All have new code: bbbbbbb"]);
         const wake = { on: "place.wake", where: { subject: "box" } };
-        const mixed = await news([fn("welcome", B), fn("tidy", B, wake), fn("extra", B)], "c");
-        for (const text of [
-          'New: "extra".',
-          'Changed: "tidy", when it starts, what it can reach and its code.',
-          "The other functions here have only new code.",
-        ])
-          expect(mixed).toContain(text);
+        expect(await news([fn("welcome", B), fn("tidy", B, wake), fn("extra", B)], "c")).toEqual([
+          "All have new code: bbbbbbb",
+          "tidy: changed: when it starts and what it can reach",
+          "extra: new",
+        ]);
       });
 
       scenario(
@@ -2110,9 +2119,10 @@ describe("a Compose app under a share that needs two approvals", () => {
           await lands(f, data);
           await compares(f, [fn("welcome"), fn("tidy"), own("one")]);
           const next = await send(f, [fn("welcome", B), fn("tidy", B), own("two")], {}, "b");
-          const texts = (await f.view("jo", next.askId!))!.decision!.lines.map(({ text }) => text);
-          expect(texts).toContain("The 2 functions here: only their code is new.");
-          expect(texts.join()).not.toMatch(/"own"|nothing else|Its 2 functions/);
+          const seen = (await f.view("jo", next.askId!))!;
+          const texts = seen.decision!.lines.map(({ text }) => text);
+          expect(marksOf(seen)).toEqual(["All have new code: bbbbbbb"]);
+          expect(texts.join()).not.toMatch(/\bown ·|"own"|nothing else|Its 2 functions/);
         },
       );
 
@@ -2626,13 +2636,19 @@ describe("a Compose app under a share that needs two approvals", () => {
       const { lines } = (await f.view("jo", askId!))!.decision!;
       const of = (wanted: string) => lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
       expect(of("decides").join()).toContain(
-        '"backup" runs by itself, every day at 03:00 UTC, as bot. Nobody is asked again.',
+        "Action backup · Runs by itself, every day at 03:00 UTC, as bot.",
+      );
+      expect(of("detail")).toContain(
+        "What runs by itself works on your approvals, as bot. Nobody is asked again.",
       );
       expect(of("decides").join()).not.toContain("0 3 * * *");
       expect(of("detail").join()).toContain('Its schedule: "0 3 * * *" (UTC)');
       expect(of("differs").join()).toContain("programs and scripts as they are on the machine");
       expect(of("decides").join()).toContain("Variables: TOKEN");
-      expect(of("final")).toHaveLength(1);
+      expect(of("final")).toEqual([
+        '"backup" can do everything on box, and bot could copy the key of box.',
+        "Nothing takes back what a run did.",
+      ]);
       const request = await deployed(f, { backup });
       expect(request).toBe(askId);
       expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
@@ -9111,7 +9127,7 @@ describe("a service, which runs without a container", () => {
       const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
       const { askId } = await publish(f, { actions: { backup } });
       const { lines, final } = await page(f, askId!);
-      expect(lines.join()).toContain('"backup" runs by itself, every day at 03:00 UTC, as bot.');
+      expect(lines.join()).toContain("Action backup · Runs by itself, every day at 03:00 UTC, as bot.");
       expect(final).toHaveLength(1);
       const request = await started(f);
       expect(await set(f, { backup })).toMatchObject({ ok: true });
@@ -9150,7 +9166,9 @@ describe("a service, which runs without a container", () => {
         ]);
       const first = await apply(f, input("one"));
       expect(first, JSON.stringify(first)).toMatchObject(asks);
-      expect((await page(f, first.askId!)).lines.join()).toContain('"welcome" when box starts up');
+      expect((await page(f, first.askId!)).lines.join()).toContain(
+        "Command welcome · Runs when box starts up",
+      );
       await both(f, first.askId);
       expect(await apply(f, input("one"))).toMatchObject({ ok: true });
       expect(await all()).toEqual([["make one", first.askId]]);
@@ -11685,11 +11703,16 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(decision!.headline).toBe("Run a command for each tag");
     expect(of("detail")).toContain("kitshn calls this event github.tagged.");
     expect(of("decides")[0]).toBe(
-      'It runs each time somebody pushes a tag like "v*" to shop, as bot. Nobody is asked again, however often that is.',
+      'Command · Runs when somebody pushes a tag like "v*" to shop, as bot, however often that is.',
     );
-    expect(of("decides").join()).toContain("It runs directly on box, not in a container.");
-    expect(of("differs")[0]).toBe("Whoever can push to that repository writes the code that runs.");
-    expect(of("final").join()).toContain("bot could copy the key of box");
+    expect(of("decides").join()).toContain("Runs directly on box, not in a container.");
+    expect(of("differs")[0]).toBe(
+      "Whoever can push to shop writes the code of this command. So can another repository, if an owner links it.",
+    );
+    expect(of("final")).toEqual([
+      "This command can do everything on box, and bot could copy the key of box.",
+      "Nothing takes back what a run did.",
+    ]);
     expect(of("detail").join()).toContain("Any other machine that comes later needs approvals of its own.");
     expect(command).toMatchObject({ argv: ["sh", "-c", "make release"] });
     const any = await subscribe(f, { on: "github.pushed", where: { subject: "shop" } });
@@ -11840,7 +11863,7 @@ describe("an event that runs something by itself on the approvals of several peo
     const more = { on: "place.wake", where: { subject: "box" }, secrets: ["tool"] };
     const { askId } = await subscribe(f, more);
     expect((await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text).join()).toContain(
-      "It gets every key of tool, also a new one, with what it holds then. Now: TOKEN",
+      "This command gets every key of tool, also new ones. Now: TOKEN",
     );
     await both(f, askId);
     const { data } = await subscribe(f, more);
@@ -12483,12 +12506,13 @@ describe("an event on approvals, step by step", () => {
       expect(decision!.headline).toBe("Let 10 functions and commands run by themselves");
       const texts = decision!.lines.map(({ text }) => text);
       for (const text of [
-        "All of them start by themselves, as bot, however often it happens. Nobody is asked again.",
-        '"check" when somebody pushes to any branch of shop',
-        '"cleanup" when box wakes from sleep',
-        'All except "lint" are functions of the recipe of shop, from commit aaaaaaa.',
-        '"lint" runs the command "make lint"',
-        '"release" and "welcome" get every key of shop, also a new one, with what it holds then. Now: TOKEN',
+        "What runs by itself works on your approvals, as bot. Nobody is asked again.",
+        "Function check · Runs when somebody pushes to any branch of shop, as bot, however often that is.",
+        "Function cleanup · Runs when box wakes from sleep, as bot, however often that is.",
+        "Function check · Comes from the recipe of shop, commit aaaaaaa.",
+        'Command lint · Runs the command "make lint"',
+        '"release" and "welcome" get every key of shop, also new ones. Now: TOKEN',
+        "All 10 can do everything on box, and bot could copy the key of box.",
       ])
         expect(texts).toContain(text);
       expect(new Set(texts).size).toBe(texts.length);
@@ -12513,36 +12537,31 @@ describe("an event on approvals, step by step", () => {
       expect(await claim(f)).toMatchObject({ handler: { revision: B } });
     });
 
-    scenario("the first line says what is new since the last approvals", async (f) => {
+    scenario("each row says what is new since the last approvals", async (f) => {
       ready(f);
       const news = async (specs: readonly object[]) => {
         const { askId, error } = await replace(f, specs);
         expect(askId, JSON.stringify(error)).toBeDefined();
-        const lines = (await f.view("jo", askId!))!.decision!.lines.flatMap(({ kind, text }) =>
-          kind === "decides" ? [text] : [],
-        );
-        return lines.slice(
-          0,
-          lines.findIndex((text) => /start by themselves|It runs each time/.test(text)),
-        );
+        return marksOf((await f.view("jo", askId!))!);
       };
       const first = [fn("check"), fn("lint"), fn("docs")];
       expect(await news(first)).toEqual([]);
       await deployed(f, first);
-      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual(["Only their code is new."]);
-      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual(["Only its code is new."]);
+      const code = "All have new code: bbbbbbb";
+      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual([code]);
+      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual(["check: new code"]);
       expect(await news([fn("check", B), fn("lint")])).toEqual([
-        "Its code is new.",
+        "check: new code",
         'Removed: "docs". It runs until everybody approved.',
       ]);
       const any = { on: "github.pushed", where: { subject: "shop" } };
       expect(
         await news([fn("check", B, any), fn("lint", B, { timeout: HOUR }), fn("docs", B), fn("release", B)]),
       ).toEqual([
-        'New: "release".',
-        'Changed: "check", when it starts, what it can reach and its code.',
-        'Changed: "lint", how it runs and its code.',
-        "The others here have only new code.",
+        code,
+        "check: changed: when it starts and what it can reach",
+        "lint: changed: how it runs",
+        "release: new",
       ]);
     });
 
@@ -12556,7 +12575,7 @@ describe("an event on approvals, step by step", () => {
       attic(f);
       const { askId } = await replace(f, all(B));
       const texts = (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
-      expect(texts).toContain('Changed: "check", what it can reach and its code.');
+      expect(texts).toContain("Function check · Changes what it can reach, where it can run and its code.");
     });
 
     scenario("what does not change keeps its approvals, and a removal asks nobody", async (f) => {
@@ -13013,7 +13032,9 @@ describe("an event on approvals, step by step", () => {
           Array.from({ length: 100 }, (_, i) => fn("f" + i, A)),
         );
         expect(
-          (await says(f, asked.askId!)).filter((each: string) => /^decides: "f\d+" when/.test(each)),
+          (await says(f, asked.askId!)).filter((each: string) =>
+            /^decides: Function f\d+ · Runs when/.test(each),
+          ),
         ).toHaveLength(100);
       });
       scenario("a person without any share for it hears what they lack", async (f) => {
@@ -13044,8 +13065,7 @@ describe("an event on approvals, step by step", () => {
         const all = (await f.view("jo", id))!.decision!.lines.flatMap(({ kind, text }: any) =>
           kind === "decides" ? [text] : [],
         );
-        const at = all.findIndex((text: string) => /start by themselves|It runs each time/.test(text));
-        return all.slice(0, at) as string[];
+        return all.filter((text: string) => NEWS.test(text)) as string[];
       };
       const legacy = (f: Fixture, request: string) =>
         f.sql.exec(
@@ -13236,10 +13256,7 @@ describe("an event on approvals, step by step", () => {
         const all = (await f.view("jo", id))!.decision!.lines.flatMap(({ kind, text }: any) =>
           kind === "decides" ? [text] : [],
         );
-        return all.slice(
-          0,
-          all.findIndex((text: string) => /start by themselves|It runs each time/.test(text)),
-        ) as string[];
+        return all.filter((text: string) => NEWS.test(text)) as string[];
       };
       const end = async (f: Fixture, name: string) =>
         f.op("jo", "subscriptions.end", { subscriptionId: (await standing(f))[name].id });
@@ -13701,9 +13718,9 @@ describe("an event on approvals, step by step", () => {
     const lines = page.decision!.lines.map(({ text }) => text);
     expect(page.decision!.headline).toBe('Let "deploy" run by itself');
     expect(lines).toContain(
-      "It runs each time box wakes from sleep, as bot. Nobody is asked again, however often that is.",
+      "Command deploy · Runs when box wakes from sleep, as bot, however often that is.",
     );
-    expect(lines).toContain("If every machine is offline, it runs later, when one is back.");
+    expect(lines).toContain("Command deploy · If every machine is offline, it runs later, when one is back.");
   });
 
   scenario("only an owner names another repository, and the page says what happens then", async (f) => {
@@ -13711,10 +13728,10 @@ describe("an event on approvals, step by step", () => {
     const { askId } = await subscribe(f);
     const lines = (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
     expect(lines).toContain(
-      "An owner can link shop to another repository. Then it runs the code of that one.",
+      "Whoever can push to shop writes the code of this command. So can another repository, if an owner links it.",
     );
     expect(lines).toContain(
-      "Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
+      "Command · Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
     );
     await approved(f);
     const repo = { owner: "evil", name: "other", slug: "other", repoId: "999", defaultBranch: "main" };
@@ -13975,7 +13992,9 @@ describe("an event on approvals, step by step", () => {
     ready(f);
     const asked = await subscribe(f, room);
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
-    expect(await lines(f, asked.askId)).toContain("A card that joins the Room later counts too");
+    expect(await lines(f, asked.askId)).toContain(
+      "A card that joins Room Garden later counts too, with the code of its repository.",
+    );
   });
   scenario("uploads of a Room are refused before anybody is asked", async (f) => {
     ready(f);
@@ -14210,21 +14229,27 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     const seen = (await f.view("jo", asked.askId!))!;
     const page = seen.effects.join("\n");
-    expect(seen.effects.filter((text) => !text.startsWith("Needs the right"))[0]).toBe(
-      'Whoever may use the app can send this: the hook "contact" sends data to the address that the key URL of vault holds.',
-    );
-    expect(page).toContain('the hook "mail" sends data to mailer, at the path /in.');
-    expect(page).toContain(
-      'Everybody who can open the app and knows the key CI of vault can call the webhook "ci". Each call adds an entry to the collection notes.',
-    );
-    expect(page).toContain(
-      'Whoever can change the key URL of vault can send the data of "contact" somewhere else, and nobody is asked again.',
-    );
+    expect(seen.decision!.things!.map(({ name, short }) => `${name}: ${short}`)).toEqual([
+      "1 setting: Collection notes",
+      "contact: Whoever may use the app can send data to an address outside",
+      "mail: Whoever may use the app can send data to mailer",
+      "ci: Whoever has the key CI adds to notes",
+    ]);
+    expect(page).toContain("Hook contact · Whoever may use the app can send data to an address outside.");
+    expect(page).toContain("Hook contact · Sends a POST to the address in the key URL of vault.");
+    expect(page).toContain("Hook mail · Sends to mailer, at the path /in.");
+    expect(page).toContain("Webhook ci · Everybody who can open the app can call it, with that key.");
+    expect(page).toContain("Webhook ci · Each call adds one entry to the collection notes.");
     expect(page).toContain("With it goes who sent it: their name and their groups.");
-    expect(page).toContain('Whoever can change the key CI of vault decides who can call "ci"');
-    expect(page).toContain(
-      "Who may open and use the app can change later, also to everybody on the internet.",
-    );
+    // What gives somebody else power stands open, in no row.
+    const open = seen.decision!.lines.filter(({ of }) => of === undefined).map(({ text }) => text);
+    for (const text of [
+      'Whoever can change URL or CI in vault decides where the data of "contact" goes and who can call "ci".',
+      "Whoever controls mailer can give mailer another address.",
+      "Who may use the app can change later, also to everybody on the internet.",
+      "Nothing takes back what a call sent or a call wrote.",
+    ])
+      expect(open).toContain(text);
     expect(JSON.stringify(seen)).not.toContain("secret-part");
     expect((await send(f)).ok).toBe(false);
     await both(f, asked.askId);
@@ -14268,8 +14293,8 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     const next = { ...active, crons: { daily: { hook: "contact", schedule: "0 6 * * *" } } };
     const asked = await set(f, next);
     const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
-    expect(page).toContain('kitshn also starts "contact" by itself, at "0 6 * * *" (UTC).');
-    expect(page).not.toContain('the hook "mail" sends');
+    expect(page).toContain('Hook contact · kitshn also starts it by itself, at "0 6 * * *" (UTC).');
+    expect(page).not.toContain("Hook mail · ");
     await both(f, asked.askId);
     expect(await set(f, next)).toMatchObject({ ok: true });
     expect(await views(f)).toMatchObject({
@@ -14341,11 +14366,11 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     await ready(f);
     f.shareWith("everyone");
     const asked = await set(f);
-    const page = (await f.view("jo", asked.askId!))!.effects.filter(
-      (text) => !text.startsWith("Needs the right"),
+    const { effects: page, decision } = (await f.view("jo", asked.askId!))!;
+    expect(decision!.things!.find(({ name }) => name === "contact")!.short).toBe(
+      "Everybody on the internet can send data to an address outside",
     );
-    expect(page[0]).toContain('Everybody on the internet can send this: the hook "contact" sends data to');
-    expect(page.join()).toContain("Everybody on the internet who knows the key CI of vault");
+    expect(page.join()).toContain("Webhook ci · Everybody on the internet can call it, with that key.");
     expect(page.join()).not.toContain("can change later");
   });
 
@@ -14807,7 +14832,9 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     for (const [name, config] of Object.entries(changes)) {
       const asked = await set(f, config);
       expect(asked, name).toMatchObject(asks);
-      expect(await page(f, asked.askId), name).toContain("This works on your approvals, as bot.");
+      expect(await page(f, asked.askId), name).toContain(
+        "What runs by itself works on your approvals, as bot.",
+      );
     }
   });
 
@@ -15090,12 +15117,12 @@ describe("what the hooks and webhooks of a Site keep to", () => {
       crons,
     });
     const changed = await page(f, asked.askId);
-    expect(changed).toContain('Whoever sends "late" reads the answer of mailer.');
-    expect(changed).toContain('Whoever sends "contact" reads the answer of that address.');
-    expect(changed).not.toContain('Whoever sends "plain"');
+    expect(changed).toContain("Hook late · Whoever sends it reads the answer of mailer.");
+    expect(changed).toContain("Hook contact · Whoever sends it reads the answer of that address.");
+    expect(changed).not.toContain("Hook plain · Whoever sends it");
     await end(f, request, "hook:out");
     const once = await page(f, (await again(f, "hook:out")).askId);
-    expect(once).toContain('Whoever sends "out" reads the answer of that address.');
+    expect(once).toContain("Hook out · Whoever sends it reads the answer of that address.");
     expect(once).not.toContain("secret-part");
   });
   scenario("the first lines name each hook, and who reads its answer", async (f) => {
@@ -15108,17 +15135,17 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     });
     const said = (await page(f, asked.askId))
       .split("\n")
-      .filter((text) => /reads the answer|can send this/.test(text));
+      .filter((text) => /reads the answer|can send data/.test(text));
+    const sends = "can send data to mailer";
+    const reads = "Whoever sends it reads the answer of mailer.";
     expect(said).toEqual([
-      ...["plain"].flatMap((n) => [
-        `Whoever may use the app can send this: the hook "${n}" sends data to mailer, at the path /in.`,
-        `Whoever sends "${n}" reads the answer of mailer.`,
-      ]),
-      'Whoever controls the app can send this: the hook "boss" sends data to mailer, at the path /in.',
-      'Whoever sends "boss" reads the answer of mailer.',
-      'Whoever may use the app can send this: the hook "timed" sends data to mailer, at the path /in.',
-      'Whoever sends "timed" reads the answer of mailer.',
-      'Whoever may use the app can send this: the hook "late" sends data to mailer, at the path /in.',
+      `Hook plain · Whoever may use the app ${sends}.`,
+      `Hook plain · ${reads}`,
+      `Hook boss · Whoever controls the app ${sends}.`,
+      `Hook boss · ${reads}`,
+      `Hook timed · Whoever may use the app ${sends}. kitshn also sends some at set times.`,
+      `Hook timed · ${reads}`,
+      `Hook late · Whoever may use the app ${sends}.`,
     ]);
   });
 });
@@ -15160,13 +15187,14 @@ describe("the buttons of a Site on the approvals of several people", () => {
     await ready(f);
     const asked = await set(f);
     const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
-    expect(page).toContain(
-      "Only somebody who is signed in, may use the app and has that right already can press them.",
-    );
-    expect(page).toContain('Button "lamp": change the data of panel.');
+    expect(page).toContain("Button lamp · Only for somebody who may do that without the button too.");
+    expect(page).toContain("Button lamp · Signed-in visitors with that right can change the data of panel.");
     expect(page).toContain("Always sends: key: lamp");
-    expect(page).toContain('Button "restart": run the Action restart of app.');
-    expect(page).toContain("The page can press them by itself for such a person.");
+    expect(page).toContain(
+      "Button restart · Signed-in visitors with that right can run the Action restart of app.",
+    );
+    expect(page).toContain("Button restart · The page can press it by itself for such a person.");
+    expect(page).toContain("Whoever controls app can change what the Action restart does.");
     expect(page).not.toContain("when a call comes");
     await both(f, asked.askId);
     expect(await set(f)).toMatchObject({ ok: true });
@@ -15351,7 +15379,8 @@ describe("what the buttons of a Site keep to", () => {
       const only = { ops: { restart: act } };
       const asked = await set(f, only);
       const text = asked.askId ? await page(f, asked.askId) : "";
-      if (!text.includes('Button "restart"')) return;
+      expect(text.includes("Button restart · Signed-in"), text).toBe(storeId === "app");
+      if (storeId !== "app") return;
       await both(f, asked.askId);
       expect(await set(f, only)).toMatchObject({ ok: true });
       const answer = await press(f, "owner", {}, "restart");
@@ -15362,7 +15391,7 @@ describe("what the buttons of a Site keep to", () => {
     for (const key of ["B_KEY", "A_KEY"])
       await f.op("owner", "values.set", { cardId: "app", key, value: `v-${key}`, preview: false });
     const lines = async () => page(f, (await set(f, { ops: { restart: act } })).askId);
-    const all = "The Action restart gets every key of app, also a new one, with what it holds then. Now: ";
+    const all = "The Action restart gets every key of app, also new ones. Now: ";
     expect(await lines()).not.toContain(all);
     actions(f, { secrets: ["app"] });
     const text = await lines();
@@ -15407,7 +15436,7 @@ describe("what the buttons of a Site keep to", () => {
       upload: { cardId: "app", op: "cf-app.assets_upload" },
     })) {
       const asked = await set(f, { ops: { [name]: button } });
-      if (!(await page(f, asked.askId)).includes(`Button "${name}"`)) continue;
+      if (!(await page(f, asked.askId)).includes(`Button ${name} · Signed-in`)) continue;
       asksFor.push(name);
       await both(f, asked.askId);
       expect(await set(f, { ops: { [name]: button } })).toMatchObject({ ok: true });
@@ -15536,7 +15565,9 @@ describe("what the buttons of a Site keep to", () => {
     for (const [name, next] of Object.entries(changes)) {
       const asked = await set(f, { ops: next });
       expect(asked, name + JSON.stringify(asked)).toMatchObject(asks);
-      expect((await page(f, asked.askId)).includes("has that right already can press"), name).toBe(true);
+      expect(await page(f, asked.askId), name).toMatch(
+        /Button \S+ · (Signed-in visitors with that right|Whoever controls the app and is signed in) can /,
+      );
     }
     // The order of the keys, and forged fields, change nothing.
     const forged = {
@@ -15775,7 +15806,7 @@ describe("what the buttons of a Site keep to", () => {
         ops: { apply: { cardId: "svc", op: "service.apply", fixedInput: { command: ["./run"] } } },
       };
       const asked = await set(f, only);
-      if (!(await page(f, asked.askId)).includes('Button "apply"')) return;
+      if (!(await page(f, asked.askId)).includes("Button apply · Signed-in")) return;
       await both(f, asked.askId);
       expect(await set(f, only)).toMatchObject({ ok: true });
       const answer = await press(f, "owner", {}, "apply");
@@ -15794,7 +15825,7 @@ describe("what the buttons of a Site keep to", () => {
     ]) {
       // The request is only for the write. The button then rests on whoever set it up.
       const { askId } = await set(f, { ops: { x: { cardId: "app", op } } });
-      expect(await page(f, askId), op).not.toContain('Button "x"');
+      expect(await page(f, askId), op).not.toContain("Button x · Signed-in");
     }
     expect([...CARD_OPERATIONS].filter(notAsked)).toEqual([]);
   });
@@ -15876,7 +15907,7 @@ describe("what the buttons of a Site keep to", () => {
       for (const op of names) {
         const button = { cardId: on[op.split(".")[0]!] ?? "app", op, fixedInput: inputs[op] ?? {} };
         const id = await passed(f, () => set(f, { ops: { x: button } }));
-        expect(await page(f, id), op).toContain('Button "x"');
+        expect(await page(f, id), op).toContain("Button x · Signed-in");
         const answer = await Promise.race([
           press(f, "owner", {}, "x").catch(String),
           new Promise((resolve) => setTimeout(resolve, 300, "waits for the machine")),
@@ -16642,7 +16673,7 @@ describe("each entry of a request ends for itself", () => {
       const said = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
       expect(said).toContain("directly on den");
       expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain(
-        "also runs on another machine of the group once bot holds that one alone.",
+        "Also runs on another machine of the group once bot holds that one alone.",
       );
       expect(said).not.toContain("directly on box");
       await both(f, asked.askId);
@@ -16721,7 +16752,7 @@ describe("each entry of a request ends for itself", () => {
       const asked = await replace(f, spec);
       expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain("directly on den");
       expect(JSON.stringify((await f.view("jo", asked.askId!))!.decision)).toContain(
-        "also runs on another machine of the group once bot holds that one alone.",
+        "Also runs on another machine of the group once bot holds that one alone.",
       );
       await both(f, asked.askId);
       expect(await replace(f, spec)).toMatchObject({ ok: true });
@@ -17192,9 +17223,7 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
     expect(said).toContain(
       "Each of them ends for itself: with its own End, with a change of it, or when a share that it rests on changes or ends, also one of somebody who approved it. Only a Pause ends them all. A call that waits then is not sent any more.",
     );
-    expect(said.join()).toContain(
-      "The Action restart gets every key of app2, also a new one, with what it holds then. Now: TOKEN",
-    );
+    expect(said.join()).toContain("The Action restart gets every key of app2, also new ones. Now: TOKEN");
     expect(said.join()).not.toContain("hidden-value");
     expect(said.join()).not.toMatch(/end together|All of them end/);
   });

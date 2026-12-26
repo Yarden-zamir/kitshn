@@ -28,6 +28,8 @@ export interface Part<E> {
    * an entry that was there before stands on the first screen once it differs.
    */
   readonly at: "line" | "decides" | "detail";
+  /** It says who can do something. A change of that stands open on a page with rows. */
+  readonly access?: true;
 }
 /** The parts of each field of an entry. A field without one does not compile. */
 export type Parts<E> = { readonly [K in keyof E]-?: readonly Part<E>[] };
@@ -69,17 +71,20 @@ const partsOf = <E extends object>({ parts }: Kind<E>) =>
 
 /** The parts of one entry that differ, each with what it was before, or null for the same entry. */
 function changed<E extends object>(kind: Kind<E>, name: string, before: E, after: E, names: AskNames) {
-  const parts = partsOf(kind)
-    .filter(({ value }) => canonicalJson(value(before)) !== canonicalJson(value(after)))
-    .map(({ words, says }) => {
-      const now = words(after, names) ?? said`nothing`;
-      const old = words(before, names) ?? said`nothing`;
-      const shown = lower(sentence(says, now));
-      return now.text === old.text
-        ? said`${shown}, with other values than before`
-        : said`${shown} (before: ${old})`;
-    });
-  return parts.length === 0 ? null : joined(parts, "; ");
+  const parts = partsOf(kind).filter(
+    ({ value }) => canonicalJson(value(before)) !== canonicalJson(value(after)),
+  );
+  const texts = parts.map(({ words, says }) => {
+    const now = words(after, names) ?? said`nothing`;
+    const old = words(before, names) ?? said`nothing`;
+    const shown = lower(sentence(says, now));
+    return now.text === old.text
+      ? said`${shown}, with other values than before`
+      : said`${shown} (before: ${old})`;
+  });
+  return parts.length === 0
+    ? null
+    : { text: joined(texts, "; "), access: parts.some(({ access }) => access) };
 }
 
 /** `before` and `after` as kitshn stores them. */
@@ -109,10 +114,11 @@ export function differenceOf<E extends object>(
     const within = (text: string) =>
       text.startsWith(called.text) ? text.slice(called.text.length).replace(/^:? /, "") : text;
     if (old) {
-      const text = changed(kind, name, before[name]!, entry, names);
-      if (text === null) same.push(name);
+      const change = changed(kind, name, before[name]!, entry, names);
+      if (change === null) same.push(name);
       else {
-        decide.push(own(deciding(said`${called}: ${text}`), text.text));
+        const says = deciding(said`${called}: ${change.text}`);
+        decide.push(change.access ? { ...says, open: true } : own(says, change.text.text));
         rest.push(own(detail(said`After this: ${line}`), kind.row?.(name, entry, names)));
       }
       continue;

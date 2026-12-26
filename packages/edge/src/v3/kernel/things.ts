@@ -87,7 +87,7 @@ export const codePower = (id: string, it: string, repository: Said): AskLine =>
     key: `code:${id}`,
     names: [it],
     says: (names) =>
-      `Whoever can push to ${repository.text} writes the code of ${listed(names).replace(/^(All|Both)/, (first) => first.toLowerCase())}. So can another repository, if an owner links it.`,
+      `Whoever can push to ${repository.text} writes the code of ${listed(names).replace(/^(All|Both|This)/, (first) => first.toLowerCase())}. So can another repository, if an owner links it.`,
   });
 export const joinsLater = (id: string, room: Said, code: boolean): AskLine =>
   same("differs", {

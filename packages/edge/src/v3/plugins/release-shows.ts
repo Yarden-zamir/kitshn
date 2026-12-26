@@ -261,7 +261,8 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   const serves = serveChanges(release);
   const all = fileChanges(release);
   // The features and the addresses can both bring the one line that says that everybody can open the app.
-  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...ruleChanges(release)])];
+  const rules = ruleChanges(release);
+  const what = [...new Set([...features.lines, ...hosts.lines, ...serves.lines, ...rules])];
   const decides = what.filter(({ kind }) => kind !== "detail");
   const rest = said`What the app does and who can open it stay the same.`;
   const summary =
@@ -299,10 +300,15 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
   return [
     ...(leaves ? leaveLines(release, leaves, names) : []),
     ...[...summary, ...all.names].map((each) => ({ ...each, thing: files, row: each.text })),
-    ...settingsRow(what, [
-      ...(hosts.lines.length > 0 ? ["Its address"] : []),
-      ...(serves.lines.length > 0 ? ["how it answers"] : []),
-    ]),
+    // Where the app answers and whom that lets in stands open.
+    ...hosts.lines,
+    ...settingsRow(
+      what.filter((each) => !hosts.lines.includes(each)),
+      [
+        ...(serves.lines.length > 0 ? ["how it answers"] : []),
+        ...(rules.length > 0 ? ["its _headers and _redirects"] : []),
+      ],
+    ),
     ...(unused.length === 0
       ? []
       : [detail(said`Has no effect, because the app runs on no machine: ${unused}`)]),
