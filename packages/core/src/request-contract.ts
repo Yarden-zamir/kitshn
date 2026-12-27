@@ -184,7 +184,3 @@ export const RequestView = Schema.Struct({
   ),
 });
 export type RequestView = typeof RequestView.Type;
-
-/** Whether an approver can leave out the shares: of a new app that brings some. */
-export const canLeaveShares = ({ op, decision }: Pick<RequestView, "op" | "decision">): boolean =>
-  op === "deploy.ensure_card" && decision?.access === "forever";
