@@ -280,6 +280,15 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
   useDraftHold(text, entry === null ? "" : entry.version === 0 ? "{}" : pretty(entry.value));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const typed = useRef(text);
+  typed.current = text;
+  /** Shows the state of the Site, unless somebody typed since `before`. */
+  const show = (next: EntryView, before: string) => {
+    if (typed.current !== before) return false;
+    setEntry(next);
+    setText(next.version === 0 ? "{}" : pretty(next.value));
+    return true;
+  };
   const load = (call?: ReadCall) => {
     setBusy(true);
     setProblem(null);
@@ -287,8 +296,8 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
       .kvGet(card.id, STATE_KEY, call)
       .then(
         (value) => {
-          setEntry(value);
-          setText(value.version === 0 ? "{}" : pretty(value.value));
+          if (!show(value, text))
+            setProblem("You typed meanwhile, so your text stays. Reload shows the state.");
         },
         (error: unknown) => setProblem(message(error)),
       )
@@ -314,10 +323,8 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
         (entry && "revision" in entry ? entry.revision : undefined) ?? entry?.version,
       )
       .then(
-        (next) => {
-          setEntry(next);
-          setText(pretty(next.value));
-        },
+        // What somebody typed meanwhile is a change of the state that is saved now.
+        (next) => void (show(next, text) || setEntry(next)),
         (error: unknown) => setProblem(message(error)),
       )
       .finally(() => setBusy(false));

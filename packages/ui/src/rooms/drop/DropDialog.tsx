@@ -9,7 +9,8 @@ import {
   type Room,
   type RoomId,
 } from "@kitshn/core/client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { tellLate } from "../../lib/map-requests.ts";
 import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
@@ -141,6 +142,12 @@ export function DropDialog({
   /** Pending or unconfirmed work must not restart from card creation. */
   const [approval, setApproval] = useState<DropPaused | null>(paused ?? null);
   const [stuck, setStuck] = useState(paused !== undefined);
+  /** Somebody left while it still worked, so the map says what went wrong. */
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => void (left.current = true);
+  }, []);
 
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
   if (choice === undefined) return null;
@@ -250,6 +257,7 @@ export function DropDialog({
       onDone(result, choice);
       onClose();
     } catch (error) {
+      if (left.current) tellLate(`${input.title}: ${error instanceof Error ? error.message : String(error)}`);
       setApproval(error instanceof DropPaused ? error : null);
       setAlert(uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)));
       setStuck(error instanceof DropFailed);
@@ -263,16 +271,13 @@ export function DropDialog({
     <Dialog
       open
       goesOn
-      onClose={() => {
-        if (!sending) onClose();
-      }}
+      busy={sending && (progress ?? true)}
+      onClose={onClose}
       heading={heading}
       className="drop-dialog"
       footer={
         <>
-          <Button onClick={onClose} disabled={sending}>
-            {stuck ? "Close" : "Cancel"}
-          </Button>
+          <Button onClick={onClose}>{stuck ? "Close" : "Cancel"}</Button>
           <Button
             type="submit"
             form={FORM_ID}
