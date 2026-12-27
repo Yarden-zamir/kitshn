@@ -49,7 +49,7 @@ import { awaitsRetry } from "../requests/lifecycle.ts";
 import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
-import { decisionReasons, type Source } from "../requests/planning.ts";
+import { decisionReasons, type Instead, type Source } from "../requests/planning.ts";
 import {
   type Asker,
   changeReference,
@@ -128,6 +128,12 @@ export interface OperationRequest extends OperationHooks {
 }
 
 const MAKES_APP = "deploy.ensure_card";
+type Wanted = {
+  readonly needs: readonly Requirement[];
+  readonly who: MemberId | null;
+  readonly gaps: readonly Requirement[];
+};
+const sameNeed = (a: Requirement, b: Requirement) => canonicalJson(a) === canonicalJson(b);
 /** What a deploy replaces. An app that does not exist yet has one state. */
 const appState = (sql: SqlStorage, card: Parameters<typeof siteState>[1] | undefined) =>
   card ? siteState(sql, card) : "new";
@@ -327,7 +333,16 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // It deletes files, and another version is live now.
       if (!app && versionChanged(s.sql, spec)) return null;
       const gives = requestedGrant(spec);
-      if (!started && projection.review.instead) {
+      const { instead } = projection.review;
+      if (!started && instead && op === MAKES_APP) {
+        const { who, needs: gaps } = instead.passes ?? instead;
+        const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
+        const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
+        // The shares ask somebody else now, or whom they ask can give all of it.
+        if (!asked || [...new Set(asked)].join() !== (who ?? "")) return null;
+        const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
+        if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
+      } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
         // Somebody of the shares can give it now, or the caller may not ask for it any more.
@@ -351,7 +366,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         revision: "one-description",
         lent,
         readers,
-        instead: projection.review.instead,
+        instead,
         // A deploy to an app that exists says only what else opens (`names`), but a page names everybody.
         audience: isDeploy(op) && op !== MAKES_APP && !spec.publish ? false : undefined,
         requestedWire: gives,
@@ -414,7 +429,8 @@ export type SeveralCall = Describing & {
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
-  readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
+  readonly deploys?:
+    (Pick<Described, "lent" | "place" | "instead"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton">> & {
@@ -533,18 +549,28 @@ export function gateSeveral(
   const gives = requestedGrant(call);
   const people = peopleFor(maintenance.readers, graph, caller.memberId, { ...call, gives }, s.now());
   let { readers } = people;
-  let instead: MemberId | undefined;
+  let instead: Instead | undefined = deploys?.instead;
   // One owner is enough, where no single person of the shares can give it.
   if (gives && call.ownerInstead && people.asks === "an owner") {
     instead = maintenance
       .owners(s.now())
+      .map((who) => ({ who }))
       .find(
         (owner) =>
           maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)
             ?.length === 1,
       );
-    readers = instead ? [instead] : [];
-  } else if (people.lent.length > 0)
+    readers = instead ? [instead.who] : [];
+  } else if (instead)
+    readers = maintenance.readers(
+      caller.memberId,
+      call.requirements,
+      s.now(),
+      call.gaining,
+      undefined,
+      instead,
+    );
+  else if (people.lent.length > 0)
     call = {
       ...call,
       requirements: call.requirements.filter((need) => !people.lent.includes(need)),
@@ -932,6 +958,30 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: null }, caller, call, command),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
+    /**
+     * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
+     * theirs can give all of it. Else the first owner who can. `leaves`: the logins that can say yes. The first option
+     * wins. null: nobody can.
+     */
+    asksOne<Option extends Wanted>(caller: MemberId, options: readonly Option[]) {
+      const now = sessions.now();
+      const { givers, owners } = requests();
+      const able = (option: Option, instead: Instead) => {
+        const leaves = givers(caller, option.needs, instead, now);
+        return leaves.length > 0 ? { ...option, instead, leaves } : null;
+      };
+      for (const option of options) {
+        const { who, gaps: needs } = option;
+        const found = who && able(option, { who, needs });
+        if (found) return found;
+      }
+      for (const owner of options.length > 0 ? owners(now) : [])
+        for (const option of options) {
+          const found = able(option, { who: owner, passes: { who: option.who, needs: option.gaps } });
+          if (found) return found;
+        }
+      return null;
+    },
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**

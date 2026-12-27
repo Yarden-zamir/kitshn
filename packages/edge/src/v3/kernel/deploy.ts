@@ -1504,29 +1504,65 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   op: ENSURE_OP,
                   hash: await askBinding(await config.askKey(), text, bind),
                 }));
-          /** The people whom the rest asks, if it is one person or a group of whom each can give the zones and a machine. */
-          const giver = () => {
-            const asked = requirements.filter(
-              (need) => runs(graph, { memberId: caller.memberId }, need, now).verdict === "ask",
-            );
-            const readers = asked.length > 0 ? several?.readers(caller.memberId, asked) : null;
-            if (!readers || new Set(readers).size !== 1) return null;
-            const may = lender(graph, caller.memberId, readers);
-            const has = (need: Requirement) =>
-              asked.includes(need) ||
-              runs(graph, { memberId: caller.memberId }, need, now).verdict === "run" ||
-              lends(may, graph, need, now);
-            const place = onEdge || direct !== null || askedPlace !== null || machines.some(has);
-            return zoneNeeds.every(has) && place ? may : null;
+          /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
+          const runsThere = (id: CardId): readonly Requirement[] =>
+            input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
+          const lacks = (missing: readonly Requirement[]) => {
+            const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
+            const rule = {
+              verdict: "refuse",
+              reason: "missing",
+              missing: parts,
+              passkeyHelps: false,
+            } as const;
+            return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
           };
-          const enough = oneIsEnough();
-          const gives = enough && several && (await asksOne()) ? giver() : null;
-          const one = gives !== null;
-          const combined = enough
-            ? one
-              ? several
-              : null
-            : severalFor([...requirements, ...(direct === null ? machines : [])]);
+          /** Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. */
+          const sole = (requests: DeployRequests) => {
+            const verdict = (need: Requirement) =>
+              runs(graph, { memberId: caller.memberId }, need, now).verdict;
+            const names = (needs: readonly Requirement[]) => [
+              ...new Set(needs.length > 0 ? requests.readers(caller.memberId, needs) : []),
+            ];
+            // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
+            const kept = requests.askedPlace(caller.memberId, cardId);
+            const rank = ({ id, online }: PlaceCandidate) =>
+              id === kept ? 0 : id === direct?.id ? 1 : id === askedPlace?.id ? 2 : online ? 3 : 4;
+            const places = onEdge
+              ? [PLACE_EDGE_ID]
+              : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id);
+            const usable = places.filter((id) => runsThere(id).every((need) => verdict(need) !== "refuse"));
+            if (places.length > 0 && usable.length === 0) throw lacks(runsThere(places[0]!));
+            const options = usable.flatMap((placeId) => {
+              const app = [roomNeed, ...zoneNeeds];
+              const all = [...app, ...(onEdge ? [] : [placeNeed(placeId)])];
+              const there = runsThere(placeId);
+              const asks = all.filter((need) => verdict(need) === "ask");
+              const first = asks.filter((need) => app.includes(need));
+              const from = first.length > 0 ? first : asks;
+              const theirs = there.filter((need) => verdict(need) === "ask");
+              // One person whom the shares ask for everything comes before one who would lend a part.
+              const whole = names([...asks, ...theirs]);
+              const together = whole.length === 1 ? whole : names(from);
+              // Together the needs can be more than their approver holds.
+              const [who = null, ...others] =
+                together.length > 0 ? together : new Set(from.flatMap((need) => names([need])));
+              if (from.length === 0 || others.length > 0) return [];
+              // What their shares say comes first. The rest is as if a share said so.
+              for (const need of asks)
+                if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
+              if (who !== null && names(theirs).join() !== who) return [];
+              const gaps = all.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
+              return [{ placeId, needs: [...all, ...there], who, gaps }];
+            });
+            return requests.asksOne(caller.memberId, options);
+          };
+          const one = several && (await asksOne()) ? sole(several) : null;
+          const combined = one
+            ? several
+            : oneIsEnough()
+              ? null
+              : severalFor([...requirements, ...(direct === null ? machines : [])]);
           const noMachine = () =>
             new PluginError(
               "invalid",
@@ -1648,15 +1684,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
              */
             const covered = (need: Requirement) => {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
-              // The one approver lends the rest, so nobody of another share is asked.
               if (verdict === "run") return true;
-              if (gives)
-                return (
-                  verdict === "ask" &&
-                  // One person whom the shares ask for both comes before one who lends it.
-                  (new Set(combined.readers(caller.memberId, [roomNeed, need])).size === 1 ||
-                    !lends(gives, graph, need, now))
-                );
               const readers = combined.readers(caller.memberId, [need]);
               return !!readers?.length && !readers.includes(caller.memberId);
             };
@@ -1664,46 +1692,48 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const mayGive = (needs: readonly Requirement[]) =>
               lender(graph, caller.memberId, combined.readers(caller.memberId, needs.filter(covered)) ?? []);
             const needs = [roomNeed, ...zoneNeeds];
-            /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
-            const runsThere = (id: CardId): readonly Requirement[] =>
-              input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
-            let placeId: CardId = PLACE_EDGE_ID;
-            if (!onEdge) {
+            /** The machine, what it needs and what is lent, where several people say yes. */
+            const shared = () => {
+              let placeId: CardId = PLACE_EDGE_ID;
+              if (!onEdge) {
+                const may = mayGive(needs);
+                const allowed = candidates.filter(
+                  ({ id }) =>
+                    (covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now)) &&
+                    runsThere(id).every(covered),
+                );
+                // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
+                const asked = combined.askedPlace(caller.memberId, cardId);
+                const place =
+                  allowed.find(({ id }) => id === asked) ??
+                  direct ??
+                  allowed.find(({ online }) => online) ??
+                  allowed[0] ??
+                  candidates[0];
+                if (!place) throw noMachine();
+                placeId = place.id;
+                needs.push(placeNeed(placeId));
+              }
               const may = mayGive(needs);
-              const allowed = candidates.filter(
-                ({ id }) =>
-                  (covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now)) &&
-                  runsThere(id).every(covered),
-              );
-              // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
-              const asked = combined.askedPlace(caller.memberId, cardId);
-              const place =
-                allowed.find(({ id }) => id === asked) ??
-                direct ??
-                allowed.find(({ online }) => online) ??
-                allowed[0] ??
-                candidates[0];
-              if (!place) throw noMachine();
-              placeId = place.id;
-              needs.push(placeNeed(placeId));
-            }
-            const may = mayGive(needs);
-            const lent = needs.filter((need) => !covered(need) && lends(may, graph, need, now));
-            const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
-            const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
+              const lent = needs.filter((need) => !covered(need) && lends(may, graph, need, now));
+              const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
+              const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
+              // Nobody who must say yes can give it either.
+              if (missing.length > 0) throw lacks(missing);
+              return { placeId, requirements, lent, may, instead: undefined };
+            };
+            const { placeId, requirements, lent, may, instead } = one
+              ? {
+                  placeId: one.placeId,
+                  requirements: one.needs,
+                  lent: [],
+                  may: (test: (memberId: MemberId, passkey: boolean) => boolean) =>
+                    one.leaves.every((leaf) => test(leaf, false)),
+                  instead: one.instead,
+                }
+              : shared();
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
-            if (missing.length > 0) {
-              // Nobody who must say yes can give it either.
-              const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
-              const rule = {
-                verdict: "refuse",
-                reason: "missing",
-                missing: parts,
-                passkeyHelps: false,
-              } as const;
-              throw explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
-            }
             const skipped = [...unknown];
             if (suggestion.missingRoom !== null)
               skipped.push(`the new Room "${suggestion.missingRoom}": several approvals make no Room`);
@@ -1724,7 +1754,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId },
+              deploys: { cardId, lent, place: placeId, instead },
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),

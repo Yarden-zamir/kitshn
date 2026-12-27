@@ -228,7 +228,7 @@ describe("it is good for this one call only", () => {
     expect(rights()).toEqual(had);
     // No list of access has it, also not the one of an owner.
     const owner = await f.op("maxine", "state.read", {});
-    expect(JSON.stringify(owner.data)).not.toContain("owner-instead");
+    expect(JSON.stringify(owner.data)).not.toContain("as-if:");
     await f.approve("maxine", askId);
     await f.settle();
     expect(made(f)).toBe(1);
@@ -310,7 +310,7 @@ describe("what the caller learns", () => {
         await look(who, asked.askId!, "over");
       }
       for (const [where, text] of Object.entries(seen))
-        expect(text, where).not.toMatch(/maxine|aa-first|owner-instead/i);
+        expect(text, where).not.toMatch(/maxine|aa-first|as-if:/i);
       expect(seen["bot, open: ask.read"]).toContain('"approverName":"an owner"');
       expect(seen["kim, open: the page"]).toContain('"label":"an owner"');
       expect(seen["kim, over: GET /api/history"]).toContain("an owner");

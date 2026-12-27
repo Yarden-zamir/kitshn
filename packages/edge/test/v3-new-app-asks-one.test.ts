@@ -1,0 +1,277 @@
+// A new app whose approver is a group, or cannot give everything. One yes must come from somebody who holds all of it:
+// the people of the share who do, or else one owner. The caller learns only that it is an owner.
+import { describe, expect } from "vitest";
+import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { type Answer, type Fixture, scenario } from "./two-approvals.ts";
+
+const top = {
+  targetKind: "room",
+  targetId: "kitshn",
+  level: "control",
+  ops: null,
+  asks: null,
+  needsPasskey: false,
+  endsAt: null,
+};
+const CARD = { targetKind: "card" };
+const ZONE = "zone-example_com";
+/** Maxine is the owner whom kitshn asks first, and "owner" comes after. kim controls Garden, and bot may ask kim there. */
+const setUp = (f: Fixture, asks = "kim") => {
+  f.unshare();
+  f.sql.exec("DELETE FROM wires WHERE id='jo'");
+  const max = {
+    kind: "leaf",
+    verifier: "person",
+    externalId: "maxine@example.com",
+    body: { name: "Maxine" },
+  };
+  putMember(f.sql, { id: "maxine", ...max } as never);
+  putWire(f.sql, { ...top, id: "aa-first", who: "maxine" } as never);
+  putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } } as never);
+  for (const who of ["jo", "kim"]) addMemberEdge(f.sql, "team", who);
+  f.grant("garden", "kim", { id: "kims" });
+  f.grant("garden", "bot", { id: "asks", asks });
+  f.changed();
+};
+const machines = (f: Fixture, ...ids: string[]) => {
+  putMember(f.sql, { kind: "set", id: "label:deploy", body: { name: "Deploy machines" } } as never);
+  for (const id of ids) {
+    putCard(f.sql, card(id, { roomId: "shed", capabilities: { place: { name: id } } }));
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "m-" + id,
+      verifier: "place",
+      externalId: id,
+      body: { name: id },
+    } as never);
+    addMemberEdge(f.sql, "label:deploy", "m-" + id);
+  }
+};
+const app = (f: Fixture, more: object = {}, who = "bot") =>
+  f.op(who, "deploy.ensure_card", {
+    cardId: "web",
+    key: "app",
+    driver: "site",
+    hostnames: ["web.example.com"],
+    suggest: { room: "Garden" },
+    ...more,
+  });
+/** Who can say yes on the page, of everybody here. */
+const asked = async (f: Fixture, answer: Answer) => {
+  expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false, identityRequest: true });
+  const all: string[] = [];
+  for (const who of ["maxine", "owner", "jo", "kim"])
+    if ((await f.view(who, answer.askId!))?.rows.some(({ actions }) => actions.includes("approve")))
+      all.push(who);
+  return all;
+};
+const made = (f: Fixture) => f.sql.exec("SELECT place_id place FROM cards WHERE id='web'").toArray()[0];
+
+describe("whom it asks", () => {
+  scenario("a group: the one of its people who can give all of it", async (f) => {
+    setUp(f, "team");
+    f.grant(ZONE, "kim", { id: "zone", ...CARD });
+    f.changed();
+    const first = await app(f);
+    expect(await asked(f, first)).toEqual(["kim"]);
+    expect(await f.approve("kim", first.askId)).toEqual({ accepted: true });
+    expect(await app(f)).toMatchObject({ ok: true, data: { created: true } });
+  });
+  scenario("a group that can give it only together: an owner", async (f) => {
+    setUp(f, "team");
+    f.grant(ZONE, "jo", { id: "zone", ...CARD });
+    f.changed();
+    expect(await asked(f, await app(f))).toEqual(["maxine"]);
+  });
+  scenario("somebody who cannot give the address: an owner, whose yes makes the app", async (f) => {
+    setUp(f);
+    const first = await app(f);
+    expect(await asked(f, first)).toEqual(["maxine"]);
+    expect((await app(f)).askId).toBe(first.askId);
+    expect(await f.approve("maxine", first.askId)).toEqual({ accepted: true });
+    expect(await app(f)).toMatchObject({ ok: true, data: { created: true } });
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+  scenario("somebody who controls nothing any more: an owner", async (f) => {
+    setUp(f);
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    f.changed();
+    expect(await asked(f, await app(f))).toEqual(["maxine"]);
+  });
+  scenario("the approver comes before an owner, on the machine that they can give", async (f) => {
+    setUp(f);
+    machines(f, "attic", "zoo");
+    f.grant("zoo", "kim", { id: "machine", ...CARD });
+    f.changed();
+    const compose = { driver: "compose", hostnames: [] };
+    f.grant(ZONE, "kim", { id: "zone", ...CARD });
+    f.changed();
+    const first = await app(f, compose);
+    expect(await asked(f, first)).toEqual(["kim"]);
+    expect(await f.approve("kim", first.askId)).toEqual({ accepted: true });
+    expect(await app(f, compose)).toMatchObject({ ok: true });
+    expect(made(f)).toEqual({ place: "zoo" });
+  });
+  scenario("no machine of the approver: an owner", async (f) => {
+    setUp(f);
+    machines(f, "attic");
+    f.changed();
+    expect(await asked(f, await app(f, { driver: "compose", hostnames: [] }))).toEqual(["maxine"]);
+  });
+  for (const all of [true, false])
+    scenario(
+      `a suggested share ${all ? "that both of a group" : "that only one of them"} can give`,
+      async (f) => {
+        setUp(f, "team");
+        f.grant("garden", "jo", { id: "jos", ...(all ? {} : { ops: ["deploy.*"] }) });
+        for (const who of ["jo", "kim"]) f.grant(ZONE, who, { id: "zone-" + who, ...CARD });
+        f.changed();
+        const wires = [{ who: { kind: "everyone" }, level: "view" }];
+        const first = await app(f, { suggest: { room: "Garden", wires } });
+        expect(await asked(f, first)).toEqual(["jo", "kim"]);
+        const page = (await f.view("jo", first.askId!))!.effects.join("\n");
+        expect(page.includes("it gives more than the deploy holds there")).toBe(!all);
+        expect(await f.approve("jo", first.askId)).toEqual({ accepted: true });
+        expect(await app(f, { suggest: { room: "Garden", wires } })).toMatchObject({ ok: true });
+        const shares = f.sql.exec("SELECT 1 FROM wires WHERE who='everyone' AND target_id='web'").toArray();
+        expect(shares).toHaveLength(all ? 1 : 0);
+      },
+    );
+  scenario("the next owner, where a share says that Maxine approves no request of their own", async (f) => {
+    setUp(f);
+    putMember(f.sql, { kind: "identity", id: "account", body: { name: "Max" } } as never);
+    for (const id of ["maxine", "bot"]) addMemberEdge(f.sql, "account", id);
+    f.shareAll([
+      {
+        id: "strict",
+        who: "bot",
+        targetId: "shed",
+        targetKind: "room",
+        requirements: [{ kind: "approval", memberId: "maxine", self: false }],
+      } as never,
+    ]);
+    f.changed();
+    expect(await asked(f, await app(f))).toEqual(["owner"]);
+  });
+  scenario("nobody for somebody without a share there", async (f) => {
+    setUp(f);
+    const answer = await app(f, {}, "jo");
+    expect(answer.askId).toBeUndefined();
+    expect(f.requests()).toEqual([]);
+  });
+});
+
+scenario("the caller can do nothing more while it is open, and after it", async (f) => {
+  setUp(f);
+  const OTHERS: Record<string, readonly [string, object]> = {
+    "another Room": ["room.rename", { roomId: "shed", name: "X" }],
+    "a card elsewhere": ["card.set_tags", { cardId: "box", tags: ["x"] }],
+    "a new Member": ["member.set", { memberId: null, kind: "set", name: "X" }],
+    "a share of everything": ["wire.share", { ...top, who: [{ memberId: "bot" }] }],
+    "the map": ["state.read", {}],
+  };
+  const all = async () => {
+    const out: Record<string, unknown> = {};
+    for (const [what, [op, input]] of Object.entries(OTHERS)) {
+      const { ok, error, askId, data } = await f.op("bot", op, input);
+      out[what] = [ok, error, askId !== undefined, op === "state.read" && [data.rooms, data.wires]];
+    }
+    return out;
+  };
+  const rights = () =>
+    f.sql
+      .exec("SELECT id FROM wires ORDER BY id")
+      .toArray()
+      .map(({ id }) => id);
+  const [before, had] = [await all(), rights()];
+  const { askId } = await app(f);
+  expect(await all()).toEqual(before);
+  const owner = await f.op("maxine", "state.read", {});
+  expect(JSON.stringify(owner.data)).not.toContain("as-if:");
+  await f.approve("maxine", askId);
+  expect(await all()).toEqual(before);
+  expect(await app(f)).toMatchObject({ ok: true });
+  expect(await all()).toEqual(before);
+  expect(rights()).toEqual(had);
+  // The next app asks anew.
+  const next = await app(f, { cardId: "other", key: "other", hostnames: ["other.example.com"] });
+  expect(await asked(f, next)).toEqual(["maxine"]);
+  expect(next.askId).not.toBe(askId);
+});
+
+describe("it ends", () => {
+  const CHANGES: Record<string, readonly [(f: Fixture) => unknown, string[] | null]> = {
+    "its owner controls not everything any more": [
+      (f) => putWire(f.sql, { ...top, id: "aa-first", who: "maxine", ops: ["deploy.*"] } as never),
+      ["owner"],
+    ],
+    "kim holds enough now": [(f) => f.grant(ZONE, "kim", { id: "zone", ...CARD }), ["kim"]],
+    "the share asks somebody else who holds enough": [
+      (f) => f.grant("garden", "bot", { id: "asks", asks: "owner" }),
+      ["owner"],
+    ],
+    "the caller has no share any more": [(f) => f.sql.exec("DELETE FROM wires WHERE id='asks'"), null],
+  };
+  for (const [why, [change, next]] of Object.entries(CHANGES))
+    scenario(`when ${why}`, async (f) => {
+      setUp(f);
+      const { askId } = await app(f);
+      await change(f);
+      f.changed();
+      expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ state: "expired" });
+      expect(await f.approve("maxine", askId).catch(() => null)).not.toEqual({ accepted: true });
+      const again = await app(f);
+      if (next) expect(await asked(f, again)).toEqual(next);
+      else expect(again.askId).toBeUndefined();
+      expect(made(f)).toBeUndefined();
+    });
+});
+
+scenario('the caller reads "an owner", and no name and no ID', async (f) => {
+  setUp(f);
+  const seen: string[] = [];
+  const first = await app(f);
+  const look = async () => {
+    for (const read of [
+      f.op("bot", "ask.read", { askId: first.askId }),
+      f.op("bot", "state.read", {}),
+      app(f),
+    ])
+      seen.push(JSON.stringify(await read));
+    seen.push(await (await f.page("bot", first.askId!)).text());
+    seen.push(await (await f.page("bot", "../history")).text());
+  };
+  seen.push(JSON.stringify(first));
+  await look();
+  await f.approve("maxine", first.askId);
+  await look();
+  for (const text of seen) expect(text).not.toMatch(/maxine|aa-first|as-if:/i);
+  expect(seen[1]).toContain('"approverName":"an owner"');
+});
+
+scenario("32 open requests of one caller", async (f) => {
+  setUp(f);
+  const send = (n: number) =>
+    app(f, { cardId: "web-" + n, key: "app" + n, hostnames: [`w${n}.example.com`] });
+  for (let n = 1; n <= 32; n++) expect((await send(n)).askId, String(n)).toBeTruthy();
+  expect(await send(33)).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(f.requests()).toHaveLength(32);
+});
+
+scenario("a request from before is answered where it was made, and nothing asks beside it", async (f) => {
+  setUp(f, "team");
+  f.grant(ZONE, "kim", { id: "zone", ...CARD });
+  f.flags.enabled = false;
+  f.changed();
+  const first = await app(f);
+  expect(first.askId).toBeTruthy();
+  f.flags.enabled = true;
+  f.changed();
+  expect((await app(f)).askId).toBe(first.askId);
+  expect(f.requests()).toEqual([]);
+  const yes = { askId: first.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("kim", "ask.answer", yes)).toMatchObject({ ok: true });
+  expect(await app(f)).toMatchObject({ ok: true, data: { created: true } });
+  expect(f.requests()).toEqual([]);
+});
