@@ -93,12 +93,13 @@ export function useIdentity(
         const open = requests.filter((item) => item.state === "pending" && item.expiresAt > now);
         const live = open.filter((item) => item.rows.some((row) => row.actions.length && !row.answered));
         const ids = live.map((item) => item.id);
-        setBadge({ client: current, live, mine: open.filter((item) => item.caller === viewer) });
+        const mine = open.filter((item) => item.caller === viewer);
+        setBadge({ client: current, live, mine });
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
-        if (live.length)
-          timer = setTimeout(unseen.run, Math.min(...live.map((item) => item.expiresAt - now)));
+        const ends = [...live, ...mine].map((item) => item.expiresAt - now);
+        if (ends.length) timer = setTimeout(unseen.run, Math.min(...ends));
       } catch {
         if (token === version) clear();
       }

@@ -1013,6 +1013,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const show = requests.shown(viewer, null);
     const found = show ? openRequests(sql, viewer, now, show) : none;
     this.listed.of.set(viewer, found);
+    this.listed.until = Math.min(
+      this.listed.until,
+      ...[...found.mine, ...found.toAnswer].map(({ expiresAt }) => expiresAt),
+    );
     return found;
   }
   /**
@@ -1108,6 +1112,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new Error("Invalid identity dispatch");
 
         if (name === READ_MAP || name === "state.access") {
+          // Before the map is read, because it can wait for the login settings.
+          const requests = name === READ_MAP ? await this.openRequestsOf(caller.memberId) : undefined;
           const now = s.now();
           const map = policyMap(identitySnapshot(s.sql), caller.memberId, now);
           if (
@@ -1130,7 +1136,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   now,
                   map,
                   undefined,
-                  await this.openRequestsOf(caller.memberId),
+                  requests,
                 )
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
@@ -6989,7 +6995,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const ask = store.getAsk(sql, askId);
       const combined = ask === null ? this.combined() : null;
       const request =
-        combined && (await requestStatus(combined.hooks, memberId, askId, this.deployment()?.host ?? null));
+        combined &&
+        (await requestStatus(combined.hooks, memberId, askId, this.deployment()?.host ?? null, true));
       if (request) return Response.json(requestAsAsk(request));
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
       if (
