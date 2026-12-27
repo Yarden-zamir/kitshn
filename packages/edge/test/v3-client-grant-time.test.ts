@@ -76,7 +76,7 @@ describe("what is old after the wait", () => {
     const app = await begin(f);
     const { decision, review } = await app.preview();
     expect(decision).toBe("run");
-    const { answer, calls } = await inTheWait(
+    const { answer } = await inTheWait(
       () => f.pause(true),
       () => app.grant(review),
     );
@@ -88,7 +88,7 @@ describe("what is old after the wait", () => {
     const app = await begin(f);
     const { review } = await app.preview();
     f.advance(10 * MINUTE - 1000);
-    const { answer, calls } = await inTheWait(
+    const { answer } = await inTheWait(
       () => f.advance(4000),
       () => app.grant(review),
     );
@@ -165,7 +165,7 @@ describe("the request", () => {
     expect(f.requests()).toEqual([]);
     f.flags.enabled = true;
     const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    const answered = await f.op("owner", "ask.answer", yes);
+    await f.op("owner", "ask.answer", yes);
     const first = (await app.status()).state;
     const next = await begin(f);
     await next.grant((await next.preview()).review);
