@@ -1120,6 +1120,31 @@ it("invites an address that nobody has as a guest, in the review of the same cha
   expect(read.mock.calls.slice(reads).some(([query]) => "call" in query)).toBe(false);
 });
 
+it("shares with a new address under exactly the limits that the review names", async () => {
+  const { open, click, runCall } = fixture();
+  open();
+  await click("Share");
+  await typeAddress("dana@example.com{Enter}");
+  await userEvent.click(screen.getByText("Operations, approval and passkey"));
+  await click("+ exec.run");
+  await userEvent.click(screen.getByLabelText("Needs a passkey"));
+  const [approver] = within(screen.getByRole("group", { name: "Asks" }))
+    .getAllByRole("button")
+    .slice(1);
+  await userEvent.click(approver!);
+  await click("Review access");
+  expect(document.querySelector(".share-guest")?.textContent).toMatch(
+    /exec\.run · Approval by .+ · Passkey$/,
+  );
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click(/^(Share|Request approval)$/);
+  expect(runCall.mock.calls[0]?.[0].input).toMatchObject({
+    ops: ["exec.run"],
+    needsPasskey: true,
+    asks: expect.any(String),
+  });
+});
+
 const review = () => screen.getByRole("button", { name: /^Review access/ });
 
 it("takes a whole address as it is typed, and drops it with the next letter that changes it", async () => {

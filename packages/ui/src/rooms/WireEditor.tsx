@@ -487,7 +487,7 @@ export function WireEditor(props: WireEditorProps) {
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => nameOf(graph, id);
-  const passkeyOk = who !== null && graph.members.has(who) && passkeyHelps(graph, who);
+  const passkeyOk = guest !== null || (who !== null && graph.members.has(who) && passkeyHelps(graph, who));
 
   /** A guest and their first Wire are one change, which cannot carry requirements of combined approvals. */
   const guestError =
@@ -529,9 +529,9 @@ export function WireEditor(props: WireEditorProps) {
         ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
         who: [{ create: { verifier: "person", externalId: guest } }],
         level,
-        ops: null,
-        needsPasskey: false,
-        asks: null,
+        ops: ops.length === 0 ? null : ops,
+        needsPasskey: !extended && needsPasskey,
+        asks: extended ? null : asks,
         endsAt,
         ...(timeZone && { timeZone }),
       });
