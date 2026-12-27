@@ -18,6 +18,7 @@ import {
   distinctAssignment,
   requirementKey,
   normalizeWireRequirements,
+  ordinaryConditions,
   preservesRequirements,
   supportsVerification,
   unionRequirements,
@@ -41,7 +42,7 @@ export interface PolicyCall {
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
   readonly requestedWire?: PolicyGrant;
-  /** The caller goes on alone, so a share that asks anybody else does not count. */
+  /** The caller goes on alone, with a passkey of the last ten minutes. A share that this does not open does not count. */
   readonly alone?: boolean | undefined;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
@@ -135,7 +136,8 @@ export function buildWirePolicy(
       const choices: WirePath[] = [];
       for (const wireId of ids) {
         const rows = unionRequirements(conditions.get(wireId)!);
-        if (call.alone && rows.some(({ kind }) => kind !== "verification")) continue;
+        if (call.alone && ordinaryConditions({ requirements: rows }, settings.defaultAgeMs)?.asks !== null)
+          continue;
         const pending: WireRequirement[] = [];
         let available = true;
         for (const row of rows) {

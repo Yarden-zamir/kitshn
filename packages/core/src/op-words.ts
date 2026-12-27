@@ -213,13 +213,30 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
 };
 
 /**
- * What somebody can do who may call one of these as often as they like, before the name of its target: their words do not
- * say that it can be any command.
+ * What somebody can do who may call one of these as often as they like. The words of the operation do not say how far
+ * that goes. `can`: before the name of its target. `also`: at the end of the sentence.
  */
-export const ANY_COMMAND: Readonly<Record<string, string>> = {
-  "exec.run": "run any command on",
-  "exec.ssh": "open a terminal and run any command on",
-  "actions.configure": "set up any command as an Action of",
+export const ANY_OF: Readonly<
+  Record<string, { readonly what: string; readonly can: string; readonly also?: string }>
+> = {
+  "exec.run": { what: "command", can: "run any command on" },
+  "exec.ssh": { what: "command", can: "open a terminal and run any command on" },
+  "jobs.attach": {
+    what: "running Job",
+    can: "join any running Job on",
+    also: ", and type any command into an open terminal",
+  },
+  "actions.configure": { what: "command", can: "set up any command as an Action of" },
+  "github.dispatch": {
+    what: "workflow",
+    can: "start any workflow of",
+    also: ", on any branch and with any input",
+  },
+  "site.configure": {
+    what: "setting",
+    can: "change any setting of",
+    also: ": who may read, add and upload there, and with it what strangers can start",
+  },
 };
 
 /** For an operation of an outside plugin: its name never shows. */

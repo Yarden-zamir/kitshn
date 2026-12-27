@@ -192,14 +192,38 @@ it.each([
   for (const words of saysNot) expect(red).not.toContain(words);
   expect(screen.getByRole("button", { name: "Share for 15 min" })).toBeTruthy();
 });
+const COMMAND = "Any command";
 it.each([
-  ["actions.configure", "agent can set up any command as an Action of shop, not only this one, until"],
-  ["exec.ssh", "agent can open a terminal and run any command on shop, not only this one, until"],
-])("says first that a share for %s can be any command, and takes 15 minutes", async (op, says) => {
-  // Neither of them comes with a command.
+  [
+    "actions.configure",
+    COMMAND,
+    /agent can set up any command as an Action of shop, not only this one, until .*\.$/,
+  ],
+  [
+    "exec.ssh",
+    COMMAND,
+    /agent can open a terminal and run any command on shop, not only this one, until .*\.$/,
+  ],
+  [
+    "jobs.attach",
+    "Any running Job",
+    /agent can join any running Job on shop, not only this one, until .*, and type any command into an open terminal\.$/,
+  ],
+  [
+    "github.dispatch",
+    "Any workflow",
+    /agent can start any workflow of shop, not only this one, until .*, on any branch and with any input\.$/,
+  ],
+  [
+    "site.configure",
+    "Any setting",
+    /agent can change any setting of shop, not only this one, until .*: who may read, add and upload there, and with it what strangers can start\.$/,
+  ],
+])("says first how far a share for %s goes, and takes 15 minutes", async (op, title, says) => {
+  // None of them comes with a command.
   show(answers(), request(op));
   await open();
-  expect((await screen.findByRole("region", { name: "Any command" })).textContent).toContain(says);
+  expect((await screen.findByRole("region", { name: title })).textContent).toMatch(says);
   expect(screen.getByRole("button", { name: "Share for 15 min" })).toBeTruthy();
 });
 it.each(["action.backup", "compose.restart"])(
