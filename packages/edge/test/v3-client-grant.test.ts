@@ -144,6 +144,8 @@ scenario("a share that needs several approvals reaches no connection, and nobody
   const app = await begin(f, TWO);
   const { targets } = (await f.op("kim", "client.review", { connectionId: app.ref.connectionId })).data;
   expect(targets).toEqual([]);
-  expect(await f.op("kim", "client.preview", app.choice)).toMatchObject({ error: { code: "refused" } });
+  expect(await f.op("kim", "client.preview", app.choice)).toMatchObject({
+    error: { code: "refused", message: expect.stringContaining("An owner can connect it") },
+  });
   expect(f.requests()).toEqual([]);
 });

@@ -485,7 +485,9 @@ function decide(
   const mode = c.request.modes.find((m) => m.op === input.op);
   const choices = eligible(graph, c, now);
   if (!mode || input.cardIds.some((id) => !choices.some((t) => t.cardId === id)))
-    throw refused("Choose an available mode and destination.");
+    throw refused(
+      "Choose an available mode and destination. A share that needs several approvals connects no app. An owner can connect it, or somebody whose share asks one person at most.",
+    );
   const window = lifetime[input.duration];
   const endsAt = window === null ? null : now + window;
   const requirements = kernelRequirements(graph, {
