@@ -17,6 +17,7 @@ import {
   line,
   lost,
   roomTarget,
+  said,
   type Aftermath,
   type AskLine,
   type CardId,
@@ -268,6 +269,7 @@ function consequences(
     return [line.change("Shares that need combined approvals give no access until this is on again.")];
   const resumed = sharesToResume(sql).length;
   const titles = acceptOffline.map((id) => {
+    // It can go while the request waits, and then its page changed.
     const card = cards.get(id as CardId);
     return card === undefined ? id : cardTitle(card);
   });
@@ -287,7 +289,8 @@ function consequences(
       ? []
       : [
           line.change(
-            `These machines may stay offline and keep their current rules until they reconnect: ${list(titles)}.`,
+            said`These machines may stay offline and keep their current rules until they reconnect: ${titles}.`
+              .text,
           ),
         ]),
   ];
@@ -381,7 +384,14 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,
-        beforeAsk({ enabled }) {
+        beforeAsk({ enabled, acceptOffline = [] }) {
+          const { cards } = loadGraph(source.storage.sql);
+          const unknown = acceptOffline.filter((id) => {
+            const card = cards.get(id as CardId);
+            return card === undefined || !isMachineCard(card);
+          });
+          if (unknown.length > 0)
+            throw new PluginError("invalid", said`There is no machine with this ID: ${unknown}`.text);
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
           if (blockers.length > 0)
             throw new PluginError("refused", blockers.map((each) => each.message).join(" "));

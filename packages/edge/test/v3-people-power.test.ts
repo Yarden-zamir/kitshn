@@ -52,6 +52,136 @@ const page = async (f: Fixture, op: string, input: object, by = "bot", reader = 
 const answer = (f: Fixture, who: string, askId: string | undefined) =>
   f.op(who, "ask.answer", { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" });
 
+describe("who can no longer approve", () => {
+  /** Kim asks two people for the Yard: one of the Judges, and jo. */
+  const duty = (f: Fixture, ...judges: string[]) => {
+    setUp(f);
+    for (const id of judges) addMemberEdge(f.sql, "judges", id);
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      {
+        id: "kims",
+        targetKind: "room",
+        targetId: "yard",
+        who: "kim",
+        requirements: [approval("judges"), approval("jo")],
+      },
+    ]);
+    f.changed();
+  };
+  const stops = [
+    "power: Sam can no longer approve requests for: Yard",
+    "power: In Judges, these can still approve them: owner",
+  ];
+  scenario("somebody who is taken out of the group", async (f) => {
+    duty(f, "sam");
+    expect((await page(f, "member.set", set("judges", "Judges", ["owner"]))).lines).toEqual([
+      "Take Sam out of Judges",
+      ...stops,
+      "detail: No longer approves for Yard: requests of kim",
+    ]);
+  });
+  scenario("somebody who is deleted", async (f) => {
+    duty(f, "sam");
+    const { lines } = await page(f, "member.delete", { memberId: "sam" });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+    expect(lines.join()).not.toContain("loses nothing");
+  });
+  scenario("an Undo that takes them out again", async (f) => {
+    setUp(f);
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+    f.grant("yard", "kim", { id: "kims", asks: "judges" });
+    f.changed();
+    const { data } = await f.op("jo", "member.set", set("judges", "Judges", ["owner", "sam"]));
+    const { lines } = await page(f, "change.undo", { changeId: data.changeId });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+  });
+  scenario("nobody, while they are still in it another way", async (f) => {
+    duty(f, "sam");
+    group(f, "more", "More", "sam");
+    addMemberEdge(f.sql, "judges", "more");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "more"]));
+    expect(lines.join()).not.toContain("no longer");
+    expect(lines).toContain("change: Sam loses nothing.");
+  });
+});
+
+describe("who can still approve", () => {
+  /** Kim asks for the Yard: these groups and people decide. */
+  const duty = (f: Fixture, ...requirements: object[]) => {
+    setUp(f);
+    person(f, "weak", "Weak");
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "kims", targetKind: "room", targetId: "yard", who: "kim", requirements } as never,
+    ]);
+    f.grant("yard", "sam", { id: "sams" });
+  };
+  scenario("only somebody who controls the place, as the request itself says it", async (f) => {
+    duty(f, approval("judges"), approval("jo"));
+    for (const id of ["sam", "weak"]) addMemberEdge(f.sql, "judges", id);
+    f.changed();
+    const asked = await f.op("kim", "room.rename", { roomId: "yard", name: "Lawn" });
+    const may = async (who: string) =>
+      (await f.view(who, asked.askId!))?.rows.some(({ actions }) => actions.includes("approve")) ?? false;
+    expect([await may("sam"), await may("weak"), await may("owner")]).toEqual([true, false, true]);
+    const left = await page(f, "member.set", set("judges", "Judges", ["owner", "weak"]));
+    expect(left.lines).toContain("power: In Judges, these can still approve them: owner");
+    const weak = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(weak.lines).toContain("power: Nobody else in Judges can approve them.");
+    // Weak holds a part of what Kim can ask for.
+    f.grant("yard", "weak", { id: "weaks", ops: ["room.rename"] });
+    f.changed();
+    const some = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(some.lines).toContain("power: Nobody else in Judges can approve all of them.");
+  });
+  scenario("not the one who asks, where nobody approves for themselves", async (f) => {
+    duty(f, { ...approval("judges"), self: false }, approval("jo"));
+    for (const id of ["sam", "kim"]) addMemberEdge(f.sql, "judges", id);
+    f.grant("yard", "kim", { id: "kim-too", asks: "jo" });
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "kim"]));
+    expect(lines).toContain("power: In Judges, these can still approve them: owner");
+  });
+  scenario("somebody in two groups of one share: the group has one person less", async (f) => {
+    person(f, "sam", "Sam");
+    group(f, "jury", "Jury", "jo", "sam");
+    duty(f, approval("judges"), approval("jury"));
+    addMemberEdge(f.sql, "judges", "sam");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner"]));
+    expect(lines).toEqual([
+      "Take Sam out of Judges",
+      "power: Judges has 1 person less to approve requests for: Yard",
+      "power: In Judges, these can still approve them: owner",
+    ]);
+  });
+});
+
+scenario(
+  "who can no longer approve, and who still can, without an address for whoever may not read it",
+  async (f) => {
+    setUp(f);
+    // Nobody gave them a name, so their address stands for it.
+    for (const id of ["sam", "ann"]) person(f, id, id + "@example.com");
+    for (const id of ["sam", "ann"]) addMemberEdge(f.sql, "judges", id);
+    f.grant("yard", "ann", { id: "anns" });
+    f.sql.exec("DELETE FROM wires WHERE who='jo'");
+    f.grant("kitshn", "jo", { id: "jos", ops: ["member.delete"] });
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "kims", targetKind: "room", targetId: "yard", who: "kim", requirements: [approval("judges")] },
+    ]);
+    f.changed();
+    const { text } = await page(f, "member.delete", { memberId: "sam" });
+    expect(text).toContain("power: sam can no longer approve requests for");
+    expect(text).toMatch(/power: In judges, these can still approve them: ann, owner/);
+    expect(text).not.toContain("@example.com");
+  },
+);
+
 describe("what the page names", () => {
   scenario("five people join the owners: each is named", async (f) => {
     setUp(f);

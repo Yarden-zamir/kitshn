@@ -1238,6 +1238,22 @@ scenario("an old daemon and an unaccepted offline machine stop the start", async
   });
 });
 
+scenario("a start names the machines that may stay offline, and takes no other name", async (f) => {
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+  putCard(f.sql, { ...place("place-gone"), name: "Old\nbox" });
+  const ask = (...acceptOffline: string[]) =>
+    f.op("identity.set", { enabled: true, acceptOffline }, { person: "bot", passkey: false });
+  expect(await ask("place-gone", "nowhere at all")).toMatchObject({
+    ok: false,
+    error: { code: "invalid", message: 'There is no machine with this ID: "nowhere at all"' },
+  });
+  const { askId } = approve(await ask("place-gone"));
+  const { effects } = await (await f.fetchAs("owner", `/api/asks/${askId}`)).json<{ effects: string[] }>();
+  expect(effects).toContain(
+    'These machines may stay offline and keep their current rules until they reconnect: "Old\\nbox".',
+  );
+});
+
 scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
   f.live.onRead = () => {
     f.live.onRead = () => {};

@@ -1,5 +1,4 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
-import type { RequestView } from "@kitshn/core/client";
 import {
   type AskingApp,
   wantWords,
@@ -59,37 +58,6 @@ export interface WaitingRun {
 
 /** In the other states, nobody has to do anything on GitHub. */
 export const runNeedsYou = ({ state }: WaitingRun) => ["retries", "failed", "byHand"].includes(state);
-
-export function runText({ state, why }: WaitingRun): string {
-  switch (state) {
-    case "starts":
-      return "kitshn starts the run on GitHub again now.";
-    case "started":
-      return "kitshn started the run on GitHub again.";
-    case "waits":
-      return "The run on GitHub still goes on. kitshn starts it again as soon as it has ended.";
-    case "retries":
-      return `kitshn could not start the run on GitHub again yet. ${why ?? ""} It keeps trying.`;
-    case "failed":
-      return `kitshn could not start the run on GitHub again. ${why ?? ""} Start it there.`;
-    case "byHand":
-      return "Start the run on GitHub again. It then uses this approval.";
-  }
-}
-
-/** What became of a command or of a button press after its approvals. */
-export const ends: Record<NonNullable<RequestView["ran"]>, string> = {
-  waits: "Everybody approved. It waits for the one who asked to start it.",
-  starts: "Everybody approved. kitshn starts it now.",
-  runs: "Everybody approved. It runs now.",
-  well: "It ran and ended without an error.",
-  badly: "It ran and ended with an error.",
-  stopped: "It ran until somebody stopped it.",
-  unused: "Everybody approved, but the one who asked never started it.",
-  refused: "Everybody approved, but it could not start.",
-  lost: "It started, but kitshn lost track of it. It is not known how it ended.",
-  unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
-};
 
 /** Where the Ask stands. */
 export type AskState =

@@ -133,10 +133,10 @@ To review someone else's request, use the request and row IDs from your inbox. C
 ```sh
 kitshn requests
 kitshn requests read request-123
-kitshn requests answer request-123 row-1 approve
+kitshn requests answer request-123 row-1 approve --confirm 3f9ab2c4d5e6f708
 ```
 
-Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
+`read` prints what the page shows, with the whole command, and below it the command that approves exactly that. `--confirm` stands for what you read, in your login: nobody can read it for you, and if the request changes, read it again. Without it, `approve` prints the request and approves nothing. A script takes the value from `kitshn requests read <id> --json`, where each row has it as `confirm`. To say no, you need no value. If your version of kitshn does not know a part of the request, it says so and takes no approval. kitshn takes no approval of a command from an older command line, which does not show commands. Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
 
 ## Call ops and handle approvals
 
