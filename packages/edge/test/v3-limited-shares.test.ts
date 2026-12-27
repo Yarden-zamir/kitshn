@@ -466,8 +466,15 @@ inside("each request that the login of a person starts names that login", async 
     },
   };
   const started = new Map<string, unknown>();
+  // The samples of these end in the past, or name nobody of this map.
+  const access = { targetKind: "card", targetId: "c1", level: "view", ops: null, endsAt: null } as const;
+  const conditions = { asks: null, needsPasskey: false };
+  const live: Record<string, object> = {
+    "wire.share": { ...access, ...conditions, who: [{ memberId: "alice" }] },
+    "wire.set": { ...access, ...conditions, wireId: null, who: "alice" },
+  };
   for (const name of Object.keys(contracts(storage).all)) {
-    const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
+    const input = live[name] ?? inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
     await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry: plain });
     const rows = sql
       .exec<{ op: string; by: string | null }>(

@@ -1909,7 +1909,8 @@ async function run(
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
     // so publish unknown impact to push the new bindings.
     const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
-    if (request && isShareCall(call.op)) plugins.combined!("any")!.keepMade(request, data);
+    // An ordinary approval has an ID too, and keeps nothing.
+    if (request && !used && isShareCall(call.op)) plugins.combined!("any")!.keepMade(request, data);
     const events: Broadcast[] =
       changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
     // Approval consumption changes the Inbox even when the requested configuration already holds.
