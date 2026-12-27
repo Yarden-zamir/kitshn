@@ -7,6 +7,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import type { IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
+import { isDeploy } from "./consequences.ts";
 import { reasonFor } from "./identity.ts";
 import { namesOf } from "./RequestPrompt.tsx";
 import { plain } from "./RequestText.tsx";
@@ -30,8 +31,24 @@ const TIMES = {
   "24h": { label: "24 hours", ms: 24 * 60 * MINUTE },
 } as const;
 type Time = keyof typeof TIMES;
-/** A share for one of these covers whatever the caller sends next. */
-const ANY: Readonly<Record<string, string>> = { "exec.run": "command", "action.run": "Action" };
+/** What a share covers besides this one request, when that is whatever the caller sends next. null: its words say all. */
+function anyOf({ op, command, caller }: RequestView): { what: string; can: string; more?: string } | null {
+  if (isDeploy(op))
+    return {
+      what: "files",
+      can: "publish any files to",
+      ...(caller.startsWith("repo:") && { more: "Each later run of its workflow publishes without asking." }),
+    };
+  if (!command || op.startsWith("action.")) return null;
+  return command.query
+    ? { what: "query", can: "run any query on" }
+    : { what: "command", can: "run any command on" };
+}
+/** The words name the one Action, because another one of the card still asks. */
+const canDo = (op: string) =>
+  op.startsWith("action.")
+    ? `run the Action ${op.slice("action.".length)} of`
+    : wantWords(op, { kind: "card" });
 
 const clock = (at: number) =>
   new Date(at).toLocaleString(undefined, {
@@ -57,6 +74,8 @@ export function useAccessForAWhile(
     (Offer & { readonly request: string; readonly revision: string }) | null
   >(null);
   const [open, setOpen] = useState(false);
+  /** A change of the map makes an offer too old, so each look at the page starts from a new one. */
+  const [look, setLook] = useState(0);
   const mine = request?.state === "pending" && request.rows.some((row) => row.actions.includes("approve"));
   const id = mine ? request.id : null;
   useEffect(() => {
@@ -73,7 +92,7 @@ export function useAccessForAWhile(
       () => {},
     );
     return () => void (gone = true);
-  }, [id, source]);
+  }, [id, source, look]);
   if (!offer || !source || !request || offer.request !== request.id) return { note: null, page: null };
   return {
     note: (
@@ -89,7 +108,7 @@ export function useAccessForAWhile(
         offer={offer}
         request={request}
         source={source}
-        onClose={() => setOpen(false)}
+        onClose={() => setLook(look + 1)}
         onDone={(notice) => {
           setOpen(false);
           setOffer(null);
@@ -110,8 +129,8 @@ function Give(props: {
   const { offer, request, source, onClose, onDone } = props;
   const names = namesOf(request);
   const [who, target] = [plain(names.caller), plain(names.target)];
-  const any = ANY[request.op];
-  const [time, setTime] = useState<Time>(request.op === "exec.run" ? "15m" : "1h");
+  const any = anyOf(request);
+  const [time, setTime] = useState<Time>(any ? "15m" : "1h");
   const [review, setReview] = useState<(IdentityReview & { readonly endsAt: number }) | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -138,7 +157,7 @@ function Give(props: {
   }, [time]);
   const endsAt = review?.endsAt ?? Math.min(Date.now() + TIMES[time].ms, offer.expiresAt);
   const until = clock(endsAt);
-  const words = `${who} can ${any ? `run any ${any} on` : wantWords(request.op, { kind: "card" })} ${target}`;
+  const words = `${who} can ${any ? any.can : canDo(request.op)} ${target}`;
   const others = request.rows.filter((row) => row.kind === "approval" && !row.actions.includes("approve"));
 
   async function give() {
@@ -173,10 +192,13 @@ function Give(props: {
         any
           ? [
               {
-                title: `Any ${any}`,
+                title: `Any ${any.what}`,
                 icon: "warn",
                 tone: "coral",
-                lines: [`${words}, not only this one, until ${until}.`],
+                lines: [
+                  `${words}, not only ${any.what === "files" ? "these" : "this one"}, until ${until}.`,
+                  ...(any.more ? [any.more] : []),
+                ],
               },
             ]
           : []
@@ -213,7 +235,8 @@ function Give(props: {
       actions={[
         { label: "Cancel", run: onClose, disabled: busy },
         {
-          label: `Share for ${TIMES[time].label}`,
+          // The share of the caller can end before the time that the person picked.
+          label: endsAt < offer.expiresAt ? `Share for ${TIMES[time].label}` : `Share until ${until}`,
           variant: "primary",
           needsReading: true,
           disabled: busy || review === null,

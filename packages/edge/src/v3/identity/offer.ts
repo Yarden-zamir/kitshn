@@ -16,24 +16,36 @@ const ASKED_BEFORE = 2;
  * The smallest share that answers an open request for a while: this caller, this one card and this one operation, without
  * the approval of the person who gives it. Whom else the request asks, the share still asks. It is only a suggestion:
  * the person gives it as any other share, so kitshn checks there what they may share.
+ *
+ * A button, a preview or an event may do less than the Member that it calls for, and a share would give that Member more.
+ * So only a request of the Member itself gets an offer, and only such requests count. Some operations need a right with
+ * more than their name, such as `secrets.read.<key>`: a share for the name alone gives nothing.
  */
 function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snapshot: Snapshot, id: string) {
   const now = s.now();
   const view = requests.list(actor, id).find((each) => each.id === id);
   const row = view?.rows.find(({ actions }) => actions.includes("approve"));
-  const spec = operationReference(s.sql, id)?.review.spec;
-  if (!snapshot.extendedWrites || view?.state !== "pending" || !row || spec?.requirements.length !== 1)
+  const asked = operationReference(s.sql, id);
+  const spec = asked?.asItself && asked.review.spec;
+  if (
+    !snapshot.extendedWrites ||
+    view?.state !== "pending" ||
+    !row ||
+    !spec ||
+    spec.requirements.length !== 1
+  )
     return null;
   const [need] = spec.requirements;
   const [stored] = s.sql
     .exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id)
     .toArray();
   const { op, origin, paths, target } = JSON.parse(stored!.frozen) as FrozenAsk;
-  if (need!.targetKind !== "card" || targetKey(need!) !== target || paths.length !== 1) return null;
+  if (need!.op !== op || need!.targetKind !== "card" || targetKey(need!) !== target || paths.length !== 1)
+    return null;
   const before = s.sql
     .exec<{ count: number }>(
       `SELECT count(DISTINCT p.id) AS count FROM request_parents p JOIN request_answers a ON a.parent=p.id
-        JOIN request_rows r ON r.parent=p.id
+        JOIN request_operation_refs o ON o.parent=p.id AND json_extract(o.projection,'$.asItself')
         WHERE p.closed='consumed' AND p.closed_at>? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
           AND json_extract(p.frozen,'$.target')=? AND json_extract(p.frozen,'$.origin.principal')=?
           AND json_extract(a.decision,'$.leaf')=? AND json_extract(a.decision,'$.action')='approve'`,

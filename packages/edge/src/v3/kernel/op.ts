@@ -518,6 +518,44 @@ export interface Caller {
   readonly ownRepoId?: string;
 }
 
+/** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
+const NARROWER = {
+  commandId: false,
+  memberId: false,
+  current: false,
+  onlyOn: true,
+  machineClient: false,
+  login: false,
+  signIn: false,
+  unnamed: false,
+  passkey: false,
+  passkeyAt: false,
+  lately: false,
+  passkeyUnchecked: false,
+  preview: true,
+  oidcPr: true,
+  oidcHeadRef: true,
+  oidcEvent: false,
+  oidcRepoId: false,
+  oidcRunId: false,
+  oidcRunAttempt: false,
+  oidcSha: false,
+  ask: false,
+  plugin: true,
+  siteButton: true,
+  buttonApproved: true,
+  siteAction: true,
+  pressed: true,
+  cause: true,
+  subscriber: true,
+  ownRepoId: true,
+} as const satisfies Record<keyof Caller, boolean>;
+/** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
+const asItself = (caller: Caller): { readonly asItself?: true } =>
+  (Object.keys(NARROWER) as (keyof Caller)[]).some((key) => NARROWER[key] && caller[key])
+    ? {}
+    : { asItself: true };
+
 /**
  * The scope of an Active Site op button. The call runs as the visitor, under the visitor's own Wires, and every
  * requirement must target `cardId`, which `grantedBy` (the Member who configured the button) still holds outright.
@@ -1235,7 +1273,7 @@ async function verifyFirst(
     return refusal;
   // A Pause takes no new requests, also not one to verify.
   if (isPaused(storage.sql)) return refusal;
-  const gated = gateSeveral(login, caller, { ...call, window: true }, command);
+  const gated = gateSeveral(login, { ...caller, ...asItself(caller) }, { ...call, window: true }, command);
   if (gated?.kind === "ask") return gated.outcome;
   if (!gated?.id) return refusal;
   storage.transactionSync(() => gated.use(now));
@@ -2392,10 +2430,11 @@ export function severalOf(
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
   // exists, and a passkey that only a login of the page could renew.
+  const asker = { ...caller, ...asItself(caller) };
   const oneAsks = (call: SeveralCall, rule: Rule) => {
     if (rule.verdict !== "ask" || !call.command || ordinaryWaits(sql, caller, call)) return null;
-    const asker = { caller: caller.memberId, passkey: false, requirements: call.requirements };
-    return login || evaluateRule(graph, asker, Date.now()).verdict === "ask" ? combined?.("any") : null;
+    const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
+    return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.("any") : null;
   };
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login) {
@@ -2408,7 +2447,7 @@ export function severalOf(
       return severalWaits(login, caller, call);
     };
     return (call: SeveralCall, rule: Rule) =>
-      keeps(call, rule) ? gateSeveral(login, caller, call, command) : null;
+      keeps(call, rule) ? gateSeveral(login, asker, call, command) : null;
   }
   if (caller.plugin !== null || caller.preview || caller.cause) return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
@@ -2419,8 +2458,8 @@ export function severalOf(
         : null;
   return (call: SeveralCall, rule: Rule) =>
     isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-      ? (combined?.()?.gate(caller, call, command) ?? null)
-      : (oneAsks(call, rule)?.gate(caller, call, command) ?? null);
+      ? (combined?.()?.gate(asker, call, command) ?? null)
+      : (oneAsks(call, rule)?.gate(asker, call, command) ?? null);
 }
 
 /** Tells a prepared button about the request to several people that its press made, or runs on. */
@@ -2968,6 +3007,7 @@ async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: strin
 const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["caller"] => ({
   basis,
   memberId: caller.memberId,
+  ...asItself(caller),
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
   ...(caller.login === undefined ? {} : { login: caller.login }),
   ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),

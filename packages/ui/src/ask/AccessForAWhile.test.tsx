@@ -112,7 +112,7 @@ it("shares one operation for an hour, and names who still approves", async () =>
 });
 it("says first that a command can be any command, and takes 15 minutes", async () => {
   const source = answers();
-  show(source, request("exec.run"));
+  show(source, request("exec.run", { command: { argv: ["ls"], facts: [], variables: [], input: "none" } }));
   await open();
   const red = await screen.findByRole("region", { name: "Any command" });
   expect(red.textContent).toMatch(/agent can run any command on shop, not only this one, until/);
@@ -153,4 +153,61 @@ it.each([
   const { proposal } = source.commit.mock.calls[0]![0];
   expect(source.status.mock.calls).toEqual([[proposal.requestId]]);
   expect(source.commit).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    "release.deploy",
+    {},
+    "Any files",
+    ["agent can publish any files to shop, not only these, until"],
+    ["Each later run"],
+  ],
+  [
+    "release.deploy",
+    { caller: "repo:acme/shop" },
+    "Any files",
+    ["not only these", "Each later run of its workflow publishes without asking."],
+    [],
+  ],
+  [
+    "site.sql",
+    { command: { argv: ["SELECT 1"], query: true, facts: [], variables: [], input: "none" } },
+    "Any query",
+    ["agent can run any query on shop, not only this one"],
+    [],
+  ],
+])("says first what else a share for %s covers", async (op, more, title, says, saysNot) => {
+  show(answers(), request(op, more));
+  await open();
+  const red = (await screen.findByRole("region", { name: title })).textContent;
+  for (const words of says) expect(red).toContain(words);
+  for (const words of saysNot) expect(red).not.toContain(words);
+  expect(screen.getByRole("button", { name: "Share for 15 min" })).toBeTruthy();
+});
+it("names the one Action that the share is for", async () => {
+  const command = { argv: ["make", "backup"], facts: [], variables: [], input: "none" };
+  show(answers(), request("action.backup", { command }));
+  await open();
+  await screen.findByText(/^agent can run the Action backup of shop until .*, as often as needed\.$/);
+  expect(screen.queryByText(/^Any /)).toBeNull();
+});
+it("reads the offer again after its page was closed, because the map can have changed", async () => {
+  const source = answers();
+  source.review.mockRejectedValue(new Refusal("Somebody changed access while you edited this."));
+  show(source, request("compose.restart"));
+  await open();
+  await screen.findByRole("alert");
+  source.offer.mockResolvedValue({ revision: "v2", offer });
+  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  await waitFor(() => expect(source.offer).toHaveBeenCalledTimes(2));
+  await open();
+  await waitFor(() => expect(source.share).toHaveBeenLastCalledWith("v2"));
+});
+it("promises no time that the share of the caller does not have", async () => {
+  const source = answers({ offered: { ...offer, expiresAt: Date.now() + HOUR / 6 } });
+  show(source, request("compose.restart"));
+  await open();
+  await screen.findByRole("button", { name: /^Share until / });
+  expect(screen.queryByRole("button", { name: "Share for 1 hour" })).toBeNull();
 });
