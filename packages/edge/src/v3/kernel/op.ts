@@ -2291,6 +2291,30 @@ export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardI
     targetKey(cardTarget(cardId)),
   );
 
+/** The same for the first deploy of an app, which has no card yet: by its repository, or by its card in the request. */
+export const waitsForApp = (
+  sql: SqlStorage,
+  caller: MemberId,
+  op: string,
+  cardId: CardId,
+  app: string | undefined,
+): boolean =>
+  app === undefined
+    ? waitsFor(
+        sql,
+        "expires_at>? AND +caller=? AND +shape=? AND instr(spec,?)>0",
+        caller,
+        op,
+        JSON.stringify(cardId),
+      )
+    : waitsFor(
+        sql,
+        "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=?",
+        caller,
+        op,
+        app,
+      );
+
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
 export const ordinaryWaits = (
   sql: SqlStorage,

@@ -253,6 +253,21 @@ export function buildWirePolicy(
     for (const [need, list] of frozen ? [] : alternatives.entries()) {
       for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true, need)) list.splice(i, 1);
     }
+    // Whoever can say yes to most of the needs comes first in each of them, so one person is asked where one is enough.
+    if (!frozen && alternatives.length > 1) {
+      const whom = (path: WirePath) => path.pending.map(requirementKey).sort().join();
+      const orders = alternatives.map((list) => new Set(list.map(whom)));
+      const reach = (key: string) => orders.filter((keys) => keys.has(key) || keys.has("")).length;
+      for (const list of alternatives)
+        list.sort((a, b) => {
+          const [one, other] = [whom(a), whom(b)];
+          return (
+            a.pending.length - b.pending.length ||
+            reach(other) - reach(one) ||
+            (one < other ? -1 : one > other ? 1 : 0)
+          );
+        });
+    }
     const selected: WirePath[] = [];
     const indices = candidates.map(() => 0);
     let insufficientGrant = false;

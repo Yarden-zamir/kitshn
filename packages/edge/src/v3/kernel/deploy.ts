@@ -105,8 +105,8 @@ import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import {
   askableVerdict,
   commit,
-  ordinaryWaits,
   pickApprover,
+  waitsForApp,
   spendApproval,
   recordApprovalGrants,
 } from "./op.ts";
@@ -1430,14 +1430,29 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           };
           /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
-          const asksOne = async () =>
+          const asksOne = () =>
+            ruleWith(caller.passkey ?? false).verdict !== "run" &&
             ruleWith(false).verdict === "ask" &&
-            !ordinaryWaits(sql, caller, {
-              op: ENSURE_OP,
-              hash: await askBinding(await config.askKey(), text, bind),
-            });
+            // Another push of the app names another recipe, and its older request would stay open beside this one.
+            !waitsForApp(sql, caller.memberId, ENSURE_OP, cardId, app?.key);
+          /** The people whom the rest asks, if it is one person or a group of whom each can give the zones and a machine. */
+          const giver = () => {
+            const asked = requirements.filter(
+              (need) => runs(graph, { memberId: caller.memberId }, need, now).verdict === "ask",
+            );
+            const readers = asked.length > 0 ? several?.readers(caller.memberId, asked) : null;
+            if (!readers || new Set(readers).size !== 1) return null;
+            const may = lender(graph, caller.memberId, readers);
+            const has = (need: Requirement) =>
+              asked.includes(need) ||
+              runs(graph, { memberId: caller.memberId }, need, now).verdict === "run" ||
+              lends(may, graph, need, now);
+            const place = onEdge || direct !== null || askedPlace !== null || machines.some(has);
+            return zoneNeeds.every(has) && place ? may : null;
+          };
           const enough = oneIsEnough();
-          const one = enough && !!several && (await asksOne());
+          const gives = enough && several && asksOne() ? giver() : null;
+          const one = gives !== null;
           const combined = enough
             ? one
               ? several
@@ -1565,7 +1580,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const covered = (need: Requirement) => {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               // The one approver lends the rest, so nobody of another share is asked.
-              if (verdict === "run" || one) return verdict !== "refuse";
+              if (verdict === "run") return true;
+              if (gives) return verdict === "ask" && (need === roomNeed || !lends(gives, graph, need, now));
               const readers = combined.readers(caller.memberId, [need]);
               return !!readers?.length && !readers.includes(caller.memberId);
             };

@@ -55,6 +55,46 @@ const call: PolicyCall = {
 const policy = (...wires: PolicyWire[]) => buildWirePolicy({ ...world(), wires }, settings);
 const direct = wire("direct", work, "team", { level: "control" });
 
+describe("several shares for each part of a call", () => {
+  const both: PolicyCall = {
+    ...call,
+    requirements: [
+      { ...app, level: "view", op: "files.read" },
+      { ...doc, level: "view", op: "files.read" },
+    ],
+  };
+  const holders = [
+    wire("alices", top, "alice", { level: "control" }),
+    wire("bobs", top, "bob", { level: "control" }),
+  ];
+  const whom = (...wires: PolicyWire[]) => {
+    const decision = policy(...holders, ...wires).evaluate(both, 0);
+    return "rows" in decision
+      ? decision.rows.map((row) => "memberId" in row && row.memberId).sort()
+      : decision;
+  };
+  it("asks the one person who can say yes to all parts, whatever the shares are called", () => {
+    for (const [first, second] of [
+      ["a", "b"],
+      ["b", "a"],
+    ]) {
+      const app1 = extended("app-" + first, "ci", [approval("alice")]);
+      const app2 = extended("app-" + second, "ci", [approval("bob")]);
+      expect(whom(app1, app2, extended("doc", "ci", [approval("bob")], doc))).toEqual(["bob"]);
+      expect(whom(app1, app2, extended("doc", "ci", [approval("alice")], doc))).toEqual(["alice"]);
+      // Either of them could. It is the same one for both parts.
+      const doc1 = extended("doc-" + second, "ci", [approval("alice")], doc);
+      const doc2 = extended("doc-" + first, "ci", [approval("bob")], doc);
+      expect(whom(app1, app2, doc1, doc2)).toEqual(["alice"]);
+    }
+  });
+  it("still asks two where nobody can say yes to all", () => {
+    expect(
+      whom(extended("app", "ci", [approval("alice")]), extended("doc", "ci", [approval("bob")], doc)),
+    ).toEqual(["alice", "bob"]);
+  });
+});
+
 describe("Wire conditions", () => {
   it("normalizes both old flags and keeps the legacy decoder closed", () => {
     const legacy = wire("w", app, "alice", { asks: "team", needsPasskey: true });
