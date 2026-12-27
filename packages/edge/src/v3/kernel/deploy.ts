@@ -1194,7 +1194,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // With a passkey alone it goes on, so whoever calls verifies here.
               refused(need)
                 ? !several?.readers(caller.memberId, [need])
-                : runs(graph, caller, need, now).verdict === "refuse" || input.driver === "service"
+                : runs(graph, caller, need, now).verdict === "refuse" ||
+                  (input.driver === "service" && !several)
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {

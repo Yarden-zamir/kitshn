@@ -406,6 +406,22 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
 });
 
+/** What an operation checks and says on its page needs the real app, and changes nothing about who asks. */
+function plainRegistry(storage: DurableObjectStorage): Registry {
+  const registry = looseRegistry(storage);
+  return {
+    ...registry,
+    prepare(name, given) {
+      const { op, ...prepared } = registry.prepare(name, given);
+      const { input, output, level, description, mode, gate } = op as PluginOp & {
+        readonly gate?: "handler";
+      };
+      const only = { input, output, level, description, mode, ...(gate && { gate }) };
+      return { ...prepared, op: only as unknown as PluginOp };
+    },
+  };
+}
+
 /** sam signs in, and calls with that login. */
 async function signedIn(storage: DurableObjectStorage) {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
@@ -452,23 +468,11 @@ inside("each request that the login of a person starts names that login", async 
     needsPasskey: false,
   });
   const { login, plugins } = await signedIn(storage);
-  // What an operation checks and says on its page needs the real app, and changes nothing about who asks.
-  const registry = looseRegistry(storage);
-  const plain: Registry = {
-    ...registry,
-    prepare(name, given) {
-      const { op, ...prepared } = registry.prepare(name, given);
-      const { input, output, level, description, mode, gate } = op as PluginOp & {
-        readonly gate?: "handler";
-      };
-      const only = { input, output, level, description, mode, ...(gate && { gate }) };
-      return { ...prepared, op: only as unknown as PluginOp };
-    },
-  };
+  const registry = plainRegistry(storage);
   const started = new Map<string, unknown>();
   for (const name of Object.keys(contracts(storage).all)) {
     const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
-    await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry: plain });
+    await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry });
     const rows = sql
       .exec<{ op: string; by: string | null }>(
         "SELECT json_extract(frozen,'$.op') AS op, json_extract(frozen,'$.startedBy.login') AS by FROM request_parents",
@@ -751,3 +755,153 @@ it("says for each operation on all of kitshn whether it leads to everything", ()
     // No name that kitshn does not have any more.
     expect(Object.keys(LEADS_TO_EVERYTHING).filter((op) => !(op in OPERATION_LEVELS))).toEqual([]);
   }));
+
+/** One share that asks the owner. What each operation then asks, whom, and in which system. */
+async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
+  const asked = new Map<string, string>();
+  const silent = new Map<string, string>();
+  await runInDurableObject(
+    (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
+    async (_, { storage }) => {
+      const { sql } = storage;
+      setup(storage, on);
+      putRoom(sql, { id: "empty", name: "Empty", parentRoomId: null });
+      const app = (id: string, driver: string, placeId: string, rest: object = {}) =>
+        putCard(
+          sql,
+          card(id, { roomId: "r1", placeId, capabilities: { workload: { driver }, ...rest } as never }),
+        );
+      app("site", "site", "place-edge", { data: { kv: true }, "external:t3": {} });
+      app("compose", "compose", "m1");
+      app("service", "service", "m1");
+      app("worker", "cf-worker", "place-edge", { workload: { driver: "cf-worker", script: "api" } });
+      putCard(sql, card("vault", { roomId: "r1", capabilities: { values_meta: {} } as never }));
+      putCard(sql, card("m2", { roomId: "r1", capabilities: { place: {} } }));
+      const { result } = await call(storage, "room.rename", { roomId: "r2", name: "Shed" }, "owner");
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      putWire(sql, {
+        id: "one",
+        who: "sam",
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
+        level: "control",
+        ops: null,
+        endsAt: null,
+        asks: "owner",
+        needsPasskey: false,
+      });
+      const more: Record<string, object> = {
+        ...inputs,
+        "change.undo": { changeId: (result.data as { changeId: string }).changeId },
+        "card.set_place": { cardId: "compose", placeId: "m2" },
+        "card.remove_capability": { cardId: "site", capability: "external:t3" },
+        "card.look": { cardId: "compose", ops: ["compose.logs"] },
+        "stores.check": { cardId: "compose" },
+        "stores.consumers": { cardId: "vault" },
+        "room.delete": { roomId: "empty" },
+        "pause.set": { paused: true },
+        "wire.set": {
+          ...samples["wire.set"],
+          id: undefined,
+          targetId: "r1",
+          targetKind: "room",
+          endsAt: null,
+        },
+        "wire.share": { ...samples["wire.share"], endsAt: null },
+        "wire.delete": { wireId: "admin" },
+      };
+      const { login, plugins } = await signedIn(storage);
+      const registry = plainRegistry(storage);
+      const how = !on
+        ? {}
+        : by === "a person"
+          ? { ...plugins, login }
+          : { combined: () => deployRequests({ ...plugins.identityRequest, login: undefined } as never) };
+      for (const name of Object.keys(contracts(storage).all)) {
+        const own = { compose: "compose", service: "service", site: "site", "cf-app": "worker", place: "m1" };
+        const of = own[name.split(".")[0] as keyof typeof own];
+        const given = more[name] ?? { cardId: "c1" };
+        const input = of && (given as { cardId?: string }).cardId === "c1" ? { ...given, cardId: of } : given;
+        const outcome = await call(storage, name, input, "sam", NO_ASK_HINT, { ...how, registry });
+        const [old] = sql.exec<{ approver: string }>("SELECT approver FROM asks").toArray();
+        const rows = sql.exec<{ who: string }>(
+          "SELECT json_extract(requirement,'$.label') AS who FROM request_rows",
+        );
+        const fresh = on ? rows.toArray().map(({ who }) => who) : [];
+        if (old) asked.set(name, "old: " + old.approver);
+        else if (fresh.length > 0) asked.set(name, "new: " + fresh.sort().join());
+        else silent.set(name, outcome.result.ok ? "runs" : reason(outcome));
+        sql.exec("DELETE FROM asks");
+        if (on) sql.exec("DELETE FROM request_parents");
+      }
+    },
+  );
+  return { asked, silent };
+}
+
+/** What still asks one approver in the old way. It has to be empty before the old way goes. */
+const OLD_WAY: Record<string, string> = {
+  "wire.share": "an approval that makes a share",
+  "wire.delete": "an approval that takes a share away",
+  "cf-app.logs_live": "nobody could close them for hours",
+  "site.go_back": "each approver would have to verify",
+  "site.undo_go_back": "each approver would have to verify",
+  "ssh-agent.sign": "it works only on the approvals of exec.ssh_key",
+  "deploy.preview_ensure": "how often a preview asks is not decided",
+  "identity.set": "it turns the new way on or off",
+};
+/** With a card, they ask for a look at it. Before, they answered with less, or that there is no such Job. */
+const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
+/** What this test never gets to ask for. Another test does, with the real thing. */
+const NOT_REACHED = [
+  // It needs an Access application, a LAN gateway, an open look, a Job, an Action, a port or a key of a machine.
+  "routes.configure",
+  "card.look_end",
+  "wire.set",
+  "exec.ssh",
+  "exec.ssh_key",
+  "action.run",
+  "ports.connect",
+  "jobs.attach",
+  "jobs.stop",
+  // Subscriptions and what they started.
+  "events.publish",
+  ...["create", "replace", "update", "delete", "end"].map((name) => "subscriptions." + name),
+  ...["replay", "cancel", "claim", "heartbeat", "credentials", "report", "stopped", "complete"].map(
+    (name) => "deliveries." + name,
+  ),
+  // These gate themselves: `v3-two-approvals-deploys` and `v3-two-approvals-machines` have a test with one approver.
+  "secrets.list",
+  "deploy.ensure_card",
+  "deploy.preview_remove",
+  ...["inspect", "missing", "cancel", "revise", "deploy", "upload", "bundle", "activate"].map(
+    (name) => "release." + name,
+  ),
+  // They ask nobody, whoever calls.
+  ...["propose", "status", "disconnect", "review", "preview", "grant", "revoke"].map(
+    (name) => "client." + name,
+  ),
+  ...["ask.answer", "ask.cancel", "ask.read", "command.status", "state.readiness"],
+  ...SHOWS_WHAT_ONE_SEES,
+  ...["machines", "keep_on", "returned", "list", "make", "read", "recovery_key"].map(
+    (name) => "copies." + name,
+  ),
+].sort();
+
+for (const by of ["an agent", "a person"] as const)
+  it(`one approver: ${by} asks the same person in the new way as in the old one, for every operation`, async () => {
+    const [off, on] = await Promise.all([whomEachAsks(by, false), whomEachAsks(by, true)]);
+    const [before, after] = [Object.fromEntries(off.asked), Object.fromEntries(on.asked)];
+    expect(Object.keys(before).filter((name) => before[name] !== "old: owner")).toEqual([]);
+    expect(Object.keys(after).filter((name) => after[name] !== "new: owner")).toEqual(
+      Object.keys(after).filter((name) => Object.hasOwn(OLD_WAY, name)),
+    );
+    expect(Object.keys(OLD_WAY).filter((name) => after[name] !== "old: owner")).toEqual([]);
+    expect(Object.keys(before).filter((name) => !Object.hasOwn(after, name))).toEqual([]);
+    expect(
+      Object.keys(after)
+        .filter((name) => !Object.hasOwn(before, name))
+        .sort(),
+    ).toEqual([...LOOKS].sort());
+    expect([...on.silent.keys()].sort()).toEqual(NOT_REACHED);
+  });
