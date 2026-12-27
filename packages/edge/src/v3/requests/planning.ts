@@ -1,4 +1,5 @@
 import {
+  ACCESS_WINDOW_MS,
   ageLabel,
   asTarget,
   buildGraph,
@@ -60,6 +61,8 @@ export type Operation = {
   target: string;
   completion: FrozenAsk["completion"];
   requestedWire?: PolicyGrant;
+  /** `PolicyCall.alone` */
+  alone?: boolean;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
   /**
@@ -189,6 +192,7 @@ export function index(source: Source, trustVersion: string) {
     const base = {
       caller,
       requirements: spec.requirements,
+      alone: operation.alone,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire } : {}),
       verified: () => false,
@@ -202,7 +206,14 @@ export function index(source: Source, trustVersion: string) {
     if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
       return { refused: "infeasible" as const };
     const paths = decision.selected.map((path) => path.wireId);
-    const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
+    // A share can take an older passkey than the one that opens the call, and then the request asks for a new one.
+    const asked = (row: WireRequirement): WireRequirement =>
+      operation.alone &&
+      row.kind === "verification" &&
+      (row.maxAgeMs ?? settings.defaultAgeMs) > ACCESS_WINDOW_MS
+        ? { ...row, maxAgeMs: ACCESS_WINDOW_MS }
+        : row;
+    const rows = new Map(decision.rows.map((row) => [rowId(row), asked(row)]));
     const answered = typeof answers === "function" ? answers([...rows.keys()]) : answers;
     const audience = !answered && operation.audience !== false;
     const counting = (leaves: readonly MemberId[] = []) =>
@@ -287,7 +298,7 @@ export function index(source: Source, trustVersion: string) {
     const requirements: Requirement[] = decision.rows.map((row) => ({
       id: rowId(row),
       kind: row.kind,
-      label: label(row),
+      label: label(asked(row)),
     }));
     const ask = {
       id: locator.id,

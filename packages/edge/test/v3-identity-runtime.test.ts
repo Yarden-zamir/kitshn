@@ -1,6 +1,8 @@
+import { base64url } from "jose";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { fingerprint } from "../src/v3/identity/enrollment.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import * as proofs from "../src/v3/identity/proof.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
@@ -2608,6 +2610,106 @@ describe("a person whose share needs a passkey, at a command line", () => {
     await f.open();
     f.sql.exec("UPDATE verification_proofs SET issued=issued-600000");
     await f.asks("values.set", values("PORT"));
+  });
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const HOUR = 3_600_000;
+  const verifies = (maxAgeMs: number | null) => ({
+    kind: "verification",
+    methods: ["access-passkey", "trusted-device"],
+    maxAgeMs,
+  });
+  /** sam holds the app only through these shares, by their ID. */
+  const only = (f: World, shares: Record<string, object>) => {
+    f.sql.exec("DELETE FROM wires WHERE id='sam'");
+    const base = {
+      targetKind: "card",
+      targetId: "app",
+      level: "control",
+      who: "sam",
+      ops: null,
+      endsAt: null,
+    };
+    const wires = Object.entries(shares).map(([id, row]) => ({ ...base, id, requirements: [row] }));
+    changeIdentity(
+      f.storage,
+      { revision: identitySnapshot(f.sql).revision, wires: wires as never },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  };
+  /** The phone is a trusted device, whose proof can count for longer than ten minutes, and signs as the app does. */
+  const device = async (f: World) => {
+    const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+    const pair = (await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])) as CryptoKeyPair;
+    const spki = (await crypto.subtle.exportKey("spki", pair.publicKey)) as ArrayBuffer;
+    const key = { algorithm: "ES256", spki: base64url.encode(new Uint8Array(spki)) } as const;
+    const id = fingerprint(key as never);
+    f.sql.exec(
+      "INSERT INTO verification_keys SELECT ?,member,authority,'native',?,0,0 FROM auth_sessions WHERE member='sam' LIMIT 1",
+      id,
+      JSON.stringify(key),
+    );
+    f.sql.exec(
+      "UPDATE auth_sessions SET device=? WHERE rowid=(SELECT max(rowid) FROM auth_sessions WHERE member='sam')",
+      id,
+    );
+    return async (request: string) => {
+      const challenge = { purpose: "key:" + id, response: await f.phone.action(request, "verify") };
+      const { nonce } = await (
+        await f.phone.post("challenge", { ...challenge, key })
+      ).json<{ nonce: string }>();
+      const signed = await crypto.subtle.sign(algorithm, pair.privateKey, base64url.decode(nonce));
+      const signature = base64url.encode(new Uint8Array(signed));
+      const reply = await f.phone.post("respond", { ...challenge, nonce, signature });
+      expect(await reply.json()).toEqual({ accepted: true });
+    };
+  };
+  /** A quarter of an hour goes by. Only the proof gets older, not the logins. */
+  const later = (f: World) => f.sql.exec("UPDATE verification_proofs SET issued=issued-900000");
+  const note = (f: World) => getCard(f.sql, "app")!.notes;
+  const write = { cardId: "app", notes: "one" };
+
+  cli("asks again after the ten minutes, also when the share takes a passkey of the last hour", async (f) => {
+    only(f, { hour: verifies(HOUR) });
+    const verify = await device(f);
+    const id = await f.asks("card.set_data", write);
+    const [view] = await f.phone.inbox(id);
+    expect(view!.rows.map(({ label }: { label: string }) => label).join()).not.toContain("hour");
+    await verify(id);
+    later(f);
+    // Whoever comes back late verifies once more, and does not run on the old passkey.
+    const again = await f.asks("card.set_data", write);
+    expect(note(f)).not.toBe("one");
+    await verify(again);
+    expect(await f.call("card.set_data", write, again)).toMatchObject({ ok: true });
+    expect(note(f)).toBe("one");
+    later(f);
+    const third = await f.asks("card.set_data", { ...write, notes: "two" });
+    expect(third).not.toBe(again);
+  });
+  for (const strict of ["a", "z"])
+    cli(
+      `verifies through a share that the ten minutes open, beside a stricter one (${strict})`,
+      async (f) => {
+        only(f, { [strict]: verifies(0), m: verifies(null) });
+        const verify = await device(f);
+        const id = await f.asks("card.set_data", write);
+        await verify(id);
+        const ran = await f.call("card.set_data", write, id);
+        expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+        expect(note(f)).toBe("one");
+      },
+    );
+  cli("does not run without a proof of its own, and says where to go on", async (f) => {
+    const id = await f.asks("card.set_data", write);
+    await f.verify(id);
+    // The request says that it is ready, and the proof behind it does not count for the call.
+    const lately = vi.spyOn(proofs, "provedLately").mockReturnValue(null);
+    expect((await f.call("card.set_data", write, id)).error?.message).toContain("needs you in person");
+    expect(note(f)).not.toBe("one");
+    lately.mockRestore();
+    // Nothing of it is used up.
+    expect(await f.call("card.set_data", write, id)).toMatchObject({ ok: true });
   });
 
   cli("also for an operation that checks its caller itself", async (f) => {

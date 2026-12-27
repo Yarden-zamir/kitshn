@@ -28,7 +28,7 @@ import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
-import { preservesRequirements } from "./wire-requirements.ts";
+import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
 export { covers, coversScope, mayAskThemselves } from "./rule-scope.ts";
@@ -192,12 +192,21 @@ export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "
 /** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
 
+type Requirements = ReadonlyMap<string, readonly WireRequirement[]>;
+const requirementsOf = new WeakMap<Graph, Requirements>();
+/**
+ * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
+ * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
+ */
+export const keepRequirements = (graph: Graph, requirements: Requirements) =>
+  void requirementsOf.set(graph, requirements);
+
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
  * hold. Each op of `grant` (or its full level, for `ops: null`) needs one active grant of the holder that covers it at
  * that level, with the op patterns (`opPatternCovers`: `*` covers `exec.*`, `exec.*` covers `exec.run`, never the
  * other way), and that:
- * - needs no passkey, or `grant` needs one too, or the holder's session proved one;
+ * - needs no passkey, or `grant` needs one that is as strict, or the holder's session proved one;
  * - asks nobody, or the same approver as `grant`;
  * - ends no earlier than `grant`.
  */
@@ -209,7 +218,11 @@ export function holdsGrant(
   now: number,
 ): boolean {
   if ("requirements" in grant) return false;
-  return coversGrant(graph, holder, grant, now, (held) => preservesRequirements(held, grant, () => passkey));
+  const all = requirementsOf.get(graph);
+  return coversGrant(graph, holder, grant, now, (held) => {
+    const requirements = all?.get(held.source.wireId);
+    return preservesRequirements(requirements ? { requirements } : held, grant, () => passkey);
+  });
 }
 
 /** Scope, operation patterns and lifetime are common to both condition formats. */
