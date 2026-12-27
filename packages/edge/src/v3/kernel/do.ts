@@ -709,11 +709,12 @@ const TokenWaits = Schema.Record(
 type TokenWaits = typeof TokenWaits.Type;
 const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
+/** So long the lists of open requests can miss that a share ended by its time. */
+const LISTS_KEPT_MS = 30_000;
+
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
-/** So long the lists of open requests can miss that a share ended by its time. */
-const LISTS_KEPT_MS = 30_000;
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
