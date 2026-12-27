@@ -186,7 +186,11 @@ it("takes only what SQLite does not read, and reads all of it afterwards", () =>
     };
     for (const [id, json] of Object.entries(values)) before(sql, id, json);
     open(storage);
-    const stored = sql.exec("SELECT id, version, data_json AS json FROM rows ORDER BY rowid").toArray();
+    const stored = sql
+      .exec<{ id: string; version: number; json: string }>(
+        "SELECT id, version, data_json AS json FROM rows ORDER BY rowid",
+      )
+      .toArray();
     expect(stored.map(({ id, version }) => [id, version])).toEqual([
       ["hundred", 1],
       ["at", 1],
@@ -196,11 +200,11 @@ it("takes only what SQLite does not read, and reads all of it afterwards", () =>
       ["deepest", 2],
     ]);
     for (const { id, version, json } of stored)
-      if (version === 1) expect(json, String(id)).toBe(values[id as keyof typeof values]);
+      if (version === 1) expect(json, id).toBe(values[id as keyof typeof values]);
     // With the text put back in its place, each value is the one from before.
     const whole = (json: string) => json.replace(/"(\[+\]+)"/, "$1");
     for (const id of ["past", "deepest"] as const)
-      expect(whole(String(stored.find((each) => each["id"] === id)!["json"]))).toBe(values[id]);
+      expect(whole(stored.find((each) => each.id === id)!.json)).toBe(values[id]);
     expect(left(sql)).toBe(0);
   }));
 
