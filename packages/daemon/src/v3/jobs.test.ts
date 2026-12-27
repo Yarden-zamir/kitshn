@@ -207,14 +207,32 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       expect(await handle.ended).toMatchObject({ code: 7, signal: null });
       await until(() => seen.exit() !== null, "the exit of the sink", SHIM.waitMs);
       const { stdout, stderr } = seen.text;
-      expect((stdout + stderr).split(NOTE)).toHaveLength(2);
-      expect(stdout.replace(NOTE, "")).toBe("x".repeat(3_000_000) + "key=[secret]\n");
+      expect(stderr.split(NOTE)).toHaveLength(2);
+      // What the program wrote and nothing else, as somebody can pipe it into a file.
+      expect(stdout).toBe("x".repeat(3_000_000) + "key=[secret]\n");
       expect(stderr.replace(NOTE, "")).toBe("x".repeat(3_000_000));
       expect(exits(reports)).toEqual([{ jobId: "full", event: { kind: "exit", code: 7, signal: null } }]);
       // What was there stays, and says at its end that more came. With no room at all, only the live output says it.
       const { out, err, done } = jobs.output(J("full"), { out: 0, err: 0 }, 10_000_000);
       expect(out + err).toBe(room === 0 ? "" : "x".repeat(room - NOTE.length) + NOTE);
       expect(done).toBe(true);
+    });
+
+    it("says it in each output that lost a part, and leaves a whole one as it is", async () => {
+      const { jobs } = onDisk({ FULL_AFTER: "20000" });
+      const spools = async (id: string, after: string) => {
+        const flood = "head -c 50000 /dev/zero | tr '\\0' e >&2";
+        const first = "printf '%0200d' 7";
+        await (
+          await jobs.start(J(id), sh(`${first}; sleep 0.3; ${flood}; sleep 0.3; ${after}`))
+        ).ended;
+        const { out, err } = jobs.output(J(id), { out: 0, err: 0 }, 1_000_000);
+        expect(err.endsWith(NOTE)).toBe(true);
+        return out;
+      };
+      const line = "0".repeat(199) + "7";
+      expect(await spools("more", "echo the result is 42")).toBe(line.slice(0, -NOTE.length) + NOTE);
+      expect(await spools("whole", "true")).toBe(line);
     });
 
     it("the end of a Job reaches the daemon when nobody can save it", async () => {
@@ -244,6 +262,39 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       await until(() => exits(next.reports).length === 1, "the report", SHIM.waitMs);
       expect(next.reports).toEqual([{ jobId: "alone", event: { kind: "exit", code: 3, signal: null } }]);
       await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+    });
+
+    it("the end is there for the next daemon until kitshn confirms it, and then the shim leaves", async () => {
+      const data = tempFolder();
+      let time = Date.now();
+      const daemon = () => jobsIn(data, undefined, () => time);
+      const { jobs, reports } = onDisk({ FULL_UNTIL: "/never" }, data);
+      const handle = await jobs.start(J("kept"), sh("echo hi; exit 3"));
+      const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      // No daemon can write the end either.
+      mkdirSync(join(handle.folder, `${JOB_FILES.exit}.${process.pid}.tmp`));
+      await until(() => exits(reports).length === 1, "the first report", SHIM.waitMs);
+      jobs.close();
+      // Longer than the shim waits before it looks again.
+      await Bun.sleep(2500);
+      const next = daemon();
+      await next.jobs.recover();
+      await until(() => exits(next.reports).length === 1, "the next report", SHIM.waitMs);
+      expect(next.reports).toEqual([{ jobId: "kept", event: { kind: "exit", code: 3, signal: null } }]);
+      expect(gone(shimPid)).toBe(false);
+      next.jobs.acknowledge(J("kept"));
+      await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+      expect(existsSync(join(handle.folder, JOB_FILES.exit))).toBe(false);
+      // A log that somebody follows ends, and a restart does not call the Job lost.
+      expect(next.jobs.output(J("kept"), { out: 0, err: 0 }, 100)).toMatchObject({ out: "hi\n", done: true });
+      const last = daemon();
+      await last.jobs.recover();
+      expect(last.reports).toEqual([]);
+      await last.jobs.prune();
+      expect(existsSync(handle.folder)).toBe(true);
+      time += 8 * 24 * 60 * 60 * 1000;
+      await last.jobs.prune();
+      expect(existsSync(handle.folder)).toBe(false);
     });
 
     it("the daemon keeps an end in memory until it can save it or kitshn has it", async () => {

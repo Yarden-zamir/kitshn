@@ -495,6 +495,23 @@ describe("the service driver", () => {
     expect(open()).toEqual([]);
   });
 
+  it("stops, keeps and deploys a service whose record cannot be read", async () => {
+    const { host, data, plugin } = serviceHost();
+    const spec = { command: ["sleep", "30"], port: 4567, hostnames: ["web.example.com"] };
+    const breaks = () => writeFileSync(join(data, "apps", "web", "service.json"), '{"cardId":"we');
+    await call(host, "service.apply", "web", spec);
+    breaks();
+    expect(JSON.stringify(host.exposureBuckets())).toContain("web.example.com");
+    await call(host, "service.stop", "web");
+    expect(await statusOf(host, "web")).toMatchObject({ state: "stopped" });
+    await plugin.stopAll();
+    breaks();
+    const next = serviceHost(data);
+    expect(next.messages.join()).toContain("so it does not start. Deploy it again.");
+    await call(next.host, "service.apply", "web", spec);
+    expect(await statusOf(next.host, "web")).toMatchObject({ state: "running" });
+  });
+
   it("starts the other services when one record cannot be read", async () => {
     const before = serviceHost();
     for (const cardId of ["broken", "web"])

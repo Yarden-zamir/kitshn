@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   ftruncateSync,
   mkdirSync,
   openSync,
@@ -50,6 +51,8 @@ export const JOB_FILES = {
   script: "script",
   /** A Session with no process (`ssh`, `forward`, `connect`, `op`) while it is open. */
   session: "session.json",
+  /** kitshn confirmed the end, so nobody has to keep it any more. */
+  acknowledged: "acknowledged",
 } as const;
 
 /**
@@ -69,8 +72,13 @@ const OUTPUT_FRAME_BYTES = 64 * 1024;
 export const PIPE_GRACE_MS = 1000;
 /** A daemon that went away before it connected leaves the shim to spool on its own after this time. */
 const FIRST_CONNECTION_MS = 5000;
-/** How often a shim tries again to write the end of its program on a full disk, while no daemon hears it. */
+/** How often a shim tries again to write the end of its program on a full disk. */
 const DISK_RETRY_MS = 2000;
+/**
+ * A daemon that got the end can have it in memory only, and one that stopped maybe never read it. For this long the
+ * shim still gives it to the next one, unless kitshn confirms it before.
+ */
+const HEARD_MS = 60 * 60 * 1000;
 
 const isDiskFull = (error: unknown) =>
   ["ENOSPC", "EDQUOT"].includes(String((error as NodeJS.ErrnoException).code));
@@ -327,7 +335,7 @@ export async function runJobShim(folder: string): Promise<void> {
 
   let current: Socket | null = null;
   let ended: ShimExit | null = null;
-  /** A daemon got the end. */
+  /** A daemon connected after the end, so it can have it. */
   let heard = false;
   const alone = () => {
     if (spec.endsWithDaemon === true && current === null && ended === null) signalGroup(child.pid, "KILL");
@@ -429,21 +437,26 @@ export async function runJobShim(folder: string): Promise<void> {
   await answer({ ready: true });
 
   const kept = { out: Buffer.byteLength(spec.early ?? ""), err: 0 };
-  /** Why the spool ended early, for the spool that failed first. The program and its live output go on. */
-  let stopped: { readonly file: "out" | "err"; readonly note: Buffer; told: boolean } | null = null;
+  /** Why both spools ended early. The program and its live output go on. */
+  let note: Buffer | null = null;
+  /** Whether output of this spool is missing, and whether the spool says so. */
+  const cut = { out: false, err: false };
+  const told = { out: false, err: false };
   /** Writes that at the end of the spool, or on a disk with no room in place of its last bytes. */
   const tellSpool = () => {
-    if (stopped === null || stopped.told) return;
-    const { file, note } = stopped;
-    const writes = (at: number) => {
-      try {
-        ftruncateSync(spool[file], kept[file]);
-        return writeSync(spool[file], note, 0, note.byteLength, at) === note.byteLength;
-      } catch {
-        return false;
-      }
-    };
-    stopped.told = writes(kept[file]) || writes(Math.max(0, kept[file] - note.byteLength));
+    for (const file of ["out", "err"] as const) {
+      if (note === null || !cut[file] || told[file]) continue;
+      const text = note;
+      const writes = (at: number) => {
+        try {
+          ftruncateSync(spool[file], kept[file]);
+          return writeSync(spool[file], text, 0, text.byteLength, at) === text.byteLength;
+        } catch {
+          return false;
+        }
+      };
+      told[file] = writes(kept[file]) || writes(Math.max(0, kept[file] - text.byteLength));
+    }
   };
   /**
    * After the program ended, a program that it left in the background can hold its pipes, so a read that waits longer
@@ -460,22 +473,26 @@ export async function runJobShim(folder: string): Promise<void> {
     const reader = stream.getReader();
     const scrubber = createSecretByteScrubber(spec.maskValues ?? []);
     const keep = async (chunk: Uint8Array) => {
-      if (stopped === null)
-        try {
-          const saved = chunk.subarray(0, SPOOL_MAX_BYTES - kept[file]);
-          // A disk that gets full can take a part of a write without an error.
-          for (let at = 0; at < saved.byteLength;) {
-            const more = writeSync(spool[file], saved, at);
-            at += more;
-            kept[file] += more;
-          }
-        } catch (error) {
-          const why = isDiskFull(error) ? "The disk of this machine is full" : errorText(error);
-          const note = Buffer.from(`\nkitshn: ${why}, so it did not save the rest of this output.\n`);
-          stopped = { file, note, told: false };
-          tellSpool();
-          await send({ channel, stream: 0, bytes: note });
+      const saved = chunk.subarray(0, SPOOL_MAX_BYTES - kept[file]);
+      const failed = note !== null;
+      let at = 0;
+      try {
+        // A disk that gets full can take a part of a write without an error.
+        while (note === null && at < saved.byteLength) {
+          const more = writeSync(spool[file], saved, at);
+          at += more;
+          kept[file] += more;
         }
+      } catch (error) {
+        const why = isDiskFull(error) ? "The disk of this machine is full" : errorText(error);
+        note = Buffer.from(`\nkitshn: ${why}, so it did not save the rest of this output.\n`);
+      }
+      if (at < saved.byteLength && !cut[file]) {
+        cut[file] = true;
+        tellSpool();
+      }
+      // Never on stdout: that belongs to the program, and somebody can pipe it into a file.
+      if (!failed && note !== null) await send({ channel: "stderr", stream: 0, bytes: note });
       for (let start = 0; start < chunk.byteLength; start += OUTPUT_FRAME_BYTES)
         await send({ channel, stream: 0, bytes: chunk.subarray(start, start + OUTPUT_FRAME_BYTES) });
     };
@@ -525,7 +542,8 @@ export async function runJobShim(folder: string): Promise<void> {
       writeJsonFile(join(folder, JOB_FILES.exit), end);
       return true;
     } catch (error) {
-      return !isDiskFull(error);
+      // The daemon can have written it.
+      return existsSync(join(folder, JOB_FILES.exit)) || !isDiskFull(error);
     }
   };
   let safe = saved();
@@ -540,8 +558,9 @@ export async function runJobShim(folder: string): Promise<void> {
     await closed;
     heard = true;
   }
-  // Without a daemon and without the file, nobody would ever know the end. The next daemon connects and gets it.
-  while (!safe && !heard) {
+  // Without the file, only this shim still knows the end after a restart. The next daemon connects and gets it.
+  const confirmed = () => existsSync(join(folder, JOB_FILES.acknowledged));
+  while (!safe && !confirmed() && !(heard && Date.now() - end.endedAt > HEARD_MS)) {
     await new Promise((resolve) => setTimeout(resolve, DISK_RETRY_MS));
     safe = saved();
   }

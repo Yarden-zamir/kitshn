@@ -267,9 +267,16 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
   const running = new Map<CardId, Supervised>();
   /** The env of each service as `service.apply` sent it, for `service.start` after a stop. Memory only. */
   const envs = new Map<CardId, ServiceEnv>();
-  const record = (cardId: CardId) => readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
-  const records = (onError?: (cardId: string, error: unknown) => void) =>
-    readEach(join(data, "apps"), (cardId) => record(cardId as CardId), onError);
+  const readRecord = (cardId: CardId) => readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
+  /** One that cannot be read counts as the one that runs, or as none, so a deploy or a stop still works. */
+  const record = (cardId: CardId) => {
+    try {
+      return readRecord(cardId);
+    } catch {
+      return running.get(cardId)?.record ?? null;
+    }
+  };
+  const records = () => readEach(join(data, "apps"), (cardId) => record(cardId as CardId));
 
   function start(entry: Supervised) {
     const { record: service } = entry;
@@ -457,8 +464,10 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
   // A service that should run starts again with the daemon, unless its env went with the old process: a service never
   // starts without its secrets. It waits for the next `service.apply`. An update brings the env along.
   const broken = (cardId: string, error: unknown) =>
-    log(`cannot read the record of the service ${cardId}, so it does not start: ${errorText(error)}`);
-  for (const service of records(broken)) {
+    log(
+      `cannot read the record of the service ${cardId}, so ${running.has(cardId as CardId) ? "it runs on as it is" : "it does not start"}. Deploy it again. ${errorText(error)}`,
+    );
+  for (const service of readEach(join(data, "apps"), (cardId) => readRecord(cardId as CardId), broken)) {
     const env = envs.get(service.cardId) ?? (service.hasEnv ? undefined : emptyEnv);
     if (service.running && env !== undefined && !running.has(service.cardId)) launch(service, env);
   }

@@ -16,6 +16,7 @@ import {
   readSync,
   readdirSync,
   rmSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -488,7 +489,7 @@ export class Jobs {
   }
 
   #report(jobId: JobId, folder: string) {
-    if (existsSync(join(folder, "acknowledged"))) return;
+    if (existsSync(join(folder, JOB_FILES.acknowledged))) return;
     this.#pending.add(jobId);
     const unsaved = this.#unsaved.get(jobId);
     if (unsaved !== undefined) this.#keepEnd(jobId, folder, unsaved);
@@ -512,11 +513,22 @@ export class Jobs {
   /** Only a durable acknowledgement permits pruning. */
   acknowledge(jobId: JobId) {
     const folder = this.folder(jobId);
-    // kitshn has the end now. After a restart it would hear `lost` once, and keeps what it has.
-    if (this.#unsaved.delete(jobId)) return void this.#pending.delete(jobId);
+    const unsaved = this.#unsaved.get(jobId);
+    if (unsaved !== undefined) this.#keepEnd(jobId, folder, unsaved);
+    if (this.#unsaved.delete(jobId)) {
+      this.#pending.delete(jobId);
+      // No room for a receipt, so a file that is there becomes it. The shim that still has the end sees it and leaves.
+      for (const name of [JOB_FILES.info, JOB_FILES.session])
+        try {
+          renameSync(join(folder, name), join(folder, JOB_FILES.acknowledged));
+        } catch {
+          // The Job has the other one, or none. Without a receipt kitshn hears `lost` after a restart, and keeps the end.
+        }
+      return;
+    }
     try {
       if (readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId === jobId) {
-        writeFileSync(join(folder, "acknowledged"), "");
+        writeFileSync(join(folder, JOB_FILES.acknowledged), "");
         this.#pending.delete(jobId);
       }
     } catch {
@@ -616,7 +628,8 @@ export class Jobs {
       next,
       done:
         !goesOn &&
-        (existsSync(join(folder, JOB_FILES.exit)) || this.#unsaved.has(jobId)) &&
+        (this.#unsaved.has(jobId) ||
+          [JOB_FILES.exit, JOB_FILES.acknowledged].some((name) => existsSync(join(folder, name)))) &&
         next.out >= size(files.out) &&
         next.err >= size(files.err),
     };
@@ -631,7 +644,7 @@ export class Jobs {
     if (!existsSync(this.#root)) return;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
-      if (existsSync(join(folder, "acknowledged"))) continue;
+      if (existsSync(join(folder, JOB_FILES.acknowledged))) continue;
       const jobId = this.#jobIdOf(folder);
       if (jobId === null) {
         // A shim that never answered: its start failed and kitshn heard that from the caller.
@@ -678,13 +691,11 @@ export class Jobs {
       // Let heartbeats and incoming sessions run between batches, including on slow disks.
       if (++count % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       const folder = join(this.#root, name);
-      const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
-      if (
-        exit !== null &&
-        existsSync(join(folder, "acknowledged")) &&
-        this.#now() - exit.endedAt > JOB_KEEP_MS
-      )
-        rmSync(folder, { recursive: true, force: true });
+      const receipt = statSync(join(folder, JOB_FILES.acknowledged), { throwIfNoEntry: false });
+      if (receipt === undefined) continue;
+      // A full disk took no end. The receipt then has the time at which the Job started.
+      const endedAt = readJson<ShimExit>(join(folder, JOB_FILES.exit))?.endedAt ?? receipt.mtimeMs;
+      if (this.#now() - endedAt > JOB_KEEP_MS) rmSync(folder, { recursive: true, force: true });
     }
   }
 
