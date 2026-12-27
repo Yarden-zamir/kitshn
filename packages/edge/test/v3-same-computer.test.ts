@@ -1,4 +1,5 @@
-// People approve a command for the computer that its machine is, although the page says only the name of the machine.
+// People approve a command, a terminal and a port for the computer that the machine is, although the page says only its
+// name. After a new join code nobody knows whether it is the same computer.
 import { describe, expect, vi } from "vitest";
 import { canonicalJson } from "@kitshn/core/client";
 import type { MemberId } from "@kitshn/core";
@@ -8,10 +9,11 @@ import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { type Fixture, REPO, TWO, both, machineOf, scenario } from "./two-approvals.ts";
 
-const SAYS = "box is another computer now. Send it again.";
+const SAYS = "box was connected again since. Send it again.";
 const LS = { cardId: "box", argv: ["ls"], detach: true };
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
 const starts = () => vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
-/** Somebody connects another computer as this machine, with a new join code. */
+/** Somebody connects this machine again, with a new join code: the same computer or another one. */
 const replace = (f: Fixture) => (machineOf(f, "other.access"), f.changed());
 const setUp = (f: Fixture, who: string) => {
   machineOf(f);
@@ -100,7 +102,7 @@ describe("a command that waits for its machine", () => {
     await f.approve("owner", askId);
     replace(f);
     expect((await f.view("owner", askId!))!.why).toBe(
-      "The machine of tool is another computer now. Send it again.",
+      "The machine of tool was connected again since. Send it again.",
     );
   });
   scenario(
@@ -124,6 +126,94 @@ describe("a command that waits for its machine", () => {
       expect(sent).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("a terminal or a port", () => {
+  for (const [op, input] of [
+    ["exec.ssh", { sshPublicKey: KEY }],
+    ["exec.forward", { port: 5432 }],
+  ] as const)
+    scenario(`${op} opens for an hour on the computer that people approved, and on no other`, async (f) => {
+      vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+      setUp(f, "bot");
+      const open = () => f.op("bot", op, { cardId: "box", ...input, key: f.thumbprint });
+      // Before it opened.
+      const first = await open();
+      expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
+      await both(f, first.askId);
+      replace(f);
+      const second = await open();
+      expect(second).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(second.askId).not.toBe(first.askId);
+      expect(await f.view("owner", first.askId!)).toMatchObject({ state: "stale", why: SAYS });
+      await both(f, second.askId);
+      for (let times = 0; times < 2; times++) expect(await open()).toMatchObject({ ok: true });
+      // Within its hour.
+      machineOf(f, "third.access");
+      expect(f.sessionHolds(second.askId!, Date.now())).toBe(false);
+      const third = await open();
+      expect(third).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect([first.askId, second.askId]).not.toContain(third.askId);
+    });
+});
+
+describe("the reason on the page stays", () => {
+  const ends: Record<string, (f: Fixture) => unknown> = {
+    "a Pause": async (f) => {
+      await f.op("owner", "pause.set", { paused: true });
+      await f.op("owner", "pause.set", { paused: false });
+    },
+    "a lost approver": (f) => {
+      f.sql.exec("DELETE FROM wires WHERE id IN ('jo','kitshn-jo')");
+      f.changed();
+    },
+    "a new join code": replace,
+  };
+  for (const [what, end] of Object.entries(ends))
+    scenario(`when ${what} ended the request, and the machine is connected again later`, async (f) => {
+      setUp(f, "bot");
+      const { askId } = await sendAs(f, "bot");
+      await f.approve("owner", askId);
+      await end(f);
+      const page = async () => {
+        const { state, ran, why, endedByPause } = (await f.view("owner", askId!))!;
+        return { state, ran, why, endedByPause };
+      };
+      const before = await page();
+      expect(before).toMatchObject({
+        state: "stale",
+        ...(what === "a Pause" ? { endedByPause: true } : {}),
+        why: what === "a new join code" ? SAYS : undefined,
+      });
+      f.advance(60_000);
+      putCard(f.sql, { ...getCard(f.sql, "box")!, name: "Attic" });
+      machineOf(f, "third.access");
+      f.changed();
+      expect(await page()).toEqual(before);
+    });
+  scenario("for one person, also after the same call asked again", async (f) => {
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    machineOf(f);
+    f.grant("garden", "kim", { id: "kims", asks: "jo" });
+    f.changed();
+    const { askId } = await sendAs(f, "kim");
+    const page = async () => (await f.page("jo", askId!)).json<{ state: string; why: string | null }>();
+    replace(f);
+    expect(await page()).toMatchObject({ state: "expired", why: SAYS });
+    expect((await sendAs(f, "kim")).askId).not.toBe(askId);
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    f.changed();
+    expect(await page()).toMatchObject({ state: "expired", why: SAYS });
+    // One that ended for another reason does not get this one.
+    f.grant("garden", "kim", { id: "kims", asks: "jo" });
+    f.changed();
+    const next = await sendAs(f, "kim", { ...LS, argv: ["pwd"] });
+    f.sql.exec("DELETE FROM wires WHERE id='kims'");
+    machineOf(f, "third.access");
+    f.changed();
+    expect(await (await f.page("jo", next.askId!)).json()).toMatchObject({ state: "expired", why: null });
+  });
 });
 
 for (const several of [true, false])
@@ -161,7 +251,7 @@ for (const several of [true, false])
     f.newLogin("jo");
     await f.settle();
     expect(sent).not.toHaveBeenCalled();
-    const why = "box is another computer now. Press the button again.";
+    const why = "box was connected again since. Press the button again.";
     const page = several
       ? await f.view("jo", progress.askId)
       : await (await f.page("jo", progress.askId)).json();

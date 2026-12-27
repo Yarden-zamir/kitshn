@@ -1,6 +1,6 @@
 // What a Pause ends stays over after Resume, also when the Pause could not write it down, as at the daily limit.
 import { describe, expect, vi } from "vitest";
-import { getMeta, putCard } from "../src/v3/db/store.ts";
+import { getMeta, putCard, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { type Fixture, HOUR, TWO, approval, both, machineOf, scenario } from "./two-approvals.ts";
@@ -95,3 +95,25 @@ for (const fails of [false, true])
       expect(codes()).toBe(1);
     });
   });
+
+for (const kind of ["join", "device-invites"] as const)
+  scenario(`Resume works beside a code that kitshn cannot read, and ends it (${kind})`, async (f) => {
+    const broken = new TextEncoder().encode('{"placeId":"box"}').buffer as ArrayBuffer;
+    putPluginKv(f.sql, kind, "broken", broken);
+    await f.op("owner", "machine.join", { name: "Cellar", roomId: "garden" });
+    await cycle(f, false);
+    expect(getMeta(f.sql, "pause_mode")).toBe("off");
+    const left = f.sql.exec("SELECT scope_key AS key FROM plugin_kv WHERE plugin_kind=?", kind).toArray();
+    expect(left.map(({ key }) => key)).not.toContain("broken");
+    // The one that needed no approval still waits.
+    expect(f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='join'").toArray()).toHaveLength(1);
+  });
+scenario("Resume does not end the Pause when it cannot write", async (f) => {
+  f.shareAll([{ id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO }]);
+  f.changed();
+  await send(f, "machine.join", { name: "Attic", roomId: "garden" });
+  f.pause(true);
+  f.sql.exec(`CREATE TRIGGER full BEFORE DELETE ON plugin_kv BEGIN SELECT RAISE(ABORT, '${LIMIT}'); END`);
+  const answer = await f.op("owner", "pause.set", { paused: false }).catch(() => ({ ok: false }));
+  expect([answer.ok, getMeta(f.sql, "pause_mode")]).toEqual([false, "pause"]);
+});

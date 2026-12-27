@@ -1,23 +1,26 @@
-// A command is approved for the computer that its machine was when somebody asked. Its page says the name of the machine,
-// and people mean that computer. Another one that takes its place by a new join code gets a request of its own.
-import type { AskId, CardId, Graph } from "@kitshn/core";
+// A command, a terminal and a port are approved for the computer that their machine was when somebody asked. The page says
+// the name of the machine, and people mean that computer. After a new join code nobody knows whether it is the same one,
+// so whatever waits ends, and the same call asks again.
+import type { CardId, Graph, MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { cardTitle } from "./graph.ts";
-import { decodeSpec, type AskSpec } from "./asks.ts";
+import { endOf } from "./ask-state.ts";
+import { decodeSpec, encodeSpec, type AskSpec } from "./asks.ts";
 import { placeMachines } from "./connect.ts";
-import { operationReference } from "./operation-references.ts";
+import { cardTitle } from "./graph.ts";
+import { changeReference, operationReference } from "./operation-references.ts";
+import { isPress } from "./run-restarts.ts";
 
-/** The computer that is this machine now, for the request of a command. undefined: none is, as after Cut off. */
+/** The computer that is this machine now, for a request. undefined: none is, as after Cut off. */
 export function computerOf(graph: Graph, placeId: CardId): AskSpec["computer"] {
   const client = placeMachines(graph).get(placeId)?.clientId;
   return client === undefined ? undefined : { placeId, client };
 }
 
 /**
- * Says that another computer took the place of the machine since somebody asked. null: it is the same one, none is
- * there, or the request is from before kitshn kept this.
+ * Says that somebody connected the machine again since the request. null: nobody did, no computer is there now, or the
+ * request is from before kitshn kept this.
  */
-export function anotherComputer(
+export function connectedAgain(
   graph: Graph,
   spec: Pick<AskSpec, "requirements"> & { readonly computer?: AskSpec["computer"] | undefined },
 ) {
@@ -28,18 +31,58 @@ export function anotherComputer(
   const card = target === undefined ? undefined : graph.cards.get(target as CardId);
   const name = card ? cardTitle(card) : asked.placeId;
   // Whoever reads this may not see the machine of an app.
-  return `${target === asked.placeId ? name : `The machine of ${name}`} is another computer now.`;
+  return `${target === asked.placeId ? name : `The machine of ${name}`} was connected again since.`;
 }
 
-/** The same for a request to one person or to several, and what to do about it. */
-export function requestComputer(
+/** Why this request to one person or to several ends for that, and what to do about it. null: it does not. */
+export function requestEnds(sql: SqlStorage, graph: Graph, request: string): string | null {
+  const ask = store.getAsk(sql, request);
+  const spec = ask ? decodeSpec(ask.spec) : operationReference(sql, request)?.review.spec;
+  const why = spec?.computer ? connectedAgain(graph, spec) : null;
+  return why === null ? null : `${why} ${isPress(sql, request) ? "Press the button" : "Send it"} again.`;
+}
+
+/**
+ * Runs when a request to several people closes, and keeps the reason. Whatever changes later, its page says the same. A
+ * Pause and an answer have words of their own.
+ */
+export function keepReason(sql: SqlStorage, graph: Graph, request: string): void {
+  const [row] = sql
+    .exec(
+      "SELECT 1 FROM request_parents WHERE id=? AND closed='stale' AND json_type(frozen,'$.endedByPause') IS NULL",
+      request,
+    )
+    .toArray();
+  const why = row ? requestEnds(sql, graph, request) : null;
+  if (why !== null) changeReference(sql, request, "json_set(projection,'$.why',?)", why);
+}
+
+/** The same for one person. Nobody writes when such a request ends, so this holds as long as nothing else ends it too. */
+export function askReason(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): string | null {
+  const { why, computer, ...rest } = decodeSpec(ask.spec);
+  if (why !== undefined) return why;
+  if (!computer || endOf(sql, graph, ask, decodeSpec(ask.spec), now, true) !== "changed") return null;
+  const others = endOf(sql, graph, { ...ask, spec: encodeSpec(rest) }, rest, now, true);
+  return others === null ? requestEnds(sql, graph, ask.id) : null;
+}
+/** The same call asks again, so its older requests end for good. */
+export function keepAskReasons(
   sql: SqlStorage,
   graph: Graph,
-  request: string,
-  again: "Send it" | "Press the button" = "Send it",
-) {
-  const ask = store.getAsk(sql, request as AskId);
-  const spec = ask ? decodeSpec(ask.spec) : operationReference(sql, request)?.review.spec;
-  const other = spec ? anotherComputer(graph, spec) : null;
-  return other === null ? null : `${other} ${again} again.`;
+  { caller, op, argsHash }: { readonly caller: MemberId; readonly op: string; readonly argsHash: string },
+  now: number,
+): void {
+  const ids = sql
+    .exec<{ id: string }>(
+      `SELECT id FROM asks WHERE caller=? AND shape=? AND args_hash=? AND state IN ('pending','approved')
+        AND json_extract(spec,'$.newer') IS NULL AND json_extract(spec,'$.usedAt') IS NULL`,
+      caller,
+      op,
+      argsHash,
+    )
+    .toArray();
+  for (const { id } of ids) {
+    const why = askReason(sql, graph, store.getAsk(sql, id)!, now);
+    if (why !== null) sql.exec("UPDATE asks SET spec=json_set(spec,'$.why',?) WHERE id=?", why, id);
+  }
 }

@@ -62,7 +62,7 @@ import { recipeLine } from "./run-approvals.ts";
 import { readsOf, reviewedFor } from "./member-page.ts";
 import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
-import { anotherComputer, requestComputer } from "./same-computer.ts";
+import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -259,6 +259,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     stage(change) {
+      if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
@@ -280,7 +281,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
-        (!started && anotherComputer(loadGraph(s.sql), projection.review.spec) !== null) ||
+        (!started && connectedAgain(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
@@ -559,7 +560,8 @@ export function gateSeveral(
       mayGoOn(s, id, hooks.login) &&
       !open.ended &&
       open.until !== undefined &&
-      open.until > s.now()
+      open.until > s.now() &&
+      connectedAgain(graph, open.review.spec) === null
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
@@ -733,6 +735,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    // People approved the hour of a terminal or a port on the computer of then.
+    if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
+      return false;
     // Its Actions go on, whatever became of the service that they came with.
     if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
@@ -1094,14 +1099,7 @@ export function requestCommand(
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const press = stored && !cancelled() ? pressed(sql, id) : null;
-  const stale = () =>
-    sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='stale'", id).toArray().length > 0;
-  const why =
-    restart?.why ??
-    press?.why ??
-    (stored?.review.spec.computer && !stored.job && stale()
-      ? requestComputer(sql, loadGraph(sql), id)
-      : null);
+  const why = restart?.why ?? press?.why ?? stored?.why;
   const ran = stored?.job
     ? howItRan(sql, stored.job)
     : restart

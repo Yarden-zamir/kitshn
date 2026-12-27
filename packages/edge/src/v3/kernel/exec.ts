@@ -86,7 +86,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
-import { anotherComputer, computerOf } from "./same-computer.ts";
+import { computerOf, connectedAgain } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
@@ -488,7 +488,7 @@ interface Plan {
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
-  /** A command: the computer that would run it now. */
+  /** A command, a terminal or a port: the computer that it would reach now. */
   readonly computer?: AskSpec["computer"];
   /** Where the command of an Action runs. An `http` Action has no such place. */
   readonly runsAt?: RunsAt;
@@ -959,7 +959,7 @@ function planOf(
         terminal = page({ port });
         summary = `port ${port}`;
       }
-      return sessionPlan({
+      const plan = sessionPlan({
         sql,
         caller,
         op,
@@ -980,6 +980,7 @@ function planOf(
         runtime,
         publish,
       });
+      return { ...plan, computer: computerOf(graph, placeId) };
     }
     case "place.update": {
       const runtime = machines();
@@ -1712,7 +1713,7 @@ function dispatchAllowed(
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
-  if (anotherComputer(graph, input) !== null) return false;
+  if (connectedAgain(graph, input) !== null) return false;
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;

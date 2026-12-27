@@ -379,7 +379,7 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
-import { anotherComputer } from "./same-computer.ts";
+import { connectedAgain, keepAskReasons } from "./same-computer.ts";
 import { actionRunNeeds } from "./action-needs.ts";
 import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
@@ -4071,6 +4071,7 @@ export function createAsk(
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
     const id = same ?? crypto.randomUUID();
+    if (ask.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
     storage.sql.exec(
       "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true'), '$.newer', ?) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND +expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
@@ -4544,7 +4545,7 @@ function askNewApp(
 
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
-  if (anotherComputer(full, spec) !== null) return false;
+  if (connectedAgain(full, spec) !== null) return false;
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(
