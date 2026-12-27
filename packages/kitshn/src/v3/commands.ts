@@ -181,6 +181,7 @@ const SKILL_GUIDES = [
   "approval-details",
   "cards",
   "combined-approvals",
+  "commit-builds",
   "connected-apps",
   "copy-site",
   "deploy-app",
