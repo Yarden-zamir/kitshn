@@ -8,6 +8,7 @@ import {
   type AskId,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { FILES_WAIT_MS } from "./site-drop.ts";
 import * as store from "../db/store.ts";
 import { pagesPending } from "./public-pages.ts";
 import { keptVersions } from "./site-retention.ts";
@@ -164,8 +165,10 @@ function pageEnds(
     )
     .toArray()
     .map(({ id }) => store.getAsk(sql, id)!);
-  if (!asks.some((ask) => ask.shape === "card.create")) return null;
+  const requests = store.identityEnabled(sql) ? pageRequests(sql, card.id) : [];
+  if (!asks.some((ask) => ask.shape === "card.create") && !requests.some(({ made }) => made)) return null;
   return Math.max(
+    ...requests.map(({ ends }) => ends),
     // A deploy that started can go on for a day, also after its request ended.
     ...drafts.map(({ ends }) => ends),
     ...asks.map((ask) => {
@@ -176,6 +179,18 @@ function pageEnds(
     }),
   );
 }
+
+/** The request that made this page, whose files have a day to come, and each open one for other files. */
+const pageRequests = (sql: SqlStorage, cardId: string): { readonly made: number; readonly ends: number }[] =>
+  sql
+    .exec<{ made: number; ends: number }>(
+      `SELECT 1 AS made, closed_at+${FILES_WAIT_MS} AS ends FROM site_drops JOIN request_parents ON id=ask_id
+        WHERE card_id=?1 AND closed_at IS NOT NULL
+       UNION ALL SELECT 0, expires_at FROM request_parents JOIN request_operation_refs ON parent=id
+        WHERE closed IS NULL AND json_extract(projection,'$.review.app.cardId')=?1`,
+      cardId,
+    )
+    .toArray();
 
 interface Choice {
   readonly files: readonly string[];

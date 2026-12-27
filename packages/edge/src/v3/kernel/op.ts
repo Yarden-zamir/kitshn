@@ -20,6 +20,8 @@ import {
 import {
   OtherMap,
   gateSeveral,
+  lender,
+  lends,
   severalWaits,
   saysOnPage,
   tryOut,
@@ -1728,6 +1730,11 @@ async function run(
   const publishing: Requirement[] = draft
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
+  /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
+  const pageShare =
+    draft && call.op === "card.create"
+      ? lentToPage(graph, caller, [...kernelRequirements(graph, call), ...publishing], askable, now, plugins)
+      : null;
   if (draft?.siteDrop && call.op === "card.create") {
     const requirements = [...kernelRequirements(graph, call), ...publishing];
     const verdict = askableVerdict(
@@ -1737,9 +1744,9 @@ async function run(
       askable,
       now,
     );
-    if (verdict.verdict === "refuse") {
-      if (verdict.reason === "missing" && verdict.passkeyHelps)
-        throw new OpFailure("passkey", "Confirm with your passkey.");
+    if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
+      throw new OpFailure("passkey", "Confirm with your passkey.");
+    if (verdict.verdict === "refuse" && !pageShare?.requirements) {
       const limit =
         verdict.reason === "missing"
           ? limitedShare(
@@ -2021,7 +2028,7 @@ async function run(
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
     );
-    if (save && "cardId" in data) save(data.cardId, used?.id ?? null);
+    if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
     // so publish unknown impact to push the new bindings.
@@ -2043,6 +2050,7 @@ async function run(
   const asks =
     // Cutting off a stolen computer cannot wait for anybody.
     (call.op === "machine.join" && call.input.cutOff !== true) ||
+    !!pageShare?.requirements ||
     (isLocalCall(call) &&
       !draft &&
       !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
@@ -2096,9 +2104,12 @@ async function run(
           paused,
           now,
           plugins.command,
-          asks ? severalOf(sql, call.op, graph, caller, plugins) : null,
+          asks ? pageOfSeveral(severalOf(sql, call.op, graph, caller, plugins), pageShare) : null,
         );
   if (gated.kind === "ask") {
+    const { result: asked } = gated.outcome;
+    // The page of the drop follows its request from here on.
+    if (save && !asked.ok && "askId" in asked && "identityRequest" in asked) save(null, asked.askId);
     // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
     const { result } = gated.outcome;
     if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
@@ -2649,6 +2660,42 @@ function pressed({ siteAction }: Caller, gate: () => Gated | null): Gated | null
   action.started(gated.id ?? undefined);
   return { ...gated, again: () => pressed({ siteAction } as Caller, gated.again) };
 }
+
+/**
+ * What a new page needs of the people whom its caller can ask. `lent`: the zone of its address, where only one of them
+ * may use it. `requirements: null`: nobody can say yes to it, so the ordinary way answers.
+ */
+function lentToPage(
+  graph: Graph,
+  caller: Caller,
+  needs: readonly Requirement[],
+  askable: readonly Requirement[],
+  now: number,
+  { combined }: Pick<PluginRun, "combined">,
+): { readonly requirements: readonly Requirement[] | null; readonly lent: readonly Requirement[] } {
+  const requests = notInPerson(caller) ? null : combined?.();
+  const readers = (needs: readonly Requirement[]) => requests?.readers(caller.memberId, needs) ?? null;
+  const asker = { caller: caller.memberId, passkey: caller.passkey };
+  // One approver who can give everything is enough, so nobody of another share is asked.
+  const one = askableVerdict(graph, asker, needs, askable, now).verdict === "ask";
+  const covered = (need: Requirement) => {
+    const { verdict } = evaluateRule(graph, { ...asker, requirements: [need] }, now);
+    return verdict === "run" || (one ? verdict === "ask" : readers([need]) !== null);
+  };
+  const page = needs.filter((need) => !askable.includes(need));
+  const may = lender(graph, caller.memberId, readers(page) ?? []);
+  const lent = askable.filter((need) => !covered(need) && lends(may, graph, need, now));
+  const requirements = [...page, ...askable.filter((need) => !lent.includes(need))];
+  return { requirements: readers(requirements) ? requirements : null, lent };
+}
+/** The gate names the zones apart (`askable`), and a request of several people says who lends them. */
+const pageOfSeveral = (
+  several: Several | null,
+  page: ReturnType<typeof lentToPage> | null,
+): Several | null =>
+  several && page?.requirements
+    ? (call, rule) => several({ ...call, requirements: page.requirements!, lent: page.lent }, rule)
+    : several;
 
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
