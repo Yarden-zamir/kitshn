@@ -537,7 +537,7 @@ function peopleFor(
     readers,
     lent,
     holdLess: !readers?.length && !!people(requirements, undefined)?.length,
-    asks: mayAsk && new Set(readers).size !== 1 ? ("an owner" as const) : ("them" as const),
+    asks: mayAsk && !readers?.length ? ("an owner" as const) : ("them" as const),
   };
 }
 
@@ -562,7 +562,10 @@ export function gateSeveral(
   // Also where the caller holds it: the approvers give it.
   if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
-  const people = peopleFor(maintenance.readers, graph, caller.memberId, { ...call, gives }, s.now());
+  /** A call without a login cannot verify, so it looks first at the shares that need no passkey. */
+  const ask: typeof maintenance.readers = (who, needs, at, gains, given, owner) =>
+    maintenance.readers(who, needs, at, gains, given, owner, !hooks.login);
+  const people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   let { readers } = people;
   let instead: Instead | undefined = deploys?.instead;
   // One owner is enough, where no single person of the shares can give it.
@@ -571,9 +574,7 @@ export function gateSeveral(
       .owners(s.now())
       .map((who) => ({ who }))
       .find(
-        (owner) =>
-          maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)
-            ?.length === 1,
+        (owner) => ask(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)?.length === 1,
       );
     readers = instead ? [instead.who] : [];
   } else if (instead)
@@ -973,18 +974,27 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
     goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
-    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
-      requests().readers(caller, requirements, sessions.now()),
+    /** Without a login the call looks first at the shares that need no passkey. */
+    readers: (
+      caller: MemberId,
+      requirements: readonly Requirement[],
+      session?: Authenticated["login"] | undefined,
+    ) => requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
      * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option
      * wins. null: nobody can.
      */
-    asksOne<Option extends Wanted>(caller: MemberId, options: readonly Option[], orOwner: boolean) {
+    asksOne<Option extends Wanted>(
+      caller: MemberId,
+      options: readonly Option[],
+      orOwner: boolean,
+      session?: Authenticated["login"] | undefined,
+    ) {
       const now = sessions.now();
       const { givers, owners } = requests();
       const able = (option: Option, instead: Instead) => {
-        const leaves = givers(caller, option.needs, instead, now);
+        const leaves = givers(caller, option.needs, instead, now, !session);
         return leaves.length > 0 ? { ...option, instead, leaves } : null;
       };
       for (const option of options) {
