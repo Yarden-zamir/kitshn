@@ -379,7 +379,7 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
-import { connectedAgain, keepAskReasons } from "./same-computer.ts";
+import { computerForAnHour, connectedAgain, keepAskReasons } from "./same-computer.ts";
 import { actionRunNeeds } from "./action-needs.ts";
 import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
@@ -3846,6 +3846,7 @@ export function describeAsk(
     (bindsOf(op).version && first?.targetKind === "card"
       ? { cardId: first.targetId, live: activeSiteRevision(sql, first.targetId) }
       : undefined);
+  const computer = ask.computer ?? computerForAnHour(graph, op, ask.requirements);
   const base: Omit<AskSpec, keyof Classified> = {
     ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
@@ -3893,7 +3894,7 @@ export function describeAsk(
     ...(ask.app === undefined ? {} : { app: ask.app }),
     ...(ask.newApp === undefined ? {} : { newApp: ask.newApp }),
     ...(ask.run === undefined ? {} : { run: ask.run }),
-    ...(ask.computer === undefined ? {} : { computer: ask.computer }),
+    ...(computer === undefined ? {} : { computer }),
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
@@ -4092,7 +4093,7 @@ export function createAsk(
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
     const id = same ?? crypto.randomUUID();
-    if (ask.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
+    if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
     storage.sql.exec(
       "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true'), '$.newer', ?) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND +expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",

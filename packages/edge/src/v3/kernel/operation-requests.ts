@@ -739,7 +739,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
-    // People approved the hour of a terminal or a port on the computer of then.
+    // People approved the hour on the computer of then.
     if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
       return false;
     // Its Actions go on, whatever became of the service that they came with.

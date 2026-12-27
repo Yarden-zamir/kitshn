@@ -488,7 +488,7 @@ interface Plan {
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
-  /** A command, a terminal or a port: the computer that it would reach now. */
+  /** A command: the computer that would run it now. */
   readonly computer?: AskSpec["computer"];
   /** Where the command of an Action runs. An `http` Action has no such place. */
   readonly runsAt?: RunsAt;
@@ -959,7 +959,7 @@ function planOf(
         terminal = page({ port });
         summary = `port ${port}`;
       }
-      const plan = sessionPlan({
+      return sessionPlan({
         sql,
         caller,
         op,
@@ -980,7 +980,6 @@ function planOf(
         runtime,
         publish,
       });
-      return { ...plan, computer: computerOf(graph, placeId) };
     }
     case "place.update": {
       const runtime = machines();
