@@ -106,6 +106,52 @@ describe("whom it asks", () => {
     f.changed();
     expect(await asks(f, await share(f))).toEqual(["owner"]);
   });
+  // The share of the token asks the Admins, and nobody of them for a request of their own.
+  for (const [what, prepare] of [
+    ["is a person in that group", () => {}],
+    [
+      "is a group with that person",
+      (f: Fixture) => {
+        putMember(f.sql, { kind: "set", id: "owners", body: { name: "Owners" } } as never);
+        addMemberEdge(f.sql, "owners", "maxine");
+        putWire(f.sql, { ...top, id: "aa-first", who: "owners" } as never);
+      },
+    ],
+    [
+      "is in that group with another login of theirs",
+      (f: Fixture) => {
+        f.sql.exec("DELETE FROM member_edges WHERE set_id='admins' AND member_id='maxine'");
+        putMember(f.sql, {
+          id: "max2",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "max2@example.com",
+          body: {},
+        } as never);
+        addMemberEdge(f.sql, "account", "max2");
+        addMemberEdge(f.sql, "admins", "max2");
+      },
+    ],
+  ] as const)
+    scenario(`the next owner, where the share says no to a group and the owner ${what}`, async (f) => {
+      setUp(f);
+      hers(f);
+      f.sql.exec("DELETE FROM wires WHERE id='asks'");
+      putMember(f.sql, { kind: "set", id: "admins", body: { name: "Admins" } } as never);
+      for (const id of ["maxine", "jo"]) addMemberEdge(f.sql, "admins", id);
+      f.shareAll([
+        {
+          id: "asks-admins",
+          who: "bot",
+          targetId: "garden",
+          targetKind: "room",
+          requirements: [{ kind: "approval", memberId: "admins", self: false }],
+        } as never,
+      ]);
+      prepare(f);
+      f.changed();
+      expect(await asks(f, await share(f))).toEqual(["owner"]);
+    });
   scenario("nobody, where no owner can give it", async (f) => {
     setUp(f);
     // Both need an approval themselves now.
@@ -195,6 +241,10 @@ describe("it ends", () => {
   const CHANGES: Record<string, (f: Fixture) => unknown> = {
     "its owner controls not everything any more": (f) =>
       putWire(f.sql, { ...top, id: "aa-first", who: "maxine", ops: ["wire.*", "member.*"] } as never),
+    "the share of its owner is over": (f) => {
+      putWire(f.sql, { ...top, id: "aa-first", who: "maxine", endsAt: Date.now() + HOUR } as never);
+      f.advance(2 * HOUR);
+    },
     "its owner needs an approval": (f) =>
       putWire(f.sql, { ...top, id: "aa-first", who: "maxine", asks: "owner" } as never),
     "jo holds enough now": (f) => f.grant("garden", "jo", { id: "jo" }),
@@ -220,7 +270,7 @@ describe("it ends", () => {
 
 describe("what the caller learns", () => {
   for (const end of ["approve", "deny"] as const)
-    scenario(`"An owner" everywhere, and no name and no ID (${end})`, async (f) => {
+    scenario(`"an owner" everywhere, and no name and no ID (${end})`, async (f) => {
       setUp(f);
       // kim asks as a person, so the page and History are theirs to read too.
       f.grant("garden", "kim", { id: "kims", asks: "jo" });
@@ -261,13 +311,35 @@ describe("what the caller learns", () => {
       }
       for (const [where, text] of Object.entries(seen))
         expect(text, where).not.toMatch(/maxine|aa-first|owner-instead/i);
-      expect(seen["bot, open: ask.read"]).toContain('"approverName":"An owner"');
-      expect(seen["kim, open: the page"]).toContain('"label":"An owner"');
-      expect(seen["kim, over: GET /api/history"]).toContain("An owner");
+      expect(seen["bot, open: ask.read"]).toContain('"approverName":"an owner"');
+      expect(seen["kim, open: the page"]).toContain('"label":"an owner"');
+      expect(seen["kim, over: GET /api/history"]).toContain("an owner");
     });
 });
 
 describe("the limits count", () => {
+  scenario("the last places stay free for people and for a Pause", async (f) => {
+    setUp(f);
+    f.grant("garden", "kim", { id: "kims", asks: "jo" });
+    f.changed();
+    const { askId } = await share(f);
+    const open = () => f.requests().length;
+    for (let n = open(); n < 232; n++)
+      f.sql.exec(
+        `INSERT INTO request_parents SELECT ?1, ?3, json_set(frozen,'$.id',?1,'$.origin.caller',?3,'$.origin.argsHash',?1),
+          attempt, expires_at, closed, closed_at FROM request_parents WHERE id=?2`,
+        crypto.randomUUID(),
+        askId!,
+        "agent-" + Math.floor(n / 30),
+      );
+    expect(await share(f, { endsAt: Date.now() + HOUR })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Too many requests are open.") },
+    });
+    expect((await share(f)).askId).toBe(askId);
+    const person = await f.op("kim", "wire.share", { ...SHARE, who: [{ memberId: "bot" }] });
+    expect(await asks(f, person)).toEqual(["maxine"]);
+  });
   scenario("32 open requests of one caller", async (f) => {
     setUp(f);
     const send = (n: number) => share(f, { endsAt: Date.now() + n * HOUR });

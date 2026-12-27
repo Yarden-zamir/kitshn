@@ -219,11 +219,16 @@ export function index(source: Source, trustVersion: string) {
     now: number,
   ): ReturnType<typeof buildWirePolicy> | null {
     if (!owners(now).includes(owner)) return null;
-    // A share of the caller can say that this owner approves no request of their own.
+    // A share of the caller can say that its approvers approve no request of their own. That holds for this owner if it
+    // names one of their people, also through a group or with another login.
+    const people = (id: MemberId) => [...leavesOf(graph, id)].map((leaf) => principalOf(graph, leaf).id);
+    const theirs = new Set(people(owner));
     const self = !input.wires.some(
       (wire) =>
         leavesOf(graph, wire.who).has(caller) &&
-        conditions(wire).some((row) => row.kind === "approval" && row.memberId === owner && !row.self),
+        conditions(wire).some(
+          (row) => row.kind === "approval" && !row.self && people(row.memberId).some((id) => theirs.has(id)),
+        ),
     );
     const wire = {
       id: ("owner-instead:" + request) as WireId,
@@ -353,8 +358,8 @@ export function index(source: Source, trustVersion: string) {
       assurance,
     ]);
     function label(row: WireRequirement) {
-      // Whoever asks may not know who the owners are.
-      if (row.kind === "approval" && row.memberId === instead) return "An owner";
+      // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".
+      if (row.kind === "approval" && row.memberId === instead) return "an owner";
       if (row.kind === "approval") return publicName(graph, row.memberId);
       if (row.kind === "signed-check")
         return [row.predicate, row.subject, canonicalJson(row.parameters)].join(" · ");
