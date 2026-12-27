@@ -184,18 +184,15 @@ it("asks Cloudflare again at once after a start with another token", async () =>
       };
       const { sql } = state.storage;
       // Not every write: a due alarm gets the time of now, so a later start can store that once more.
-      const rows = () =>
-        sql
-          .exec("SELECT key, value FROM meta WHERE key IN ('alarm_settings','v3_cf_waits') ORDER BY key")
-          .toArray();
-      /** The settings in the first part, without the times behind them. */
       const kept = () =>
-        JSON.stringify(
-          rows().map(({ key, value }) => [
-            key,
-            key === "alarm_settings" ? String(value).split(":")[0] : value,
-          ]),
-        );
+        sql
+          .exec<{ key: string; value: string }>(
+            "SELECT key, value FROM meta WHERE key IN ('alarm_settings','v3_cf_waits') ORDER BY key",
+          )
+          .toArray()
+          // The settings stand in the first part, before the times.
+          .map(({ key, value }) => (key === "alarm_settings" ? value.split(":")[0] : value))
+          .join();
       const writes: boolean[] = [];
       for (const id of ids) {
         vi.spyOn(object, "deployment").mockReturnValue({
