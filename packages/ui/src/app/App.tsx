@@ -93,6 +93,8 @@ import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
+import { forgetDrafts } from "../lib/drafts.ts";
+import { onLateAnswer } from "../lib/map-requests.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
@@ -804,8 +806,25 @@ export function App({
   const pauseMode = snapshot?.pauseMode ?? "off";
   /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
+  /** How a change ended whose dialog somebody left. It says more than the notice of the change itself, not than others. */
+  const [lateNotice, setLateNotice] = useState<string | null>(null);
+  const saysAll = typeof store.notice === "string" && lateNotice?.includes(store.notice);
+  const notice = saysAll ? lateNotice : (store.notice ?? lateNotice);
+  const { setNotice } = store;
+  useEffect(
+    () =>
+      onLateAnswer((text) => {
+        setNotice(null);
+        setLateNotice(text);
+      }),
+    [setNotice],
+  );
+  const closeNotice = () => {
+    setNotice(null);
+    setLateNotice(null);
+  };
   /** The Arrange toast shows: the Undo of the topbar takes that back first. */
-  const undoesArrange = arranged !== null && store.notice === null && topPending.undo === null;
+  const undoesArrange = arranged !== null && notice === null && topPending.undo === null;
   const undoLast = () => (undoesArrange ? undoArrange(arranged) : store.undo());
   const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
@@ -934,6 +953,11 @@ export function App({
     if (!result.ok) throw new Error(result.error.message);
     store.setNotice("Card icon updated.");
   }
+
+  const viewer = snapshot?.viewer;
+  useEffect(() => {
+    if (viewer !== undefined) forgetDrafts(viewer);
+  }, [viewer]);
 
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The open card, while it is there. */
@@ -2061,11 +2085,11 @@ export function App({
             </Toast>
           </ToastRegion>
         )}
-        {store.notice !== null && (
+        {notice !== null && (
           <ToastRegion>
             <Toast
               action={
-                typeof store.notice === "string" && store.notice.includes(PASSKEY_START_PATH)
+                typeof notice === "string" && notice.includes(PASSKEY_START_PATH)
                   ? {
                       label: "Confirm passkey",
                       onClick: () => {
@@ -2076,7 +2100,7 @@ export function App({
                         );
                       },
                     }
-                  : typeof store.notice === "string" && store.notice.startsWith(RELOAD_FAILED)
+                  : typeof notice === "string" && notice.startsWith(RELOAD_FAILED)
                     ? {
                         label: "Retry",
                         onClick: () => {
@@ -2086,12 +2110,12 @@ export function App({
                       }
                     : undefined
               }
-              onDismiss={() => store.setNotice(null)}
+              onDismiss={closeNotice}
             >
-              {typeof store.notice === "string" ? (
-                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              {typeof notice === "string" ? (
+                <EntityText text={notice} graph={ready} nav={entityNav} />
               ) : (
-                <UploadMessage notice={store.notice} />
+                <UploadMessage notice={notice} />
               )}
             </Toast>
           </ToastRegion>

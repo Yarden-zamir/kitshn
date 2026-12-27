@@ -4,8 +4,9 @@ import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readdirSync, readFileSync } from "node:fs";
 import { startTransition, useState, type ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { callOp } from "../lib/op.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onLateAnswer } from "../lib/map-requests.ts";
+import { callOp, subscribeLoginPrompt } from "../lib/op.ts";
 import { JoinDialog } from "../panels/JoinDialog.tsx";
 import { PauseDialog } from "../panels/PauseDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -157,6 +158,123 @@ describe("a dialog whose change is on its way", () => {
   });
 });
 
+describe("an answer that takes too long", () => {
+  const told = vi.fn();
+  let stop = () => {};
+  beforeEach(() => {
+    vi.useFakeTimers();
+    told.mockClear();
+    stop = onLateAnswer(told);
+  });
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+  });
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const LATE = /kitshn has not answered yet. The change may still go through./;
+  function Owner({
+    onClose,
+    busy = false,
+  }: {
+    readonly onClose?: () => void;
+    readonly busy?: boolean | string;
+  }) {
+    const [open, setOpen] = useState(true);
+    const close = () => {
+      onClose?.();
+      setOpen(false);
+    };
+    return (
+      <Dialog
+        open={open}
+        busy={busy}
+        onClose={close}
+        lateLoss="The command is lost."
+        heading="Here"
+        footer={
+          <Button onClick={() => void callOp("room.create" as never, {} as never).catch(() => {})}>
+            Send
+          </Button>
+        }
+      >
+        text
+      </Dialog>
+    );
+  }
+  /** Sends, waits until the dialog lets go, and answers. */
+  const send = async (answer: Response | Error, leave: boolean) => {
+    let settle: () => void = () => {};
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          settle = () => (answer instanceof Response ? resolve(answer) : reject(answer));
+        }),
+    );
+    render(<Owner />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await pass(0);
+    await pass(9_900);
+    expect(screen.queryByText(LATE)).toBeNull();
+    await pass(200);
+    expect(screen.getByRole("status").textContent).toContain("The command is lost.");
+    // Nobody sends it twice.
+    expect(isOff("Send")).toBe(true);
+    if (leave) fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    settle();
+    await pass(0);
+  };
+
+  it("lets the person go, and the map says that the change went through", async () => {
+    await send(Response.json({ ok: true, data: {} }), true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(told.mock.calls).toEqual([["The change that you did not wait for went through."]]);
+  });
+  it("tells a refusal too", async () => {
+    await send(Response.json(REFUSED), true);
+    expect(told.mock.calls).toEqual([
+      ["The change that you did not wait for did not go through: Not today."],
+    ]);
+  });
+  it("tells the map nothing while the dialog is there, which goes on as before", async () => {
+    await send(Response.json(REFUSED), false);
+    expect(told).not.toHaveBeenCalled();
+    expect(screen.queryByText(LATE)).toBeNull();
+    expect(isOff("Send")).toBe(false);
+  });
+  it("closes with Escape too", async () => {
+    const onClose = vi.fn();
+    render(<Owner onClose={onClose} busy />);
+    await pass(9_000);
+    expect(tryToLeave().escape).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    await pass(2_000);
+    expect(tryToLeave().escape).toBe(false);
+    expect(onClose).toHaveBeenCalled();
+  });
+  it("counts from the last step of work that moves", async () => {
+    const { rerender } = render(<Owner busy="1 of 3" />);
+    await pass(9_000);
+    rerender(<Owner busy="2 of 3" />);
+    await pass(9_000);
+    expect(screen.queryByText(LATE)).toBeNull();
+    await pass(2_000);
+    expect(screen.getByText(LATE)).toBeTruthy();
+    rerender(<Owner busy="3 of 3" />);
+    expect(screen.queryByText(LATE)).toBeNull();
+  });
+  it("does not count while somebody confirms a passkey", async () => {
+    const stopPrompt = subscribeLoginPrompt(() => {});
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 302 }));
+    render(<Owner />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await pass(60_000);
+    expect(screen.queryByText(LATE)).toBeNull();
+    expect(isOff("Send")).toBe(true);
+    stopPrompt();
+    await pass(0);
+  });
+});
+
 describe("all dialogs", () => {
   const root = new URL("..", import.meta.url).pathname;
   const sources = (readdirSync(root, { recursive: true }) as string[])
@@ -184,6 +302,6 @@ describe("all dialogs", () => {
     ];
     const tells = ["lib/op.ts", "panels/Infrastructure.tsx", "panels/source.ts"];
     expect(files(/\bfetch\(|fetchWithAuthRedirect\(/)).toEqual([...reads, ...noDialog, ...tells].toSorted());
-    expect(files(/\bdialogSends\(/)).toEqual([...tells, "lib/map-requests.ts"].toSorted());
+    expect(files(/\bdialogSends[<(]/)).toEqual([...tells, "lib/map-requests.ts"].toSorted());
   });
 });

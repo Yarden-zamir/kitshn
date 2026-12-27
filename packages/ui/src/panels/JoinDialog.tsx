@@ -169,6 +169,7 @@ export function JoinDialog(props: JoinDialogProps) {
     <Dialog
       open
       onClose={onClose}
+      lateLoss="If you close this, you lose the join command and have to make a new one."
       heading={title === null ? "Add a machine" : `Connect ${title} again`}
       footer={
         join.status === "shown" ? (

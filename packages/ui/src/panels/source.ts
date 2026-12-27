@@ -459,14 +459,8 @@ class ActRefused extends Error {
 }
 
 /** Sends an action route. Answers its `data`; a refusal throws `ActRefused` with the Worker's message. */
-async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
-  const answered = dialogSends();
-  try {
-    return await sendAct(method, path, body);
-  } finally {
-    answered();
-  }
-}
+const act = (method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> =>
+  dialogSends(sendAct(method, path, body), () => null);
 async function sendAct(method: "POST" | "DELETE", path: string, body: unknown): Promise<unknown> {
   let response: Response;
   try {

@@ -1,7 +1,8 @@
 import { buildGraph, isZoneCard } from "@kitshn/core/client";
 import { demoGraph } from "../demo.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { act, render, screen } from "@testing-library/react";
+import { onLateAnswer } from "../../lib/map-requests.ts";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropFailed } from "./deploy.ts";
@@ -215,6 +216,18 @@ describe("DropDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
     act(() => dialog.close());
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("tells the map what went wrong when somebody left before that", async () => {
+    let fail: (error: Error) => void = () => {};
+    const told = vi.fn();
+    const stop = onLateAnswer(told);
+    const { user } = setup([choice({ run: () => new Promise<never>((_, reject) => (fail = reject)) })]);
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    cleanup();
+    await act(async () => fail(new Error("The machine pi is not connected.")));
+    expect(told.mock.calls).toEqual([["notes.txt: The machine pi is not connected."]]);
+    stop();
   });
 
   it("does not deploy again after a failed drop left a card that it could not take back", async () => {

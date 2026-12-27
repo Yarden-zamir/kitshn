@@ -1,14 +1,20 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "./cx.ts";
-import { dialogOpens, type Wait } from "../lib/map-requests.ts";
+import { dialogOpens, type AskingDialog, type Wait } from "../lib/map-requests.ts";
+import { loginWaits } from "../lib/op.ts";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "./Button.tsx";
 
 export interface DialogProps {
   readonly open: boolean;
-  /** It works on something besides a change of kitshn, such as a file. It knows of its own changes by itself. */
-  readonly busy?: boolean;
-  /** Runs only while nothing is on its way. */
+  /**
+   * It works on something besides a change of kitshn, such as a file. It knows of its own changes by itself. A text that
+   * changes says that the work moves.
+   */
+  readonly busy?: boolean | string;
+  /** What is lost if somebody leaves before the answer. */
+  readonly lateLoss?: string | undefined;
+  /** Runs only while nothing is on its way, or once that takes too long. */
   readonly onClose: () => void;
   readonly heading: ReactNode;
   readonly children: ReactNode;
@@ -21,17 +27,32 @@ export interface DialogProps {
   readonly goesOn?: boolean;
 }
 
+/** Without an answer for this long, the person may leave. */
+const LATE_MS = 10_000;
+
 /**
  * A modal on the native `<dialog>` top layer: focus trap and Escape for free, a flat scrim, no blur. Escape closes
  * only this dialog, never the panel under it, and focus goes back to what opened it, even when the parent unmounts it.
  *
- * While something is on its way, nothing closes it: not Escape, the scrim, its header or its footer.
+ * While something is on its way, nothing closes it: not Escape, the scrim, its header or its footer. After `LATE_MS`
+ * without an answer it says so and has a Close. The map then says how it ended (`dialogSends`).
  *
  * Once a change of this dialog waits for approvals, the form is over: the dialog says only that it waits. So no Cancel
  * stands beside a change that goes on.
  */
 export function Dialog(props: DialogProps) {
-  const { open, busy, onClose, heading, children, footer, className, headerActions, goesOn = false } = props;
+  const {
+    open,
+    busy,
+    onClose,
+    heading,
+    children,
+    footer,
+    className,
+    headerActions,
+    goesOn = false,
+    lateLoss,
+  } = props;
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   // A dialog is a workflow from its opening to its close: a draft, a file, a one-time code or a login.
@@ -39,18 +60,38 @@ export function Dialog(props: DialogProps) {
 
   const [wait, setWait] = useState<Wait | null>(null);
   const [sending, setSending] = useState(0);
-  const held = (busy === true || sending > 0) && !wait;
+  const works = (Boolean(busy) || sending > 0) && !wait;
+  const [late, setLate] = useState(false);
+  const held = works && !late;
+  const asking = useRef<AskingDialog>(undefined);
+  useEffect(() => {
+    if (!works) return;
+    if (asking.current) asking.current.late = false;
+    const look = () => {
+      // Whoever confirms a passkey takes their time.
+      if (loginWaits()) return void (timer = setTimeout(look, LATE_MS));
+      if (asking.current) asking.current.late = true;
+      setLate(true);
+    };
+    let timer = setTimeout(look, LATE_MS);
+    return () => {
+      clearTimeout(timer);
+      setLate(false);
+    };
+  }, [works, busy, sending]);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const leave = dialogOpens({
+    asking.current = {
       goesOn,
+      late: false,
       show: setWait,
       close: () => close.current(),
       // The map sends in a transition, and React shows what a transition sets only once it ends.
       sends: (more) => queueMicrotask(() => setSending((count) => count + more)),
-    });
+    };
+    const leave = dialogOpens(asking.current);
     return () => {
       leave();
       setWait(null);
@@ -95,7 +136,7 @@ export function Dialog(props: DialogProps) {
       className={cx("dialog", className)}
       aria-labelledby={headingId}
       tabIndex={-1}
-      aria-busy={held}
+      aria-busy={works}
       onClose={() => {
         if (!open) return;
         if (!held) onClose();
@@ -160,11 +201,19 @@ export function Dialog(props: DialogProps) {
               </Button>
             </footer>
           ) : (
-            footer && (
+            (footer || late) && (
               <footer className="panel-foot">
-                <fieldset className="dialog-actions" disabled={held}>
-                  {footer}
-                </fieldset>
+                {late && (
+                  <p className="dialog-late" role="status">
+                    kitshn has not answered yet. The change may still go through. {lateLoss}
+                  </p>
+                )}
+                {footer && (
+                  <fieldset className="dialog-actions" disabled={works}>
+                    {footer}
+                  </fieldset>
+                )}
+                {late && <Button onClick={onClose}>Close</Button>}
               </footer>
             )
           )}

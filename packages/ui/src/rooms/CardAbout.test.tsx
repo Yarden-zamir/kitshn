@@ -2,6 +2,7 @@ import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { draftKey, forgetDrafts } from "../lib/drafts.ts";
 import { reloadView } from "../lib/reload.ts";
 import { CardAbout } from "./CardAbout.tsx";
 import { demoGraph } from "./demo.ts";
@@ -92,6 +93,16 @@ describe("the name and notes of a card", () => {
     again.unmount();
     open();
     expect(notes()).toBe(card.notes);
+  });
+
+  it("keeps no draft of somebody else in this tab, and none after a sign-out", () => {
+    sessionStorage.setItem(draftKey("you", "docs"), "{}");
+    sessionStorage.setItem(draftKey("dana", "docs"), "{}");
+    sessionStorage.setItem("other", "stays");
+    forgetDrafts("you");
+    expect(Object.keys(sessionStorage).toSorted()).toEqual([draftKey("you", "docs"), "other"].toSorted());
+    forgetDrafts();
+    expect(Object.keys(sessionStorage)).toEqual(["other"]);
   });
 
   it("shows only the notes to a viewer who may not change the card", () => {

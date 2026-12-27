@@ -60,7 +60,6 @@ export function Infrastructure({
     active.current = true;
     setBusy(true);
     setNotice("");
-    const answered = change ? dialogSends() : undefined;
     try {
       if (unlock && renew.current) await promptPasskeyLogin();
       const protectedRead = unlock || openedWithPasskey.current;
@@ -79,10 +78,14 @@ export function Infrastructure({
             }),
           }
         : { method: "GET", cache: "no-store" };
+      const sent = (answer: Promise<Response>) =>
+        change
+          ? dialogSends(answer, ({ ok }) => (ok ? null : "Look at Infrastructure for the reason."))
+          : answer;
       // A focus event must never open a login popup or interrupt the draft.
       const response = background
         ? await fetch(path, { ...init, credentials: "same-origin", redirect: "manual" })
-        : await fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock);
+        : await sent(fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock));
       if (background && protectedRead && (isRedirectResponse(response) || response.status === 401)) {
         setNeedsPasskey(true);
         return;
@@ -127,7 +130,6 @@ export function Infrastructure({
     } catch {
       setNotice("Could not confirm the result. Check again before retrying.");
     } finally {
-      answered?.();
       active.current = false;
       setBusy(false);
     }

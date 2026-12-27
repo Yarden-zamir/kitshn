@@ -10,6 +10,7 @@ import { GateTag } from "./ActionGate.tsx";
 import "./capabilities.css";
 import { kernelGate, type GateOptions } from "./impact.ts";
 import type { RoomsStore } from "./store.ts";
+import { draftKey } from "../lib/drafts.ts";
 import { useHold } from "../lib/reload.ts";
 
 interface Draft {
@@ -20,7 +21,7 @@ interface Draft {
 const UNTOUCHED: Draft = { name: null, notes: null };
 /** What somebody typed stays in this tab when they close the card, until they save or reset it. */
 function useDraft(viewer: MemberId, cardId: string) {
-  const key = `kitshn.ui.about.${viewer}.${cardId}`;
+  const key = draftKey(viewer, cardId);
   const [draft, setDraft] = useState<Draft>(() => {
     try {
       return { ...UNTOUCHED, ...(JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<Draft>) };
