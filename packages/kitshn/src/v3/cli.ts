@@ -2612,7 +2612,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       }
       case "requests":
         if (!identity) return fail("Requests need a personal login. Remove service or workflow credentials.");
-        await identity.command(rest, values.json ?? false);
+        await identity.command(rest, values.json ?? false, values.confirm);
         return EXIT.ok;
       case "asks": {
         if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;

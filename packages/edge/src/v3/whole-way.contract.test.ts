@@ -1,3 +1,4 @@
+import { CLIENT_HEADER, CLIENT_VERSION } from "@kitshn/core/client";
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -614,7 +615,11 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         // `login` signs one second ahead.
         await sleep(1100);
         const { handle } = await post(headers, "capabilities", { version: 1 });
-        logins.set(email, { ...headers, "kitshn-login": handle });
+        logins.set(email, {
+          ...headers,
+          "kitshn-login": handle,
+          [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
+        });
       }
       return post(logins.get(email)!, route, body);
     }

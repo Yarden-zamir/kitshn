@@ -794,10 +794,11 @@ kitshn mcp
 kitshn requests [inbox] [--json]
 kitshn requests read <id> [--json]
 kitshn requests sharing-status <id> [--json]
-kitshn requests answer <id> <row> <approve|deny> [--json]
+kitshn requests answer <id> <row> deny [--json]
+kitshn requests answer <id> <row> approve --confirm <value> [--json]
 ~~~
 
-**Flags**  `--json`, `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--confirm <value>` (answer only), `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -811,7 +812,7 @@ kitshn requests answer <id> <row> <approve|deny> [--json]
 ~~~text
 kitshn requests
 kitshn requests read request-123
-kitshn requests answer request-123 row-1 approve
+kitshn requests answer request-123 row-1 approve --confirm 3f9ab2c4d5e6f708
 ~~~
 
 ### `asks` (npm and daemon)

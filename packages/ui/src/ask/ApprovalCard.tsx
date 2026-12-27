@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import { refusalText, type CardId } from "@kitshn/core/client";
+import { refusalText, runText, type CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -30,7 +30,6 @@ import {
   effectiveChoice,
   initialChoice,
   runNeedsYou,
-  runText,
   statusAt,
   targetName,
   wirePreview,

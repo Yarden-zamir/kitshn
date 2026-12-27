@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { CLIENT_VERSION } from "@kitshn/core/client";
 import { ATTEST_DEFAULT_TTL_MS, signAttestation, verifyAttestation } from "@kitshn/core/attest";
 import { type MachinePrivateKey, newMachineKey } from "@kitshn/core/machine";
 import { createServer } from "node:http";
@@ -887,7 +888,7 @@ async function agentUser(
   const asSubject = {
     "cf-access-client-id": "cid",
     "cf-access-client-secret": "sec",
-    "kitshn-client": "cli/1",
+    "kitshn-client": `cli/${CLIENT_VERSION}`,
     "x-kitshn-attest": token,
   };
   return { ...m, env, key, sent, token, asSubject };
