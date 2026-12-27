@@ -121,6 +121,8 @@ it("reads nothing in a hidden tab, and catches up when it returns", async () => 
   await waitFor(() => expect(result.current?.count).toBe(1));
   render(<MobileInbox opened="one" />);
   await screen.findByText("Approve once");
+  // The open request also asks for its share for a while, a moment after it is on screen.
+  await waitFor(() => expect(calls.mock.calls.map(([path]) => path)).toContain("/api/identity/offer"));
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   calls.mockClear();
   await act(async () => {
