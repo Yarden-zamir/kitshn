@@ -120,6 +120,8 @@ export interface IntrospectSource {
   readonly deployment: () => Deployment | null;
   /** The map with the shares that need several approvals, while combined approvals are on. */
   readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
+  /** The open requests that combined approvals keep (`openRequests`). */
+  readonly requests?: (viewer: MemberId) => Promise<Requests>;
   readonly flags: () => {
     readonly reconcileEnabled: boolean;
     readonly daemonUpgradeEnabled: boolean;
@@ -380,6 +382,7 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   wires: roomWires(scope, room),
 });
 
+type Requests = { readonly mine: StateSummary["myAsks"]; readonly toAnswer: StateSummary["asksToAnswer"] };
 const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
   const view = askView(ask, graph, now, { viewer });
   return {
@@ -405,6 +408,7 @@ export function readStateSummary(
   map?: PolicyMap,
   /** What the old requests go by, which know no share with several approvals. */
   asking = graph,
+  requests: Requests = { mine: [], toAnswer: [] },
 ): StateSummary {
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
@@ -452,10 +456,14 @@ export function readStateSummary(
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: answerableAsks(source.sql, asking, viewer, now).map((ask) =>
-      askSummary(ask, graph, now, viewer),
-    ),
-    myAsks: callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+    asksToAnswer: [
+      ...answerableAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+      ...requests.toAnswer,
+    ],
+    myAsks: [
+      ...callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+      ...requests.mine,
+    ],
   };
 }
 
@@ -976,9 +984,10 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           passive: true,
           requires: () => [],
-          run: async (context) =>
-            sampleSql(sql, "state.read", (measured) => {
-              const { memberId } = context.caller;
+          run: async (context) => {
+            const { memberId } = context.caller;
+            const requests = await source.requests?.(memberId);
+            return sampleSql(sql, "state.read", (measured) => {
               const graph = wholeGraph(sql);
               const map = source.map?.(memberId, context.now);
               return readStateSummary(
@@ -988,8 +997,10 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
                 context.now,
                 map,
                 graph,
+                requests,
               );
-            }),
+            });
+          },
         }),
       },
     },

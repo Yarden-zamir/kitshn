@@ -31,6 +31,7 @@ import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
+  openRequests,
   requestStatus,
   deployRequests,
   inTime,
@@ -710,6 +711,8 @@ const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenW
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
+/** So long the lists of open requests can miss that a share ended by its time. */
+const LISTS_KEPT_MS = 30_000;
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
@@ -985,6 +988,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
+  /** The lists of the last readers, until something is written. Agents read the map often, and each request costs rows. */
+  private listed = { changes: -1, until: 0, of: new Map<MemberId, ReturnType<typeof openRequests>>() };
+  /** The open requests that combined approvals keep, as `state.read` lists them. */
+  private async openRequestsOf(viewer: MemberId): Promise<ReturnType<typeof openRequests>> {
+    const none = { mine: [], toAnswer: [] };
+    const { sql } = this.ctx.storage;
+    const requests = this.combined()?.runtime.requests;
+    if (
+      !requests?.shown ||
+      !sql.exec("SELECT 1 FROM request_parents WHERE closed IS NULL LIMIT 1").toArray().length
+    )
+      return none;
+    await inTime(requests.prepare?.());
+    const now = Date.now();
+    const changes = store.totalChanges(sql);
+    // A share or a verification can also end by its time alone.
+    if (this.listed.changes !== changes || this.listed.until <= now)
+      this.listed = { changes, until: now + LISTS_KEPT_MS, of: new Map() };
+    const known = this.listed.of.get(viewer);
+    if (known) return known;
+    const show = requests.shown(viewer, null);
+    const found = show ? openRequests(sql, viewer, now, show) : none;
+    this.listed.of.set(viewer, found);
+    return found;
+  }
   /**
    * For what History reads of the requests of several people. null: combined approvals are off, or there are none. It
    * comes before the map is read, because it can wait for the login settings.
@@ -1099,6 +1127,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   caller.memberId,
                   now,
                   map,
+                  undefined,
+                  await this.openRequestsOf(caller.memberId),
                 )
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
@@ -3815,6 +3845,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
           : undefined,
+      requests: (viewer) => this.openRequestsOf(viewer),
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
         daemonUpgradeEnabled: this.bridge() !== null && this.createConnect()?.upgradeLegacy !== false,

@@ -34,6 +34,7 @@ import { isPerson } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
+import type { StateSummary } from "../shared/reads.ts";
 import {
   ASK_TTL_MS,
   COMPARES_MAP,
@@ -1219,6 +1220,53 @@ export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id
   return run ? { run: runState(run, restartOf(sql, id)) } : {};
 }
 
+/** An open request as `state.read` lists it, in the shape of an ordinary one. */
+export type OpenRequest = StateSummary["myAsks"][number];
+/** The open requests of this person, and those that wait for their answer. `show` looks at each, and writes nothing. */
+export function openRequests(
+  sql: SqlStorage,
+  viewer: MemberId,
+  now: number,
+  show: (id: string) => RequestView | null,
+): { readonly mine: readonly OpenRequest[]; readonly toAnswer: readonly OpenRequest[] } {
+  const mine: OpenRequest[] = [];
+  const toAnswer: OpenRequest[] = [];
+  const graph = loadGraph(sql);
+  const open = sql
+    .exec<{ id: string; caller: string }>(
+      "SELECT id, caller FROM request_parents WHERE closed IS NULL AND expires_at>? ORDER BY expires_at,id",
+      now,
+    )
+    .toArray();
+  for (const { id, caller } of open) {
+    // A change of shares on the map has no call, and its own page.
+    const review = operationReference(sql, id)?.review;
+    if (!review || (caller !== viewer && !review.readers.some((who) => leavesOf(graph, who).has(viewer))))
+      continue;
+    const view = show(id);
+    if (view?.state !== "pending") continue;
+    const { targetKind, targetId } = review.app
+      ? cardTarget(review.app.cardId)
+      : review.spec.requirements[0]!;
+    const request: OpenRequest = {
+      id,
+      callerName: nameOf(graph, view.caller),
+      approverName: view.rows.map(({ label }) => label).join(" and "),
+      op: view.op,
+      text: view.text,
+      effects: view.effects,
+      cardId: targetKind === "card" ? targetId : null,
+      roomId: targetKind === "room" ? targetId : null,
+      intent: null,
+      createdAt: view.expiresAt - ASK_TTL_MS,
+      expiresAt: view.expiresAt,
+    };
+    if (caller === viewer) mine.push(request);
+    else if (view.rows.some(({ actions }) => actions.length > 0)) toAnswer.push(request);
+  }
+  return { mine, toAnswer };
+}
+
 /** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
 export async function requestStatus(
   hooks: OperationHooks,
@@ -1289,7 +1337,7 @@ export async function requestStatus(
   return {
     askId: id as AskId,
     state,
-    askUrl: askUrl(host, id) + "?request=1",
+    askUrl: askUrl(host, id),
     op,
     text,
     intent: null,
