@@ -172,6 +172,11 @@
   padding: 12px;
   overflow: auto;
 }
+.inbox-asked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
 .inbox-pane:has(.decision) > .inbox-back {
   align-self: flex-start;
   flex: none;
