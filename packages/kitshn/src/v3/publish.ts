@@ -16,7 +16,7 @@ import {
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
-import { isRelativePath } from "@kitshn/core/paths";
+import { filesProblem, isRelativePath } from "@kitshn/core/paths";
 import {
   ADDRESS_IN_USE,
   RELEASE_CHANGED,
@@ -157,14 +157,18 @@ async function readSource(target: string, name: string): Promise<Source> {
   const problem = siteOutputProblem(folder, paths, undefined) ?? edgeSiteRulesProblem(folder, paths);
   if (problem) return fail(problem);
   const files: Files[number][] = [];
-  for (const path of paths.sort())
+  for (const path of paths)
     files.push({ path, contentType: contentType(path), sha256: await sha256(join(folder, path)) });
   // The address of a page of one file shows that file. Without a start page, the address of several shows "Not found."
   const listed = paths.length > 1 && paths.length < SITE_DROP_LIMIT && !paths.includes("index.html");
-  const start = listed ? madePage(filesPage(name, paths)) : null;
+  const start = listed ? madePage(filesPage(name, paths.toSorted())) : null;
+  if (start) files.push(start.file);
+  files.sort((a, b) => (a.path < b.path ? -1 : 1));
+  const wrong = filesProblem(files);
+  if (wrong) return fail(wrong);
   return {
     kind: dist ? "dist" : "folder",
-    files: start ? [start.file, ...files] : files,
+    files,
     body: async (path) =>
       start && path === "index.html" ? start.body : await openAsBlob(join(folder, path)),
     leftOut: leftOut.sort(),
@@ -419,8 +423,9 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       );
     // An address that somebody gave the page in the meantime wins over the one that this command planned.
     const hosts = configHostnames(card.configs["workload"]);
-    const host = page.host && hosts.length && !hosts.includes(page.host) ? null : page.host;
-    page = { ...page, name: card.title, roomId: card.roomId, host };
+    const moved = page.host !== null && hosts.length > 0 && !hosts.includes(page.host);
+    // Its request names the old address, so it cannot continue. No digest: the files go out with a new one.
+    page = { ...page, name: card.title, roomId: card.roomId, ...(moved ? { host: null, digest: "" } : {}) };
   } else {
     // Nothing is on the map yet, so a changed name or Room is still a change of the request.
     const name = (options.name ?? page?.name ?? defaultName(path)).trim() || "page";

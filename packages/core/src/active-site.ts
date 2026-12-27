@@ -23,7 +23,7 @@ import { siteContactProblem } from "./signed-in.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
-import { validFallback } from "./paths.ts";
+import { UPLOADS_DIR, validFallback } from "./paths.ts";
 import { MAX_UPLOAD_BYTES } from "./size.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
 import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
@@ -41,8 +41,6 @@ export const SiteSpaSchema = Schema.Union([
 
 /** Every runtime route lives below this prefix. No file of a release may start with it. */
 export const ACTIVE_PREFIX = "/_kitshn/";
-/** The same prefix as a relative upload path. */
-export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
 /** The path of the plain login app of a Site (`siteLogins`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
 /**
@@ -286,8 +284,6 @@ export const DEFAULT_LIST_LIMIT = 50;
 export { MAX_UPLOAD_BYTES };
 /** Maximum UTF-8 byte size for `site.export` and `site.import` snapshots. */
 export const MAX_EXPORT_BYTES = 16 * 1024 * 1024;
-/** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
-export const UPLOADS_DIR = "_uploads/";
 /** The query parameter that names the caller's principal id; a query may not declare it. */
 export const ME_PARAM = "me";
 

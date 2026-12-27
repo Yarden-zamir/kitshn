@@ -4,7 +4,7 @@
 import { siteFilePrefix } from "../kernel/site-file.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
-import { UPLOADS_DIR } from "@kitshn/core/active-site";
+import { UPLOADS_DIR } from "@kitshn/core/paths";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";

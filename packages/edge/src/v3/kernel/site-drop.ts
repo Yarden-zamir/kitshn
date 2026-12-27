@@ -15,8 +15,7 @@ import {
   type RoomId,
 } from "@kitshn/core";
 import { createHmac } from "node:crypto";
-import { isRelativePath } from "@kitshn/core/paths";
-import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
+import { filesProblem } from "@kitshn/core/paths";
 import { OpFailure, type Caller } from "./op.ts";
 import { fingerprint } from "./asks.ts";
 import { replacedBy } from "./ask-state.ts";
@@ -102,7 +101,7 @@ export function bindDrop(
       canonicalJson({ name, roomId, siteDrop, placeId: null, capabilities: { workload } })
   )
     throw new OpFailure("invalid", "Create an empty edge Site for this drop.");
-  const problem = fileProblem(siteDrop.files);
+  const problem = filesProblem(siteDrop.files);
   if (problem) throw new OpFailure("invalid", problem);
   const previous = findDrop(sql, caller.memberId, siteDrop.requestId);
   if (
@@ -138,24 +137,6 @@ export function bindDrop(
       pruneAt(sql, card, store.getAsk(sql, ask)?.expiresAt ?? now);
     }
   };
-}
-
-export function fileProblem(files: Draft["siteDrop"]["files"]) {
-  if (new TextEncoder().encode(JSON.stringify(files)).length > 1024 * 1024)
-    return "The Site file manifest exceeds 1 MiB.";
-  let previous = "";
-  for (const { path } of files) {
-    if (
-      path <= previous ||
-      !isRelativePath(path) ||
-      path.split("/").some((segment) => segment.startsWith(".")) ||
-      path.startsWith(RESERVED_UPLOAD_PREFIX) ||
-      path.startsWith(UPLOADS_DIR)
-    )
-      return "Use unique, sorted, visible Site paths outside reserved directories.";
-    previous = path;
-  }
-  return null;
 }
 
 export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint8Array, card?: Card | null) {

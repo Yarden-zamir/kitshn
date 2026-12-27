@@ -1,5 +1,5 @@
 // The account requests of `?demo=1`: the same list that an installation with sign-in serves, with a fake authority.
-import { line, type RequestResponse, type RequestView } from "@kitshn/core/client";
+import { endText, line, type RequestResponse, type RequestView } from "@kitshn/core/client";
 import type { RequestSource } from "./RequestInbox.tsx";
 
 const MINUTE = 60_000;
@@ -72,6 +72,50 @@ const seeded = (now: number): RequestView[] => [
     ],
   },
 ];
+
+/** What the person of the demo asked: one waits for somebody, and one for them to do it again. */
+const asked = (now: number): RequestView[] => {
+  const until = now + 30 * 24 * 60 * MINUTE;
+  const headline = `Kim can use Recipes, ${endText(until)}.`;
+  const row = (label: string, answered: boolean) => ({
+    id: label,
+    kind: "approval" as const,
+    label,
+    answered,
+    validUntil: null,
+    actions: [],
+    nonce: null,
+  });
+  const base = {
+    installation: "home",
+    caller: account.member,
+    originDevice: null,
+    effects: [],
+    expiresAt: now + 25 * MINUTE,
+  };
+  return [
+    {
+      ...base,
+      id: "request-asked",
+      op: "wire.set",
+      target: "Recipes",
+      text: "give kim use on the card recipes",
+      decision: { headline, lines: [line.change(headline)], undo: "history", access: { until } },
+      state: "pending",
+      rows: [row("Dana", true), row("Robin", false)],
+    },
+    {
+      ...base,
+      id: "request-approved",
+      op: "card.move",
+      target: "Trek planning",
+      text: "move the card trek-planning to the Room Trips",
+      decision: { headline: null, lines: [], undo: "history", access: "none" },
+      state: "ready",
+      rows: [row("Dana", true), row("Robin", true)],
+    },
+  ];
+};
 
 /** Not in the list: `/ask/request-run?demo=1&request=1` shows what happens with the workflow run that asked. */
 const answered = (now: number): RequestView => ({
@@ -239,6 +283,7 @@ export function demoRequests(): RequestSource {
   const now = Date.now();
   let requests = [
     ...seeded(now),
+    ...asked(now),
     answered(now),
     ran(now),
     ...[
@@ -265,6 +310,11 @@ export function demoRequests(): RequestSource {
       return ended
         ? "Chrome on a Mac is signed out. What the request did stays. Undo it by hand."
         : "Chrome on a Mac is signed out, and the request is closed.";
+    },
+    takeBack: async (id) => {
+      requests = requests.map((request) =>
+        request.id === id ? { ...request, state: "cancelled" as const } : request,
+      );
     },
     reconnect: async () => {},
   };

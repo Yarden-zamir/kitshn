@@ -13,7 +13,7 @@ import {
   type CardId,
   type Graph,
 } from "@kitshn/core";
-import { UPLOADS_DIR } from "@kitshn/core/active-site";
+import { UPLOADS_DIR } from "@kitshn/core/paths";
 import type { StorageKind, StorageParts } from "@kitshn/core/usage";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";

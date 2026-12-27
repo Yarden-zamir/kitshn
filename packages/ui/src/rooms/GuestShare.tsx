@@ -22,7 +22,7 @@ import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
 import { gateOptionsOf, gateOf, kernelGate } from "./impact.ts";
-import { titleOf } from "./sharing.ts";
+import { limits, titleOf } from "./sharing.ts";
 
 export type ShareInput = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">["wires"][number];
@@ -198,6 +198,7 @@ export function useGuestShare(props: {
           <p>
             {CAN[input.level]} <bdi>{titleOf(graph, input)}</bdi> {endText(input.endsAt, input.timeZone)}
           </p>
+          {limits(graph, input) && <p>{limits(graph, input)}</p>}
         </div>
         {notes.map((note) => (
           <p className="share-warning" key={note.kind + ("address" in note ? note.address : "")}>
@@ -271,7 +272,9 @@ export function useGuestShare(props: {
       <div className="share-note" key={request.requestId}>
         <p>
           Share with <Address address={guestOf(request.input)} /> · {request.input.level} ·{" "}
-          {endText(request.input.endsAt, request.input.timeZone)}
+          {[endText(request.input.endsAt, request.input.timeZone), limits(graph, request.input)]
+            .filter(Boolean)
+            .join(" · ")}
           {request.lost && " · the reply was lost"}
         </p>
         <div className="share-line">
