@@ -31,6 +31,8 @@ import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
+  openRequests,
+  requestAsAsk,
   requestStatus,
   deployRequests,
   inTime,
@@ -707,6 +709,9 @@ const TokenWaits = Schema.Record(
 type TokenWaits = typeof TokenWaits.Type;
 const decodeTokenWaits = Schema.decodeUnknownOption(Schema.fromJsonString(TokenWaits));
 
+/** So long the lists of open requests can miss that a share ended by its time. */
+const LISTS_KEPT_MS = 30_000;
+
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `release.upload`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
@@ -985,6 +990,35 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       takeBack: (...call) => announced(() => requests.takeBack(...call)),
     };
   }
+  /** The lists of the last readers, until something is written. Agents read the map often, and each request costs rows. */
+  private listed = { changes: -1, until: 0, of: new Map<MemberId, ReturnType<typeof openRequests>>() };
+  /** The open requests that combined approvals keep, as `state.read` lists them. */
+  private async openRequestsOf(viewer: MemberId): Promise<ReturnType<typeof openRequests>> {
+    const none = { mine: [], toAnswer: [] };
+    const { sql } = this.ctx.storage;
+    const requests = this.combined()?.runtime.requests;
+    if (
+      !requests?.shown ||
+      !sql.exec("SELECT 1 FROM request_parents WHERE closed IS NULL LIMIT 1").toArray().length
+    )
+      return none;
+    await inTime(requests.prepare?.());
+    const now = Date.now();
+    const changes = store.totalChanges(sql);
+    // A share or a verification can also end by its time alone.
+    if (this.listed.changes !== changes || this.listed.until <= now)
+      this.listed = { changes, until: now + LISTS_KEPT_MS, of: new Map() };
+    const known = this.listed.of.get(viewer);
+    if (known) return known;
+    const show = requests.shown(viewer, null);
+    const found = show ? openRequests(sql, viewer, now, show) : none;
+    this.listed.of.set(viewer, found);
+    this.listed.until = Math.min(
+      this.listed.until,
+      ...[...found.mine, ...found.toAnswer].map(({ expiresAt }) => expiresAt),
+    );
+    return found;
+  }
   /**
    * For what History reads of the requests of several people. null: combined approvals are off, or there are none. It
    * comes before the map is read, because it can wait for the login settings.
@@ -1078,6 +1112,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new Error("Invalid identity dispatch");
 
         if (name === READ_MAP || name === "state.access") {
+          // Before the map is read, because it can wait for the login settings.
+          const requests = name === READ_MAP ? await this.openRequestsOf(caller.memberId) : undefined;
           const now = s.now();
           const map = policyMap(identitySnapshot(s.sql), caller.memberId, now);
           if (
@@ -1099,6 +1135,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   caller.memberId,
                   now,
                   map,
+                  undefined,
+                  requests,
                 )
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
@@ -3815,6 +3853,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
           : undefined,
+      requests: (viewer) => this.openRequestsOf(viewer),
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
         daemonUpgradeEnabled: this.bridge() !== null && this.createConnect()?.upgradeLegacy !== false,
@@ -6952,7 +6991,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
-      const ask = store.getAsk(sql, path.slice(ASKS_PREFIX.length));
+      const askId = path.slice(ASKS_PREFIX.length);
+      const ask = store.getAsk(sql, askId);
+      const combined = ask === null ? this.combined() : null;
+      const request =
+        combined &&
+        (await requestStatus(combined.hooks, memberId, askId, this.deployment()?.host ?? null, true));
+      if (request) return Response.json(requestAsAsk(request));
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
       if (
         ask === null ||

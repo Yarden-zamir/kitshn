@@ -34,6 +34,7 @@ import { isPerson } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
+import type { StateSummary } from "../shared/reads.ts";
 import {
   ASK_TTL_MS,
   COMPARES_MAP,
@@ -77,6 +78,7 @@ import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
+import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
@@ -1213,10 +1215,75 @@ export function requestCommand(
   };
 }
 
+/** The Room that the card or Folder of this request goes to, or null. What moves is its first target. */
+export function movesTo(sql: SqlStorage, { id, op }: Pick<RequestView, "id" | "op">): string | null {
+  if (op !== "card.move" && op !== "room.move") return null;
+  const to = operationReference(sql, id)?.review.spec.requirements[1];
+  return to?.targetKind === "room" ? to.targetId : null;
+}
+
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */
 export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id" | "state">) {
   const run = state === "ready" ? operationReference(sql, id)?.run : undefined;
   return run ? { run: runState(run, restartOf(sql, id)) } : {};
+}
+
+/** An open request as `state.read` lists it, in the shape of an ordinary one. */
+export type OpenRequest = StateSummary["myAsks"][number];
+/** The open requests of this person, and those that wait for their answer. `show` looks at each, and writes nothing. */
+export function openRequests(
+  sql: SqlStorage,
+  viewer: MemberId,
+  now: number,
+  show: (id: string) => RequestView | null,
+): { readonly mine: readonly OpenRequest[]; readonly toAnswer: readonly OpenRequest[] } {
+  const mine: OpenRequest[] = [];
+  const toAnswer: OpenRequest[] = [];
+  const graph = loadGraph(sql);
+  const shown = shownGraph(graph, viewer, now);
+  const open = sql
+    .exec<{ id: string; caller: string }>(
+      "SELECT id, caller FROM request_parents WHERE closed IS NULL AND expires_at>? ORDER BY expires_at,id",
+      now,
+    )
+    .toArray();
+  // Somebody who read it can be gone by now.
+  const isFor = (who: MemberId) => graph.members.has(who) && leavesOf(graph, who).has(viewer);
+  const read = (id: string, caller: string) => {
+    // A change of shares on the map has no call, and names its target itself.
+    const review = operationReference(sql, id)?.review;
+    if (review && caller !== viewer && !review.readers.some(isFor)) return;
+    const view = show(id);
+    if (view?.state !== "pending") return;
+    const [kind, ...rest] = view.target.split(", ")[0]!.split(":");
+    const { targetKind, targetId } = review?.app
+      ? cardTarget(review.app.cardId)
+      : (review?.spec.requirements[0] ?? { targetKind: kind, targetId: rest.join(":") });
+    const request: OpenRequest = {
+      id,
+      callerName: nameOf(shown, view.caller),
+      approverName: view.rows.map(({ label }) => label).join(" and "),
+      op: view.op,
+      text: view.text,
+      effects: view.effects,
+      cardId: targetKind === "card" ? targetId : null,
+      roomId: targetKind === "room" ? targetId : null,
+      intent: null,
+      createdAt: view.expiresAt - ASK_TTL_MS,
+      expiresAt: view.expiresAt,
+    };
+    if (caller === viewer) mine.push(request);
+    else if (view.rows.some(({ actions }) => actions.length > 0)) toAnswer.push(request);
+  };
+  for (const { id, caller } of open)
+    try {
+      read(id, caller);
+    } catch (error) {
+      if (dailyLimit(error)) throw error;
+      // One that does not read must not hide the map. An error can hold a name, so the log gets only its kind.
+      console.error(`state.read skips the request ${id}: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  return { mine, toAnswer };
 }
 
 /** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
@@ -1225,12 +1292,16 @@ export async function requestStatus(
   viewer: MemberId,
   id: string,
   host: string | null,
+  /** Looks, and writes nothing, also if it finds that the request ended. */
+  still = false,
 ): Promise<OpOutput<"ask.read"> | null> {
   const { sessions } = hooks;
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
   await sessions.preparePlanning();
   const identity = { memberId: viewer, plugin: null, preview: false };
-  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }, still).promptView(
+    id,
+  );
   if (!page) return null;
   const graph = loadGraph(sessions.sql);
   const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id, page.state);
@@ -1289,7 +1360,7 @@ export async function requestStatus(
   return {
     askId: id as AskId,
     state,
-    askUrl: askUrl(host, id) + "?request=1",
+    askUrl: askUrl(host, id),
     op,
     text,
     intent: null,
@@ -1314,6 +1385,22 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
+/** The same for `GET /api/asks/<askId>`, which `ask-status` of the daemon reads. `request` tells `/ask/<askId>` that it has the page of combined approvals. */
+export const requestAsAsk = ({ askId, answer, state, ...request }: Status) => ({
+  request: true as const,
+  id: askId,
+  state,
+  op: request.op,
+  text: request.text,
+  callerName: request.callerName,
+  approverName: request.approverName,
+  answeredBy: answer?.byName ?? null,
+  answeredByName: answer?.byName ?? null,
+  requestedDuration: request.requestedDuration,
+  chosenDuration: answer?.duration ?? null,
+  createdAt: request.createdAt,
+  expiresAt: request.expiresAt,
+});
 /** The operations that give a code, which rests on its approval until somebody uses it. */
 export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
 /** What became of the code that a request gave. */

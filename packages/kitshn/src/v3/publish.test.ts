@@ -228,14 +228,13 @@ function answer(call: Recorded): Reply {
       } else request.state = "confirmed";
       return run(report(request));
     }
-    case "ask.read":
+    case "ask.read": {
       if (readFailures.length) return readFailures.shift()!;
+      const state = requests.find((each) => each.askId === input.askId)?.state;
       return run(
-        askReply(
-          input.askId,
-          requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "retryExact",
-        ),
+        askReply(input.askId, state === "denied" ? "denied" : state === "asked" ? "wait" : "retryExact"),
       );
+    }
     case "ask.cancel": {
       const request = requests.find((each) => each.askId === input.askId)!;
       if (request.state !== "asked") return refuse("The Ask is no longer pending.");
@@ -420,6 +419,7 @@ describe("kitshn publish", () => {
       files(REPORT);
       const waiting = publish(["report", "--wait-for-approval"]);
       while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
+      await new Promise((done) => setTimeout(done, 60));
       decide("staging");
       expect(await waiting).toBe(EXIT.ok);
       expect(out).toEqual(["https://report.example.com"]);

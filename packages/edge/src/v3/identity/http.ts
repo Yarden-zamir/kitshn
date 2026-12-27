@@ -20,7 +20,7 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { howItEnded, requestCommand } from "../kernel/operation-requests.ts";
+import { howItEnded, movesTo, requestCommand } from "../kernel/operation-requests.ts";
 import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
@@ -187,6 +187,13 @@ function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body
     installation: viewer.installation,
     member: viewer.member,
     requests: views,
+    // Apart from the requests: a command line approves none that has a part which it does not know.
+    moves: Object.fromEntries(
+      views.flatMap((view) => {
+        const to = view.state === "pending" ? movesTo(s.sql, view) : null;
+        return to === null ? [] : [[view.id, to]];
+      }),
+    ),
     sessions,
     devices,
     bound: actor.device,

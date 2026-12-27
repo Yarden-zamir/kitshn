@@ -23,7 +23,7 @@ import { Toast } from "../primitives/Toast.tsx";
 /** The request that a notification named. */
 export interface OpenedAsk {
   readonly id: AskId;
-  /** A request of the account (`?request=1`), not an approval of a card or Room. */
+  /** Combined approvals keep it. Its address does not say so, so this can come with `read`. */
   readonly account: boolean;
   /** The queue was read after the tap, so a request that is not in it is closed. */
   readonly read: boolean;
@@ -93,9 +93,10 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
   const [picked, pick] = useState<{ readonly id: string; readonly account: boolean } | null>(
     () => opened ?? (items.length === 1 ? items[0]! : null),
   );
+  const account = picked?.account || (picked?.id === opened?.id && opened?.account);
   const others = items.filter((item) => item.id !== picked?.id).length;
   const reading =
-    picked !== null && !picked.account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
+    picked !== null && !account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
   const back = () => pick(null);
 
   return (
@@ -129,7 +130,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                 ‹ All requests ({others} more)
               </Button>
             )}
-            {picked.account ? (
+            {account ? (
               identity ? (
                 <WebInbox
                   key={picked.id}

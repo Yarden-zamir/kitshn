@@ -301,14 +301,22 @@ export class Identity {
     this.assertAccount(data);
     const { origin, installation, member } = this.account;
     check(data.origin === origin && data.installation === installation && data.member === member);
-    const { requests, devices: list } = data;
+    const { requests, devices: list, moves } = data;
     check(
       Array.isArray(requests) &&
         requests.every((item): item is RequestView => request(item, installation)) &&
         unique(requests) &&
         devices(list),
     );
-    return { origin, installation, member, requests, devices: list };
+    return {
+      origin,
+      installation,
+      member,
+      requests,
+      devices: list,
+      /** Where the card or Folder of a request goes, by the request. An older kitshn sends none. */
+      moves: isRecord(moves) ? moves : {},
+    };
   };
   async challenge(purpose: string, response: RequestResponse | null, extra: object, signal: AbortSignal) {
     const data = await this.send("challenge", { purpose, response, ...extra }, signal);
