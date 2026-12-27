@@ -502,7 +502,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
         capabilities: { workload: { driver: "site", hostname: null, name } },
         siteDrop: { requestId, source: source.kind, hostname: host, files: source.files },
       });
-      if (host && !answer.ok && "error" in answer && answer.error.message === ADDRESS_IN_USE) {
+      if (host && !answer.ok && "error" in answer && answer.error.message.startsWith(ADDRESS_IN_USE)) {
         const zone = host.slice(host.indexOf(".") + 1);
         saved = save({ ...saved, requestId: randomUUID(), host: nextHost(name, zone, client.server, host) });
         continue;
