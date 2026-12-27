@@ -154,6 +154,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
       },
       () => [...this.#sockets].map(liveSocket),
     );
+    while (this.data.flatten());
     this.bucket = folderBucket(join(folder, "uploads"), cardId);
     this.#outbox = {
       exec(text, ...params) {

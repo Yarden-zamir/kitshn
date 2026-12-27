@@ -1521,7 +1521,8 @@ export function nestsDeeper(value: unknown, max: number): boolean {
     for (const each of level) {
       if (typeof each !== "object" || each === null) continue;
       if (depth === max) return true;
-      for (const part of Object.values(each))
+      // A list directly: `Object.values` of a long one is slow in Bun.
+      for (const part of Array.isArray(each) ? each : Object.values(each))
         if (typeof part === "object" && part !== null) inside.push(part);
     }
     level = inside;
@@ -1981,7 +1982,7 @@ export interface SiteImport {
 
 /**
  * Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. `depth`: a Site that
- * moves also brings values from before the limit.
+ * moves brings its values as they are, also those from before a limit.
  */
 export function importProblem(snapshot: SiteImport, depth = MAX_VALUE_DEPTH): string | null {
   if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > MAX_EXPORT_BYTES)

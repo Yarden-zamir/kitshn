@@ -11,12 +11,12 @@ import {
   MAX_VALUE_DEPTH,
   PatchDepthError,
   compileQuery,
+  depthProblem,
   encodeValue,
   importProblem,
-  isJsonObject,
   meets,
-  nestsDeeper,
   mergePatch,
+  nestsDeeper,
   personalScope,
   receives,
   rowData,
@@ -169,30 +169,34 @@ export const DATA_SCHEMAS = [
   // row, so the share of a person costs no row of its own.
   "CREATE TABLE IF NOT EXISTS site_receipts_signed_in (id INTEGER PRIMARY KEY CHECK(id = 1), day TEXT NOT NULL, writes INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
-  // The values that `#flatten` looks for. Any other value has no entry, so a write costs nothing more.
+  // The values that `flatten` looks for. Any other value has no entry, so a write costs nothing more.
   "CREATE INDEX IF NOT EXISTS site_deep_rows ON rows (id) WHERE NOT json_valid(data_json)",
   "CREATE INDEX IF NOT EXISTS site_deep_kv ON kv (key) WHERE NOT json_valid(value_json)",
 ] as const;
 
-/** What a value from before `MAX_VALUE_DEPTH` nests at most, after `#flatten`. */
-export const STORED_DEPTH = 1000;
+/** So many values one run of `flatten` changes. */
+const FLATTEN_PART = 250;
 
-/** The JSON text of a value with each part that nests too deep as the text of its JSON. */
+/**
+ * The JSON text of a value, with each part that stands below `MAX_VALUE_DEPTH` as the text of its JSON. Nothing else of
+ * the value changes, also where the text of the whole gets larger than a value may be.
+ */
 function flatJson(value: Json): string {
   const flat = (cut?: number) => {
-    const part = (each: Json, depth: number): Json =>
-      nestsDeeper(each, depth) ? JSON.stringify(each).slice(0, cut) : each;
-    return JSON.stringify(
-      isJsonObject(value)
-        ? Object.fromEntries(
-            Object.entries(value).map(([name, each]) => [name, part(each, MAX_VALUE_DEPTH - 1)]),
-          )
-        : part(value, MAX_VALUE_DEPTH),
-    );
+    const part = (each: Json, left: number): Json => {
+      if (typeof each !== "object" || each === null) return each;
+      if (left === 0) return JSON.stringify(each).slice(0, cut);
+      return Array.isArray(each)
+        ? each.map((one: Json) => part(one, left - 1))
+        : Object.fromEntries(Object.entries(each).map(([name, one]) => [name, part(one as Json, left - 1)]));
+    };
+    return JSON.stringify(part(value, MAX_VALUE_DEPTH));
   };
+  const fits = (json: string) => UTF8.encode(json).byteLength <= MAX_VALUE_BYTES;
   const whole = flat();
-  // As text it can grow past the limit of a value, and an import refuses that.
-  return UTF8.encode(whole).byteLength > MAX_VALUE_BYTES ? flat(1000) : whole;
+  if (fits(whole)) return whole;
+  const short = flat(1000);
+  return fits(short) ? short : whole;
 }
 
 const MAX_PENDING_UPLOADS = 32;
@@ -351,6 +355,7 @@ export class SiteData {
   /** The last attachment answer of each polled upload, keyed by the connection's change count. */
   readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
+  #deep = false;
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
@@ -400,37 +405,58 @@ export class SiteData {
           `CREATE TRIGGER IF NOT EXISTS site_${table}_revision_${event.split(" ")[0]} AFTER ${event} ON ${table} WHEN ${condition} BEGIN UPDATE ${table} SET revision='r'||lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END`,
         );
     }
-    this.#flatten();
+    this.flatten();
   }
 
-  /** Values from before `MAX_VALUE_DEPTH`: the deep part of one becomes text, and its owner reads or deletes it as any other. */
-  #flatten() {
-    for (const [table, column] of [
-      ["rows", "data_json"],
-      ["kv", "value_json"],
-    ] as const) {
-      const next = `SELECT rowid AS at, ${column} AS json FROM ${table} INDEXED BY site_deep_${table}
-        WHERE NOT json_valid(${column}) AND rowid > ? ORDER BY rowid LIMIT 1`;
-      let last = 0;
-      for (;;) {
-        const [found] = this.sql.all<{ at: number; json: string }>(next, last);
-        if (!found) break;
-        last = found.at;
-        try {
-          const json = flatJson(JSON.parse(found.json) as Json);
-          const save = () =>
-            this.sql.all(`UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`, json, found.at);
+  /**
+   * Values from before `MAX_VALUE_DEPTH`: the deep part of one becomes text, and its owner reads or deletes it as any
+   * other. It takes `FLATTEN_PART` of them at a time, so a start ends however many there are. Whether more are left.
+   */
+  flatten(): boolean {
+    let found = 0;
+    let done = 0;
+    this.sql.transaction(() => {
+      for (const [table, column] of [
+        ["rows", "data_json"],
+        ["kv", "value_json"],
+      ] as const) {
+        // The numbers first, in one read: each changed value leaves this index.
+        const deep = this.sql.all<{ at: number }>(
+          `SELECT rowid AS at FROM ${table} INDEXED BY site_deep_${table} WHERE NOT json_valid(${column}) LIMIT ?`,
+          FLATTEN_PART - found,
+        );
+        found += deep.length;
+        for (const { at } of deep)
           try {
-            save();
-          } catch {
-            this.#dropFieldIndexes();
-            save();
+            this.#flattenOne(table, column, at);
+            done++;
+          } catch (error) {
+            // The Site opens anyway.
+            console.error(`v3 site: a value of ${table} stays as it was`, error);
           }
-        } catch (error) {
-          // The Site opens anyway.
-          console.error(`v3 site: a value of ${table} stays as it was`, error);
-        }
       }
+    });
+    // Without progress another part would only fail again. The next start tries once more.
+    return (this.#deep = found === FLATTEN_PART && done > 0);
+  }
+  /** Whether `flatten` has more to do. */
+  get deep(): boolean {
+    return this.#deep;
+  }
+  #flattenOne(table: string, column: string, at: number) {
+    const [found] = this.sql.all<{ json: string }>(
+      `SELECT ${column} AS json FROM ${table} WHERE rowid=?`,
+      at,
+    );
+    const json = flatJson(JSON.parse(found!.json) as Json);
+    const save = () =>
+      this.sql.all(`UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`, json, at);
+    try {
+      save();
+    } catch (error) {
+      if (!String(error).includes("malformed JSON")) throw error;
+      this.#dropFieldIndexes();
+      save();
     }
   }
 
@@ -488,6 +514,8 @@ export class SiteData {
           message: `This scope already holds the maximum of ${MAX_KEYS_PER_SCOPE} keys.`,
         };
     }
+    if (change.kind === "patch" && nestsDeeper(change.patch, MAX_VALUE_DEPTH))
+      return { ok: false, reason: "invalid", message: depthProblem() };
     let value: Json;
     try {
       value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
@@ -495,7 +523,8 @@ export class SiteData {
       if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
       throw error;
     }
-    const encoded = encodeValue(value);
+    // What a patch brings keeps its level, so a deeper part was there before and stays.
+    const encoded = encodeValue(value, change.kind === "patch" ? Infinity : undefined);
     if ("problem" in encoded) return { ok: false, reason: encoded.reason, message: encoded.problem };
     const entry = {
       revision: revision(),
@@ -629,7 +658,7 @@ export class SiteData {
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
         const data = stored["data_json"];
         if (typeof data !== "string") return `An existing row in ${collection} has no JSON text.`;
-        const checked = rowData(JSON.parse(data), shape, STORED_DEPTH);
+        const checked = rowData(JSON.parse(data), shape, Infinity);
         const problem = "problem" in checked ? checked.problem : null;
         if (problem) return `An existing row in ${collection} does not match. ${problem}`;
       }
@@ -918,6 +947,8 @@ export class SiteData {
       );
       return { ok: true, row: null };
     }
+    if (nestsDeeper(change.patch, MAX_VALUE_DEPTH))
+      return { ok: false, reason: "invalid", message: depthProblem() };
     let value: Json;
     try {
       value = mergePatch(current.data, change.patch);
@@ -925,7 +956,7 @@ export class SiteData {
       if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
       throw error;
     }
-    const data = rowData(value, write.shape);
+    const data = rowData(value, write.shape, Infinity);
     if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
     const invalid = this.#shapeProblem(collection, data.data);
     if (invalid) return { ok: false, reason: "invalid", message: invalid };

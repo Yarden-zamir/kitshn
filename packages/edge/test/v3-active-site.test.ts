@@ -3113,7 +3113,7 @@ describe("the depth of a value", () => {
           body: refused,
         });
     }
-    // A patch has its smaller limit, and what it makes of the value has this one.
+    // Objects of a patch have their smaller limit, and all of it has this one.
     expect((await send("state", "PATCH", text(5000))).status).toBe(400);
     const list = await json(
       await visit(host, "/_kitshn/data/notes?where=" + encodeURIComponent('{"m":1}'), emails.ana),

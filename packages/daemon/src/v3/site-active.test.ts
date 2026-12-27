@@ -1,3 +1,5 @@
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core/client";
 import {
@@ -23,6 +25,56 @@ describe("Bun Active Site", () => {
 
   it("returns the same pages with and without a compound index across value types", () => {
     checkCompoundIndexes(new MachineSiteBackend(tempFolder(), C("board")).data);
+  });
+
+  it("shows the parts of older values below level 100 as text, at each start, and patches beside them", () => {
+    const folder = tempFolder();
+    const lists = (levels: number, inside = "") => "[".repeat(levels) + inside + "]".repeat(levels);
+    const first = new MachineSiteBackend(folder, C("board"));
+    first.close();
+    // As a version from before the limit stored them. A Mac reads 800 levels in SQL, and Linux 1,000.
+    const db = new Database(join(folder, "site.db"));
+    const add = db.prepare("INSERT INTO rows VALUES('notes',?,?,1,NULL,?,1,'r0')");
+    for (let n = 0; n < 600; n++) add.run("deep" + n, `{"m":${lists(1500)},"n":${n}}`, n);
+    add.run("kept", `{"old":${lists(400)},"n":-1}`, 1000);
+    db.prepare("INSERT INTO kv VALUES('shared','state',?,1,1,NULL,'r0')").run(`{"old":${lists(400)},"n":1}`);
+    db.close();
+
+    const backend = new MachineSiteBackend(folder, C("board"));
+    onTestFinished(() => backend.close());
+    const { data } = backend;
+    expect(data.deep).toBe(false);
+    const list = (n: number) =>
+      data.listRows({
+        collection: "notes",
+        scope: "all",
+        principalId: null,
+        where: [{ field: "n", value: n }],
+        sort: { by: { field: "n" }, dir: "asc" },
+        indexes: ["n"],
+        limit: 10,
+        cursor: null,
+      });
+    const text = JSON.parse(lists(99, JSON.stringify(lists(1401)))) as unknown;
+    expect(list(599)).toMatchObject({ rows: [{ id: "deep599", data: { m: text, n: 599 } }] });
+    expect(list(-1)).toMatchObject({ rows: [{ id: "kept", version: 1 }] });
+    const patch = { kind: "patch", patch: { n: 7 } } as const;
+    expect(
+      data.write({ scope: "shared", key: "state", change: patch, ifMatch: null, by: null }),
+    ).toMatchObject({
+      ok: true,
+      entry: { value: { old: JSON.parse(lists(400)), n: 7 } },
+    });
+    const guard = { caller: { level: "control", principalId: null }, allow: "use", read: "view" } as const;
+    expect(
+      data.writeRow({
+        collection: "notes",
+        change: { ...patch, id: "kept" },
+        guard,
+        indexes: ["n"],
+        ifMatch: null,
+      }),
+    ).toMatchObject({ ok: true, row: { data: { n: 7 } } });
   });
 
   it.each(scenarios)("applies the shared policy to $identity", async (scenario) => {
