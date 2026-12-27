@@ -58,6 +58,7 @@ export type Answer = {
   readonly validUntil: number;
   /** Who had this Member then (`Sessions.holder`). An older answer has none, and so has one of no person. */
   readonly holder?: string;
+  readonly without?: "shares";
 };
 export type Row = Requirement & { readonly nonce: string; readonly answer: Answer | null };
 export type Attempt = {

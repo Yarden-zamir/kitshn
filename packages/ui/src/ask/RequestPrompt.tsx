@@ -1,4 +1,5 @@
 import {
+  canLeaveShares,
   commandLines,
   visibleText,
   DATA_WORDS,
@@ -272,6 +273,7 @@ function Review(props: RequestPromptProps) {
   /** The person can close it or sign that login out, as long as one of them is left to do. */
   const disownable = foreign && (open || request.login.ended !== true);
   /** Nothing is left for this person, and others still have to answer. */
+  const bare = request.rows.find((row) => row.without === "shares");
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
@@ -394,9 +396,14 @@ function Review(props: RequestPromptProps) {
         total: approvals.length,
       }}
       notice={
-        submission === "failed" && (
+        (submission === "failed" && (
           <div role="alert">Response unconfirmed. Check the details before trying again.</div>
-        )
+        )) ||
+        (bare && !ended && (
+          <div role="status">
+            <RequestText value={bare.label} /> leaves out the shares, so the app comes without them.
+          </div>
+        ))
       }
       outcome={
         text
@@ -441,8 +448,8 @@ function Review(props: RequestPromptProps) {
               ? { key: "busy", content: "Checking your response…" }
               : null
       }
-      actions={rows.flatMap((row) =>
-        row.choices.map((action) => ({
+      actions={rows.flatMap((row) => [
+        ...row.choices.map((action) => ({
           label:
             action === "approve" && stands
               ? "Approve"
@@ -454,7 +461,24 @@ function Review(props: RequestPromptProps) {
           disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
-      )}
+        ...(row.choices.includes("approve") && canLeaveShares(request) && !bare
+          ? [
+              {
+                label: "Make it, without the shares",
+                needsReading: true,
+                disabled: disowning,
+                run: () =>
+                  void respond({
+                    requestId: request.id,
+                    rowId: row.id,
+                    nonce: row.nonce!,
+                    action: "approve",
+                    without: "shares",
+                  }),
+              },
+            ]
+          : []),
+      ])}
       details={
         <>
           {/* The page cuts a long one. */}

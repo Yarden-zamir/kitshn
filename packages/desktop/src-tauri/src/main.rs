@@ -126,6 +126,8 @@ struct Answer {
     row_id: String,
     nonce: String,
     action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    without: Option<String>,
 }
 fn review(inbox: &Inbox, reviewed: &Request, response: &Answer) -> Result<()> {
     if response.request_id == reviewed.id

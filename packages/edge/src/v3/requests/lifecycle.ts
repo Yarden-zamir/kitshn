@@ -18,6 +18,7 @@ import type {
   Review,
   Row,
 } from "./authority.ts";
+import { canLeaveShares } from "@kitshn/core/client";
 import type { RequestAction, RequestResponse, RequestState, RequestView } from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -460,6 +461,7 @@ export class Requests {
           validUntil: row.answer?.validUntil ?? null,
           actions: choices,
           nonce: choices.length ? row.nonce : null,
+          ...(row.answer?.without && { without: row.answer.without }),
         };
       });
       // The lines are for whoever decides. The caller of an ordinary request does not read them either.
@@ -515,6 +517,8 @@ export class Requests {
       if (row && complete(row)) return no("already-answered");
       if (!row || row.nonce !== response.nonce) return no("request-changed");
       if (verifies(row) && response.action === "verify" && !canVerify(review)) return no("approvals-first");
+      if (response.without && (response.action !== "approve" || !canLeaveShares(review)))
+        return no("request-changed");
       if (!this.allowed(review, row, actor, response.action)) return no("not-an-approver");
       return { value: visit(review, row) };
     });
@@ -538,6 +542,7 @@ export class Requests {
         evidenceRef: proof.evidenceRef,
         validUntil: Math.min(review.expiresAt, proof.validUntil),
         ...(holder && { holder }),
+        ...(response.without && { without: response.without }),
       };
       if (
         !(answer.validUntil > now) ||
