@@ -3,7 +3,7 @@
 import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readdirSync, readFileSync } from "node:fs";
-import { useState, type ReactElement } from "react";
+import { startTransition, useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callOp } from "../lib/op.ts";
 import { JoinDialog } from "../panels/JoinDialog.tsx";
@@ -135,6 +135,16 @@ describe("a dialog whose change is on its way", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(closed).toHaveBeenCalledOnce();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stays also when the change goes out in a transition, as those of the map do", async () => {
+    const { answer, sent } = server();
+    render(<Dialog open onClose={() => {}} heading="Here" children="text" />);
+    act(() => startTransition(async () => void (await callOp("room.create" as never, {} as never))));
+    await sent();
+    expect(dialog().getAttribute("aria-busy")).toBe("true");
+    await answer({ ok: true, data: {} });
+    expect(dialog().getAttribute("aria-busy")).toBe("false");
   });
 
   it("is free while it only reads", async () => {

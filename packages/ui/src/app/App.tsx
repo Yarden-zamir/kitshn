@@ -17,10 +17,8 @@ import {
   type ChangeId,
   type Graph,
   type KernelCall,
-  type Level,
   type MemberId,
   type RoomId,
-  type Target,
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
@@ -107,6 +105,7 @@ import { LookInside, insideOf } from "../rooms/LookInside.tsx";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
+import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
@@ -722,11 +721,8 @@ export function App({
     },
     [toMap],
   );
-  /** `+ Someone new…` of a Wire editor: the wizard starts with that target and level. */
-  const newMemberFor = useCallback(
-    (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
-    [],
-  );
+  /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
+  const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
     store.setNotice(message);
     void store.refresh();
@@ -1862,8 +1858,7 @@ export function App({
             store={store}
             devices={source.devices}
             initialKind={wizard.initialKind}
-            initialTarget={wizard.initialTarget}
-            initialLevel={wizard.initialLevel}
+            initialShare={wizard.initialShare}
             initialMemberIds={wizard.initialMemberIds}
             addToSetId={wizard.addToSetId}
             onOpenMachines={
@@ -2293,7 +2288,7 @@ interface CardPanelProps {
   readonly onAppRemoved: (cardId: CardId) => void;
   readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
-  readonly onNewMember: (target: Target, level: Level) => void;
+  readonly onNewMember: (share: NewShare) => void;
   readonly onClose: () => void;
 }
 

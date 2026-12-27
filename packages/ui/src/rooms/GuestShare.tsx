@@ -22,7 +22,7 @@ import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
 import { gateOptionsOf, gateOf, kernelGate } from "./impact.ts";
-import { limits, titleOf } from "./sharing.ts";
+import { approverTrouble, limits, titleOf } from "./sharing.ts";
 
 export type ShareInput = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">["wires"][number];
@@ -187,6 +187,7 @@ export function useGuestShare(props: {
     const { input, askId, lost, error } = now;
     const address = guestOf(input);
     const { waits, passkey } = gateFor(input);
+    const trouble = approverTrouble(graph, input, props.now, snapshot.admin);
     // A viewer who sees only a part of the map learns nothing here about an address that may be on it.
     const notes = snapshot.admin ? addressNotes(address, addressesOf(graph.members.values())) : [];
     return (
@@ -200,6 +201,7 @@ export function useGuestShare(props: {
           </p>
           {limits(graph, input) && <p>{limits(graph, input)}</p>}
         </div>
+        {trouble && <p className="share-warning">{trouble}</p>}
         {notes.map((note) => (
           <p className="share-warning" key={note.kind + ("address" in note ? note.address : "")}>
             <AddressCheck address={address} note={note} />
