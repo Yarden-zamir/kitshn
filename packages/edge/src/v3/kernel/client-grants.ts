@@ -578,7 +578,9 @@ function decide(
   if (verdict.verdict === "refuse") throw refused(reason);
   if (call.input.review !== review)
     throw refused("The request or approval rules changed. Review your choices again.");
-  if (needsPasskey && !caller.passkey) throw new OpFailure("passkey", reason);
+  // A login verifies in the request, together with the approval.
+  const verifies = verdict.verdict === "ask" && !!plugins.identityRequest;
+  if (needsPasskey && !caller.passkey && !verifies) throw new OpFailure("passkey", reason);
   if (verdict.verdict === "ask") {
     if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
     const headline =
@@ -601,8 +603,8 @@ function decide(
     ].map(line.change);
     const after = { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } } as const;
     const client = { id: idOf(c), expiresAt: c.expiresAt, wires: proposed };
-    // A share that needs a passkey besides goes the way from before: the stored call has no login that proved it.
-    const several = needsPasskey ? null : severalOf(sql, "client.grant", graph, caller, plugins);
+    // Without a login nobody can verify in the request, so a share that needs a passkey besides goes the way from before.
+    const several = needsPasskey && !verifies ? null : severalOf(sql, "client.grant", graph, caller, plugins);
     // The request looks at what is chosen, from its first moment (`clientStands`).
     if (several) save(sql, c);
     const gated = several?.(

@@ -347,8 +347,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
+        const others = new Set(asked?.filter((id) => id !== caller));
         // The shares ask somebody else now, or those whom they ask can give all of it.
-        if (!asked || [...new Set(asked)].join() !== (who ?? "")) return null;
+        if (!asked || [...others].join() !== (who ?? "")) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
         if (instead.passes && scope.readers(caller, spec.requirements, s.now())?.length) return null;
@@ -448,6 +449,8 @@ type Asking = Asker &
     noAsk?: boolean;
     repeats?: boolean;
     oidcRunAttempt?: string | null;
+    /** `PluginCaller.session` */
+    session?: Authenticated["login"];
   };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
@@ -895,7 +898,7 @@ const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
     return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
   });
 
-/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
+/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate takes that of the caller. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
@@ -965,7 +968,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     },
     prepare: () => sessions.preparePlanning(),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
-      gateSeveral({ ...hooks, login: null }, caller, call, command),
+      gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
+    /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
+    goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
     /**

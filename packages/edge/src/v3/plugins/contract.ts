@@ -173,6 +173,8 @@ export interface PluginCaller {
   readonly machineClient?: string;
   /** `Caller.login` */
   readonly login?: import("../requests/authority.ts").StartedBy;
+  /** The login of this call, if its person can verify in a request. An agent or a repository has none. */
+  readonly session?: import("../requests/adapter.ts").Authenticated["login"];
   /** `Caller.signIn` */
   readonly signIn?: string;
   /** `Caller.unnamed` */

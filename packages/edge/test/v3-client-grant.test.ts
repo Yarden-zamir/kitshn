@@ -6,7 +6,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, HOUR, TWO, approval, kimVerifies, scenario } from "./two-approvals.ts";
 
 const WORDS = ["pending", "approved", "denied", "expired", "revoked"];
 const MODE = { op: "studio.mcp.full_access", label: "Full access", description: "Can run commands" };
@@ -148,4 +148,49 @@ scenario("a share that needs several approvals reaches no connection, and nobody
     error: { code: "refused", message: expect.stringContaining("An owner can connect it") },
   });
   expect(f.requests()).toEqual([]);
+});
+
+describe("a share that needs a passkey besides the approval", () => {
+  const start = async (f: Fixture) => {
+    const app = await begin(f, [approval("owner")]);
+    f.grant("garden", "kim", { id: "asks", asks: "owner", needsPasskey: true });
+    f.changed();
+    const { data } = await f.op("kim", "client.preview", app.choice);
+    expect(data).toMatchObject({ decision: "ask", needsPasskey: true });
+    return { ...app, input: { ...app.choice, review: data.review } };
+  };
+  scenario("connects after the approval and the passkey of the login that asked", async (f) => {
+    const app = await start(f);
+    const sent: Answer = await f.own("kim", "client.grant", app.input);
+    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+    const askId = await app.askId();
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+    await f.approve("owner", askId);
+    await f.settle();
+    expect(app.grants()).toEqual([]);
+    expect(await app.status()).toMatchObject({ state: "pending", ...NOTHING });
+    await kimVerifies(f, askId);
+    await f.settle();
+    expect(await app.status()).toMatchObject({ state: "approved", cardIds: ["home"] });
+    expect(app.grants()).toHaveLength(1);
+  });
+  scenario("connects nothing for a login that is signed out", async (f) => {
+    const app = await start(f);
+    await f.own("kim", "client.grant", app.input);
+    const askId = await app.askId();
+    await f.approve("owner", askId);
+    f.newLogin("kim");
+    f.advance(2000);
+    await f.identity("kim", "disown", { requestId: askId });
+    await f.settle();
+    await kimVerifies(f, askId).catch(() => {});
+    await f.settle();
+    expect(app.grants()).toEqual([]);
+    expect((await app.status()).state).not.toBe("approved");
+  });
+  scenario("asks for the passkey first where the call has no login", async (f) => {
+    const app = await start(f);
+    expect(await f.op("kim", "client.grant", app.input)).toMatchObject({ error: { code: "passkey" } });
+    expect(f.requests()).toEqual([]);
+  });
 });

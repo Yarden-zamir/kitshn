@@ -3222,8 +3222,13 @@ async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: strin
   }
 }
 
-const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["caller"] => ({
+const pluginCaller = (
+  caller: Caller,
+  basis: Basis = OWN_SHARES,
+  session?: OperationRequest["login"],
+): OpContext["caller"] => ({
   basis,
+  ...(session ? { session } : {}),
   memberId: caller.memberId,
   ...asItself(caller),
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
@@ -3662,6 +3667,7 @@ async function runPrepared(
           : gated.id !== null
             ? { kind: "request", id: gated.id }
             : OWN_SHARES,
+      notInPerson(caller) ? null : plugins.identityRequest?.login,
     ),
     now,
     body: plugins.body,

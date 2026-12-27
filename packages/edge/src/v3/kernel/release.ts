@@ -790,7 +790,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
               ? plan.requirements.slice(0, 1)
               : plan.requirements,
         );
-    if (!(row.current ? covered() : holds(plan.combinedId!))) changed();
+    const id = plan.combinedId!;
+    // Where the caller verified, only that login sends the files and makes them live.
+    if (!(row.current ? covered() : holds(id) && config.combined?.()?.goesOn(caller, id))) changed();
     return false;
   }
   /** The ordinary rule. true: only an inspection may go on, because the caller has to confirm with a passkey. */
@@ -1011,12 +1013,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     }
     const { graph, card } = getCard(caller, cardId);
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
-    const control = evaluateRule(
-      graph,
-      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [need] },
-      Date.now(),
-    );
-    if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps)
+    const controls = (passkey: boolean) =>
+      evaluateRule(graph, { caller: caller.memberId, passkey, requirements: [need] }, Date.now());
+    const control = controls(caller.passkey ?? false);
+    // Where somebody else has to approve too, a login verifies in the request.
+    const alone = !caller.session || controls(true).verdict !== "ask";
+    if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps && alone)
       throw new PluginError("passkey", "Confirm with your passkey.");
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
     // The ordinary rule leaves out a share that needs several approvals.
@@ -1061,6 +1063,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const requirements: Requirement[] = [need, ...askable];
     /** The hooks, webhooks and buttons that rest on the approvals of this deploy, with what they need. */
     const rests = new Map<string, readonly Requirement[]>();
+    /** The caller verifies in this request anyway, so it can also ask for what else needs that. */
+    const proves = () => !!caller.session && several?.verifies(caller.memberId, [need, ...askable]) === true;
     if (manifest.active) {
       const problem = placeId === PLACE_EDGE_ID ? null : machineDataProblem(manifest.active);
       if (problem) throw new PluginError("invalid", problem);
@@ -1078,7 +1082,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
               rests,
               gives: (lacks) =>
                 onlySeveral(caller.memberId, lacks) &&
-                !several.verifies(caller.memberId, lacks) &&
+                (proves() || !several.verifies(caller.memberId, lacks)) &&
                 several.readers(caller.memberId, [...requirements, ...lacks]) !== null,
             }
           : {}),
@@ -1166,10 +1170,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         { cardId, requestId: id, addresses: pageAddresses(hostnames, library), requirements, askable },
         Date.now(),
       ) !== null;
-    // This request knows no login, so a share that also needs a passkey keeps the request from before.
+    // Only a login can verify in a request, for a share that also needs a passkey.
     const asks =
       rule.verdict !== "run" &&
-      ruleWith(false).verdict === "ask" &&
+      (ruleWith(false).verdict === "ask" || (!!caller.session && ruleWith(true).verdict === "ask")) &&
       !askedBefore(sql, caller.memberId, OP, cardId) &&
       !covers();
     const combined = !pageRequest && (rests.size > 0 || missing || asks) ? several : null;
@@ -1177,8 +1181,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const lent = page && asks && combined ? lentBy(graph, caller.memberId, combined, need, askable) : [];
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =
-      // The request of a release knows no login, so nobody can verify in it.
-      (combined && subscriptions && config.brought?.(caller.memberId, subscriptions, false)) || null;
+      (combined &&
+        subscriptions &&
+        config.brought?.(caller.memberId, subscriptions, proves() ? undefined : false)) ||
+      null;
     const listed = new Set(requirements.map((each) => canonicalJson(each)));
     for (const each of [...[...rests.values()].flat(), ...(brought?.needs ?? [])])
       if (!listed.has(canonicalJson(each))) {

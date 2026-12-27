@@ -474,11 +474,12 @@ export function index(source: Source, trustVersion: string) {
     };
     return rule.evaluate(call, now);
   }
-  /** The logins that can say yes to all of it alone, if it asks only this one Member. */
+  /** The logins that can say yes to all of it alone, if it asks only this one Member. The caller may have to verify. */
   function givers(caller: MemberId, needs: readonly PolicyRequirement[], instead: Instead, now: number) {
     const rule = asIf("", { caller, instead, needs }, now);
     const found = rule && probed(caller, needs, now, undefined, undefined, rule);
-    if (!found || found.verdict === "refuse" || !found.singleApproval) return [];
+    if (!found || found.verdict === "refuse") return [];
+    if (found.rows.filter(({ kind }) => kind !== "verification").length !== 1) return [];
     return found.eligible.get(instead.who) ?? [];
   }
   // Operation rendering and authorization must see the same snapshot. Keep the

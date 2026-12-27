@@ -37,7 +37,6 @@ import { readState } from "../src/v3/kernel/state.ts";
 import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
 import { serviceStops } from "../src/v3/kernel/workload-placement.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
-import { accessToken } from "./access.ts";
 import { manifestOf, sha256 } from "./site.ts";
 import {
   type Answer,
@@ -53,32 +52,12 @@ import {
   both,
   byRun,
   kept,
+  kimVerifies,
   machineOf,
   once,
-  origin,
   outcomes,
   scenario,
 } from "./two-approvals.ts";
-
-/** Kim proves with a passkey on the page of a request that it is them. */
-async function kimVerifies(f: Fixture, id: string) {
-  const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
-  const verify = {
-    purpose: "access",
-    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
-  };
-  const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
-    origin,
-  });
-  const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
-  const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
-  const { nonce } = await challenge.json<{ nonce: string }>();
-  const verified = await f.post("kim", "/op/passkey/identity/respond", JSON.stringify({ ...verify, nonce }), {
-    ...headers,
-    "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
-  });
-  expect(await verified.json()).toMatchObject({ accepted: true });
-}
 
 describe("running apps under a share that needs two approvals", () => {
   /** An app of each kind on the machine box. */

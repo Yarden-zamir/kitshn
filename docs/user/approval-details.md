@@ -66,7 +66,7 @@ A deploy can finish within a day without asking again. A newer deploy of the sam
 - **Only what rests on a share ends with it.** The others of the same request go on. A function also ends with the share of its app, because it reads that code.
 - **What somebody ended stays ended,** also with the next commit. To start it again, delete it and deploy once more.
 - **If the approvers of a deploy cannot give what a function needs,** the app goes live without it, and `kitshn deploy` says what is missing. `kitshn apply` asks nobody in that case.
-- **A function that needs you to verify,** for example with a passkey, is asked for after the deploy of a Site.
+- **A function that needs you to verify,** for example with a passkey, is asked for after the deploy of a Site, except if the deploy needs that too. Then one request asks for both.
 - **If you hold a machine alone,** it runs there, and nobody is asked for the others of its group.
 
 ## Actions that run by themselves

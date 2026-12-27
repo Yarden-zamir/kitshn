@@ -1022,7 +1022,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const asks =
       needs.some((need) => runs(graph, caller, need, now).verdict !== "run") &&
       !askedBefore(sql, caller.memberId, ENSURE_OP, cardId);
-    const people = (of: readonly Requirement[]) => several?.readers(caller.memberId, of) ?? null;
+    const people = (of: readonly Requirement[]) =>
+      several?.readers(caller.memberId, of)?.filter((id) => !caller.session || id !== caller.memberId) ??
+      null;
     const alone = (who: readonly MemberId[] | null) => new Set(who).size === 1;
     /** What an approver of the other part can give, so nobody of another share is asked. */
     const lent = alone(people(needs))
@@ -1492,9 +1494,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               )
             );
           };
-          /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
+          /** Only a login can verify in a request, for a share that also needs a passkey. */
           const asksOne = async () => {
-            const alone = ruleWith(false);
+            const plain = ruleWith(false);
+            const alone = plain.verdict === "refuse" && caller.session ? ruleWith(true) : plain;
             return (
               ruleWith(caller.passkey ?? false).verdict !== "run" &&
               alone.verdict === "ask" &&
@@ -1527,10 +1530,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let together = false;
           /** Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. */
           const sole = (requests: DeployRequests) => {
-            const verdict = (need: Requirement) =>
-              runs(graph, { memberId: caller.memberId }, need, now).verdict;
+            const { memberId, session } = caller;
+            const verdict = (need: Requirement) => {
+              const plain = runs(graph, { memberId }, need, now).verdict;
+              return plain === "refuse" && session
+                ? runs(graph, { memberId, passkey: true }, need, now).verdict
+                : plain;
+            };
+            // Whoever calls stands there if they have to verify.
             const names = (needs: readonly Requirement[]) => [
-              ...new Set(needs.length > 0 ? requests.readers(caller.memberId, needs) : []),
+              ...new Set(
+                needs.length > 0
+                  ? requests.readers(memberId, needs)?.filter((id) => !session || id !== memberId)
+                  : [],
+              ),
             ];
             // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
             const kept = requests.askedPlace(caller.memberId, cardId);
@@ -1696,7 +1709,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               if (verdict === "run") return true;
               const readers = combined.readers(caller.memberId, [need]);
-              return !!readers?.length && !readers.includes(caller.memberId);
+              return !!readers?.length && (!!caller.session || !readers.includes(caller.memberId));
             };
             /** The people who must say yes to the rest can lend what the caller lacks. */
             const mayGive = (needs: readonly Requirement[]) =>

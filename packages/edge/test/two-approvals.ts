@@ -1045,3 +1045,23 @@ const { alarm } = ProductionKitshnV3.prototype;
 ProductionKitshnV3.prototype.alarm = async function (this: ProductionKitshnV3) {
   if (this.constructor !== ProductionKitshnV3) await alarm.call(this);
 };
+
+/** Kim proves with a passkey on the page of a request that it is them. */
+export async function kimVerifies(f: Fixture, id: string) {
+  const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
+  const verify = {
+    purpose: "access",
+    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
+  };
+  const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
+    origin,
+  });
+  const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
+  const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
+  const { nonce } = await challenge.json<{ nonce: string }>();
+  const verified = await f.post("kim", "/op/passkey/identity/respond", JSON.stringify({ ...verify, nonce }), {
+    ...headers,
+    "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+  });
+  expect(await verified.json()).toMatchObject({ accepted: true });
+}
