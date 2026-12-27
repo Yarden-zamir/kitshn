@@ -1,6 +1,6 @@
 import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
-import { receiptOperations } from "./receipts.generated.ts";
+import { readOperations, receiptOperations } from "./receipts.generated.ts";
 
 /** The changes of the map that can ask several people. */
 export const mapOperations = [
@@ -43,6 +43,9 @@ export const deployOperations = [
 
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
+/** The reads of a machine and of keys are in no list, because an approval can stand before them. */
+export const isRead = (name: string) => readOperations.has(name) || /\.(read|inject|logs|status)$/.test(name);
+
 /** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
 export const answersOnce = (name: string) => ["proxy.issue_token", "github.mint_token"].includes(name);
 
@@ -51,6 +54,8 @@ export const READ_AGAIN = "You can try the same again.";
 
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";
+/** `none` on a refusal: kitshn knows the login, and no Member holds it. */
+export const MEMBER_HEADER = "Kitshn-Member";
 /** What program calls: `cli/<version>` or `desktop/<version>`. A web page sends none. */
 export const CLIENT_HEADER = "Kitshn-Client";
 /** Raise it when kitshn needs something of these programs that an older one lacks. Health then names the older ones. */

@@ -352,6 +352,18 @@ describe("primitives", () => {
     });
   });
 
+  it("Tooltip of a dialog shows in it, because a modal lies above the rest of the page", () => {
+    render(
+      <Dialog open onClose={() => {}} heading="Here">
+        <Tooltip content="Copies the address">
+          <button>Copy</button>
+        </Tooltip>
+      </Dialog>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.getByRole("dialog").contains(screen.getByText("Copies the address"))).toBe(true);
+  });
+
   it("Tooltip shows 300 ms after hover, at once on focus, from a portal", async () => {
     vi.useFakeTimers();
     const { container } = render(

@@ -29,6 +29,8 @@ import {
   isMachineCard,
   targetKey,
   wantWords,
+  base64url,
+  unbase64url,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -37,19 +39,21 @@ import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
+import { changeDetail, goneNames, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
+import type { LibraryItem } from "../shared/reads.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
@@ -260,11 +264,15 @@ function jobs(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
-  const shown = shownGraph(context.graph, context.viewer, context.now);
+  const { sql, graph, viewer, now } = context;
+  const shown = shownGraph(graph, viewer, now);
+  const gone = goneNames(sql, graph, viewer, now, holdsTopRoom(graph, viewer, "change.read", now));
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(shown, job.caller) }];
+      return job === null
+        ? []
+        : [{ ...job, callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller) }];
     }),
   });
 }
@@ -530,9 +538,6 @@ export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly 
 
 export const hex = (bytes: Uint8Array) =>
   [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-export const sha256Hex = async (text: string) =>
-  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
-
 const VapidJwk = Schema.Struct({
   kty: Schema.Literal("EC"),
   crv: Schema.Literal("P-256"),
@@ -548,13 +553,7 @@ const VapidJwk = Schema.Struct({
 function vapidPublicKey(jwkText: string | null): string | null {
   if (jwkText === null) return null;
   const { x, y } = Schema.decodeUnknownSync(Schema.fromJsonString(VapidJwk))(jwkText);
-  const bytes = (text: string) =>
-    Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-  const point = new Uint8Array([4, ...bytes(x), ...bytes(y)]);
-  return btoa(String.fromCharCode(...point))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+  return base64url(new Uint8Array([4, ...unbase64url(x), ...unbase64url(y)]));
 }
 
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });
@@ -1276,7 +1275,7 @@ const LibraryBody = Schema.Struct({
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
     .filter((card) => workloadDriver(card) === "site")
-    .map((card) => {
+    .map((card): LibraryItem => {
       const body = Option.getOrElse(
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),

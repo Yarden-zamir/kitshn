@@ -107,6 +107,7 @@ import {
   type Requirement,
   REPEAT_HEADER,
   CLIENT_HEADER,
+  MEMBER_HEADER,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -387,6 +388,8 @@ import {
   type SiteOpAnswer,
   nextCronTime,
   grantRuns,
+  MAX_INPUT_DEPTH,
+  nestsDeeper,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -783,6 +786,12 @@ const STATUS: Record<OpError["code"], number> = {
 /** The refusal of an identity that no leaf holds: it names the identity, so an owner knows which Member to add. */
 const noMemberMessage = (identity: { readonly verifier: Verifier; readonly externalId: string }) =>
   `No member holds ${identity.verifier}:${identity.externalId}. Add it as a Member on the kitshn map.`;
+/** The one refusal after which an open tab drops its map: the login works, and kitshn has nobody for it. */
+const noMember = (identity: Parameters<typeof noMemberMessage>[0]) => {
+  const answer = error(403, "refused", noMemberMessage(identity));
+  answer.headers.set(MEMBER_HEADER, "none");
+  return answer;
+};
 
 /**
  * Why an owner route refuses the viewer, or null: it needs `control` on the top Room for `op`, with a passkey login
@@ -814,9 +823,12 @@ const unproven = (answer: ActiveSiteAnswer) =>
 const statusOf = (result: AnyOpResult) =>
   result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
 
+const nested = (value: unknown) => (nestsDeeper(value, MAX_INPUT_DEPTH) ? Option.none() : Option.some(value));
+const NO_JSON = `The body is not JSON, or it nests deeper than ${MAX_INPUT_DEPTH} levels.`;
+
 async function readJson(request: Request): Promise<Option.Option<unknown>> {
   try {
-    return Option.some(await request.json());
+    return nested(await request.json());
   } catch {
     return Option.none();
   }
@@ -825,7 +837,7 @@ async function readJson(request: Request): Promise<Option.Option<unknown>> {
 const parseJson = (text: string | null): Option.Option<unknown> => {
   if (text === null) return Option.none();
   try {
-    return Option.some(JSON.parse(text));
+    return nested(JSON.parse(text));
   } catch {
     return Option.none();
   }
@@ -6587,7 +6599,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Verified dispatch unavailable.");
       const hint = askHint(request);
       if (typeof hint === "string") return error(400, "invalid", hint);
-      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
       try {
         const actor = await operationSession(request, runtime, member);
@@ -6652,10 +6664,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
-        !member ||
         [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h))
       )
         return error(403, "refused", "The map requires a signed-in person.");
+      if (!member) return noMember(forwardedCaller);
       const now = Date.now();
       const map = policyMap(identitySnapshot(sql), member as MemberId, now);
       if (checkIds) return this.storeChecks(sql, map.authority, member as MemberId, now, checkIds);
@@ -6878,7 +6890,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
         if (unsized(request)) return error(411, "invalid", UNSIZED);
       }
-      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (automated) {
         const policy = automated.bindings.runtime;
         if (!policy || caller.plugin || caller.preview)
@@ -7246,7 +7258,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
-    if (memberId === null) return error(403, "refused", noMemberMessage(identity));
+    if (memberId === null) return noMember(identity);
     return {
       memberId,
       labels: null,

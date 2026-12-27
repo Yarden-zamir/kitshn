@@ -4,7 +4,7 @@ import { MachinePolicy } from "./policy.ts";
 import { ACCESS_TOKEN_HEADER, GrantTable, AccessTable } from "./grants.ts";
 import { CardIssueStore } from "./daemon.ts";
 import { ReachTable, linkTarget } from "./link.ts";
-import type { Policy, PolicyView } from "./protocol.ts";
+import { type Policy, type PolicyView, decodeDaemonMessage } from "./protocol.ts";
 import { C, fakeRunner, owner, tempFolder, until } from "./testkit.ts";
 import { once } from "node:events";
 import { connect } from "node:net";
@@ -85,6 +85,25 @@ describe("machine policy", () => {
     expect(await policy.apply({ ...marked, revision: 3 }, initial)).toBe(true);
     clock.elapsed = LEASE_MS;
     expect(grants.check(cardId, visitor, "view").allowed).toBe(false);
+  });
+  it("sends the worst problems of a card, and never more than kitshn takes", () => {
+    const store = new CardIssueStore({ onCardIssue: () => {} });
+    onTestFinished(() => store.stop());
+    const issues = (severity: "critical" | "warning", count: number) =>
+      Array.from({ length: count }, (_, at) => ({
+        kind: "machine_marker",
+        severity,
+        slotId: `${severity}_${at}`,
+        since: 1,
+      }));
+    store.report("kitshn", cardId, issues("warning", 5));
+    const sent = store.report("kitshn-backups", cardId, issues("critical", 6));
+    expect(sent.map(({ severity }) => severity)).toEqual([
+      ...Array.from({ length: 6 }, () => "critical"),
+      ...Array.from({ length: 2 }, () => "warning"),
+    ]);
+    expect(store.snapshot()[cardId]).toEqual(sent);
+    expect(decodeDaemonMessage({ type: "card-issue", cardId, issues: sent })).toBeTruthy();
   });
   it("keeps the reports of Health when the lease ends, and drops those of cards that left once it is back", async () => {
     const place = C("machine");

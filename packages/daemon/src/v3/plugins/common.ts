@@ -1,7 +1,7 @@
 // Small parts that every built-in machine plugin uses.
 import type { CardId } from "@kitshn/core/client";
 import { Schema } from "effect";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { OpContext } from "../plugin.ts";
 import { HOSTNAME } from "../protocol.ts";
@@ -27,6 +27,22 @@ export function cardOf(context: OpContext, op: string): CardId {
 /** Reads a JSON file of the daemon's data folder, or `fallback` when it does not exist. */
 export function readJson<T>(file: string, fallback: T): T {
   return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : fallback;
+}
+
+/** What `read` finds for each name in a folder. One that it cannot read is left out, so it never stops the others. */
+export function readEach<T>(
+  folder: string,
+  read: (name: string) => T | null,
+  onError: (name: string, error: unknown) => void = () => {},
+): T[] {
+  return (existsSync(folder) ? readdirSync(folder) : []).flatMap((name) => {
+    try {
+      return read(name) ?? [];
+    } catch (error) {
+      onError(name, error);
+      return [];
+    }
+  });
 }
 
 /** Writes a JSON file through a rename, so a crash never leaves half a file. */

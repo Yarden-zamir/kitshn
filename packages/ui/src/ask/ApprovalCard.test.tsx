@@ -512,6 +512,11 @@ describe("ApprovalCard", () => {
       cleanup();
       renderCard(makeAsk({ placeRunsOn: "Docker", choices: [], lan: true }));
       expect(screen.getByText(/No machine matches yet/).textContent).toContain("finished its join");
+      cleanup();
+      renderCard(makeAsk({ placeRunsOn: "Docker", choices: [], site: true }));
+      expect(screen.getByText(/No machine matches yet/).textContent).toContain(
+        "needs a Mac or Linux machine",
+      );
     });
 
     const lookAgain = async () => {

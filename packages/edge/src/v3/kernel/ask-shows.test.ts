@@ -669,7 +669,7 @@ it.each([
   expect(first.map(({ text }) => text)).toEqual([
     "Open requests and unused approvals end.",
     expect.stringMatching(/^What rests on approvals ends: /),
-    "Changes and new requests wait.",
+    "kitshn refuses changes and new requests until somebody resumes.",
     sites,
     expect.stringContaining("Nobody can ask to resume."),
   ]);

@@ -117,7 +117,9 @@ export const normalizePreviewLimits = (
 /** A relative path that stays inside the repo. */
 const RepoPath = Text.check(
   Schema.makeFilter((path) =>
-    path.startsWith("/") || path.split("/").includes("..") ? "the path must be inside the repo" : undefined,
+    /^([/\\]|[A-Za-z]:)/.test(path) || path.split(/[/\\]/).includes("..")
+      ? "the path must be inside the repo"
+      : undefined,
   ),
 );
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
@@ -718,7 +720,7 @@ export const FIELD_TARGETS: Record<
   site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
   file: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
-  service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: "service" },
+  service: { kind: "service", deploy: "service.apply", env: true, backup: false, driver: "service" },
   "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },
 };
 
@@ -1127,7 +1129,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     if (problem !== null) issue("site.active", problem);
   }
   if (app.backup === undefined) return issues;
-  if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
+  if (!target.backup) issue("backup", `A ${field} app has no backup. Compose apps and ports have one.`);
   else backupIssues(field, app.backup, issue);
   return issues;
 }

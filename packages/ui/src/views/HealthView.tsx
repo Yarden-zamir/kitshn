@@ -128,7 +128,7 @@ export function HealthView(props: HealthViewProps) {
           <h2 id="health-now" className="row-list-head">
             Fix now {health.now.length > 0 && <Tag tone="coral">{String(health.now.length)}</Tag>}
           </h2>
-          <ul className="rows">
+          <ul className="rows whole">
             {health.now.map((issue) => (
               <IssueRow key={issue.id} {...list} issue={issue} />
             ))}
@@ -148,7 +148,7 @@ export function HealthView(props: HealthViewProps) {
             <h2 id="health-later" className="row-list-head">
               Can wait <Tag tone="stone">{String(health.later.length)}</Tag>
             </h2>
-            <ul className="rows">
+            <ul className="rows whole">
               {later.map((issue) => (
                 <IssueRow key={issue.id} {...list} issue={issue} />
               ))}
@@ -449,7 +449,7 @@ function Ignored(props: ListProps) {
       <h2 id="health-ignored" className="row-list-head">
         Ignored by you
       </h2>
-      <ul className="rows">
+      <ul className="rows whole">
         {health.ignored.map((issue) => (
           <Row
             key={issue.id}

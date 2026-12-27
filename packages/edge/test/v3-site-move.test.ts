@@ -54,7 +54,7 @@ type Input = { revision: string; digest?: string };
 type Script = (input: Input) => unknown;
 
 /** A machine of Deploy machines whose daemon takes a Site as the real one does. `scripts` replace single answers. */
-async function home(name: string, protocol = V3_PROTOCOL) {
+async function home(name: string, protocol = V3_PROTOCOL, os = "linux x64") {
   const box = await machine(name);
   await inKernel((sql) => {
     addMemberEdge(sql, DEPLOY_SET_ID, name);
@@ -171,7 +171,7 @@ async function home(name: string, protocol = V3_PROTOCOL) {
       capability: { workload: ["site"] },
       ops,
     };
-    socket.send(JSON.stringify({ type: "status", version: "3.0.0", os: "linux", plugins: [plugin] }));
+    socket.send(JSON.stringify({ type: "status", version: "3.0.0", os, plugins: [plugin] }));
     await vi.waitFor(async () => {
       const { machines } = (await (await dev("/api/plugins")).json()) as { machines: Record<string, any>[] };
       expect(JSON.stringify(machines.find(({ placeId }) => placeId === name)?.["plugins"])).toContain(
@@ -1275,6 +1275,11 @@ describe("the request of a move", () => {
     expect(await why([old.id])).toContain("gets its update of kitshn first");
     const none = await home("mv-no-tunnel".replace("tunnel", "no-tunnel"));
     expect(await why([none.id])).toContain("has no tunnel yet");
+    const windows = await home("mv-no-windows", V3_PROTOCOL, "win32 x64");
+    expect(await why([windows.id])).toBe(
+      "A Site runs at Cloudflare or on a Mac or Linux machine, and mv-no-windows runs Windows. Choose another place for it.",
+    );
+    expect(await why([windows.id, none.id])).toContain("has no tunnel yet");
     const other = await machine("mv-no-off");
     await inKernel((sql) => addMemberEdge(sql, DEPLOY_SET_ID, other.id));
     expect(await why([other.id])).toContain("No machine of its runsOn is connected");

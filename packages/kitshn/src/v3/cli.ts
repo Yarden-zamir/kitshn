@@ -52,11 +52,13 @@ import { showSkill, skillText } from "../skill.ts";
 
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
+  READ_LIMIT_MS,
   checkPlan,
   credentials,
   hasOidc,
   serviceToken,
   opClient,
+  plainError,
   stripAmbientCredentials,
   type CallOptions,
   type OpClient,
@@ -487,9 +489,8 @@ async function storeValues(
 }
 
 const readRepoFile = (dir: string, path: string) => {
-  const file = join(dir, path);
-  if (!existsSync(file)) return fail(`${path} does not exist.`);
-  return readFileSync(file, "utf8");
+  if (!existsSync(join(dir, path))) return fail(`${path} does not exist.`);
+  return readFileSync(insideRepo(dir, path, "the file"), "utf8");
 };
 
 const composeNeedsBuild = (compose: NonNullable<App["compose"]>, text: string) =>
@@ -550,6 +551,7 @@ function prepareArtifact(
 ) {
   if (artifact === null) return;
   const output = resolve(dir, folderPath);
+  if (existsSync(output)) insideRepo(dir, folderPath, "the assets folder");
   const artifactPath = artifact.path;
   if (artifactPath && (artifactPath.startsWith("/") || artifactPath.split("/").includes("..")))
     fail(`the artifact path ${artifactPath} must be a folder inside the repo.`);
@@ -1127,7 +1129,7 @@ function buildSite(
 ): { readonly folder: string; readonly paths: string[] } {
   prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
   if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
-  const folder = join(dir, site.output);
+  const folder = insideRepo(dir, site.output, "the site folder");
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
   // Explicit cards keep their placement. Check their actual destination when the plan arrives.
@@ -1282,7 +1284,10 @@ async function deployApp(
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
       : app.file
-        ? { folder: join(dir, dirname(app.file.path)), paths: [basename(app.file.path)] }
+        ? {
+            folder: dirname(insideRepo(dir, app.file.path, "the file")),
+            paths: [basename(app.file.path)],
+          }
         : null;
   const files = built?.paths.map((path) => ({
     path,
@@ -1696,9 +1701,9 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
       }
       results.set(key, "done");
     } catch (error) {
-      if (!(error instanceof CliError)) throw error;
-      if (!(error instanceof AskedError)) failed = true;
-      io.err(`kitshn: ${label}${error.message}`);
+      const known = plainError(error, client.server);
+      if (!(known instanceof AskedError)) failed = true;
+      io.err(`kitshn: ${label}${known instanceof CliError ? known.message : errorText(known)}`);
       results.set(key, "failed");
     }
   }
@@ -1977,6 +1982,7 @@ async function op(
       unknownOp(
         name,
         tools.map((tool) => tool.name),
+        io.scope,
       ),
     );
   }
@@ -2194,6 +2200,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
   let command: string | undefined;
   let sub: string | undefined;
   let json = false;
+  /** Where the calls of this command go. */
+  let server: string | undefined;
   try {
     const loose = parseArgs({
       args: [...own],
@@ -2256,9 +2264,12 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       return EXIT.ok;
     }
     const dir = resolve(io.cwd, values.dir ?? ".");
+    if (values.dir !== undefined && !statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+      return usage(`The --dir folder ${dir} does not exist.`);
     // `check`, `types` and `try` stay local unless --server names a kitshn; KITSHN_SERVER alone does not.
     const localClient = () => {
       if (values.server === undefined) return null;
+      server = values.server;
       if (!URL.canParse(values.server)) return usage("--server takes the address of a kitshn.");
       const fetcher = io.fetch ?? fetch;
       const login = io.login ?? systemStore(io.env);
@@ -2308,13 +2319,13 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
     const {
-      server,
       fetcher,
       store,
       auth,
       target: direct,
       identity,
     } = serverOf(values.server, io, call, approvalWait(values["wait-for-approval"], io.env), values.json);
+    server = direct.client.server;
     const secrets = (values.secrets ?? [])
       .flatMap((value) => value.split(","))
       .filter((value) => value !== "");
@@ -2372,6 +2383,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           headers: await auth(),
           redirect: "error",
           credentials: "omit",
+          signal: AbortSignal.timeout(READ_LIMIT_MS),
         });
         const body: unknown = await response.json().catch(() => null);
         checkPlan(response, body);
@@ -2630,11 +2642,15 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.input === "-" && values.body === "-")
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
-        const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
+        const file = values.body === undefined ? undefined : resolve(io.cwd, values.body);
+        if (file !== undefined && !statSync(file, { throwIfNoEntry: false })?.isFile())
+          return usage(`The --body file ${file} does not exist.`);
+        const body = file === undefined ? undefined : await openAsBlob(file);
         return await op(client, mcp, io, name, json, body === undefined ? {} : { body });
       }
     }
-  } catch (error) {
+  } catch (caught) {
+    const error = plainError(caught, server);
     if (!(error instanceof CliError)) throw error;
     // A bad argument shows the synopsis of its command, not the whole overview.
     const hint =

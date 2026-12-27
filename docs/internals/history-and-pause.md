@@ -14,6 +14,8 @@
 
 The first History page includes running and failed counts for the visible scope, with `moreRunning` or `moreFailed` where kitshn stopped counting. A page can end early or empty and still have a `next`: older entries can follow (`budget/full-tables`). Set `counts=false` to skip both queries. Later pages always return `counts: null`. Health skips counts. Activity and History keep them. Indexed Undo links and bounded patch reads preserve the same checks for later edits.
 
+A row says what a share was at that time. The change keeps each Wire as it was before, and the next change of the same Wire keeps what this one made of it, so nothing more is stored (`shareOf`). Somebody who was deleted keeps their name in it, from the change that took them, for whoever reads the changes. Anybody else reads "A deleted Member". See the [tests](../../packages/edge/test/v3-history-says.test.ts).
+
 Undo restores eligible graph rows. A compensating operation, such as a new deployment, needs fresh authority. Deploy prior files as a new Site release. To replace withdrawn consent, grant access again. Neither action restores deleted external data.
 
 - **K-1502** Every reversible graph write goes through a Writer, which records the state of each row before the write as the patch of one change. "Undo" makes a new change that puts those rows back. Store values leave no patch.

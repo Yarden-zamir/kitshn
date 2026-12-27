@@ -1,12 +1,11 @@
 // @vitest-environment node
-// The map's copy of the `proxy` plugin (endpoint.ts) against the plugin itself: the mesh slug rule,
-// and that what the editor sends decodes as a `proxy.configure` input.
+// The map's copy of the `proxy` plugin (endpoint.ts) against the plugin itself: its constants, and that what the editor
+// sends decodes as a `proxy.configure` input.
 import { describe, expect, it } from "vitest";
 import {
   PROXY_TOKEN_DEFAULT_DAYS as EDGE_DEFAULT_DAYS,
   proxyConfigOf,
   proxyPath as edgeEndpointPath,
-  proxySlug as edgeSlug,
 } from "../../../edge/src/v3/plugins/proxy.ts";
 import { MESH_PORT as DAEMON_MESH_PORT } from "../../../daemon/src/v3/mesh.ts";
 import { DEMO_PROXY } from "../rooms/demo-endpoint.ts";
@@ -16,7 +15,6 @@ import {
   endpointOf,
   lifetimeDays,
   proxyPath,
-  proxySlug,
   configureInput,
   formOf,
   inputOf,
@@ -32,20 +30,6 @@ describe("the map's copy of the endpoint plugin", () => {
     expect(lifetimeDays(DEFAULT_TOKEN_LIFETIME)).toBe(EDGE_DEFAULT_DAYS);
     expect(proxyPath("card-1")).toBe(edgeEndpointPath("card-1"));
     expect(MESH_PORT).toBe(DAEMON_MESH_PORT);
-  });
-
-  it("gives every mesh slug that the plugin gives", () => {
-    const cases: readonly [string, string][] = [
-      ["card-7f3a1b", "Anthropic API"],
-      ["ep1", "  ¡Open--AI!  "],
-      ["ep1", "!!!"],
-      ["card-7f3a1b", "x".repeat(80)],
-      ["card-7f3a1b", "Thing 7f3a1b"],
-      ["7f3a1b", "7F3A1B"],
-      ["---", "Plain"],
-      ["card-1", ""],
-    ];
-    for (const [cardId, name] of cases) expect(proxySlug(cardId, name)).toBe(edgeSlug(cardId, name));
   });
 
   it("sends a config that the plugin decodes, and reads back the config that it stores", () => {

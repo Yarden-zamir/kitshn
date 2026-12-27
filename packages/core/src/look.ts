@@ -73,6 +73,9 @@ export const TERMINALS = [
 export const isTerminal = (op: string) => TERMINALS.some((each) => each === op);
 /** kitshn says so to a caller who wants to ask nobody. `kitshn share` reads it, so the words stay as they are. */
 export const EACH_ASKS = "This needs approvals of its own, and nobody was asked.";
+/** K-2005: why a port stays closed for somebody who may otherwise use the card. The Worker and the machine both say it. */
+export const DOOR_REFUSAL =
+  "No share of yours opens this port. A port stays open for hours, and its machine cannot ask for a passkey again, so a share that needs a passkey does not count. Ask for a share without one or, with combined approvals on, for one where several people approve this port for your address.";
 /** How long the approvals of one of them count. A key opens other servers, so it gets less. */
 export const lookMs = (op: string) => (op === "exec.ssh_key" ? 15 * 60 * 1000 : LOOK_MS);
 /** Whether the approvals of this operation count for an hour, and not only for one moment. */

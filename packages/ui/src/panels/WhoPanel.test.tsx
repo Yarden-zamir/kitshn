@@ -1,5 +1,5 @@
 import { buildGraph, type GraphInput, type MemberId, type OpName, type OpResult } from "@kitshn/core/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -24,18 +24,37 @@ it("says who sees the address of a person that this viewer does not", async () =
   expect(within(inspector).queryByRole("button", { name: /^Copy / })).toBeNull();
 });
 
+it("says nobody has no access to a viewer who sees only a part of the shares", async () => {
+  const demo = demoGraph(NOW);
+  // Nothing in this part of the map is shared with noor.
+  const noor = { id: "noor", name: "noor", kind: "leaf", verifier: "person", externalId: "noor@example.com" };
+  const wires = demo.wires.filter(({ who }) => who === "you");
+  const input = { ...demo, members: [...demo.members, noor], wires } as GraphInput;
+  const row = () => screen.getByRole("option", { name: /^noor/ }).textContent;
+  const whole = setup({}, input);
+  expect(row()).toContain("No access");
+  await whole.open("noor");
+  expect(whole.inspector.textContent).toContain("No active access yet.");
+  cleanup();
+  const part = setup({ snapshot: { ...SNAPSHOT, graph: input, admin: false } }, input);
+  expect(row()).toContain("Nothing that you can see");
+  await part.open("noor");
+  expect(part.inspector.textContent).toContain("Nothing that you can see. They can have access");
+  expect(part.inspector.textContent).not.toContain("No active access");
+});
+
+const SNAPSHOT: Omit<RoomsSnapshot, "graph"> = {
+  pauseMode: "off",
+  viewer: M("you"),
+  admin: true,
+  layout: EMPTY_LAYOUT,
+  recipeNeeds: {},
+  cardHealth: {},
+  cardAlerts: {},
+  siteReleases: {},
+};
 function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph(NOW)) {
-  const snapshot: RoomsSnapshot = {
-    graph: input,
-    pauseMode: "off",
-    viewer: M("you"),
-    admin: true,
-    layout: EMPTY_LAYOUT,
-    recipeNeeds: {},
-    cardHealth: {},
-    cardAlerts: {},
-    siteReleases: {},
-  };
+  const snapshot: RoomsSnapshot = { ...SNAPSHOT, graph: input };
   const store = {
     run: vi.fn(),
     runBatch: vi.fn(async (calls: readonly Call[]) => calls.map(() => ok({ changeId: "c1" }))),

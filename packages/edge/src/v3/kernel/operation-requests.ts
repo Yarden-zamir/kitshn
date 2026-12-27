@@ -110,6 +110,7 @@ import {
   PAUSED_ASK_MESSAGE,
   pageOf,
   peopleOf,
+  pickApprover,
   refused,
 } from "./op.ts";
 
@@ -162,6 +163,30 @@ const runs = (graph: Graph, caller: MemberId, passkey: boolean, need: Requiremen
   evaluateRule(graph, { caller, passkey, requirements: [need] }, now).verdict === "run";
 export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
   may((leaf, proved) => runs(graph, leaf, proved, need, now));
+
+/**
+ * Whether the people whom the shares ask can say yes to all of a new app. Several of them can lend an address or a machine
+ * that no share covers, never the Room or what a service starts. It looks only at the fewest people who can say yes to the
+ * rest: if one person can, a second share that asks them with somebody who could lend does not count.
+ */
+export function giveTogether(
+  asked: (needs: readonly Requirement[]) => readonly MemberId[],
+  graph: Graph,
+  caller: MemberId,
+  needs: readonly Requirement[],
+  now: number,
+): boolean {
+  const lent = needs.filter(
+    (need) =>
+      need.targetKind === "card" &&
+      need.op !== "exec.run" &&
+      !runs(graph, caller, false, need, now) &&
+      asked([need]).length === 0,
+  );
+  const group = [...new Set(asked(needs.filter((need) => !lent.includes(need))))];
+  if (lent.length === 0) return group.length > 0;
+  return group.length > 1 && lent.every((need) => lends(lender(graph, caller, group), graph, need, now));
+}
 
 /** What several people read holds neither why the caller asks nor how they signed in. */
 const everybodyReads = (caller: Asker): Caller => ({
@@ -347,12 +372,17 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
-        const others = new Set(asked?.filter((id) => id !== caller));
-        // The shares ask somebody else now, or those whom they ask can give all of it.
-        if (!asked || [...others].join() !== (who ?? "")) return null;
+        if (!asked) return null;
+        // Whoever calls stands there if they have to verify.
+        const people = [...new Set(asked)].filter((id) => id !== caller);
+        // The shares ask somebody else now, or those whom they ask can give all of it. Without one whom they ask alone,
+        // several can still give a part of it together.
+        if (who === null ? people.length === 1 : people.join() !== who) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
-        if (instead.passes && scope.readers(caller, spec.requirements, s.now())?.length) return null;
+        const ask = (needs: readonly Requirement[]) =>
+          (scope.readers(caller, needs, s.now()) ?? []).filter((id) => id !== caller);
+        if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
@@ -536,9 +566,13 @@ function peopleFor(
       if (ask(caller, requirements, now, gaining, gives, alone)?.length === 1) named = alone;
     }
   }
-  // They hold the rest, or a share of theirs asks one person for it. Without that, no owner is asked for them.
+  // The caller holds the rest, or one of their shares asks one person for all of it, also beside a share that asks several.
+  // Without that, no owner is asked for them. A new app follows the same rule (`asksOne` in deploy.ts).
   const one = gives ? people(rest, undefined) : null;
-  const mayAsk = one !== null && new Set(one).size <= 1;
+  const rule = one ? evaluateRule(graph, { caller, passkey: false, requirements: rest }, now) : null;
+  const mayAsk =
+    one !== null &&
+    (new Set(one).size <= 1 || (rule?.verdict === "ask" && pickApprover(rule.pending) !== null));
   return {
     readers,
     lent,

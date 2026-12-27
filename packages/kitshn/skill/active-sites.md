@@ -98,7 +98,7 @@ By default only people of your kitshn can sign in to a Site. Access refuses ever
 kitshn access grant board all:signed-in --level use --permanent
 ```
 
-On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: { kind: "member", name: "Anyone who signs in" }`. The Site needs rows with an owner rule, for example:
+On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: "Anyone who signs in"`. The Site needs rows with an owner rule, for example:
 
 ```ts
 site({
@@ -311,7 +311,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | What | Limit |
 | --- | --- |
 | Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
-| Value or row | 256 KiB of JSON |
+| Value or row | 256 KiB of JSON; at most 100 levels of lists and objects inside each other |
 | Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
 | List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
 | Queries | 32 per site, 500 rows per answer |

@@ -222,31 +222,6 @@ export function proxyConfigOf(card: Card): ProxyConfig | null {
  */
 export const proxyVaultOf = (card: Card): CardId => (linksOf(card, "uses")[0]?.toCardId ?? card.id) as CardId;
 
-/**
- * The loopback mesh name of a proxy card: its name as a DNS label suffixed with a short tag from its card id
- * (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
- * Suffixing keeps proxy slugs unique and prevents free card text from taking over another card's bare hostname.
- */
-export function proxySlug(cardId: string, name: string): string | null {
-  if (name.trim() === "") return null;
-  const words = name
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "");
-  const base = words.join("-");
-  if (base === "") return null;
-  const tag = cardId
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
-    .slice(-6);
-  if (tag === "" || base === tag || base.endsWith(`-${tag}`)) {
-    const slug = base.slice(0, 63).replace(/-+$/, "");
-    return slug === "" ? null : slug;
-  }
-  const trimmed = base.slice(0, 63 - 1 - tag.length).replace(/-+$/, "");
-  return trimmed === "" ? tag : `${trimmed}-${tag}`;
-}
-
 // ── Proxy grant tokens ───────────────────────────────────────────────────────
 
 /** What a `proxy_token` Member stores in its body. Never the token or its MAC, which kitshn never stores. */

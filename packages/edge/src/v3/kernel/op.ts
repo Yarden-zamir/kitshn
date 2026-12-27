@@ -381,7 +381,7 @@ import {
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { sha256Hex } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
@@ -5334,10 +5334,7 @@ async function answer(
     } else if (matches.length === 1) {
       chosenPlaceId = matches[0]!.id;
     } else if (matches.length === 0) {
-      throw new OpFailure(
-        "invalid",
-        `No machine is one of ${among}. ${addMachineText(spec.placeCriteria.lan)}`,
-      );
+      throw new OpFailure("invalid", `No machine is one of ${among}. ${addMachineText(spec.placeCriteria)}`);
     } else {
       throw new OpFailure(
         "invalid",

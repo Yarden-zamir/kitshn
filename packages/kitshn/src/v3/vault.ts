@@ -3,6 +3,7 @@
 // `set` takes its value from stdin only, so a secret never shows in the argument list of a process. A card that opts in
 // to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is unreachable; `set` and `delete`
 // drop that copy.
+import { isUnreachable } from "./client.ts";
 import { createSecretByteScrubber, secretValuesOf } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
@@ -20,13 +21,7 @@ import {
 } from "./common.ts";
 import { findStore, githubMask, isVault, readState, stderrOf, type Remote } from "./remote.ts";
 import type { Sink } from "./session.ts";
-import {
-  isUnreachable,
-  readThrough,
-  vaultCacheFor,
-  type StoreValues,
-  type VaultCache,
-} from "./vault-cache.ts";
+import { readThrough, vaultCacheFor, type StoreValues, type VaultCache } from "./vault-cache.ts";
 
 /** The cards that the caller sees, with the name of their Room. Any card holds secrets and values. */
 async function visibleStores(remote: Remote) {

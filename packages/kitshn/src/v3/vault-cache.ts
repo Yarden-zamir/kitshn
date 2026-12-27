@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { join } from "node:path";
 import { named } from "@kitshn/core/discovery";
 import { CliError, fail } from "../cli-error.ts";
-import { HttpAnswerError, hasOidc, serviceToken, type OpClient } from "./client.ts";
+import { HttpAnswerError, hasOidc, isUnreachable, serviceToken, type OpClient } from "./client.ts";
 import { dataOf, isRecord, type CliIo } from "./common.ts";
 import {
   configDir,
@@ -422,36 +422,6 @@ export async function cacheIdentity(
   }
   const email = tokens === null ? null : jwtClaims(tokens.kitshn).email;
   return email === null ? null : `login:${email.toLowerCase()}`;
-}
-
-/** The socket errors of a server that cannot be reached, as Node (undici) and Bun name them. */
-const UNREACHABLE = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "ETIMEDOUT",
-  "ENETUNREACH",
-  "ENETDOWN",
-  "EHOSTUNREACH",
-  "EHOSTDOWN",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
-  "ConnectionRefused",
-  "ConnectionClosed",
-  "FailedToOpenSocket",
-]);
-
-/** Whether `error` says that kitshn cannot be reached: no DNS, no route, no connection or a timeout. Never an answer. */
-export function isUnreachable(error: unknown): boolean {
-  if (error instanceof CliError || !(error instanceof Error)) return false;
-  if (error.name === "TimeoutError") return true;
-  const codes = [
-    error,
-    error.cause,
-    ...(error.cause instanceof AggregateError ? error.cause.errors : []),
-  ].map((each) => (isRecord(each) || each instanceof Error ? (each as { code?: unknown }).code : undefined));
-  return codes.some((code) => typeof code === "string" && UNREACHABLE.has(code));
 }
 
 /**

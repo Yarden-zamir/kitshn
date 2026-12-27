@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reloadView } from "../lib/reload.ts";
+import { tellLate } from "../lib/map-requests.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
@@ -746,6 +747,8 @@ describe("topbar + menu", () => {
     await room("Games");
     await openCreate("Something else");
     const form = await dialog("New Card");
+    // The browser puts the cursor into the first field of a modal.
+    expect(form.querySelector("input, button")).toBe(within(form).getByLabelText("Name"));
     expect(
       within(within(form).getByRole("group", { name: "Room" })).getByRole("button", {
         name: "Private",
@@ -1160,4 +1163,13 @@ describe("a map without a Card", () => {
     expect(await screen.findByRole("button", { name: /^Shed/ })).toBeTruthy();
     expect(said()).toBeNull();
   });
+});
+
+it("says on the map how a change ended whose dialog somebody left", async () => {
+  renderApp();
+  await room("Games");
+  act(() => tellLate("The change that you did not wait for went through."));
+  expect(await screen.findByText("The change that you did not wait for went through.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText(/did not wait for/)).toBeNull();
 });

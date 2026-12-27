@@ -157,7 +157,7 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 const RECENT_CHANGES = "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
 
 /** The message of an op that kitshn does not have: the closest of `ops`, else the plain command for it. */
-export function unknownOp(name: string, ops: readonly string[]): string {
+export function unknownOp(name: string, ops: readonly string[], scope: Scope = "app"): string {
   const [word = "", verb = ""] = name.split(".");
   const command = commandNames("app").find((each) => [word, `${word}s`].includes(each));
   // Each half on its own, so a guess never names an op that only looks alike, such as release.revise for release.list.
@@ -176,7 +176,7 @@ export function unknownOp(name: string, ops: readonly string[]): string {
           : verbs.length > 0 && verbs.length <= 10
             ? `The ops of ${kind}: ${verbs.join(", ")}.`
             : null,
-    "Run kitshn ops to see all ops.",
+    scope === "daemon" ? "Run kitshn ops to see all ops." : "Run kitshn tool list to see all ops.",
   ]
     .filter((line) => line !== null)
     .join("\n");

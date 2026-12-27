@@ -13,7 +13,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS } from "../src/v3/kernel/devices.ts";
-import { sha256Hex } from "../src/v3/kernel/parity.ts";
+import { sha256Hex } from "../src/v3/shared/sha256.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv } from "./kernel.ts";
 import { card } from "../src/v3/db/testkit.ts";

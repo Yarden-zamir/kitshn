@@ -134,6 +134,7 @@ async function cli(args: string, replies: unknown[], allowUnusedReplies = false)
 describe("access grant with an address", () => {
   it("shares with a new address in one call and prints the invitation", async () => {
     const r = await cli("menu Dana@example.com --level view --until 3d", [...reads, ok(shared)]);
+    expect(r.text).toContain("To run this again without a second share, run the same command with --until ");
     expect(r.code).toBe(0);
     expect(r.shares).toHaveLength(1);
     expect(decodeOpInput("wire.share", r.shares[0])).toEqual({
@@ -383,6 +384,7 @@ describe("machine recipient boundaries", () => {
     ]);
     expect(result.code).not.toBe(0);
     expect(result.shares).toEqual([]);
+    expect(result.error).toContain("You see no machine with the ID or the name unknown.");
   });
 
   it("refuses equal names, and an ID still chooses just that machine", async () => {

@@ -311,6 +311,7 @@ export function desktopNotify(platform: NodeJS.Platform = process.platform): Not
       const child = spawn(command.argv[0]!, command.argv.slice(1), {
         stdio: "ignore",
         env: { ...process.env, ...command.env },
+        windowsHide: true,
       });
       child.on("error", () => {});
       child.unref();

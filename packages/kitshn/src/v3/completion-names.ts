@@ -4,7 +4,14 @@
 import { existsSync, rmSync } from "node:fs";
 import { NO_ASK_HEADER } from "@kitshn/core/client";
 import { describeTarget, named, wordsFor } from "@kitshn/core/discovery";
-import { TransientHttpError, DailyLimitError, opClient, type Credentials, type Fetch } from "./client.ts";
+import {
+  TransientHttpError,
+  DailyLimitError,
+  isRedirect,
+  opClient,
+  type Credentials,
+  type Fetch,
+} from "./client.ts";
 import { callData, cardsAndMachines, isRecord } from "./common.ts";
 import {
   keep,
@@ -19,7 +26,7 @@ import {
 } from "./completion.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { LoginStore } from "./login.ts";
-import { isRedirect, isVault, type readState } from "./remote.ts";
+import { isVault, type readState } from "./remote.ts";
 
 /** The intent of every call of a Tab, for the approver of an older kitshn that does not know `NO_ASK_HEADER`. */
 export const COMPLETION_INTENT = "shell completion (Tab)";
