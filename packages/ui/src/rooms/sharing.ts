@@ -51,13 +51,12 @@ export const lifetime = (endsAt: number | null) =>
         second: "2-digit",
         timeZoneName: "short",
       }).format(endsAt);
-export function conditions(
-  graph: Graph,
-  wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey"> &
-    Partial<Pick<Wire, "self">> & {
-      readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
-    },
-) {
+type Limits = Pick<Lookup["wires"][number], "ops" | "asks" | "needsPasskey"> &
+  Partial<Pick<Wire, "self">> & {
+    readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
+  };
+/** What a Wire asks for besides its level, or "". */
+export function limits(graph: Graph, wire: Limits) {
   // `asks` names only the first of several.
   const all = (wire.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   return [
@@ -66,11 +65,12 @@ export function conditions(
       ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
       : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
-    lifetime(wire.endsAt),
   ]
     .filter(Boolean)
     .join(" · ");
 }
+export const conditions = (graph: Graph, wire: Limits & Pick<Lookup["wires"][number], "endsAt">) =>
+  [limits(graph, wire), lifetime(wire.endsAt)].filter(Boolean).join(" · ");
 const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = {
   "above-caller": "This exceeds your access. Try a shorter lifetime, fewer operations or a lower level.",
   "missing-access": "You need control of the Wire’s source to make this change.",
