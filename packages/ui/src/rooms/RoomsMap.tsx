@@ -934,7 +934,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const everyPending = useMemo(
     () => [
       ...pendingMoves(graph, asksToAnswer, myAsks, now),
-      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS),
+      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS, now),
     ],
     [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );

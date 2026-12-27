@@ -78,6 +78,7 @@ import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
+import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
@@ -1250,16 +1251,18 @@ export function openRequests(
       now,
     )
     .toArray();
-  for (const { id, caller } of open) {
-    // A change of shares on the map has no call, and its own page.
+  // Somebody who read it can be gone by now.
+  const isFor = (who: MemberId) => graph.members.has(who) && leavesOf(graph, who).has(viewer);
+  const read = (id: string, caller: string) => {
+    // A change of shares on the map has no call, and names its target itself.
     const review = operationReference(sql, id)?.review;
-    if (!review || (caller !== viewer && !review.readers.some((who) => leavesOf(graph, who).has(viewer))))
-      continue;
+    if (review && caller !== viewer && !review.readers.some(isFor)) return;
     const view = show(id);
-    if (view?.state !== "pending") continue;
-    const { targetKind, targetId } = review.app
+    if (view?.state !== "pending") return;
+    const [kind, ...rest] = view.target.split(", ")[0]!.split(":");
+    const { targetKind, targetId } = review?.app
       ? cardTarget(review.app.cardId)
-      : review.spec.requirements[0]!;
+      : (review?.spec.requirements[0] ?? { targetKind: kind, targetId: rest.join(":") });
     const request: OpenRequest = {
       id,
       callerName: nameOf(shown, view.caller),
@@ -1275,7 +1278,15 @@ export function openRequests(
     };
     if (caller === viewer) mine.push(request);
     else if (view.rows.some(({ actions }) => actions.length > 0)) toAnswer.push(request);
-  }
+  };
+  for (const { id, caller } of open)
+    try {
+      read(id, caller);
+    } catch (error) {
+      if (dailyLimit(error)) throw error;
+      // One that does not read must not hide the map. An error can hold a name, so the log gets only its kind.
+      console.error(`state.read skips the request ${id}: ${error instanceof Error ? error.name : "unknown"}`);
+    }
   return { mine, toAnswer };
 }
 
@@ -1285,12 +1296,16 @@ export async function requestStatus(
   viewer: MemberId,
   id: string,
   host: string | null,
+  /** Looks, and writes nothing, also if it finds that the request ended. */
+  still = false,
 ): Promise<OpOutput<"ask.read"> | null> {
   const { sessions } = hooks;
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
   await sessions.preparePlanning();
   const identity = { memberId: viewer, plugin: null, preview: false };
-  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }, still).promptView(
+    id,
+  );
   if (!page) return null;
   const graph = loadGraph(sessions.sql);
   const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id, page.state);
