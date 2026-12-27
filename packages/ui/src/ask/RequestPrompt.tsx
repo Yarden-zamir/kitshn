@@ -61,7 +61,6 @@ export interface RequestPromptProps {
   readonly notice?: string;
 }
 
-export const WITHOUT_SHARES = "Make it, without the shares";
 const labels: Record<RequestAction, string> = {
   approve: "Approve once",
   deny: "Deny",
@@ -475,7 +474,7 @@ function Review(props: RequestPromptProps) {
         ...(row.choices.includes("approve") && canLeaveShares(request) && !bare
           ? [
               {
-                label: WITHOUT_SHARES,
+                label: "Make it, without the shares",
                 needsReading: true,
                 disabled: disowning,
                 run: () =>

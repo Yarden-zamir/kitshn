@@ -6,14 +6,7 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import {
-  namesOf,
-  WITHOUT_SHARES,
-  RequestPrompt,
-  RequestTitle,
-  useRequestClock,
-  validThrough,
-} from "./RequestPrompt.tsx";
+import { namesOf, RequestPrompt, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 
 interface Account {
@@ -191,11 +184,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
       if (result === "verified")
-        setNotice(
-          response.without
-            ? `Verified, and nothing is approved yet. Press “${WITHOUT_SHARES}” once more.`
-            : "Verified. Look at the request once more, and then answer.",
-        );
+        setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
       else
         setDid(
           { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[

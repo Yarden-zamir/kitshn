@@ -1141,6 +1141,34 @@ describe("a new app under a share that needs two approvals", () => {
     },
   );
 
+  scenario("a new app: its page still says after a week that the shares were left out", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const told = async () =>
+      ((await f.op("owner", "ask.read", { askId })).data as { effects: string[] }).effects[0];
+    expect(await told()).not.toContain("left out");
+    await approveWithout(f, "jo", askId!);
+    // Also for whoever reads and approves it without the page.
+    expect(await told()).toBe("jo left out the shares, so nobody gets one of those below.");
+    await f.approve("owner", askId);
+    expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: true } });
+    const page = async () => {
+      f.newLogin("owner");
+      const seen = (await f.view("owner", askId!))!;
+      return {
+        state: seen.state,
+        access: seen.decision?.access,
+        bare: seen.rows.some(({ without }) => without),
+      };
+    };
+    const before = await page();
+    expect(before).toEqual({ state: "consumed", access: "forever", bare: true });
+    f.advance(8 * 24 * HOUR);
+    await f.settle();
+    expect(f.sql.exec("SELECT 1 FROM past_requests WHERE id=?", askId!).toArray()).toHaveLength(1);
+    expect(await page()).toEqual(before);
+  });
+
   const computer = (f: Fixture, key: string) =>
     putCard(
       f.sql,
