@@ -1,6 +1,7 @@
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
+  type ChangeId,
   type OpInput,
   EVERYONE_MEMBER_ID,
   EACH_ASKS,
@@ -1286,6 +1287,8 @@ export async function requestStatus(
     grants: null,
     job: job ?? null,
     used: view.state === "consumed",
+    // What an app shows as its receipt, as for a request to one person.
+    ...(made && "changeId" in made ? { changeId: made.changeId as ChangeId } : {}),
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
   };

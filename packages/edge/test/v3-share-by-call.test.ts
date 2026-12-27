@@ -282,3 +282,35 @@ describe("who may give it", () => {
     expect(wiresOf(f, "bot").filter(({ target_id }) => target_id === "app")).toHaveLength(1);
   });
 });
+
+scenario("a connected app asks both people of its share, and reads the receipt", async (f) => {
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "app1",
+    verifier: "oauth",
+    externalId: "client-1",
+    body: {},
+  } as never);
+  f.unshare();
+  f.shareAll([{ id: "apps", targetId: "garden", targetKind: "room", who: "app1", requirements: TWO }]);
+  f.changed();
+  const app = { memberId: "app1", verifier: "oauth", externalId: "client-1" };
+  const access = { targetKind: "card", targetId: "app", level: "view", ops: null, needsPasskey: false };
+  const share = { ...access, who: [{ memberId: "kim" }], asks: null, endsAt: null };
+  const send = () => f.as(app, "wire.share", share);
+  const asked = await send();
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, identityRequest: true });
+  await f.approve("owner", asked.askId);
+  await f.settle();
+  expect(f.sql.exec("SELECT id FROM wires WHERE who='kim'").toArray()).toEqual([]);
+  await f.approve("jo", asked.askId);
+  await f.settle();
+  expect(f.sql.exec("SELECT level FROM wires WHERE who='kim'").toArray()).toEqual([{ level: "view" }]);
+  const receipt = (await f.as(app, "ask.read", { askId: asked.askId })).data;
+  expect(receipt).toMatchObject({
+    state: "approved",
+    nextAction: { kind: "done" },
+    changeId: expect.any(String),
+  });
+  expect(await send()).toMatchObject({ ok: true, data: { changeId: receipt.changeId } });
+});
