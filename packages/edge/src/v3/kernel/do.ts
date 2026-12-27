@@ -354,6 +354,8 @@ import {
   relayServiceToken,
   type AccountApi,
   type CloudflareConfig,
+  cfWaits,
+  endCfWaits,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import { projectionImpact } from "./projections.ts";
@@ -8150,6 +8152,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.alarmSettings = digest(
       JSON.stringify([
         this.deployment()?.version,
+        // Another secret, such as the token for Cloudflare, makes another deployment of the same version.
+        this.deployment()?.id,
         Object.keys(this.env ?? {}).sort(),
         this.backupKey() !== null,
         account,
@@ -8183,7 +8187,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }
     // A new version of kitshn can finish what the one before left, so it looks at once.
-    if (settings !== this.alarmSettings && unconfirmed(sql).length > 0) return this.scheduleAlarm(Date.now());
+    // So does one with another token for Cloudflare, which can end what Cloudflare refused.
+    if (settings !== this.alarmSettings && (endCfWaits(sql) || unconfirmed(sql).length > 0))
+      return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -8194,6 +8200,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         )
         .toArray()[0];
       if (retry) repairBy = Math.min(repairBy, retry.retry_at);
+      for (const wait of Object.values(cfWaits(sql))) repairBy = Math.min(repairBy, wait.retryAt);
       if (account && (config.zoneId || config.extraZones?.length || this.addedZones().length))
         for (const wait of Object.values(this.tokenWaits())) repairBy = Math.min(repairBy, wait.retryAt);
     }

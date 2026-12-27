@@ -27,7 +27,10 @@ export interface Leftovers {
   readonly done: boolean;
   /** The last call that failed. null with `done: false`: this run did its part, and the next one goes on. */
   readonly error: CfApiError | null;
-  /** The hosts that an application of this list may still open. null: this run did not see all of them. */
+  /**
+   * The hosts that an application of this list may still open, also only on a path. null: this run did not see all of
+   * them, or one has a `*`, which can stand for any host.
+   */
   readonly open: readonly string[] | null;
 }
 
@@ -90,5 +93,11 @@ export async function closeLeftovers({
     console.warn(`v3 could not read the Access applications after a copy came back: ${error.message}`);
     return { closed, done: false, error, open: null };
   }
-  return { closed, done: failed === null, error: failed, open: [...open] };
+  const hosts = [...open];
+  return {
+    closed,
+    done: failed === null,
+    error: failed,
+    open: hosts.some((host) => host.includes("*")) ? null : hosts,
+  };
 }

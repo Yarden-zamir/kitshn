@@ -545,6 +545,14 @@ const decodeFreshPasskey = Schema.decodeUnknownOption(
 /** The `meta` key of the failures that wait and have no row in `cf_objects` (`waits.ts`). */
 const WAITS_KEY = "v3_cf_waits";
 export const cfWaits = (sql: SqlStorage): Waits => decodeWaits(store.getMeta(sql, WAITS_KEY));
+/** The next run asks Cloudflare again for each of them. Whether there is one. */
+export function endCfWaits(sql: SqlStorage): boolean {
+  const waits = Object.entries(cfWaits(sql));
+  if (waits.length === 0) return false;
+  const ended = Object.fromEntries(waits.map(([name, wait]) => [name, { ...wait, retryAt: 0 }]));
+  store.putMeta(sql, WAITS_KEY, JSON.stringify(ended));
+  return true;
+}
 function putWait(sql: SqlStorage, name: WaitName, wait: Wait | null): void {
   const { [name]: before, ...others } = cfWaits(sql);
   if (JSON.stringify(before ?? null) === JSON.stringify(wait)) return;

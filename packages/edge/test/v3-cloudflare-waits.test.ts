@@ -2,8 +2,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
-import { putMember, putRoom } from "../src/v3/db/store.ts";
-import { reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { putMember, putRoom, totalChanges } from "../src/v3/db/store.ts";
+import { cfWaits, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
 import { putReturned } from "../src/v3/kernel/closed.ts";
 import { pruneForgotten } from "../src/v3/kernel/forgotten.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -115,6 +115,7 @@ it("a Site waits for an old application on its own address, and no other Site do
   for (const [domain, state] of [
     [HOST + "/_kitshn/login/old", "routing"],
     ["elsewhere.example.com", "confirmed"],
+    ["*.example.com", "routing"],
   ] as const) {
     const site = await routing();
     const now = Date.now();
@@ -151,7 +152,7 @@ it("a Site waits for an old application on its own address, and no other Site do
     };
     const first = await reconcile(site, now, refuse);
     expect(first.state, domain).toBe(state);
-    expect(first.result.heldCards.has(site.cardId as never), domain).toBe(state === "routing");
+    expect(first.result.heldCards.has(site.cardId as never), domain).toBe(domain.startsWith(HOST));
     expect(first.problems).toEqual([
       {
         key: "the applications from before the copy",
@@ -166,6 +167,40 @@ it("a Site waits for an old application on its own address, and no other Site do
     const healed = await reconcile(site, now + 2 * HOUR);
     expect([healed.state, healed.problems], domain).toEqual(["confirmed", []]);
   }
+});
+
+it("asks Cloudflare again at once after a start with another token", async () => {
+  const site = await routing();
+  const now = Date.now();
+  await reconcile(site, now, (cf) => cf.fail((call) => keyOf(call) === "kitshn admin people", 403));
+  const start = (id: string) =>
+    runInDurableObject(stub(site.object), async (instance, state) => {
+      const object = instance as unknown as {
+        deployment(): object;
+        repairAlarm(before: number): Promise<void>;
+      };
+      vi.spyOn(object, "deployment").mockReturnValue({
+        version: "one",
+        id,
+        host: "kit.example.com",
+        zone: null,
+      });
+      const { sql } = state.storage;
+      await object.repairAlarm(totalChanges(sql));
+      return { alarm: await state.storage.getAlarm(), wait: cfWaits(sql).admin };
+    });
+  // The first start of a deployment looks at once, and the next one of the same waits on.
+  expect(await start("a")).toMatchObject({
+    alarm: expect.toSatisfy((at) => Number(at) <= Date.now()),
+    wait: { retryAt: 0 },
+  });
+  await reconcile(site, now + MINUTE, (cf) => cf.fail((call) => keyOf(call) === "kitshn admin people", 403));
+  await runInDurableObject(stub(site.object), (_, state) => state.storage.deleteAlarm());
+  const same = await start("a");
+  expect(same.wait).toMatchObject({ attempts: 2, since: now, retryAt: now + MINUTE + HOUR });
+  // The version is the same, only a secret changed.
+  expect((await start("b")).wait).toMatchObject({ attempts: 2, since: now, retryAt: 0 });
+  expect((await reconcile(site, now + 2 * MINUTE)).problems).toEqual([]);
 });
 
 it("removes what names a card or a call that is gone, once nothing can bring it back", async () => {

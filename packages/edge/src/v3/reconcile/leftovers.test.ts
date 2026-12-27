@@ -93,6 +93,10 @@ it("names the hosts of the ones that Cloudflare does not let it close, and does 
     error: refused,
     open: ["a.example.com", "b.example.com"],
   });
+  // A `*` can stand for any host.
+  cf.accessApps = [app("c.example.com/path"), app("*.example.com")];
+  cf.fail((call) => call.op === "put", 403);
+  expect(await run(cf)).toMatchObject({ done: false, error: refused, open: null });
   // As many as one run takes, and each is refused: nothing went on, so the failure counts.
   cf.accessApps = Array.from({ length: LEFTOVERS_PER_RUN + 1 }, (_, i) => app(`a${i}.example.com`));
   cf.fail((call) => call.op === "put", 403);
