@@ -167,3 +167,27 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
         );
     }
   });
+
+for (const on of [false, true])
+  for (const op of ["wire.share", "wire.set"] as const)
+    scenario(
+      `${op}: a request ends once its approver holds too little, and an owner is asked (${on ? "on" : "off"})`,
+      async (f) => {
+        setUp(f, "bot", []);
+        f.grant("garden", "bot", { id: "calls", asks: "jo" });
+        f.flags.enabled = on;
+        f.changed();
+        const send = () => f.op("bot", op, { ...CALLS[op](), level: "control" });
+        const first = await send();
+        expect(first.identityRequest ?? false, JSON.stringify(first)).toBe(on);
+        f.grant("garden", "jo", { id: "jo", ops: ["wire.*"] });
+        f.changed();
+        expect((await f.op("bot", "ask.read", { askId: first.askId })).data.state).toBe("expired");
+        const next = await send();
+        expect(next.askId).not.toBe(first.askId);
+        expect(getAsk(f.sql, next.askId as never)).toMatchObject({ approver: "owner" });
+        await yes(f, "owner", next.askId);
+        await f.settle();
+        expect(wires(f)).toBe(1);
+      },
+    );
