@@ -154,7 +154,7 @@ for (const way of WAYS)
           "the right to use the page": "Whoever pressed the button may not use its page any more.",
           "the login that pressed it": "The login that pressed the button has ended.",
         }[what];
-        if (why) expect(await pageOf(f, way, askId!)).toMatchObject({ ran: "refused", why });
+        if (why) expect(await pageOf(f, askId!)).toMatchObject({ ran: "refused", why });
       });
     for (const [what, change] of Object.entries(gone))
       scenario(`starts nothing without ${what}, and says so`, async (f) => {

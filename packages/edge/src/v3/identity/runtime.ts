@@ -1,7 +1,7 @@
 import { dailyLimit } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
-import { EVERYONE_MEMBER_ID, INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";

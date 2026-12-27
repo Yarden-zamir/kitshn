@@ -852,7 +852,6 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
   sql.exec("DELETE FROM card_icons");
   expect(() => action("owner", asked, "approve")).toThrow();
 });
-const count = (sql: SqlStorage, id: string) => store.getAsk(sql, id)?.state;
 
 test("a text names a Card only to people who see it, and shows nothing when nobody reads it", async ({
   sql,

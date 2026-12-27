@@ -881,7 +881,11 @@ const NOT_REACHED = [
   ...["propose", "status", "disconnect", "review", "preview", "grant", "revoke"].map(
     (name) => "client." + name,
   ),
-  ...["ask.answer", "ask.cancel", "ask.read", "command.status", "state.readiness"],
+  "ask.answer",
+  "ask.cancel",
+  "ask.read",
+  "command.status",
+  "state.readiness",
   ...SHOWS_WHAT_ONE_SEES,
   ...["machines", "keep_on", "returned", "list", "make", "read", "recovery_key"].map(
     (name) => "copies." + name,

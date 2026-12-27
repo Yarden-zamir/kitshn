@@ -12,7 +12,6 @@ import { dailyLimit } from "../plan-limit.ts";
 import {
   isDeploy,
   isLocalCall,
-  isMapOperation,
   operationReference,
   type LocalCall,
 } from "./operation-references.ts";
@@ -216,7 +215,6 @@ import {
   mayApprove,
   normalizeWireRequirements,
   notAsked,
-  INITIAL_VERIFICATION_AGE_MS,
   principalOf,
   refusalSentence,
   type Refusal,
@@ -309,7 +307,6 @@ import {
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
-import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
