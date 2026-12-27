@@ -1173,6 +1173,7 @@ export async function requestStatus(
                 ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
                 : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
+  // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");
   return {
     askId: id as AskId,
@@ -1187,9 +1188,10 @@ export async function requestStatus(
     createdAt: expiresAt - ASK_TTL_MS,
     expiresAt,
     answer: state === "approved" ? { byName, duration: "once" } : null,
-    effects: bare
-      ? [`${bare.label} left out the shares, so nobody gets one of those below.`, ...effects]
-      : effects,
+    effects:
+      bare && effects.length
+        ? [`${bare.label} left out the shares, so nobody gets one of those below.`, ...effects]
+        : effects,
     review: null,
     grants: null,
     job: job ?? null,

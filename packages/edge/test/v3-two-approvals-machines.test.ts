@@ -1150,6 +1150,8 @@ describe("a new app under a share that needs two approvals", () => {
     await approveWithout(f, "jo", askId!);
     // Also for whoever reads and approves it without the page.
     expect(await told()).toBe("jo left out the shares, so nobody gets one of those below.");
+    // The caller reads no effects, so nothing points at them.
+    expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ effects: [] });
     await f.approve("owner", askId);
     expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: true } });
     const page = async () => {
