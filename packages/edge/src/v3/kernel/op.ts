@@ -2288,6 +2288,19 @@ const allowed = (
   again,
 });
 
+/** Whether an ordinary request for this app is open, or approved and not used yet. It came before kitshn asked here. */
+export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardId: CardId): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM asks WHERE caller=? AND shape=? AND target=? AND expires_at>? AND (state='pending' OR
+        state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
+      caller,
+      op,
+      targetKey(cardTarget(cardId)),
+      Date.now(),
+    )
+    .toArray().length > 0;
+
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
 function ordinaryWaits(
   sql: SqlStorage,

@@ -115,6 +115,7 @@ import {
   askableVerdict,
   cardLabel,
   commit,
+  askedBefore,
   gateDeployEnsure,
   refusal,
   PAUSED_MESSAGE,
@@ -1104,10 +1105,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
     const rule = askableVerdict(graph, asker, requirements, page ? askable : [], Date.now());
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
-    const combined =
-      rests.size > 0 || (rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps)
-        ? several
-        : null;
+    const missing = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const asks = rule.verdict === "ask" && !askedBefore(sql, caller.memberId, OP, cardId);
+    const combined = rests.size > 0 || missing || asks ? several : null;
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =
       // The request of a release knows no login, so nobody can verify in it.

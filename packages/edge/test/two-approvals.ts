@@ -466,6 +466,14 @@ export async function fixture(state: DurableObjectState) {
     const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
     return identity(who, "respond", { response });
   }
+  /** Everybody whom this request asks says yes at the same moment. */
+  const everybody = async (id: string | undefined) => {
+    const asked = [];
+    for (const who of ["owner", "jo"])
+      if ((await view(who, id!))?.rows.some(({ actions }) => actions.includes("approve"))) asked.push(who);
+    expect(asked, id).not.toEqual([]);
+    await Promise.all(asked.map((who) => approve(who, id)));
+  };
   const manifest = (files = FILES) => manifestOf(files, { hostnames: [] });
   const deploy = async (files = FILES, requestId?: string, who = "bot") =>
     op(who, "release.deploy", {
@@ -798,24 +806,17 @@ export async function fixture(state: DurableObjectState) {
     activate,
     /** Asks, and everybody approves at the same moment. */
     approved: async (files = FILES, requestId?: string) => {
-      const { askId, identityRequest } = await deploy(files, requestId);
-      if (identityRequest) await Promise.all(["owner", "jo"].map((who) => approve(who, askId)));
-      else
-        expect(
-          await op("owner", "ask.answer", {
-            askId,
-            answer: "approve",
-            duration: "once",
-            targetScope: "card",
-            opScope: "op",
-          }),
-        ).toMatchObject({ ok: true });
+      const { askId } = await deploy(files, requestId);
+      await everybody(askId);
       return askId!;
     },
-    /** What the page of one person says. */
+    /** What the page of each request says. The first ones are from before combined approvals were on. */
     asks: () =>
       sql
-        .exec<{ id: string; spec: string }>("SELECT id, spec FROM asks")
+        .exec<{ id: string; spec: string }>(
+          `SELECT id, spec FROM asks UNION ALL
+            SELECT parent, json_extract(projection,'$.review.spec') FROM request_operation_refs`,
+        )
         .toArray()
         .map(({ id, spec }) => ({ id, ...(JSON.parse(spec) as { effects: string[]; kinds: string[] }) })),
     rows: () => sql.exec("SELECT revision FROM site_releases WHERE caller='bot'").toArray().length,
