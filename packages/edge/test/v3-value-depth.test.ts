@@ -137,3 +137,51 @@ it("moves a value from before the limit, and an import from outside does not tak
     expect(data.importSite(copy)).toEqual({ problem: "row notes/kept: A value nests at most 100 levels." });
     expect(data.importSite(copy, STORED_DEPTH)).toBeNull();
   }));
+
+it("works with the indexes that are there already, and with those that come later", () =>
+  runInDurableObject(env.SITE_DO!.getByName("value-depth-indexes"), (_, { storage }) => {
+    const { sql } = storage;
+    const names = () =>
+      sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='rows' ORDER BY name",
+        )
+        .toArray()
+        .map(({ name }) => name)
+        .filter((name) => /^(idx_rows_(?!col_)|site_compound_)/.test(name));
+    const first = open(storage).data;
+    // A compound index of another collection stays, whatever this one holds.
+    expect(first.syncIndexes([{ collection: "other", where: ["m"], sort: "createdAt" }])).toBe(true);
+    const compound = names();
+    expect(compound).toHaveLength(1);
+    before(sql, "deep", `{"m":${lists(1500)},"n":2}`);
+    const second = open(storage).data;
+    expect(names()).toEqual(compound);
+    expect(ids(second, list({ where: [{ field: "n", value: 2 }], indexes: ["n"] }))).toEqual(["deep"]);
+    expect(names()).toHaveLength(2);
+    // With an index of a field, no table takes such a value at all.
+    expect(() => before(sql, "never", `{"m":${lists(1500)}}`)).toThrow("malformed JSON");
+
+    // Another version of SQLite made the index and took the value. Here the wrapper stands for what it refuses then.
+    for (const name of names()) sql.exec("DROP INDEX " + name);
+    before(sql, "more", `{"m":${lists(1500)},"n":3}`);
+    const refuses = (text: string) => {
+      if (text.startsWith("UPDATE rows SET data_json") && names().length > 0)
+        throw new Error("malformed JSON");
+    };
+    sql.exec("CREATE INDEX idx_rows_6e ON rows (collection, version, id)");
+    const again = new SiteData(
+      {
+        all: (text, ...params) => {
+          refuses(text);
+          return sql.exec(text, ...params).toArray() as never;
+        },
+        iterate: (text, ...params) => sql.exec(text, ...params),
+        transaction: (body) => storage.transactionSync(body),
+      },
+      () => [],
+    );
+    expect(names()).toEqual([]);
+    expect(ids(again, list({ where: [{ field: "n", value: 3 }], indexes: ["n"] }))).toEqual(["more"]);
+    expect(names()).toEqual(["idx_rows_6e"]);
+  }));

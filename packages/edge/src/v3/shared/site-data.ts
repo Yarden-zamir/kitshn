@@ -417,17 +417,33 @@ export class SiteData {
         if (!found) break;
         last = found.at;
         try {
-          this.sql.all(
-            `UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`,
-            flatJson(JSON.parse(found.json) as Json),
-            found.at,
-          );
+          const json = flatJson(JSON.parse(found.json) as Json);
+          const save = () =>
+            this.sql.all(`UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`, json, found.at);
+          try {
+            save();
+          } catch {
+            this.#dropFieldIndexes();
+            save();
+          }
         } catch (error) {
           // The Site opens anyway.
           console.error(`v3 site: a value of ${table} stays as it was`, error);
         }
       }
     }
+  }
+
+  /**
+   * An index from another version of SQLite can hold a value that this one does not take out of it. The next use of a
+   * field makes its index again, and the next configuration a compound one.
+   */
+  #dropFieldIndexes() {
+    for (const { name } of this.sql.all<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='rows'
+        AND (name GLOB 'site_compound_*' OR (name GLOB 'idx_rows_*' AND name<>'idx_rows_col_created'))`,
+    ))
+      this.sql.all("DROP INDEX " + name);
   }
 
   // ── KV ────────────────────────────────────────────────────────────────────
