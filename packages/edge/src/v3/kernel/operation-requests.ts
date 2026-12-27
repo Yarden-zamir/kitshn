@@ -1232,6 +1232,7 @@ export function openRequests(
   const mine: OpenRequest[] = [];
   const toAnswer: OpenRequest[] = [];
   const graph = loadGraph(sql);
+  const shown = shownGraph(graph, viewer, now);
   const open = sql
     .exec<{ id: string; caller: string }>(
       "SELECT id, caller FROM request_parents WHERE closed IS NULL AND expires_at>? ORDER BY expires_at,id",
@@ -1250,7 +1251,7 @@ export function openRequests(
       : review.spec.requirements[0]!;
     const request: OpenRequest = {
       id,
-      callerName: nameOf(graph, view.caller),
+      callerName: nameOf(shown, view.caller),
       approverName: view.rows.map(({ label }) => label).join(" and "),
       op: view.op,
       text: view.text,
@@ -1362,6 +1363,22 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
+/** The same for `GET /api/asks/<askId>`, which `ask-status` of the daemon reads. `request` tells `/ask/<askId>` that it has the page of combined approvals. */
+export const requestAsAsk = ({ askId, answer, state, ...request }: Status) => ({
+  request: true as const,
+  id: askId,
+  state,
+  op: request.op,
+  text: request.text,
+  callerName: request.callerName,
+  approverName: request.approverName,
+  answeredBy: answer?.byName ?? null,
+  answeredByName: answer?.byName ?? null,
+  requestedDuration: request.requestedDuration,
+  chosenDuration: answer?.duration ?? null,
+  createdAt: request.createdAt,
+  expiresAt: request.expiresAt,
+});
 /** The operations that give a code, which rests on its approval until somebody uses it. */
 export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
 /** What became of the code that a request gave. */

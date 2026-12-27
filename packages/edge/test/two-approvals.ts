@@ -397,8 +397,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     );
   /** The page of a request to one person. */
   const page = async (who: string, id: string) => {
-    const login = await accessToken("admin", { email: who + "@example.com" });
-    const headers = { "cf-access-jwt-assertion": login };
+    const as = who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" };
+    const headers = { "cf-access-jwt-assertion": await accessToken("admin", as) };
     const path = "/api/asks/" + id;
     return unmarked(sql, who, path, await worker.fetch(new Request(origin + path, { headers }), bindings));
   };

@@ -32,6 +32,7 @@ import {
   pressed,
   requestedAt,
   openRequests,
+  requestAsAsk,
   requestStatus,
   deployRequests,
   inTime,
@@ -6983,7 +6984,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
-      const ask = store.getAsk(sql, path.slice(ASKS_PREFIX.length));
+      const askId = path.slice(ASKS_PREFIX.length);
+      const ask = store.getAsk(sql, askId);
+      const combined = ask === null ? this.combined() : null;
+      const request =
+        combined && (await requestStatus(combined.hooks, memberId, askId, this.deployment()?.host ?? null));
+      if (request) return Response.json(requestAsAsk(request));
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
       if (
         ask === null ||

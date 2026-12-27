@@ -127,6 +127,7 @@ import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/s
 import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
+import { keptAsRequest } from "../ask/source.ts";
 import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
@@ -743,8 +744,10 @@ export function App({
     const next = { id, account, read: false, nonce: Date.now() };
     openInbox();
     setOpened(next);
-    void loadInbox(null).then(() =>
-      setOpened((now) => (now?.nonce === next.nonce ? { ...now, read: true } : now)),
+    // The address does not say which way a request asks.
+    const kept = account || !identity ? account : keptAsRequest(id);
+    void Promise.all([kept, loadInbox(null)]).then(([account]) =>
+      setOpened((now) => (now?.nonce === next.nonce ? { ...now, account, read: true } : now)),
     );
   };
   /** The map's side of a tapped notification (lib/open.ts). null: only a load shows this address. */

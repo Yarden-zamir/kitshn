@@ -1,5 +1,6 @@
 // Whoever lists open requests or opens one by its address sees all of them, whichever way they ask. The readers here are
 // copies of programs that exist, each with the place that it is from.
+import { Schema } from "effect";
 import { describe, expect } from "vitest";
 import { putMember } from "../src/v3/db/store.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
@@ -43,6 +44,24 @@ const kitpass = {
   },
 };
 
+/** packages/daemon/src/v3/socket.ts: the fields of `AskView`, and what `#askStatus` makes of them for a plugin. */
+const AskStatusView = Schema.Struct({
+  id: Schema.String,
+  state: Schema.String,
+  answeredBy: Schema.NullOr(Schema.String),
+  chosenDuration: Schema.NullOr(Schema.String),
+  expiresAt: Schema.Number,
+});
+const askStatus = async (f: Fixture, who: string, askId: string) => {
+  const response = await f.page(who, askId);
+  expect(response.status).toBe(200);
+  const { answeredBy, chosenDuration, id, state, expiresAt } = Schema.decodeUnknownSync(AskStatusView)(
+    await response.json(),
+  );
+  const answer = answeredBy === null ? null : { by: answeredBy, duration: chosenDuration };
+  return { id, state, answer, expiresAt };
+};
+
 for (const [way, requirements] of [
   ["one approver", [approval("owner")]],
   ["several", TWO],
@@ -82,6 +101,32 @@ for (const [way, requirements] of [
         expiresAt: expect.any(Number),
         requestedDuration: "once",
       });
+    });
+    scenario("GET /api/asks/<id> has what `ask-status` of the daemon reads", async (f) => {
+      f.share(requirements);
+      f.changed();
+      const { askId } = await rename(f, "Orchard");
+      expect(await askStatus(f, "bot", askId!)).toEqual({
+        id: askId,
+        state: "pending",
+        answer: null,
+        expiresAt: expect.any(Number),
+      });
+      expect(await askStatus(f, "owner", askId!)).toMatchObject({ state: "pending" });
+      expect((await f.page("kim", askId!)).status).toBe(404);
+      expect((await f.page("jo", askId!)).status).toBe(way === "several" ? 200 : 404);
+      await f.everybody(askId);
+      expect(await askStatus(f, "bot", askId!)).toMatchObject({
+        state: "approved",
+        answer: { by: expect.stringContaining("owner"), duration: "once" },
+      });
+    });
+    scenario("it says when somebody denied it, and then nobody approved", async (f) => {
+      f.share(requirements);
+      f.changed();
+      const { askId } = await rename(f, "Orchard");
+      await f.op("owner", "ask.answer", { askId, answer: "deny" });
+      expect(await askStatus(f, "bot", askId!)).toMatchObject({ state: "denied", answer: null });
     });
   });
 

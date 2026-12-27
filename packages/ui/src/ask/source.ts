@@ -12,6 +12,7 @@ import {
   isRecord,
   visibleText,
 } from "@kitshn/core/client";
+import { identityEnabled } from "../lib/identity-enabled.ts";
 import { KernelReadError, decodeAsk, getJson, type KernelAsk } from "../lib/kernel.ts";
 import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
@@ -217,6 +218,18 @@ async function readAsk(askId: AskId): Promise<KernelAsk | null> {
 
 /** The pending Asks of this viewer as UI views. */
 export const pendingAskViews = async (): Promise<readonly AskView[]> => (await readPending()).map(toAskView);
+
+/** Whether combined approvals keep this request. Any that this browser does not see yet gets their page: it signs in. */
+export async function keptAsRequest(askId: AskId): Promise<boolean> {
+  if (!identityEnabled()) return false;
+  try {
+    const body = await getJson(`/api/asks/${encodeURIComponent(askId)}`);
+    return isRecord(body) && body.request === true;
+  } catch (error) {
+    // The other page says what is wrong.
+    return error instanceof KernelReadError && error.status === 404;
+  }
+}
 
 export const httpSource: AskSource = {
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
