@@ -15,6 +15,7 @@ const refusal = (reason: string) =>
     predicate: "built",
     problem: "Not here.",
     state: "denied",
+    until: 0,
     what: "previews",
     why: "nobody waits there for an answer",
   }) as unknown as Refusal;
@@ -39,6 +40,11 @@ describe("refusals", () => {
     );
     for (const none of [null, "x", {}, { error: "unavailable" }, { ok: true }])
       expect(refusalIn(none)).toBeNull();
+  });
+  it("says a time at which asking works again", () => {
+    const next = (until: number) => refusalSentence({ reason: "asked-too-often", until });
+    expect(next(Date.UTC(2027, 0, 5, 9, 41))).toContain("Ask again after 09:41 UTC.");
+    expect(next(Date.UTC(2027, 0, 5, 23, 59, 0, 1))).toContain("Ask again after 00:00 UTC.");
   });
   it("names nobody whom the reader cannot see", () => {
     for (const reason of REFUSAL_REASONS) {

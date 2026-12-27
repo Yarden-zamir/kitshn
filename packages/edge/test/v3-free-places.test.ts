@@ -1,5 +1,6 @@
 // How many requests can be open, and which places stay free for people and for a Pause.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { type Fixture, TWO, scenario } from "./two-approvals.ts";
 
 const FULL = { ok: false, error: { message: expect.stringContaining("Too many requests are open.") } };
@@ -92,4 +93,66 @@ describe("the places of one caller", () => {
     expect(await pause(f, "bot")).toMatchObject(ASKED);
     expect(await pause(f, "bot", true)).toMatchObject(full);
   });
+});
+
+describe("new requests in one hour", () => {
+  const MINUTE = 60_000;
+  /** What one call read and wrote. */
+  async function cost(f: Fixture, run: () => Promise<unknown>) {
+    const plain = Object.getOwnPropertyDescriptor(f.storage, "sql");
+    const { sql: value, cost } = trackSql(f.storage.sql);
+    Object.defineProperty(f.storage, "sql", { value, configurable: true, enumerable: true });
+    try {
+      await run();
+    } finally {
+      if (plain) Object.defineProperty(f.storage, "sql", plain);
+      else Reflect.deleteProperty(f.storage, "sql");
+    }
+    return cost();
+  }
+  const asked = async (f: Fixture, who: string, name: string) => {
+    const result = await rename(f, who, name);
+    expect(result).toMatchObject(ASKED);
+    await f.op(who, "ask.cancel", { askId: result.askId });
+  };
+  for (const [approvers, share] of [
+    ["several approvers", setUp],
+    [
+      "one approver",
+      (f: Fixture) => {
+        f.grant("kitshn", "jo");
+        for (const who of ["bot", "kim"]) f.grant("kitshn", who, { id: who + "s", asks: "jo" });
+        f.changed();
+      },
+    ],
+  ] as const)
+    scenario(`${approvers}: 60 for each caller, also when they take them back`, async (f) => {
+      share(f);
+      vi.setSystemTime(Date.UTC(2027, 0, 5, 10, 0, 0));
+      await asked(f, "bot", "Name 0");
+      f.advance(10 * MINUTE + 1);
+      for (let n = 1; n < 60; n++) await asked(f, "bot", "Name " + n);
+      const often = {
+        ok: false,
+        error: {
+          code: "refused",
+          message: expect.stringMatching(/60 new requests in the last hour.*Ask again after 11:00 UTC\./),
+        },
+      };
+      const refused = await cost(f, async () =>
+        expect(await rename(f, "bot", "Name 60")).toMatchObject(often),
+      );
+      // One approver: the change was tried out first, and taken back.
+      expect(refused.rowsWritten).toBe(share === setUp ? 0 : 8);
+      expect(await rename(f, "kim", "Of somebody else")).toMatchObject(ASKED);
+
+      f.advance(50 * MINUTE);
+      // The first one is an hour old now, and its place is free again.
+      const last = await rename(f, "bot", "Name 61");
+      expect(last).toMatchObject(ASKED);
+      // The one that is open is no new one.
+      expect(await rename(f, "bot", "Name 61")).toMatchObject({ askId: last.askId });
+      expect(await rename(f, "bot", "Name 62")).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(await pause(f, "bot")).toMatchObject(ASKED);
+    });
 });

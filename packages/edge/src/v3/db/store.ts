@@ -19,6 +19,7 @@ import {
   type JsonObject,
   type LinkRelation,
   type ManagedBy,
+  NEW_REQUESTS_AN_HOUR,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
@@ -43,6 +44,7 @@ import {
   type TargetKind,
   sqlList,
   startedActivated,
+  NEWEST_FIRST,
 } from "./schema.ts";
 
 /**
@@ -1418,7 +1420,9 @@ export type NewAsk = Omit<Ask, "state" | "createdAt">;
 export type CreateAskResult =
   | { readonly kind: "created"; readonly ask: Ask }
   | { readonly kind: "duplicate"; readonly ask: Ask }
-  | { readonly kind: "capped" };
+  | { readonly kind: "capped" }
+  /** This caller made too many new ones. `until`: when they can go on. */
+  | { readonly kind: "often"; readonly until: number };
 
 export const getAsk = (sql: SqlStorage, id: string): Ask | null => {
   const row = first(sql.exec<AskRow>("SELECT * FROM asks WHERE id = ?", id).toArray());
@@ -1457,6 +1461,37 @@ export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
     .toArray()
     .map(ask);
 
+const HOUR = 60 * 60 * 1000;
+/** Each request to several people waits this long, so its end says when somebody made it. */
+const WAITS = 24 * HOUR;
+/**
+ * When this caller can make a new request again, or null: now, as always for a Pause. It counts the ones of the last
+ * hour, of one person and of several, also those that were taken back. The rows are there anyway, so a call writes
+ * nothing for this. It reads the open ones of the caller and what everybody asked or ended in that hour.
+ */
+export function asksAgainAt(sql: SqlStorage, caller: string, op: string, now: number): number | null {
+  if (op === "pause.set") return null;
+  const since = now - HOUR;
+  const times = [
+    ...sql.exec<{ at: number }>(
+      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=?`,
+      since,
+      caller,
+    ),
+    ...(identityEnabled(sql)
+      ? sql.exec<{ at: number }>(
+          `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND caller=?2 AND expires_at>?1+?3
+           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND caller=?2 AND expires_at>?1+?3`,
+          WAITS,
+          caller,
+          since,
+        )
+      : []),
+  ].map(({ at }) => at);
+  if (times.length < NEW_REQUESTS_AN_HOUR) return null;
+  return times.sort((a, b) => b - a)[NEW_REQUESTS_AN_HOUR - 1]! + HOUR;
+}
+
 /**
  * Section 2.3 anti-spam: returns the pending duplicate instead of a second Ask, and refuses an eleventh pending
  * Ask of one caller. It expires stale Asks first, so an expired one neither counts nor blocks the dedupe index.
@@ -1474,6 +1509,8 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
   // Nobody's other requests keep them from asking for a Pause.
   const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
   if (pending >= places) return { kind: "capped" };
+  const until = asksAgainAt(sql, value.caller, value.shape, now);
+  if (until !== null) return { kind: "often", until };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
