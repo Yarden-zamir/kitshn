@@ -231,6 +231,22 @@ describe("the site plugin (a site on a machine)", () => {
     expect((await get(data, "docs", "/")).text).toBe("hello");
   });
 
+  it("serves the other Sites after a restart when one record cannot be read", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    for (const cardId of ["broken", "docs"])
+      await deploy(host, cardId, { hostnames: ["a.example.com"] }, await bundle({ "index.html": cardId }));
+    const release = currentRelease(data, C("broken"));
+    writeFileSync(
+      join(siteFolderOf(data, C("broken")), "metadata", `${release}.bundle.json`),
+      '{"cardId":"bro',
+    );
+    const lines: string[] = [];
+    staticSite(data, { log: (line) => lines.push(line) });
+    expect((await get(data, "docs", "/")).text).toBe("docs");
+    expect(lines).toEqual([expect.stringContaining("cannot read the record of the site broken")]);
+  });
+
   it("serves a separate shell only for document misses and refuses absent shells before switching", async () => {
     const data = tempFolder();
     const host = new PluginHost([staticSite(data)]);

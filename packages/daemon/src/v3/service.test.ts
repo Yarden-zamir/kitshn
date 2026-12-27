@@ -495,6 +495,17 @@ describe("the service driver", () => {
     expect(open()).toEqual([]);
   });
 
+  it("starts the other services when one record cannot be read", async () => {
+    const before = serviceHost();
+    for (const cardId of ["broken", "web"])
+      await call(before.host, "service.apply", cardId, { command: ["sleep", "30"] });
+    await before.plugin.stopAll();
+    writeFileSync(join(before.data, "apps", "broken", "service.json"), '{"cardId":"bro');
+    const { host, messages } = serviceHost(before.data);
+    expect(await statusOf(host, "web")).toMatchObject({ state: "running" });
+    expect(messages).toEqual([expect.stringContaining("cannot read the record of the service broken")]);
+  });
+
   it("starts a service that should run again with the daemon, and not one that an op stopped", async () => {
     const data = tempFolder();
     const first = serviceHost(data);

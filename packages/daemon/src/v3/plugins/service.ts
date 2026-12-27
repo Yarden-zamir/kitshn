@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { type Child, childOf, isLeaving, openPipe, stopsForGood, takePrograms } from "../../kept.ts";
 import { appEnv, appFolderOf, appSocketFolder, prepareAppFolders } from "../apphost.ts";
 import type { BackupHook } from "../backup.ts";
@@ -33,7 +33,7 @@ import { KILL_GRACE_MS, errorText } from "../run.ts";
 import { OTHER_FILES, unpackBundle } from "@kitshn/core/bundle";
 import { OTHER_ENV, receiveBundle } from "./compose.ts";
 import { withCardLock } from "./compose-release.ts";
-import { cardOf, decode, readJson, writeJson } from "./common.ts";
+import { cardOf, decode, readEach, readJson, writeJson } from "./common.ts";
 
 import {
   RESTART_POLICIES,
@@ -95,7 +95,7 @@ export const backoffMs = (streak: number) => Math.min(FIRST_BACKOFF_MS * 2 ** st
 const recordFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "service.json");
 
 function serviceDirectory(folder: string, cwd: string | null) {
-  return cwd === null ? join(folder, "data") : cwd.startsWith("/") ? cwd : join(folder, cwd);
+  return cwd === null ? join(folder, "data") : isAbsolute(cwd) ? cwd : join(folder, cwd);
 }
 
 /** Resolve the same generation as the supervisor without borrowing the service environment. */
@@ -268,11 +268,8 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
   /** The env of each service as `service.apply` sent it, for `service.start` after a stop. Memory only. */
   const envs = new Map<CardId, ServiceEnv>();
   const record = (cardId: CardId) => readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
-  const records = (): ServiceRecord[] => {
-    const folder = join(data, "apps");
-    if (!existsSync(folder)) return [];
-    return readdirSync(folder).flatMap((cardId) => record(cardId as CardId) ?? []);
-  };
+  const records = (onError?: (cardId: string, error: unknown) => void) =>
+    readEach(join(data, "apps"), (cardId) => record(cardId as CardId), onError);
 
   function start(entry: Supervised) {
     const { record: service } = entry;
@@ -306,6 +303,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         stdin: "ignore",
         stdout: pipes[0]?.write ?? "pipe",
         stderr: pipes[1]?.write ?? "pipe",
+        windowsHide: true,
       });
       entry.startedAt = now();
       entry.status = { ...entry.status, state: "running", pid: child.pid, restartAt: null };
@@ -458,7 +456,9 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
 
   // A service that should run starts again with the daemon, unless its env went with the old process: a service never
   // starts without its secrets. It waits for the next `service.apply`. An update brings the env along.
-  for (const service of records()) {
+  const broken = (cardId: string, error: unknown) =>
+    log(`cannot read the record of the service ${cardId}, so it does not start: ${errorText(error)}`);
+  for (const service of records(broken)) {
     const env = envs.get(service.cardId) ?? (service.hasEnv ? undefined : emptyEnv);
     if (service.running && env !== undefined && !running.has(service.cardId)) launch(service, env);
   }

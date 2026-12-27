@@ -271,6 +271,40 @@ describe("backup engine: restore (K-1820)", () => {
   });
 });
 
+it.each([
+  ["empty", ""],
+  ["half written", '{"cardId":"broken","ph'],
+])(
+  "a marker that is %s stops neither the start nor the other markers, and the log says what to do",
+  async (_, text) => {
+    const { runner, commands } = fakeRunner();
+    const { env, data } = environment(runner);
+    const markers = {
+      quiesced: { cardId: "shop", resume: ["app", "resume"] },
+      restoring: { cardId: "shop", phase: "swapping", paths: [], stop: null, start: ["app", "start"] },
+    };
+    for (const [folder, marker] of Object.entries(markers)) {
+      mkdirSync(join(data, folder));
+      writeFileSync(join(data, folder, "a.json"), text);
+      writeFileSync(join(data, folder, "b.json"), JSON.stringify(marker));
+      // The process ended before the rename.
+      writeFileSync(join(data, folder, "c.json.1.tmp"), text);
+    }
+    const logs: string[] = [];
+    await resumeQuiesced(env, (line) => logs.push(line));
+    await finishRestores(env, (line) => logs.push(line));
+    expect(commands()).toEqual(["app resume", "app start"]);
+    expect(logs).toEqual([
+      expect.stringMatching(/cannot read .*quiesced.a\.json .* can still be paused/),
+      "resume of shop after a stop in the middle of a backup: done",
+      expect.stringMatching(/cannot read .*restoring.a\.json .* has to look at the data .*\.kitshn-before/),
+      "finished the restore of shop that stopped while swapping",
+    ]);
+    for (const folder of Object.keys(markers))
+      expect(readdirSync(join(data, folder)).toSorted()).toEqual(["a.json", "c.json.1.tmp"]);
+  },
+);
+
 describe("restore swap scripts", () => {
   it("swap moves the restored entries in and the old ones aside; unswap puts everything back", () => {
     const folder = tempFolder();

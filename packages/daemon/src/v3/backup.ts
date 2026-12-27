@@ -8,8 +8,10 @@
 import { BACKUP_LIMIT_BYTES, BACKUP_POLICY, PACK_MIB } from "@kitshn/core/backups";
 import { storageText } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonFile } from "./job-shim.ts";
+import { readEach } from "./plugins/common.ts";
 import type { BackupReport } from "./protocol.ts";
 import { type Argv, type Runner, errorText, must } from "./run.ts";
 
@@ -106,6 +108,16 @@ const quiescedFolder = (data: string) => join(data, "quiesced");
 /** K-1820: the marker of a restore in progress. */
 const restoringFolder = (data: string) => join(data, "restoring");
 const markerName = (cardId: string) => `${shortName(cardId)}.json`;
+/** The markers in a folder with their files. One that cannot be read stays there, and the log says what to do. */
+const markersIn = <T>(folder: string, log: (text: string) => void, advice: string) =>
+  readEach(
+    folder,
+    (name) => {
+      const file = join(folder, name);
+      return name.endsWith(".json") ? { file, marker: JSON.parse(readFileSync(file, "utf8")) as T } : null;
+    },
+    (name, error) => log(`cannot read ${join(folder, name)} (${errorText(error)}). ${advice}`),
+  );
 
 const mountOf = (path: BackupPath) => ("volume" in path ? path.volume : path.folder);
 
@@ -238,15 +250,17 @@ async function openRepository(env: BackupEnv, cardId: string, password: string, 
 
 /** K-1816: resumes each workload whose backup stopped while it was quiesced. A failed resume keeps its marker. */
 export async function resumeQuiesced(env: BackupEnv, log: (text: string) => void) {
-  const folder = quiescedFolder(env.data);
-  if (!existsSync(folder)) return;
-  for (const file of readdirSync(folder)) {
-    const marker = JSON.parse(readFileSync(join(folder, file), "utf8")) as { cardId: string; resume: Argv };
+  const markers = markersIn<{ cardId: string; resume: Argv }>(
+    quiescedFolder(env.data),
+    log,
+    "A backup stopped in the middle, and its app can still be paused. Look which app does not answer and start it again. Then delete this file.",
+  );
+  for (const { file, marker } of markers) {
     const ran = await env.runner.run(marker.resume);
     log(
       `resume of ${marker.cardId} after a stop in the middle of a backup: ${ran.code === 0 ? "done" : ran.stderr.trim()}`,
     );
-    if (ran.code === 0) rmSync(join(folder, file), { force: true });
+    if (ran.code === 0) rmSync(file, { force: true });
   }
 }
 
@@ -294,7 +308,7 @@ async function backupRun(
   let quiet: Awaited<ReturnType<Restic["backup"]>>;
   try {
     mkdirSync(quiescedFolder(env.data), { recursive: true });
-    writeFileSync(marker, JSON.stringify({ cardId, resume }));
+    writeJsonFile(marker, { cardId, resume });
     quiescedAt = now();
     await must(env.runner, "the quiesce command", hook.quiesce);
     limit = setTimeout(() => void env.runner.run(["docker", "kill", container]), limitMs);
@@ -454,7 +468,7 @@ interface RestoreMarker {
 
 function markRestore(data: string, marker: RestoreMarker) {
   mkdirSync(restoringFolder(data), { recursive: true });
-  writeFileSync(join(restoringFolder(data), markerName(marker.cardId)), JSON.stringify(marker));
+  writeJsonFile(join(restoringFolder(data), markerName(marker.cardId)), marker);
 }
 const unmarkRestore = (data: string, cardId: string) =>
   rmSync(join(restoringFolder(data), markerName(cardId)), { force: true });
@@ -464,10 +478,12 @@ const unmarkRestore = (data: string, cardId: string) =>
  * stops, the files of now come back, and it starts. While cleaning: the old files go.
  */
 export async function finishRestores(env: BackupEnv, log: (text: string) => void) {
-  const folder = restoringFolder(env.data);
-  if (!existsSync(folder)) return;
-  for (const file of readdirSync(folder)) {
-    const marker = JSON.parse(readFileSync(join(folder, file), "utf8")) as RestoreMarker;
+  const markers = markersIn<RestoreMarker>(
+    restoringFolder(env.data),
+    log,
+    `A restore stopped in the middle, and kitshn does not know how far it came. Somebody has to look at the data of its app: where a folder ${BEFORE} is, it holds the files from before the restore. Then delete this file.`,
+  );
+  for (const { file, marker } of markers) {
     try {
       if (marker.phase === "swapping" && marker.stop) await must(env.runner, "the stop command", marker.stop);
       for (const path of marker.paths) {
@@ -481,7 +497,7 @@ export async function finishRestores(env: BackupEnv, log: (text: string) => void
       }
       if (marker.phase === "swapping" && marker.start)
         await must(env.runner, "the start command", marker.start);
-      rmSync(join(folder, file), { force: true });
+      rmSync(file, { force: true });
       log(`finished the restore of ${marker.cardId} that stopped while ${marker.phase}`);
     } catch (error) {
       log(
