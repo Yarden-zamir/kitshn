@@ -2,7 +2,7 @@
 // is an HMAC-SHA256 under a key that HKDF derives from the Worker secret KITSHN_STORES_KEY with its own label, so the
 // Worker checks a token before it calls the Durable Object, and a forged token costs no Durable Object request. The
 // Durable Object then checks the token's Member, Wire and proxy (do.ts `proxyTokenCall`). Pure: no Worker binding.
-import { PROXY_TOKEN_PREFIX } from "@kitshn/core";
+import { base64url, PROXY_TOKEN_PREFIX } from "@kitshn/core";
 
 /** The domain of the MAC and the HKDF label of its key, so no other kitshn key or token ever passes as one. */
 export const PROXY_GRANT_DOMAIN = "kitshn-proxy-grant-v1";
@@ -14,12 +14,6 @@ const encoder = new TextEncoder();
 const PART = /^[A-Za-z0-9_-]{8,64}$/;
 /** 32 bytes of HMAC-SHA256 in unpadded base64url. */
 const MAC = /^[A-Za-z0-9_-]{43}$/;
-
-const base64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
 
 /** A new random nonce of one token: 24 bytes in base64url, 32 characters. */
 export const newProxyTokenNonce = () => base64url(crypto.getRandomValues(new Uint8Array(24)));

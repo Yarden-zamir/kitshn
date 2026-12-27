@@ -18,6 +18,7 @@ import {
   rmSync,
   renameSync,
   statSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -52,6 +53,10 @@ const STDIN_FRAME_BYTES = 64 * 1024;
 const SHIM_STDERR_BYTES = 16 * 1024;
 /** The most that kitshn says before a program starts. */
 const EARLY_MAX = 64 * 1024;
+/** Stands in the spool of an op where a part is missing. The log of the daemon has the reason. */
+const GAP = Buffer.from(
+  "\nkitshn: A part of this output is missing here, because this machine could not save it.\n",
+);
 /** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
 export const JOB_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -335,6 +340,8 @@ export class Jobs {
   readonly #pending = new Set<JobId>();
   /** The ends that a full disk did not take. They go to kitshn from here. */
   readonly #unsaved = new Map<JobId, ShimExit>();
+  /** The spools of an op in the daemon that miss a part and do not say so yet. */
+  readonly #gaps = new Map<JobId, Set<"stdout" | "stderr">>();
   /** What kitshn says of a Job whose program did not start yet. It becomes the start of the output. */
   readonly #early = new Map<JobId, string>();
   readonly #root: string;
@@ -502,8 +509,10 @@ export class Jobs {
   #keepEnd(jobId: JobId, folder: string, exit: ShimExit) {
     try {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
+      for (const output of this.#gaps.get(jobId) ?? []) this.spool(jobId, output, new Uint8Array());
       writeJsonFile(join(folder, JOB_FILES.exit), exit);
       this.#unsaved.delete(jobId);
+      this.#gaps.delete(jobId);
     } catch (error) {
       if (!this.#unsaved.has(jobId))
         this.options.log(`the end of the Job ${jobId} is only in memory: ${errorText(error)}`);
@@ -518,6 +527,7 @@ export class Jobs {
     if (unsaved !== undefined) this.#keepEnd(jobId, folder, unsaved);
     if (this.#unsaved.delete(jobId)) {
       this.#pending.delete(jobId);
+      this.#gaps.delete(jobId);
       // No room for a receipt, so a file that is there becomes it. The shim that still has the end sees it and leaves.
       for (const name of [JOB_FILES.info, JOB_FILES.session])
         try {
@@ -553,11 +563,24 @@ export class Jobs {
   /** Keeps output of an op that runs in the daemon, as the job-shim does for a process: the start of each stream. */
   spool(jobId: JobId, output: "stdout" | "stderr", bytes: Uint8Array) {
     const file = join(this.folder(jobId), output === "stdout" ? JOB_FILES.out : JOB_FILES.err);
+    const gaps = this.#gaps.get(jobId) ?? new Set();
+    let size: number | undefined;
+    const more = gaps.has(output) ? Buffer.concat([GAP, bytes]) : bytes;
     try {
-      const room = SPOOL_MAX_BYTES - (statSync(file, { throwIfNoEntry: false })?.size ?? 0);
-      if (room > 0) appendFileSync(file, bytes.subarray(0, room), { mode: 0o600 });
+      size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+      if (size < SPOOL_MAX_BYTES)
+        appendFileSync(file, more.subarray(0, SPOOL_MAX_BYTES - size), { mode: 0o600 });
+      gaps.delete(output);
     } catch (error) {
-      this.options.log(`the Job ${jobId} could not keep its output: ${errorText(error)}`);
+      if (gaps.has(output))
+        try {
+          // The next try writes the whole line about the gap, so no part of it stays.
+          if (size !== undefined) truncateSync(file, size);
+        } catch {
+          // Nothing is there.
+        }
+      else this.options.log(`the Job ${jobId} could not keep its output: ${errorText(error)}`);
+      this.#gaps.set(jobId, gaps.add(output));
     }
   }
 

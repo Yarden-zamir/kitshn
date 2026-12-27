@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { stampRelease } from "../../scripts/release.ts";
-import { HOST, ok } from "./install.fixture.ts";
+import { CLOCK_PROGRAMS, HOST, ok } from "./install.fixture.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const PAGE = '<html><script src="/assets/map.js"></script></html>';
@@ -66,6 +66,8 @@ export class LocalCloudflare {
     new Response("not found", { status: 404 });
   /** Somebody else uploads another version right after the next one. */
   overtaken = false;
+  /** Only the waits of the installer take time on its clock, and none in truth. */
+  waitsAtOnce = false;
   private bindings: Binding[] = [];
   private secrets = new Map<string, string>();
   private versions = 0;
@@ -150,6 +152,12 @@ export class LocalCloudflare {
       script = join(this.dir, "install");
       writeFileSync(script, changed);
     }
+    const clock = join(this.dir, "clock");
+    if (this.waitsAtOnce) {
+      writeFileSync(clock, String(Math.floor(Date.now() / 1000)));
+      for (const [name, text] of Object.entries(CLOCK_PROGRAMS))
+        writeFileSync(join(this.dir, name), text, { mode: 0o755 });
+    }
     const child = spawn("sh", [script], {
       // A new session has no terminal, also when a person runs these tests in one.
       detached: true,
@@ -161,6 +169,7 @@ export class LocalCloudflare {
         KITSHN_HOST: this.host,
         KITSHN_OWNER_EMAILS: "ana@example.com",
         KITSHN_BUNDLE: this.bundle,
+        CLOCK: clock,
         ...env,
       },
     });

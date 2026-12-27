@@ -285,6 +285,7 @@ export class SiteDO extends DurableObject {
       wake: () => this.schedule(),
       bucket: (env as { BUCKET?: R2Bucket }).BUCKET ?? null,
     });
+    if (this.flattens) this.store.flatten();
     if (this.flattens && !this.time.closed)
       void ctx.blockConcurrencyWhile(() =>
         // Without an alarm the next start goes on, and the Site opens now.

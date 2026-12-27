@@ -56,7 +56,8 @@ import {
 } from "./join.ts";
 import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
 import { commit, pauseModeOf } from "./op.ts";
-import { hex, readBody, sha256Hex } from "./parity.ts";
+import { hex, readBody } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
 
 export const DEVICE_PLUGIN = "device";

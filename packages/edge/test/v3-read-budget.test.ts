@@ -2395,7 +2395,7 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
     const busy = await cost(Date.now() + DAY);
     const quiet = await cost(Date.now() + 2 * DAY);
     const [, size] = [...files][1]!;
-    expect(store.listCards(sql).length).toBeGreaterThanOrEqual(137);
+    expect(sql.exec("SELECT count(*) AS n FROM cards").one()["n"]).toBeGreaterThanOrEqual(137);
     expect(busy.written).toBe(1);
     expect(quiet.written).toBe(0);
     // 961 rows cost 994 reads: SQLite also counts one for each table and each kind of entry without a row.

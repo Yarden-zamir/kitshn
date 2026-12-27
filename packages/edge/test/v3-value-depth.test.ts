@@ -10,7 +10,7 @@ import {
   type RowWrite,
   type SiteRow,
 } from "@kitshn/core/active-site";
-import { SiteData } from "../src/v3/shared/site-data.ts";
+import { SiteData, snapshotDigest } from "../src/v3/shared/site-data.ts";
 
 const caller = { level: "control", principalId: "owner" } as const;
 const lists = (levels: number, inside = "") => "[".repeat(levels) + inside + "]".repeat(levels);
@@ -32,6 +32,8 @@ function open(storage: DurableObjectStorage) {
     },
     () => [],
   );
+  // As the object of a Site at its start.
+  data.flatten();
   return { data, cost: () => ({ reads, writes }) };
 }
 const row = (id: string, change: Partial<RowWrite> = {}): RowWrite => ({
@@ -303,6 +305,10 @@ it("works with the indexes that are there already, and with those that come late
       },
       () => [],
     );
+    // It knows the index before the step, and still makes it again.
+    const byField = list({ where: [{ field: "n", value: 3 }], indexes: ["n"] });
+    expect(() => again.listRows(byField)).toThrow();
+    again.flatten();
     expect(names()).toEqual([]);
     expect(ids(again, list({ where: [{ field: "n", value: 3 }], indexes: ["n"] }))).toEqual(["more"]);
     expect(names()).toEqual(["idx_rows_6e"]);
@@ -420,3 +426,27 @@ it("keeps what is done when a later one fails, and does not try that one for eve
     open(storage);
     expect(left(sql)).toBe(0);
   }));
+
+it("changes nothing while the Site moves, and does it when the move is over", async () => {
+  const site = env.SITE_DO!.getByName("value-depth-moving");
+  await runInDurableObject(site, async (first, state) => {
+    const { sql } = state.storage;
+    many(sql, 300);
+    state.storage.kv.put("move", { siteId: "card", askAt: Date.now() + 60_000 });
+    const planned = vi.spyOn(state.storage, "setAlarm").mockResolvedValue();
+    const start = () =>
+      new (first.constructor as new (state: DurableObjectState, env: unknown) => typeof first)(state, env);
+    const moving = start();
+    const digest = snapshotDigest((await moving.exportMove())!);
+    expect(left(sql)).toBe(300);
+    expect(snapshotDigest((await start().exportMove())!)).toBe(digest);
+    await (moving as unknown as { alarm(): Promise<void> }).alarm();
+    expect(left(sql)).toBe(300);
+    // The move failed, so the Site is open again here.
+    await (moving as unknown as { setMove(move: null): Promise<void> }).setMove(null);
+    expect(Number(planned.mock.calls.at(-1)![0])).toBeLessThanOrEqual(Date.now());
+    for (let runs = 0; runs < 2; runs++) await (moving as unknown as { alarm(): Promise<void> }).alarm();
+    expect(left(sql)).toBe(0);
+    planned.mockRestore();
+  });
+});

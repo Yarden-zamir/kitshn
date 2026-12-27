@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
+import { CLOCK_PROGRAMS, HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
 
 // An update that breaks something goes back by itself. The real installer runs with the real curl against a Cloudflare
 // that keeps its versions, their secrets and its deployments. Only `sleep` and `date` are fakes, so a minute costs
@@ -306,8 +306,8 @@ async function update(
       program("jq.exe", `#!/bin/sh\nexec ${path("jq")} "$@"\n`);
       program("start.sh", `${windowsFunction("curl")}\n${windowsFunction("jq")}\n. "$INSTALLER"\n`);
     }
-    program("sleep", `#!/bin/sh\necho $(($(cat "$CLOCK") + $1)) >"$CLOCK.$$"\nmv "$CLOCK.$$" "$CLOCK"\n`);
-    program("date", `#!/bin/sh\ncat "$CLOCK"\n`);
+    program("sleep", CLOCK_PROGRAMS.sleep);
+    program("date", CLOCK_PROGRAMS.date);
     if (jq) program("jq", `#!/bin/sh\n${jq(path("jq"))}\n`);
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);

@@ -1,7 +1,14 @@
 // The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
 // description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
 // address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
-import { CARD_ICON_MAX_BYTES, addressConfigs, urlProblem, type Card, type CardId } from "@kitshn/core";
+import {
+  CARD_ICON_MAX_BYTES,
+  addressConfigs,
+  configAddress,
+  urlProblem,
+  type Card,
+  type CardId,
+} from "@kitshn/core";
 import { iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
 import { SiteMeta } from "../shared/reads.ts";
@@ -24,35 +31,11 @@ const TEXT_MAX_CHARS = 1000;
 /** kitshn tries at most this many favicon addresses of one page, so a page cannot make it fetch without end. */
 export const MAX_ICON_CANDIDATES = 5;
 
-const AddressBody = Schema.Struct({
-  address: Schema.optionalKey(Schema.Unknown),
-  url: Schema.optionalKey(Schema.Unknown),
-  hostname: Schema.optionalKey(Schema.Unknown),
-  hostnames: Schema.optionalKey(Schema.Unknown),
-});
-
-const firstText = (value: unknown): string | null => {
-  const first = Array.isArray(value) ? value[0] : value;
-  return typeof first === "string" && first.trim() !== "" ? first.trim() : null;
-};
-
-/**
- * The web address of a card, from the fields that plugins write: `address`, `url`, `hostname`, then `hostnames[0]`. A
- * bare hostname means https.
- */
+/** The web address of a card (`configAddress`). A bare hostname means https. */
 export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp: boolean } | string {
-  const addressOf = (config: unknown) => {
-    const body = Option.getOrNull(Schema.decodeUnknownOption(AddressBody)(config));
-    return body === null
-      ? null
-      : (firstText(body.address) ??
-          firstText(body.url) ??
-          firstText(body.hostname) ??
-          firstText(body.hostnames));
-  };
   const raw =
     addressConfigs(card)
-      .map(addressOf)
+      .map(configAddress)
       .find((address) => address !== null) ?? null;
   if (raw === null) return `Card ${card.id} has no web address.`;
   const explicit = raw.includes("://");

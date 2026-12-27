@@ -39,7 +39,8 @@ import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
 import { type Sees, named, places } from "./member-page.ts";
-import { hex, readBody, sha256Hex } from "./parity.ts";
+import { hex, readBody } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
 export const JOIN_EXCHANGE_PATH = "/join/exchange";
