@@ -1,75 +1,127 @@
+// What a person can give an app on the consent page. Each choice stands for ordinary Wires, and the rule of `wire.set`
+// says whether this person may make them. Nothing here is a permission of its own.
 import {
-  CardIdSchema,
-  DAY_MS,
-  MAX_SHARED_CARDS,
-  SHARE_DURATIONS,
+  APP_DAYS,
+  EVERYONE_MEMBER_ID,
+  callerLeaves,
+  coversScope,
+  cardTarget,
+  effectiveAudience,
+  evaluateRule,
+  evaluateWireSet,
+  everyoneViews,
+  type AppKeeps,
+  type AppMode,
   type CardId,
-  type ConsentCard,
   type Graph,
   type MemberId,
-  type ShareDuration,
+  type OfferedCard,
+  type WireGrant,
 } from "@kitshn/core";
-import { Option, Schema } from "effect";
-import { canShareCard } from "./read-policy.ts";
-import type { ConsentRequest } from "./authorization.ts";
+import { cardTitle } from "../kernel/graph.ts";
+import { seesTarget } from "../kernel/state.ts";
+import { guestApproverProblem } from "../kernel/suggest.ts";
 
-const durationMs: Record<ShareDuration, number> = { "1h": DAY_MS / 24, "1d": DAY_MS, "7d": 7 * DAY_MS };
-const selection = Schema.decodeUnknownOption(
-  Schema.Struct({
-    cardIds: Schema.Array(CardIdSchema).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(MAX_SHARED_CARDS),
-      Schema.isUnique(),
-    ),
-    duration: Schema.Literals(SHARE_DURATIONS),
-  }),
-  { onExcessProperty: "error" },
-);
+export const DAY_MS = 86_400_000;
 
-export type StagedRead = {
-  readonly grantorId: MemberId;
+export interface AppChoice {
   readonly cardIds: readonly CardId[];
-  readonly expiresAt: number;
-};
-
-// Only return names for Cards this person can share. The app never receives this list.
-export function consentCards(graph: Graph, personId: MemberId, now: number) {
-  const cards: ConsentCard[] = [];
-  if (!Number.isSafeInteger(now) || now < 0) return cards;
-  for (const card of graph.cards.values()) {
-    const durations = SHARE_DURATIONS.filter(
-      (duration) =>
-        Number.isSafeInteger(now + durationMs[duration]) &&
-        canShareCard(graph, personId, card.id, now + durationMs[duration], now),
-    );
-    if (!durations.length) continue;
-    cards.push({
-      cardId: card.id,
-      name: card.name.trim() || card.id,
-      roomName: graph.rooms.get(card.roomId)?.name ?? "",
-      durations,
-    });
-  }
-  return cards;
+  readonly mode: AppMode;
+  readonly endsAt: number;
 }
 
-// The caller checks the pending request, browser binding and current availability.
-// Recompute rights on the latest graph and reject the entire selection on any loss.
-export function stageRead(
+/** The Wires of a choice. Their recipient is the app. */
+export const appWires = ({ cardIds, mode, endsAt }: AppChoice, person: MemberId): WireGrant[] =>
+  cardIds.flatMap((cardId): WireGrant[] => {
+    const wire = { ...cardTarget(cardId), needsPasskey: false, endsAt };
+    return [
+      { ...wire, level: "view", ops: null, asks: null },
+      ...(mode === "ask" ? [{ ...wire, level: "control", ops: ["wire.set"], asks: person } as const] : []),
+    ];
+  });
+
+/** `others`: somebody else would have to approve it. */
+export type Giving = "yes" | "others" | "no";
+
+/** Whether this person can make these Wires at once. `passkey`: whether they proved one lately. */
+export function mayGive(
   graph: Graph,
-  request: Pick<ConsentRequest, "initiatorId">,
-  personId: MemberId,
-  input: unknown,
+  person: MemberId,
+  wires: readonly WireGrant[],
+  passkey: boolean,
   now: number,
-): StagedRead | null {
-  if (personId !== request.initiatorId || !Number.isSafeInteger(now) || now < 0) return null;
-  const selected = Option.getOrNull(selection(input));
-  if (!selected) return null;
-  const expiresAt = now + durationMs[selected.duration];
-  if (
-    !Number.isSafeInteger(expiresAt) ||
-    !selected.cardIds.every((id) => canShareCard(graph, personId, id, expiresAt, now))
-  )
-    return null;
-  return { grantorId: personId, cardIds: [...selected.cardIds].sort(), expiresAt };
+): Giving {
+  for (const wire of wires) {
+    if (wire.targetKind === "card" ? !graph.cards.has(wire.targetId) : !graph.rooms.has(wire.targetId))
+      return "no";
+    const need = { ...wire, level: "control", op: "wire.set" } as const;
+    const rule = evaluateRule(graph, { caller: person, passkey, requirements: [need] }, now);
+    if (rule.verdict !== "run") return rule.verdict === "ask" ? "others" : "no";
+    if (evaluateWireSet(graph, { caller: person, passkey, wire }, now).verdict !== "run") return "no";
+    if (guestApproverProblem(graph, wire.asks) !== null) return "no";
+  }
+  return "yes";
+}
+
+/** The cards that this person can share, by name. The app never reads this list. */
+export function offeredCards(
+  graph: Graph,
+  person: MemberId,
+  now: number,
+  /** Whether several people together decide about a share of this card. */
+  several: (cardId: CardId) => boolean,
+): OfferedCard[] {
+  const offered = [...graph.cards.values()].flatMap((card): OfferedCard[] => {
+    const shown = {
+      cardId: card.id,
+      name: cardTitle(card),
+      roomName: graph.rooms.get(card.roomId)?.name ?? "",
+    };
+    let others = several(card.id);
+    const daysOf = (mode: AppMode) =>
+      APP_DAYS.filter((days) => {
+        const wires = appWires({ cardIds: [card.id], mode, endsAt: now + days * DAY_MS }, person);
+        // The page always asks for the passkey.
+        const giving = mayGive(graph, person, wires, true, now);
+        others ||= giving === "others";
+        return giving === "yes";
+      });
+    const days = { see: daysOf("see"), ask: daysOf("ask") };
+    if (days.see.length > 0) return [{ ...shown, days, others: false }];
+    return others ? [{ ...shown, days, others: true }] : [];
+  });
+  return offered.sort((a, b) => a.name.localeCompare(b.name) || (a.cardId < b.cardId ? -1 : 1));
+}
+
+/** How many cards every signed-in caller sees, and so the app too, whatever the person chooses. */
+export const everyoneSees = (graph: Graph, now: number) =>
+  [...graph.cards.keys()].filter((id) => everyoneViews(effectiveAudience(graph, cardTarget(id), now))).length;
+
+/** Who is signed in, for a page where they decide. Their own address is no secret to them. */
+export function personOf(graph: Graph, id: MemberId): { readonly name: string; readonly address: string } {
+  const member = graph.members.get(id);
+  return { name: member?.name ?? id, address: member?.kind === "leaf" ? member.externalId : "" };
+}
+
+/** What this app sees before the choice, beside what everyone sees. A name shows only for a card that `person` sees. */
+export function appKeeps(
+  graph: Graph,
+  app: MemberId,
+  person: MemberId,
+  now: number,
+): Omit<AppKeeps, "ended"> {
+  const mine = new Set([...callerLeaves(graph, app)].filter((id) => id !== EVERYONE_MEMBER_ID));
+  const held = [...graph.cards.values()].flatMap((card) => {
+    const audience = effectiveAudience(graph, cardTarget(card.id), now);
+    const grants = audience.grants.filter(({ leafId }) => mine.has(leafId));
+    return grants.length === 0 || everyoneViews(audience) ? [] : [{ card, grants }];
+  });
+  const shown = held.filter(({ card }) => seesTarget(graph, person, cardTarget(card.id), now));
+  const ends = held.flatMap(({ grants }) => grants.map(({ endsAt }) => endsAt));
+  return {
+    names: shown.map(({ card }) => cardTitle(card)).sort((a, b) => a.localeCompare(b)),
+    more: held.length - shown.length,
+    until: ends.length === 0 || ends.includes(null) ? null : Math.max(...ends.map(Number)),
+    asks: held.some(({ grants }) => grants.some((grant) => coversScope(grant, "control", "wire.set"))),
+  };
 }

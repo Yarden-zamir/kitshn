@@ -30,9 +30,8 @@ describe("History lists the requests that several people decide", () => {
     const [sam, jo] = [await f.login("sam", true), await f.login("jo", true)];
     f.sql.exec("UPDATE auth_sessions SET name='Safari' WHERE name<>'Chrome on a Mac' AND member='sam'");
     let count = 0;
-    const ask = async (from = terminal) => {
-      const name = "Name" + ++count;
-      const reply = await from.op("room.rename", { ...input, name }, undefined, name);
+    const ask = async (from = terminal, name = "Name" + ++count) => {
+      const reply = await from.op("room.rename", { ...input, name }, undefined, name.replace(/\W/g, "-"));
       const said = await reply.json<{ askId: string }>();
       expect(said).toMatchObject({ askId: expect.any(String) });
       return said.askId;
@@ -129,6 +128,17 @@ describe("History lists the requests that several people decide", () => {
     }
     expect(paged).toEqual(items.map(({ key }) => key));
     expect(new Set(paged).size).toBe(paged.length);
+  });
+
+  scenario("without a typed address, once the request is over", async (f) => {
+    const { sam, jo, ask } = await start(f);
+    const id = await ask(undefined, "For dana@example.com");
+    const reads = async (who: Login) => JSON.stringify((await asks(who)).find(({ askId }) => askId === id));
+    expect(await reads(jo)).toContain("dana@example.com");
+    await sam.op("ask.cancel", { askId: id }, undefined, "back");
+    expect(await reads(jo)).toContain("For somebody");
+    expect(await reads(jo)).not.toMatch(/dana|example\.com/);
+    for (const who of [sam, f.admin]) expect(await reads(who)).toContain("dana@example.com");
   });
 
   scenario("also a change of shares", async (f) => {

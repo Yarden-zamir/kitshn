@@ -5,6 +5,7 @@ import {
   principalOf,
   VERIFIERS,
   buildGraph,
+  keepRequirements,
   getLeaf,
   hasCapability,
   showValue,
@@ -231,6 +232,17 @@ export function reviewGraph(graph: Graph): Graph {
   return review;
 }
 
+/** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
+export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {
+  const members = new Map([...graph.members].map(([id, member]) => [id, shown(member)]));
+  const copy = { ...graph, members };
+  const recorded = recordings.get(graph);
+  if (recorded) recordings.set(copy, recorded);
+  const review = reviewGraph(graph);
+  if (review !== graph) reviews.set(copy, withMembers(review, shown));
+  return copy;
+}
+
 /**
  * `reviewGraph` for lines that several people read: `seen` gives each name, or the id where one of them may not see it.
  * Like that one, it never decides. `before`: the map before the change that gives `graph`. Whoever approves a new thing, or
@@ -264,21 +276,6 @@ export function namedGraph(
   const recorded = recordings.get(review);
   if (recorded) recordings.set(named, recorded);
   return named;
-}
-
-/** `reviewGraph` for lines that somebody reads who does not manage the Members: no address of a person. */
-export function withoutAddresses(graph: Graph): Graph {
-  const review = reviewGraph(graph);
-  const members = new Map(
-    [...review.members].map(([id, each]) => [
-      id,
-      each.kind === "leaf" && each.verifier === "person" ? { ...each, externalId: "" } : each,
-    ]),
-  );
-  const shown = { ...review, members };
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(shown, recorded);
-  return shown;
 }
 
 /**
@@ -329,12 +326,11 @@ function graphs(sql: SqlStorage) {
 
 function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
-  recordings.set(graph, {
-    wires: rows.recorded,
-    requirements: new Map(
-      rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
-    ),
-  });
+  const requirements = new Map(
+    rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
+  );
+  recordings.set(graph, { wires: rows.recorded, requirements });
+  keepRequirements(graph, requirements);
   return graph;
 }
 

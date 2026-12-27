@@ -1,6 +1,7 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
 import type { RequestView } from "@kitshn/core/client";
 import {
+  type AskingApp,
   wantWords,
   type AddressNote,
   type AskDecision,
@@ -182,7 +183,8 @@ export interface TransitionPart {
 export interface SharePerson {
   readonly address: string | null;
   readonly name: string | null;
-  readonly state: "new-guest" | "guest" | "member";
+  /** `unknown`: this reader may not see who has the address. */
+  readonly state: "new-guest" | "guest" | "member" | "unknown";
   readonly notes: readonly AddressNote[];
 }
 
@@ -270,6 +272,8 @@ export interface AskView {
   readonly id: AskId;
   /** `verifier` is null when this viewer does not see the caller Member. */
   readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
+  /** The caller is a connected app. */
+  readonly app?: AskingApp;
   /** The name of the Member that the Ask goes to, often a set of approvers. */
   readonly approver: string;
   /** The Worker supplies this even when two approvers share a name. Demo requests can omit it. */

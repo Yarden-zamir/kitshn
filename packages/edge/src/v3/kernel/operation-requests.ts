@@ -64,6 +64,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
+import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
@@ -73,6 +74,7 @@ import { recipeLine } from "./run-approvals.ts";
 import { readsOf, reviewedFor } from "./member-page.ts";
 import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
+import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -269,6 +271,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     stage(change) {
+      if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
@@ -290,6 +293,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
+        (!started && connectedAgain(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
@@ -328,6 +332,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
             ? { replaces: SERVICE_STARTS }
             : {}),
         completion: "retry",
+        ...(projection.window ? { alone: true } : {}),
         revision: "one-description",
         lent,
         readers,
@@ -484,6 +489,8 @@ export function gateSeveral(
   }
   if (gives && !readers?.length && askable(call.requirements, undefined)?.length)
     throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
+  // Another share of the caller can ask somebody else for the same thing.
+  if (readers && call.window) readers = [caller.memberId];
   if (
     call.gaining?.length &&
     !readers?.length &&
@@ -598,7 +605,8 @@ export function gateSeveral(
       mayGoOn(s, id, hooks.login) &&
       !open.ended &&
       open.until !== undefined &&
-      open.until > s.now()
+      open.until > s.now() &&
+      connectedAgain(graph, open.review.spec) === null
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
@@ -641,6 +649,7 @@ export function gateSeveral(
   });
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  if (outcome.state === "refused" && call.window) return null;
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
   const { id, state } = outcome;
   const open = state === "ready" || state === "pending";
@@ -782,6 +791,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    // People approved the hour on the computer of then.
+    if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
+      return false;
     // Its Actions go on, whatever became of the service that they came with.
     if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
@@ -1044,8 +1056,9 @@ export const opensFor = (sql: SqlStorage, id: string) =>
 export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
   const graph = loadGraph(sql);
   const names = askNames(sql, reviewGraph(graph), reader, now, reader);
+  const shown = shownGraph(graph, reader, now);
   return ({ caller, target }: Pick<RequestView, "caller" | "target">) => ({
-    caller: nameOf(graph, caller),
+    caller: nameOf(shown, caller),
     target: target
       .split(", ")
       .map((key) => targetText(names, key))
@@ -1065,7 +1078,7 @@ export function takerOf(sql: SqlStorage, reader: MemberId, by: string, caller: s
     by === reader ||
     by === caller ||
     policyMap(identitySnapshot(sql), reader, now).visible.members.some((member) => member.id === by);
-  return known ? nameOf(loadGraph(sql), by) : "An owner";
+  return known ? nameOf(shownGraph(loadGraph(sql), reader, now), by) : "An owner";
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
@@ -1148,9 +1161,10 @@ export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | 
 export function requestCommand(
   sql: SqlStorage,
   id: string,
-): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> & Pick<Hides, "typed"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  const typed = stored?.review.spec.typed ?? [];
   // One that somebody took back, or that its person did not send, never tried to start.
   const cancelled = () =>
     sql
@@ -1161,18 +1175,20 @@ export function requestCommand(
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const press = stored && !cancelled() ? pressed(sql, id) : null;
+  const why = restart?.why ?? press?.why ?? stored?.why;
   const ran = stored?.job
     ? howItRan(sql, stored.job)
     : restart
       ? restart.due
         ? "starts"
         : "refused"
-      : (press?.ran ?? null);
+      : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
+    ...(typed.length > 0 ? { typed } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
-    ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
+    ...(why ? { why } : {}),
     ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
@@ -1194,13 +1210,14 @@ export async function requestStatus(
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
   await sessions.preparePlanning();
   const identity = { memberId: viewer, plugin: null, preview: false };
-  const view = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
-  if (!view) return null;
-  const { op, text, effects, expiresAt } = view;
+  const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  if (!page) return null;
   const graph = loadGraph(sessions.sql);
+  const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id);
+  const view = shownRequest(graph, viewer, sessions.now())({ ...page, typed, ...(ended && { why: ended }) });
+  const { op, text, effects, expiresAt } = view;
   const { start, job, made } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
-  const { code } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1211,13 +1228,15 @@ export async function requestStatus(
           (view.state === "ready"
             ? "Everybody approved. kitshn starts it"
             : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
-          { kind: "wait", onApproval: isShareCall(op) ? "returnToClient" : "startJob" },
+          { kind: "wait", onApproval: isShareCall(op) ? "takesEffect" : "startJob" },
         ]
       : made
         ? [
             "approved",
-            "Everybody approved, and it is done. The same call again reads what it made, and makes nothing new.",
-            { kind: "retryExact" },
+            op === "wire.delete"
+              ? "Approved. The access ended with the last approval, so do not send the call again."
+              : "Approved. The access started with the last approval, so do not send the call again.",
+            { kind: "done" },
           ]
         : ran?.cardId
           ? [
@@ -1225,20 +1244,16 @@ export async function requestStatus(
               RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
               { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
             ]
-          : takenBackBy
-            ? [
-                STATUS.cancelled[0],
-                `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
-                STATUS.cancelled[2],
-              ]
-            : view.endedByPause
-              ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
-              : view.disowned && view.state !== "consumed"
-                ? [
-                    STATUS.cancelled[0],
-                    "The person whose name this request has did not send it, so nothing ran.",
-                    STATUS.cancelled[2],
-                  ]
+          : view.endedByPause
+            ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
+            : view.disowned && view.state !== "consumed"
+              ? [
+                  STATUS.cancelled[0],
+                  "The person whose name this request has did not send it, so nothing ran.",
+                  STATUS.cancelled[2],
+                ]
+              : view.state === "stale" && view.why
+                ? [STATUS.stale[0], view.why, STATUS.stale[2]]
                 : code
                   ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
                   : STATUS[view.state];
@@ -1252,7 +1267,7 @@ export async function requestStatus(
     op,
     text,
     intent: null,
-    callerName: nameOf(graph, view.caller),
+    callerName: nameOf(shownGraph(graph, viewer, sessions.now()), view.caller),
     approverName: byName,
     requestedDuration: "once",
     createdAt: expiresAt - ASK_TTL_MS,
@@ -1265,8 +1280,7 @@ export async function requestStatus(
     review: null,
     grants: null,
     job: job ?? null,
-    // A command line sends nothing again on a request that says so, and here the same call only reads.
-    used: view.state === "consumed" && !made,
+    used: view.state === "consumed",
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
   };

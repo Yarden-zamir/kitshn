@@ -171,7 +171,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "github.delete_run_logs": ["delete workflow logs of", "deleted workflow logs of"],
   "github.resolve_repo": REPO,
   "client.grant": ["connect an app to", "connected an app to", "connect an app to"],
-  "wire.set": ["change who can use", "changed who can use", "change who can use"],
+  "wire.set": ["share", "changed who can use", "share"],
   "wire.share": ["share", "shared", "add someone to"],
   "wire.delete": ["remove access to", "removed access to"],
   "room.create": ["create a Room in", "created a Room in"],
@@ -195,6 +195,12 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "diagnostics.set_plan": ["set the Cloudflare plan of", "set the Cloudflare plan of"],
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
+  "oauth.review": ["read what an app asks for in", "read what an app asked for in"],
+  "oauth.grant": ["connect an app to", "connected an app to"],
+  "oauth.deny": ["say no to an app for", "said no to an app for"],
+  "oauth.list": ["list the connected apps of", "listed the connected apps of"],
+  "oauth.disconnect": ["disconnect an app from", "disconnected an app from"],
+  "oauth.set": ["choose whether apps connect to", "chose whether apps connect to"],
   "pause.set": ["pause or resume", "paused or resumed"],
   "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
   "plugins.list": ["read the plugins of", "read the plugins of"],
@@ -212,6 +218,33 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
 };
 
+/**
+ * What somebody can do who may call one of these as often as they like. The words of the operation do not say how far
+ * that goes. `can`: before the name of its target. `also`: at the end of the sentence.
+ */
+export const ANY_OF: Readonly<
+  Record<string, { readonly what: string; readonly can: string; readonly also?: string }>
+> = {
+  "exec.run": { what: "command", can: "run any command on" },
+  "exec.ssh": { what: "command", can: "open a terminal and run any command on" },
+  "jobs.attach": {
+    what: "running Job",
+    can: "join any running Job on",
+    also: ", and type any command into an open terminal",
+  },
+  "actions.configure": { what: "command", can: "set up any command as an Action of" },
+  "github.dispatch": {
+    what: "workflow",
+    can: "start any workflow of",
+    also: ", on any branch and with any input",
+  },
+  "site.configure": {
+    what: "setting",
+    can: "change any setting of",
+    also: ": who may read, add and upload there, and with it what strangers can start",
+  },
+};
+
 /** For an operation of an outside plugin: its name never shows. */
 const OTHER: OpWords = ["change", "changed"];
 
@@ -224,13 +257,16 @@ export interface RequestTarget {
   readonly kind: "card" | "room";
   /** The operation acts on something else, and this only takes part, such as the machine of a deploy. */
   readonly part?: boolean | undefined;
+  /** Several people decide. Such a change comes from the sharing editor and can also take access away. */
+  readonly several?: boolean | undefined;
 }
 
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
 const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
 
 /** What a request wants, before the name of its target: `deploy`, or `deploy an app to` for the Room of a new app. */
-export function wantWords(op: string, { kind, part }: RequestTarget): string {
+export function wantWords(op: string, { kind, part, several }: RequestTarget): string {
+  if (op === "wire.set" && several === true) return "change who can use";
   const [want, , into] = opWords(op);
   // Without words for its part, "use" is still true: the operation needs that card, and does not act on it.
   if (part === true) return into ?? "use";

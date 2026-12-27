@@ -158,6 +158,8 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         <ActiveSiteData
           seen={seen}
           card={card}
+          graph={graph}
+          now={now}
           config={config}
           editable={editable}
           save={save}

@@ -1,7 +1,7 @@
 // Adding, changing and removing people, groups and devices with approvals.
 import { describe, expect } from "vitest";
 import { addMemberEdge, getMember, putMember, putRoom } from "../src/v3/db/store.ts";
-import { type Fixture, TWO, approval, asks, both, scenario } from "./two-approvals.ts";
+import { type Fixture, TWO, approval, asks, both, plainScenario as scenario } from "./two-approvals.ts";
 
 /** Everybody has a name that is not their ID, because a name that a reader may not see shows as its ID. */
 const person = (f: Fixture, id: string, name: string) =>

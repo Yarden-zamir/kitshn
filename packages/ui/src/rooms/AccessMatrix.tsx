@@ -75,7 +75,6 @@ import {
   PRIVATE_ROOM_ID,
   directWires,
   holdsEveryone,
-  isConnectedApp,
   opensToAnyone,
   rollup,
 } from "./model.ts";
@@ -764,13 +763,7 @@ function MatrixBody({
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     dragged.current = false;
-    if (
-      protectedWire(wire) ||
-      !editable ||
-      !graph.members.has(wire.who) ||
-      isConnectedApp(graph.members.get(wire.who))
-    )
-      return;
+    if (protectedWire(wire) || !editable || !graph.members.has(wire.who)) return;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
@@ -845,9 +838,7 @@ function MatrixBody({
     }),
   ];
   const chipItems = (wire: Wire): MenuItem[] => [
-    ...(!editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who))
-      ? []
-      : editItems(wire)),
+    ...(!editable || !graph.members.has(wire.who) ? [] : editItems(wire)),
     {
       disabled: !removable,
       id: "delete",
@@ -1028,8 +1019,7 @@ function MatrixBody({
                 )}
                 {own.map((wire) => {
                   const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
-                  const managed =
-                    !editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who));
+                  const managed = !editable || !graph.members.has(wire.who);
                   const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
                   return (
                     <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>

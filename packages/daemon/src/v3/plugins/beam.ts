@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync, renameSync, rmSync } from "node:fs";
 import { lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { withoutAddress } from "@kitshn/core/client";
 import { BEAM_OP, type BeamResult, beamNameProblem } from "kitshn/beam";
 import type { MachinePlugin, SessionIo } from "../plugin.ts";
 import { decode } from "./common.ts";
@@ -187,8 +188,9 @@ export async function receive(
   return digest;
 }
 
-/** Who sent a file, as a notification names them. */
-const senderOf = (caller: Caller) => caller.externalId || caller.leafId;
+/** Who sent a file, as a notification names them. Whoever looks at that screen need not know the address of a person. */
+const senderOf = ({ verifier, externalId, leafId }: Caller) =>
+  (verifier === "person" ? withoutAddress(externalId, true) : externalId) || leafId;
 
 export function beamPlugin(options: BeamOptions): MachinePlugin {
   const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_BEAMS;

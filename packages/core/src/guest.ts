@@ -1,6 +1,6 @@
 // Guests (docs/internals/access.md `access/guest`): people whom sharing creates. A guest holds only the Wires that name
 // it, and leaves with the last one. Pure and free of `effect`: the UI, the CLI and the kernel show the same words.
-import { isRestrictedVerifier } from "./levels.ts";
+import { isStandardVerifier } from "./levels.ts";
 import { EMAIL_PATTERN, type Member, type LeafMember, type MemberId } from "./model.ts";
 
 export type Guest = LeafMember & { readonly guest: true };
@@ -9,14 +9,23 @@ export const isGuest = (member: Member | undefined): member is Guest =>
 
 /**
  * Whether this Member can have a duty on the map: approve the requests of others, or count as an owner (K-105). A guest
- * holds what somebody shared with them and no duty, whatever level that is. A set can, through its members.
+ * holds what somebody shared with them and no duty, whatever level that is. Neither does an app, which ends with its
+ * connection. A set can, through its members.
  */
 export const mayHoldDuty = (member: Member | undefined) =>
-  !isGuest(member) && !(member?.kind === "leaf" && isRestrictedVerifier(member.verifier));
+  !isGuest(member) && !(member?.kind === "leaf" && !isStandardVerifier(member.verifier));
 
 /** The full Member that a guest becomes: nothing but its mark goes. */
 export const GUEST_MESSAGE =
   "is a guest, who holds only what somebody shared with them. Make them a full Member first";
+
+/** Why this Member cannot be the approver of a Wire. It names nobody, because the caller may not see them. */
+export const approverProblem = (member: Member | undefined): string | null =>
+  mayHoldDuty(member)
+    ? null
+    : isGuest(member)
+      ? `The approver ${GUEST_MESSAGE}, so that they can approve.`
+      : "A connected app or a proxy token cannot approve requests.";
 
 /** How many people one change shares with. */
 export const SHARE_MAX = 20;

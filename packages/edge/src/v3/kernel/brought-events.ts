@@ -1,5 +1,6 @@
 // The subscriptions that several people approve in one request: those of an own call (`event-ops.ts`), and those of a
 // recipe that a deploy brings along. A deploy stores them when its app is live, together with its Actions (`starts.ts`).
+import { publicName } from "./shown-members.ts";
 import {
   canonicalJson,
   line,
@@ -15,7 +16,6 @@ import {
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import type { Inputs } from "./ask-names.ts";
 import { storable } from "./event-ops.ts";
-import { nameOf } from "./graph.ts";
 import { Unchanged } from "../plugins/contract.ts";
 import { needText, OpFailure } from "./op.ts";
 import type { DeployRequests } from "./operation-requests.ts";
@@ -262,7 +262,7 @@ export function broughtEvents(
     adds: (names, titled, sees) => [
       ...(entries.length === 0
         ? []
-        : subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(
+        : subscriptionPage(sql, graph, entries, publicName(graph, owner), [], "deploy").inputs!(
             names,
             titled,
             sees,
@@ -278,7 +278,7 @@ export function broughtEvents(
         ? []
         : [
             line.decides(
-              `Asked for separately, because ${said`${nameOf(graph, owner)}`.text} has to verify for ${apart.length === 1 ? "it" : "them"}: ${named(apart)}.`,
+              `Asked for separately, because ${said`${publicName(graph, owner)}`.text} has to verify for ${apart.length === 1 ? "it" : "them"}: ${named(apart)}.`,
             ),
           ]),
     ],

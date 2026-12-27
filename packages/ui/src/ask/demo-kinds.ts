@@ -77,6 +77,34 @@ export function demoKindAsks(now: number): AskView[] {
   const shareEnd = now + 4 * 24 * 60 * MINUTE;
   const guestGains = `${guest} can view Journal.`;
   const strangersGain = '"Anyone who signs in" can use "Trek site", with no end.';
+  const share: AskView = {
+    ...base,
+    id: "ask-share" as AskId,
+    caller: agent,
+    card: journal,
+    room: homeLab,
+    op: "wire.share",
+    oneUse: true,
+    review: "demo-share",
+    command: `share the card journal with ${guest}: view, ops (none), asks (none), passkey false, ${endText(shareEnd, "Europe/Berlin")}`,
+    intent: "Dana asked for the notes of the trip.",
+    share: {
+      level: "view",
+      endsAt: shareEnd,
+      timeZone: "Europe/Berlin",
+      people: [{ address: guest, name: null, state: "new-guest", notes: guestNotes }],
+    },
+    decision: {
+      headline: guestGains,
+      lines: [
+        guestGains,
+        `${guest} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
+        ...guestNotes.map((note) => `Check the address: ${addressNoteText(guest, note)}`),
+      ].map(line.change),
+      undo: "history",
+      access: { until: shareEnd },
+    },
+  };
   return [
     {
       ...base,
@@ -123,7 +151,6 @@ export function demoKindAsks(now: number): AskView[] {
         lines: [
           line.change("Everyone can use Journal, with no end."),
           line.open("This Wire includes Everyone. Anyone on the internet receives this access."),
-          line.change("Approval permits one creation of this Wire."),
         ],
         undo: "history",
         access: "forever",
@@ -147,7 +174,6 @@ export function demoKindAsks(now: number): AskView[] {
         lines: [
           line.change(strangersGain),
           SIGNED_IN_LINE,
-          line.change("Approval permits one creation of this Wire."),
           line.open(
             startSaid({ who: "signed-in", handler: SORTS }, () => ({ name: said`studio`, group: false }))
               .text,
@@ -200,34 +226,12 @@ export function demoKindAsks(now: number): AskView[] {
         access: { ms: 365 * 24 * 60 * 60_000 },
       },
     },
+    share,
     {
-      ...base,
-      id: "ask-share" as AskId,
-      caller: agent,
-      card: journal,
-      room: homeLab,
-      op: "wire.share",
-      oneUse: true,
-      review: "demo-share",
-      command: `share the card journal with ${guest}: view, ops (none), asks (none), passkey false, ${endText(shareEnd, "Europe/Berlin")}`,
-      intent: "Dana asked for the notes of the trip.",
-      share: {
-        level: "view",
-        endsAt: shareEnd,
-        timeZone: "Europe/Berlin",
-        people: [{ address: guest, name: null, state: "new-guest", notes: guestNotes }],
-      },
-      decision: {
-        headline: guestGains,
-        lines: [
-          guestGains,
-          `${guest} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
-          ...guestNotes.map((note) => `Check the address: ${addressNoteText(guest, note)}`),
-          "Approval permits this share once.",
-        ].map(line.change),
-        undo: "history",
-        access: { until: shareEnd },
-      },
+      ...share,
+      id: "ask-app" as AskId,
+      caller: { id: "notes-assistant" as MemberId, name: "Notes assistant", verifier: "oauth" },
+      app: { host: "assistant.example.com", by: "Dana", you: false, ends: true },
     },
     {
       ...base,

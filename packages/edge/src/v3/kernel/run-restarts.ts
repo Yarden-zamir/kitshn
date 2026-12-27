@@ -115,6 +115,9 @@ export const owePress = (sql: SqlStorage, request: string, now: number): boolean
     JSON.stringify({ until: now + RESTART_FOR_MS, due: now } satisfies Restart),
     request,
   ).rowsWritten > 0;
+/** Whether somebody pressed a prepared button for this request. */
+export const isPress = (sql: SqlStorage, request: string): boolean =>
+  sql.exec(`SELECT 1 FROM run_restarts WHERE request=? AND ${PRESS}`, request).toArray().length > 0;
 /** The press is over. The use of its approvals ended the restart, so it says itself what became of it. Its input goes. */
 export const settlePress = (sql: SqlStorage, request: string, end: Omit<Restart, "until" | "due">) =>
   sql.exec(

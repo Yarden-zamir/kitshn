@@ -1,13 +1,12 @@
 import {
   canonicalJson,
   normalizeWireRequirements,
-  refusalIn,
   type PolicyWire,
   type Wire,
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity, Refusal, SignedOut } from "./identity.ts";
+import { check, type Identity, Refusal, refusedIn, SignedOut } from "./identity.ts";
 import {
   matchesSource,
   type IdentityReview,
@@ -223,8 +222,8 @@ export class SharingClient {
       const result = await this.send("commit", review);
       const state = await this.apply(id, result);
       this.client.invalidate();
-      const reason = refusalIn(result);
-      if (state === "stale" && reason !== null) throw new Refusal(reason);
+      const refused = refusedIn(result);
+      if (state === "stale" && refused) throw refused;
       return state;
     } catch (error) {
       // A signed out login says nothing about what arrived before it.

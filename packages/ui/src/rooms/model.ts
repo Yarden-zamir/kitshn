@@ -11,10 +11,8 @@ import {
   everyoneViews,
   effectiveWires,
   higherLevel,
-  mapGrants,
   isActive,
   isGuest,
-  isOAuthCardRead,
   targetKey,
   leavesOf,
   roomTarget,
@@ -116,7 +114,8 @@ export const cardsInside = (graph: Graph, roomId: RoomId): Card[] => [
  * Room do not count: they reach every card, so with them no card would stay dim.
  */
 export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
-  for (const grant of mapGrants(graph, cardTarget(cardId), now)) if (!onTopRoom(grant.source.on)) return true;
+  for (const grant of effectiveAudience(graph, cardTarget(cardId), now).grants)
+    if (!onTopRoom(grant.source.on)) return true;
   return false;
 }
 
@@ -520,32 +519,26 @@ export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, ta
 export const isConnectedApp = (member: Member | undefined) =>
   member?.kind === "leaf" && member.verifier === "oauth";
 
-/** Only credential issuance assigns an app or proxy token. Place sets are machine selectors. */
+/** Only its issue gives a proxy token its Wire. Place sets are machine selectors. */
 export const canAssignMember = (member: Member) =>
   !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
 
-/** Whom a group or an account may hold, and who may approve: a guest and `Anyone who signs in` do neither. */
+/** Whom a group may hold: a guest and `Anyone who signs in` join none. */
 export const canJoin = (member: Member) =>
   canAssignMember(member) && !isGuest(member) && member.id !== KERNEL_SETS.signedIn.id;
 
-export function audienceLeaves(graph: Graph, memberId: MemberId) {
-  const leaves = new Set(leavesOf(graph, memberId));
-  if (!isConnectedApp(graph.members.get(memberId))) leaves.add(EVERYONE_MEMBER_ID);
-  return leaves;
-}
+/** Who may approve: whoever may join a group, but no app. */
+export const canApprove = (member: Member) => canJoin(member) && !isConnectedApp(member);
 
-/** App Wires only count on their consented card, with their original scope and lifetime. */
-export const activeMapWire = (graph: Graph, wire: Wire, now: number) =>
-  isConnectedApp(graph.members.get(wire.who)) ? isOAuthCardRead(wire, now) : isActive(wire, now);
-
-export { mapGrants };
+export const audienceLeaves = (graph: Graph, memberId: MemberId) =>
+  new Set(leavesOf(graph, memberId)).add(EVERYONE_MEMBER_ID);
 
 /** Where a Member reaches, by its leaves, read from the audience engine. */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {
   const leaves = audienceLeaves(graph, memberId);
   const best = (target: Target) => {
     let level: Level | null = null;
-    for (const grant of mapGrants(graph, target, now))
+    for (const grant of effectiveAudience(graph, target, now).grants)
       if (leaves.has(grant.leafId)) level = level === null ? grant.level : higherLevel(level, grant.level);
     return level;
   };
@@ -612,7 +605,7 @@ type WireFields = Omit<
 export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireFields[] {
   const out = new Map<string, WireFields>();
   for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
-    if (!activeMapWire(graph, wire, now)) continue;
+    if (!isActive(wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
     const fields = { who, level, ops, needsPasskey, asks, endsAt };
     out.set(JSON.stringify(fields), fields);
@@ -652,7 +645,7 @@ export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberI
   const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
   const leafRooms = new Map<MemberId, Set<RoomId>>();
   const record = (target: Target, topRoomId: RoomId) => {
-    for (const grant of mapGrants(graph, target, now)) {
+    for (const grant of effectiveAudience(graph, target, now).grants) {
       let set = leafRooms.get(grant.leafId);
       if (set === undefined) {
         set = new Set<RoomId>();

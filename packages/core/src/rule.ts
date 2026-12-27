@@ -1,6 +1,6 @@
 // The one rule (docs/v3/architecture.md section 2.2): Run, Ask or Refuse. It reads only `effectiveAudience`.
 // There is no branch for agents or humans: every caller is a leaf Member.
-import { effectiveAudience, isActive, type Grant } from "./audience.ts";
+import { isActive, type Grant } from "./audience.ts";
 import {
   asTarget,
   callerLeaves,
@@ -28,7 +28,7 @@ import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
-import { preservesRequirements } from "./wire-requirements.ts";
+import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
 export { covers, coversScope, mayAskThemselves } from "./rule-scope.ts";
@@ -69,56 +69,18 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
-/** Restricted verifiers only receive direct, expiring access to one Card operation. */
-const restrictedCardWire = (wire: Wire, now: number, level: Level, op: string) =>
+/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
+export const isProxyTokenCallWire = (wire: Wire, now: number) =>
   !("requirements" in wire) &&
   wire.targetKind === "card" &&
-  wire.level === level &&
+  wire.level === "use" &&
   wire.ops?.length === 1 &&
-  wire.ops[0] === op &&
+  wire.ops[0] === "proxy.call" &&
   wire.asks === null &&
   !wire.needsPasskey &&
   wire.endsAt !== null &&
   wire.endsAt > 0 &&
   isActive(wire, now);
-
-export const isOAuthCardRead = (wire: Wire, now: number) =>
-  restrictedCardWire(wire, now, "view", "card.read");
-
-/** Access displays include consented app reads without expanding ordinary kernel authority. */
-export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
-  yield* effectiveAudience(graph, target, now).grants;
-  for (const wire of graph.wiresOn.get(targetKey(target)) ?? []) {
-    const member = graph.members.get(wire.who);
-    if (member?.kind !== "leaf" || member.verifier !== "oauth" || !isOAuthCardRead(wire, now)) continue;
-    yield {
-      ...wire,
-      leafId: wire.who,
-      verifier: member.verifier,
-      externalId: member.externalId,
-      source: { wireId: wire.id, who: wire.who, on: target },
-    };
-  }
-}
-
-/** Only a direct, expiring Card read is supported. OAuth Wires never enter the ordinary audience. */
-export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: number): Run | Refuse {
-  const caller = graph.members.get(request.caller);
-  const allowed = (need: Requirement) =>
-    caller?.kind === "leaf" &&
-    caller.verifier === "oauth" &&
-    !request.passkey &&
-    need.targetKind === "card" &&
-    need.level === "view" &&
-    need.op === "card.read" &&
-    graph.wiresOn.get(targetKey(need))?.some((wire) => wire.who === caller.id && isOAuthCardRead(wire, now));
-  const missing = request.requirements.filter((need) => !allowed(need));
-  return request.requirements.length && !missing.length ? { verdict: "run" } : refuseWithoutHints(missing);
-}
-
-/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
-export const isProxyTokenCallWire = (wire: Wire, now: number) =>
-  restrictedCardWire(wire, now, "use", "proxy.call");
 
 /** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
 export function evaluateProxyTokenRule(
@@ -192,12 +154,21 @@ export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "
 /** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
 
+type Requirements = ReadonlyMap<string, readonly WireRequirement[]>;
+const requirementsOf = new WeakMap<Graph, Requirements>();
+/**
+ * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
+ * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
+ */
+export const keepRequirements = (graph: Graph, requirements: Requirements) =>
+  void requirementsOf.set(graph, requirements);
+
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
  * hold. Each op of `grant` (or its full level, for `ops: null`) needs one active grant of the holder that covers it at
  * that level, with the op patterns (`opPatternCovers`: `*` covers `exec.*`, `exec.*` covers `exec.run`, never the
  * other way), and that:
- * - needs no passkey, or `grant` needs one too, or the holder's session proved one;
+ * - needs no passkey, or `grant` needs one that is as strict, or the holder's session proved one;
  * - asks nobody, or the same approver as `grant`;
  * - ends no earlier than `grant`.
  */
@@ -209,7 +180,11 @@ export function holdsGrant(
   now: number,
 ): boolean {
   if ("requirements" in grant) return false;
-  return coversGrant(graph, holder, grant, now, (held) => preservesRequirements(held, grant, () => passkey));
+  const all = requirementsOf.get(graph);
+  return coversGrant(graph, holder, grant, now, (held) => {
+    const requirements = all?.get(held.source.wireId);
+    return preservesRequirements(requirements ? { requirements } : held, grant, () => passkey);
+  });
 }
 
 /** Scope, operation patterns and lifetime are common to both condition formats. */
@@ -347,6 +322,8 @@ export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
   "room.turn_into_room": false,
   "identity.set": false,
   "diagnostics.set_plan": false,
+  // An app gets only what somebody gives it who holds that.
+  "oauth.set": false,
   "github.link_repo": false,
   // Nobody shares more than they hold themselves (`capWire`).
   "wire.set": false,

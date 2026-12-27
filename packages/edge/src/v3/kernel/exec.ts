@@ -2,6 +2,7 @@
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
+import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { storeRequirements } from "./action-needs.ts";
 import {
@@ -85,12 +86,14 @@ import {
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Found } from "../plugins/contract.ts";
-import { RequirementSchema, requirementsText } from "./asks.ts";
+import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
+import { computerOf, connectedAgain } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { shownGraph } from "./shown-members.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
@@ -487,6 +490,8 @@ interface Plan {
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
+  /** A command: the computer that would run it now. */
+  readonly computer?: AskSpec["computer"];
   /** Where the command of an Action runs. An `http` Action has no such place. */
   readonly runsAt?: RunsAt;
   /** The stores that an Action reads: its own and those of the call. */
@@ -643,6 +648,7 @@ async function runOnce(
         after,
         inputs,
         ...(run === undefined ? {} : { run }),
+        ...(plan.computer === undefined ? {} : { computer: plan.computer }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
         ...(plan.checksFirst ? { beforeAsk: () => plan.check(true) } : {}),
       },
@@ -786,7 +792,10 @@ async function sshKeyPlan(
     runsOnApproval: null,
     session: null,
     check,
-    found: () => (check(true), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
+    found: () => (
+      check(true),
+      sshKeySays(publicName(graph, caller.memberId), cardTitle(card), purpose, key!)
+    ),
     from: keyUse(purpose, key?.fingerprint ?? ""),
     write: () => {},
     finish: () => Promise.resolve(key),
@@ -1072,7 +1081,7 @@ function planOf(
         check: () => {},
         write: () => {},
         finish: async () => {
-          const now = loadGraph(sql);
+          const shown = shownGraph(loadGraph(sql), caller.memberId, Date.now());
           if (jobId === null) {
             const ids = sql
               .exec<{ id: string }>(
@@ -1084,14 +1093,14 @@ function planOf(
             return {
               jobs: ids.flatMap(({ id }) => {
                 const job = store.getJob(sql, id);
-                return job === null ? [] : [jobView(now, job)];
+                return job === null ? [] : [jobView(shown, job)];
               }),
             };
           }
           const job = store.getJob(sql, jobId);
           if (job === null || job.cardId !== card.id)
             throw new OpFailure("not-found", `Card ${card.id} has no Job ${jobId}.`);
-          return jobView(now, job);
+          return jobView(shown, job);
         },
       };
     }
@@ -1696,6 +1705,8 @@ function dispatchAllowed(
     readonly origin?: ExecutionOrigin;
     readonly name?: string;
     readonly actionName?: string;
+    /** The computer of the plan. Missing: no machine runs it, or nobody planned it. */
+    readonly computer?: AskSpec["computer"];
   },
   caller: JobCaller,
   basis: Basis,
@@ -1706,6 +1717,7 @@ function dispatchAllowed(
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
+  if (connectedAgain(graph, input) !== null) return false;
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
@@ -1810,9 +1822,10 @@ function launchPlan(input: LaunchInput): Plan {
     if (runtime.connected(placeId) && !runtime.checksInput(placeId)) throw invalid(EXACT_INPUT_UPDATE);
   }
   const notify = input.notify ?? notifyOf(options.notify, undefined);
+  const computer = computerOf(loadGraph(sql), placeId);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");
-    return sessionPlan({
+    const plan = sessionPlan({
       sql,
       caller,
       command: input.command,
@@ -1822,7 +1835,7 @@ function launchPlan(input: LaunchInput): Plan {
         ? {
             terminal: {
               found: () => ({
-                lost: `Undo cannot take back what a command did. ${keyStays(nameOf(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
+                lost: `Undo cannot take back what a command did. ${keyStays(publicName(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
               }),
             },
           }
@@ -1850,6 +1863,7 @@ function launchPlan(input: LaunchInput): Plan {
       runtime,
       publish: input.publish,
     });
+    return { ...plan, computer };
   }
   const job = newJob({
     context: executionContext(sql, caller, input.origin),
@@ -1881,6 +1895,7 @@ function launchPlan(input: LaunchInput): Plan {
       options.detach === true && !options.stdin && Object.keys(input.spec.env).length === 0
         ? { placeId }
         : null,
+    computer,
     session: null,
     ...(input.command ? { command: input.command } : {}),
     check: () => {
@@ -1925,7 +1940,7 @@ function launchPlan(input: LaunchInput): Plan {
           current.state !== "queued" ||
           current.placeId !== placeId ||
           jobExecution(current).state === "stopping" ||
-          !dispatchAllowed(input, caller, basis, holds)
+          !dispatchAllowed({ ...input, computer }, caller, basis, holds)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
@@ -2115,7 +2130,7 @@ function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], no
     says: (known
       ? [
           said`Stops the Job: ${job.summary ?? job.kind}`,
-          said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+          said`${publicName(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
         ]
       : [said`Stops the Job ${job.id}. What it does stays unnamed: not everybody here may read Jobs.`]
     ).map(({ text }) => line.decides(text)),

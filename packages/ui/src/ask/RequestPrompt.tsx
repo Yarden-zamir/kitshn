@@ -96,6 +96,10 @@ export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
 }
 
+/** What a person decides on. An answer of somebody else changes nothing about it. */
+export const readOf = (request: RequestView) =>
+  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
+
 export function useRequestClock() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -118,7 +122,7 @@ export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "tar
       ? "Start a new version of"
       : op === "service.apply"
         ? "Start"
-        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card", several: true }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
@@ -597,6 +601,7 @@ function Review(props: RequestPromptProps) {
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
           ports={request.login?.ports ?? []}
+          apps={request.login?.apps}
           sites={request.login?.sites === true}
           onMap={props.onMap === true}
           shared={request.login?.shared === true}
