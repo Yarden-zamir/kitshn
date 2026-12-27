@@ -13,6 +13,9 @@ name: kitshn deploy
 #   jobs:
 #     kitshn:
 #       uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
+#       with:
+#         # The address of your own kitshn.
+#         server: https://kitshn.example.com
 #       secrets: inherit
 #
 # A static cf-app with its own build job passes `artifact` and `artifact-path` (or `artifacts` JSON for multi-app
