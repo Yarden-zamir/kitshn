@@ -272,8 +272,9 @@ function stateOf(
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
     const ask = store.getAsk(sql, c.askId);
-    // One of combined approvals. Its app waits ten minutes at most, so a request that nobody looked at since ends by that.
-    if (!ask) return closedAs(sql, c.askId) ?? c.state;
+    // One of combined approvals. The next look at it closes one that can connect nothing any more, and the app hears it now.
+    if (!ask)
+      return closedAs(sql, c.askId) ?? (proposalProblem(sql, graph, c, now) === null ? c.state : "expired");
     if (askState(sql, graph, ask, now) === "expired") return "expired";
     if (ask.state !== "pending") return "denied";
   }
@@ -489,7 +490,7 @@ function decide(
       "Choose an available mode and destination. A share that needs several approvals connects no app. An owner can connect it, or somebody whose share asks one person at most.",
     );
   const window = lifetime[input.duration];
-  const endsAt = window === null ? null : now + window;
+  let endsAt = window === null ? null : now + window;
   const requirements = kernelRequirements(graph, {
     op: "client.grant",
     input: { ...input, review: "" },
@@ -510,6 +511,7 @@ function decide(
   if (goesOn && chosen) {
     if (chosen.labels !== c.selection.labels) throw refused("This connection no longer matches the request.");
     c.selection = chosen;
+    endsAt = chosen.endsAt;
   }
   const proposed = wires(c);
   const check = (passkey: boolean) => {

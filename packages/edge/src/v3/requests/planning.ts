@@ -7,6 +7,7 @@ import {
   buildWirePolicy,
   canonicalJson,
   effectiveAudience,
+  getLeaf,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   roomTarget,
@@ -196,7 +197,7 @@ export function index(source: Source, trustVersion: string) {
           p.revision,
       );
   const conditions = (wire: (typeof input.wires)[number]) => normalizeWireRequirements(wire);
-  /** Who controls all of kitshn without an approval, in a fixed order: a permanent share first. */
+  /** The people who control all of kitshn without an approval, in a fixed order: a permanent share first. */
   const owners = (now: number): MemberId[] => [
     ...new Set(
       input.wires
@@ -206,7 +207,9 @@ export function index(source: Source, trustVersion: string) {
             wire.level === "control" &&
             wire.ops === null &&
             (wire.endsAt === null || wire.endsAt > now) &&
-            conditions(wire).every(({ kind }) => kind === "verification"),
+            conditions(wire).every(({ kind }) => kind === "verification") &&
+            // Only a login of a person can answer on the page. An agent can be an owner too.
+            [...leavesOf(graph, wire.who)].some((id) => getLeaf(graph, id).verifier === "person"),
         )
         .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
         .map(({ who }) => who),

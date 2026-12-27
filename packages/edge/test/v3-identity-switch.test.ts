@@ -29,6 +29,7 @@ import {
   putCard,
   putMember,
   putMeta,
+  putPluginKv,
   putRoom,
   getRoom,
   putWire,
@@ -36,7 +37,10 @@ import {
   type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
 import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -2076,3 +2080,109 @@ scenario("a press from before the first start ends with its person, also when th
   expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
   expect([await press.yes(), await press.written()]).toEqual([false, false]);
 });
+
+// T3 Code holds such grants on real installations, for a month at a time.
+for (const approved of [false, true])
+  scenario(
+    `an app that ${approved ? "somebody approved" : "a person connected alone"} before stays connected through the start and "off"`,
+    async (f) => {
+      f.machines.set("box", true);
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putCard(f.sql, place("box"));
+      putMember(f.sql, {
+        id: "studio",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: {},
+      } as never);
+      const capabilities = { "external:studio": {} } as never;
+      putCard(f.sql, card("home", { roomId: "garden", placeId: "box", capabilities }));
+      const exposures = [
+        { cardId: "home", hostname: "studio.example.com", service: { kind: "port", port: 80 } },
+      ];
+      putPluginKv(
+        f.sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/studio",
+        new TextEncoder().encode(JSON.stringify(exposures)).buffer as ArrayBuffer,
+      );
+      putWire(f.sql, {
+        ...admin,
+        id: "sees",
+        who: "sam",
+        targetKind: "card",
+        targetId: "home",
+        level: "view",
+      } as never);
+      const asks = approved ? "owner" : null;
+      putWire(f.sql, { ...admin, id: "sam", who: "sam", targetId: "garden", asks } as never);
+      const app = { memberId: "studio", plugin: { name: "studio", placeId: "box" } };
+      const plugin = async (op: string, input: object): Promise<any> => {
+        const as = {
+          ...app,
+          passkey: false,
+          preview: false,
+          ask: { intent: null, noAsk: false, labels: null },
+        };
+        const { result } = await f.map.op(as as never, op, input);
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.data;
+      };
+      const ref = { connectionId: crypto.randomUUID(), cardId: "home" };
+      const mode = {
+        op: "studio.mcp.full_access",
+        label: "Full access",
+        description: "Runs",
+        level: "control",
+      };
+      await plugin("client.propose", {
+        ...ref,
+        initiatorId: "sam",
+        clientName: "Orbit",
+        redirectHost: "orbit.example",
+        returnHost: "studio.example.com",
+        returnPath: "/continue",
+        modes: [mode],
+      });
+      const choice = { connectionId: ref.connectionId, cardIds: ["home"], op: mode.op, duration: "30d" };
+      const sam = { person: "sam", passkey: false };
+      const { data } = (await f.op("client.preview", choice, sam)) as { data: any };
+      const sent = (await f.op("client.grant", { ...choice, review: data.review }, sam)) as any;
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      if (approved) {
+        const review = (await f.op("client.review", { connectionId: ref.connectionId }, sam)) as {
+          data: any;
+        };
+        const once = { duration: "once", targetScope: "card", opScope: "op" };
+        const yes = { askId: review.data.askId, answer: "approve", ...once };
+        expect(await f.op("ask.answer", yes)).toMatchObject({ ok: true });
+      }
+      const seen = async () => ({
+        status: await plugin("client.status", ref),
+        // What the machine gets, and what `client-grants` of its socket reads there.
+        grants: [...clientGrants(f.sql, loadGraph(f.sql), "box" as never, Date.now()).values()].flat(),
+      });
+      const before = await seen();
+      expect(before.status).toMatchObject({
+        state: "approved",
+        cardIds: ["home"],
+        endsAt: expect.any(Number),
+      });
+      expect(before.grants).toMatchObject([{ connectionId: ref.connectionId, endsAt: before.status.endsAt }]);
+
+      await f.turnOn();
+      expect(await f.status()).toMatchObject({ state: "on" });
+      expect(await seen()).toEqual(before);
+      expect(await f.set(false)).toMatchObject({ ok: true });
+      expect(await f.status()).toMatchObject({ state: "off" });
+      expect(await seen()).toEqual(before);
+      await f.turnOn();
+      expect(await seen()).toEqual(before);
+
+      expect(await plugin("client.disconnect", ref)).toMatchObject({ ok: true });
+      const after = await seen();
+      expect(after.status).toMatchObject({ state: "revoked", cardIds: [], endsAt: null });
+      expect(after.grants).toEqual([]);
+    },
+  );
