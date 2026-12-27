@@ -132,9 +132,9 @@ describe("a dropped page", () => {
     const page = await drop();
     const { askId } = await create(f, page);
     await f.op("owner", "pause.set", { paused: true });
-    const during = await state(f, page);
+    await state(f, page);
     await f.op("owner", "pause.set", { paused: false });
-    const after = await state(f, page);
+    await state(f, page);
     const next = await create(f, page);
     expect(next.askId).toBeDefined();
     expect(next.askId).not.toBe(askId);
