@@ -1,7 +1,7 @@
-// A command, a terminal and a port are approved for the computer that their machine was when somebody asked. The page says
+// A command and all that opens for an hour are approved for the computer that their machine was when somebody asked. The page says
 // the name of the machine, and people mean that computer. After a new join code nobody knows whether it is the same one,
 // so whatever waits ends, and the same call asks again.
-import type { CardId, Graph, MemberId } from "@kitshn/core";
+import { lastsAnHour, machinePlace, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { endOf } from "./ask-state.ts";
 import { decodeSpec, encodeSpec, type AskSpec } from "./asks.ts";
@@ -14,6 +14,14 @@ import { isPress } from "./run-restarts.ts";
 export function computerOf(graph: Graph, placeId: CardId): AskSpec["computer"] {
   const client = placeMachines(graph).get(placeId)?.clientId;
   return client === undefined ? undefined : { placeId, client };
+}
+/** The same for what opens for an hour, on the machine of its card. A command names its machine itself. */
+export function computerForAnHour(graph: Graph, op: string, requirements: AskSpec["requirements"]) {
+  if (!lastsAnHour(op)) return undefined;
+  const target = requirements.find(({ targetKind }) => targetKind === "card")?.targetId;
+  const card = target === undefined ? undefined : graph.cards.get(target as CardId);
+  const placeId = card ? machinePlace(card) : null;
+  return placeId === null ? undefined : computerOf(graph, placeId);
 }
 
 /**

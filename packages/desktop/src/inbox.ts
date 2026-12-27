@@ -12,7 +12,7 @@ export interface Account {
 }
 type Entry = { id: string; label: string; expiresAt: number | null };
 /** What the person reads before they sign a login out, or stop trusting a device. */
-export interface Question extends Pick<NonNullable<RequestView["login"]>, "ports" | "sites"> {
+export interface Question extends Pick<NonNullable<RequestView["login"]>, "ports" | "apps" | "sites"> {
   /** The names of all other logins that end, the chosen one first. */
   logins: string[];
   /** One of them uses the same Cloudflare sign-in as this login, so this one ends too. */

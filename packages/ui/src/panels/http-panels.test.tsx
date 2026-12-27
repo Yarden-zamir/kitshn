@@ -569,6 +569,10 @@ describe("over the Worker", () => {
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
       },
       "GET /api/installation": { version: "3.0.1", newest: "3.0.1", backups: [] },
+      "POST /op/oauth.list": {
+        ok: true,
+        data: { enabled: false, canSwitch: true, address: null, waits: null, apps: [] },
+      },
     });
     const newDevice = {
       endpoint: "https://push.example.com/y",
@@ -623,6 +627,7 @@ describe("over the Worker", () => {
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
       { route: "POST /op/identity.status", body: {} },
+      { route: "POST /op/oauth.list", body: {} },
       { route: "POST /api/push/subscribe", body: newDevice },
       { route: "DELETE /api/push/dev-1", body: null },
       { route: "POST /api/notifications/mute", body: { kind: "machine", until: "forever" } },

@@ -1043,9 +1043,16 @@ async function ensureCard(
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
   const takes = app.site?.active?.uploads;
-  const uploads = takes?.enabled
-    ? Object.values(app.subscriptions ?? {}).filter(({ on }) => on === "site.uploaded")
-    : [];
+  const { collections = {} } = app.site?.active ?? {};
+  // What a visitor can start: with a file, or with a row of a collection.
+  const uploads = Object.values(app.subscriptions ?? {}).filter(({ on, where }) => {
+    if (on === "site.uploaded") return takes?.enabled;
+    const collection = where?.match?.["collection"];
+    return (
+      on === "site.submitted" &&
+      Object.keys(collections).some((name) => collection === undefined || collection === name)
+    );
+  });
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,

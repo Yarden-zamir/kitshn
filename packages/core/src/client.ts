@@ -33,7 +33,7 @@ export * from "./script.ts";
 export * from "./command-page.ts";
 export * from "./request-end.ts";
 export * from "./op-words.ts";
-export * from "./oauth-consent.ts";
+export * from "./connected-apps.ts";
 export * from "./jobs.ts";
 export * from "./deploys.ts";
 export * from "./base64.ts";

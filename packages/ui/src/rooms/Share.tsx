@@ -443,6 +443,7 @@ export function useSharing(props: Props) {
       const action = answer.data.nextAction;
       if (
         action?.kind === "stop" ||
+        action?.kind === "done" ||
         action?.kind === "resubmit" ||
         (action?.kind === "verify" && action.reason !== "paused")
       ) {

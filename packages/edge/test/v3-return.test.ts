@@ -3,6 +3,7 @@ import { KITSHN_ROOM_ID, REQUEST_HEADER, type CardId } from "@kitshn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { openCopy } from "../src/v3/kernel/copy.ts";
@@ -154,7 +155,7 @@ describe.each([
   ["with combined approvals", true],
 ])("a full installation %s", (_name, identity) => {
   it("comes back closed, and after Resume everybody may do exactly what they could before", async () => {
-    const copy = await fullCopy(identity);
+    const copy = await fullCopy(identity, undefined, (sql) => store.putMeta(sql, "oauth_apps", "off"));
     const file = await install(copy.bytes);
     const object = crypto.randomUUID();
     expect(await status(object)).toEqual(DONE);
@@ -180,6 +181,8 @@ describe.each([
     for (const table of requests)
       expect(await inside(object, (sql) => sql.exec(`SELECT 1 FROM ${table}`).toArray())).toEqual([]);
     expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("off");
+    // An owner turned connected apps off before the copy, so no address opens by itself.
+    expect(await inside(object, (sql) => appsOn(sql))).toBe(false);
     await vi.waitFor(async () => expect(await fileIsThere(file)).toBe(false));
   });
 });
@@ -932,7 +935,8 @@ describe("a kitshn with data", () => {
       );
     });
     await inside(object, (sql) => {
-      // An owner stopped it since.
+      // An owner stopped these two since.
+      store.putMeta(sql, "oauth_apps", "off");
       store.putMeta(sql, "installation_id", "the-id-of-now");
       store.deleteMeta(sql, "copies_machine");
       // A computer that connected again after the copy, and a machine that joined after it.
@@ -974,6 +978,7 @@ describe("a kitshn with data", () => {
       // The same installation, and no copy goes where no owner wants it any more.
       expect(store.getMeta(sql, "installation_id")).toBe("the-id-of-now");
       expect(store.getMeta(sql, "copies_machine")).toBeNull();
+      expect(appsOn(sql)).toBe(false);
     });
     await vi.waitFor(async () =>
       expect(await runInDurableObject(stub(object), (instance) => instance.account.calls)).toEqual(

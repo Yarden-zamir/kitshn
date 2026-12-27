@@ -1,10 +1,10 @@
-// The map says which command strangers can start with an upload, before somebody opens a Site to them (`access/signed-in`).
+// The map says which command strangers can start with an upload or a new row, before somebody opens a Site to them (`access/signed-in`).
 // The rule and the words are those of a request (`strangersStart` of the core).
 import {
   STRANGERS,
   coversCard,
   machineNames,
-  openUploads,
+  opensDoors,
   said,
   startSaid,
   strangersStart,
@@ -44,7 +44,7 @@ export function UploadStarts({
   if (change === null) return null;
   return (
     <>
-      {source !== null && openUploads(rest.graph, rest.now, change).size > 0 && (
+      {source !== null && opensDoors(rest.graph, rest.now, change).size > 0 && (
         <Starts {...rest} change={change} source={source} />
       )}
       <UnlimitedUploads {...rest} change={change} />
@@ -87,11 +87,11 @@ function Starts(props: Change & { readonly source: EventsSource }) {
   if (state.status === "loading")
     return (
       <p className="matrix-note" role="note">
-        kitshn looks whether an upload to this Site starts a command.
+        kitshn looks whether an upload or a new row of this Site starts a command.
       </p>
     );
   const read = state.status === "ready" ? state.data : null;
-  const sites = [...openUploads(graph, now, change).keys()].flatMap((id) => graph.cards.get(id) ?? []);
+  const sites = [...opensDoors(graph, now, change)].flatMap((id) => graph.cards.get(id) ?? []);
   const locked = read?.locked?.some((subject) => sites.some((card) => coversCard(graph, card, subject)));
   const starts = strangersStart(
     graph,
@@ -107,7 +107,8 @@ function Starts(props: Change & { readonly source: EventsSource }) {
       <Dangers texts={texts} lead={props.lead} />
       {(read === null || locked === true) && (
         <p className="matrix-note" role="note">
-          kitshn could not read whether an upload to this Site starts a command. Look at Events on the card.
+          kitshn could not read whether an upload or a new row of this Site starts a command. Look at Events
+          on the card.
         </p>
       )}
     </>

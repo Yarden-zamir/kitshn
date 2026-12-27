@@ -197,7 +197,7 @@ export interface ConfigSectionProps<T, F> {
   readonly toForm: (entry: T | null) => F;
   /** The entry of a form, or a problem for people. */
   readonly fromForm: (form: F, base: T | null) => T | { readonly problem: string };
-  readonly editor: (form: F, set: (form: F) => void) => ReactNode;
+  readonly editor: (form: F, set: (form: F) => void, name: string) => ReactNode;
   /** Writes the record with `name` set to `entry` (null removes it) and `before` renamed. */
   readonly onSave: (name: string, entry: T | null, before: string | null) => Promise<string | null>;
   readonly addLabel?: string;
@@ -248,7 +248,7 @@ export function ConfigSection<T, F>(props: ConfigSectionProps<T, F>) {
           autoFocus
           onChange={(event) => setDraft({ ...draft, name: event.currentTarget.value })}
         />
-        {props.editor(draft.form, (form) => setDraft({ ...draft, form }))}
+        {props.editor(draft.form, (form) => setDraft({ ...draft, form }), draft.name)}
         {problem !== null && (
           <p className="as-problem" role="alert">
             {problem}

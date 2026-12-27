@@ -7,7 +7,8 @@ const room = { kind: "room" } as const;
 describe("wantWords", () => {
   it("says the action before the name of the target", () => {
     expect(wantWords("deploy.start", card)).toBe("deploy");
-    expect(wantWords("wire.set", room)).toBe("change who can use");
+    expect(wantWords("wire.set", room)).toBe("share");
+    expect(wantWords("wire.set", { ...room, several: true })).toBe("change who can use");
   });
 
   it("does not say that a Room or a machine itself is deployed or moved", () => {

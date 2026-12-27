@@ -1,7 +1,8 @@
-// What an older command line can answer: only what it shows as a whole.
+// What the command line shows of a request, and what an older one can answer: only what it shows as a whole.
 import { CLIENT_HEADER } from "@kitshn/core/client";
 import { expect } from "vitest";
-import { machineOf, scenario } from "./two-approvals.ts";
+import { requestLines } from "../../kitshn/src/v3/request-lines.ts";
+import { machineOf, scenario, TWO } from "./two-approvals.ts";
 
 scenario("an older program denies a request about a command, and cannot approve it", async (f) => {
   machineOf(f);
@@ -44,4 +45,18 @@ scenario("an older program denies a request about a command, and cannot approve 
   // No command: every program shows all of it. And everybody can say no.
   expect(await answer("jo", "cli/1", plain.askId!)).toEqual({ accepted: true });
   expect(await answer("jo", "cli/1", command.askId!, "deny")).toEqual({ accepted: true });
+});
+
+scenario("the terminal hides an address as the page does, once the request is over", async (f) => {
+  f.share(TWO, { who: "kim" });
+  f.grant("garden", "jo", { id: "jos" });
+  f.sql.exec("DELETE FROM wires WHERE who='jo' AND id<>'jos'");
+  f.changed();
+  const { askId } = await f.op("kim", "room.rename", { roomId: "garden", name: "Mail dana@example.com" });
+  const read = async () => requestLines((await f.view("jo", askId!))!).join("\n");
+  // Whoever is asked reads all of it.
+  expect(await read()).toContain("dana@example.com");
+  await f.op("kim", "ask.cancel", { askId });
+  expect(await read()).toContain("Mail somebody");
+  expect(await read()).not.toContain("dana");
 });

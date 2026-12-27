@@ -53,10 +53,11 @@ import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
-import { approvedOf, manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
+import { approvedOf, manages, readsCommand, visitorHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
+import { shownGraph } from "./shown-members.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { overrideKey } from "../plugins/stores.ts";
 
@@ -293,6 +294,9 @@ function plainNames(
     for (const each of all) if (each.name === name) same += 1;
     return same > 1 ? said`${name} (${id})` : said`${name}`;
   };
+  /** A name can hold an address, which not everybody who reads this may know. */
+  let told: Graph["members"] | undefined;
+  const people = () => (told ??= shownGraph(graph, readers, now).members);
   const members = new Map<MemberId, ReadonlySet<string>>();
   const seesMember = (id: string) =>
     all((leaf) => {
@@ -314,7 +318,7 @@ function plainNames(
       : named(cardTitle(card), id, graph.cards.values());
   };
   const machine = machineNames(graph, card, (id) =>
-    seesMember(id) ? named(graph.members.get(id as MemberId)!.name, id, graph.members.values()) : null,
+    seesMember(id) ? named(people().get(id as MemberId)!.name, id, people().values()) : null,
   );
   /** The handler as everybody who reads the request may read it (K-2111). Without a machine it names nothing. */
   const shown = (sub: Subscription): UploadHandler => {
@@ -342,7 +346,7 @@ function plainNames(
       const member = graph.members.get(id as MemberId);
       return member === undefined || !seesMember(id)
         ? said`${id}`
-        : named(member.name, id, graph.members.values());
+        : named(people().get(member.id)!.name, id, people().values());
     },
     starts(json) {
       const change = typeof json === "string" ? (JSON.parse(json) as StartChange) : json;
@@ -354,10 +358,10 @@ function plainNames(
         return fresh ? said`${cardTitle(fresh)}` : (card(id) ?? said`${id}`);
       };
       return [
-        // The page of a new app says itself what its uploads start (`recipeStartSaid`).
+        // The page of a new app says itself what its visitors start (`recipeStartSaid`).
         ...("newSite" in change
           ? []
-          : strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
+          : strangersStart(graph, now, () => visitorHandlers(sql).map(shown), change).map((start) =>
               startSaid(start, machine, siteOf(start.cardId)),
             )),
         ...unlimitedSaid(graph, now, change, siteOf),

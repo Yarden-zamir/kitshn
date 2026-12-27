@@ -83,6 +83,9 @@ const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
   "member.attest",
   "member.delete",
   "member.set",
+  "oauth.connect",
+  "oauth.disconnect",
+  "oauth.set",
   "organize.createRoomAndMove",
   "pause.set",
   "room.create",
@@ -124,7 +127,8 @@ function wanted(op: string, text: string, item: HistoryItem, graph: Graph): Part
   }
   if (op.startsWith("action."))
     return ["run ", actionPart(op.slice("action.".length), item, graph), " on ", object];
-  return [`${wantWords(op, { kind: item.cardId === null ? "room" : "card" })} `, object];
+  const several = item.kind === "ask" && item.several;
+  return [`${wantWords(op, { kind: item.cardId === null ? "room" : "card", several })} `, object];
 }
 
 function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {

@@ -129,26 +129,11 @@ export function identitySnapshot(sql: SqlStorage): Snapshot {
 
 type Review = (snapshot: Snapshot) => boolean;
 
-// Only the last Wire retires the credential. A connection may still cover other
-// cards. Retain its audit record and revoke the entire token family before
-// deleting the leaf (the foreign key clears member_id on deletion).
+/** A proxy token is nothing but its Wire, so the last one retires it. */
 function retireCredential(sql: SqlStorage, before: Snapshot, who: string) {
   const member = before.members.find((m) => m.id === who);
-  if (member?.kind !== "leaf" || (member.verifier !== "oauth" && member.verifier !== "proxy_token")) return;
+  if (member?.kind !== "leaf" || member.verifier !== "proxy_token") return;
   if (sql.exec("SELECT 1 FROM wires WHERE who=? LIMIT 1", who).toArray().length) return;
-  if (member.verifier === "oauth") {
-    const now = Date.now();
-    sql.exec(
-      "UPDATE oauth_tokens SET revoked_at=? WHERE connection_id IN (SELECT id FROM oauth_connections WHERE member_id=?) AND revoked_at IS NULL",
-      now,
-      who,
-    );
-    sql.exec(
-      "UPDATE oauth_connections SET state='revoked', revoked_at=?, revoked_reason='Last grant removed' WHERE member_id=? AND state='connected'",
-      now,
-      who,
-    );
-  }
   deleteMember(sql, who);
 }
 

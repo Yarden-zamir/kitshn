@@ -26,16 +26,17 @@ export const newProxyTokenNonce = () => base64url(crypto.getRandomValues(new Uin
 
 const keys = new Map<string, Promise<CryptoKey>>();
 
-/** The HMAC key of proxy grant tokens, derived once per master key. */
-function grantKey(masterKey: string): Promise<CryptoKey> {
-  let key = keys.get(masterKey);
+/** The HMAC key of one kind of token, derived once per master key. `domain`: the HKDF label, one for each kind. */
+export function hmacKey(masterKey: string, domain: string): Promise<CryptoKey> {
+  const cached = `${domain}\n${masterKey}`;
+  let key = keys.get(cached);
   if (key === undefined) {
     key = (async () => {
       const base = await crypto.subtle.importKey("raw", encoder.encode(masterKey), "HKDF", false, [
         "deriveKey",
       ]);
       return crypto.subtle.deriveKey(
-        { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(PROXY_GRANT_DOMAIN) },
+        { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(domain) },
         base,
         { name: "HMAC", hash: "SHA-256", length: 256 },
         false,
@@ -43,8 +44,8 @@ function grantKey(masterKey: string): Promise<CryptoKey> {
       );
     })();
     // A rejected derivation must not stay cached.
-    key.catch(() => keys.delete(masterKey));
-    keys.set(masterKey, key);
+    key.catch(() => keys.delete(cached));
+    keys.set(cached, key);
   }
   return key;
 }
@@ -58,7 +59,7 @@ export async function proxyGrantMac(
 ): Promise<string> {
   const mac = await crypto.subtle.sign(
     "HMAC",
-    await grantKey(masterKey),
+    await hmacKey(masterKey, PROXY_GRANT_DOMAIN),
     encoder.encode(`${PROXY_GRANT_DOMAIN}\n${proxyCardId}\n${memberId}\n${nonce}`),
   );
   return base64url(new Uint8Array(mac));

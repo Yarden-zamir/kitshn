@@ -1,7 +1,7 @@
 // The Data and Deliveries sections of an Active Site. Data: the collections and named queries of the config, the
 // shared state document, the rows of each collection, a read-only SQL console, and Export / Import. Deliveries: the
 // queued hook calls, with Replay.
-import { VISITOR_ID, type Card } from "@kitshn/core/client";
+import { VISITOR_ID, type Card, type Graph } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
 import { useAskedRead } from "../lib/asked-read.ts";
@@ -13,6 +13,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
 import { GateTag } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { UploadStarts } from "../rooms/UploadStarts.tsx";
 import { ago } from "../panels/history.ts";
 import {
   CREATE_RULES,
@@ -44,6 +45,8 @@ export interface ActiveSiteDataProps {
   /** The look that shows this, or the own shares. Another one shows other entries. */
   readonly seen: string;
   readonly card: Card;
+  readonly graph: Graph;
+  readonly now: number;
   readonly config: ActiveConfig;
   readonly editable: boolean;
   readonly save: Save;
@@ -54,6 +57,8 @@ export interface ActiveSiteDataProps {
 
 export function ActiveSiteData({
   card,
+  graph,
+  now,
   seen,
   config,
   editable,
@@ -79,7 +84,17 @@ export function ActiveSiteData({
         }}
         toForm={collectionForm}
         fromForm={collectionOf}
-        editor={(form, set) => <CollectionEditor form={form} set={set} />}
+        editor={(form, set, name) => (
+          <>
+            <CollectionEditor form={form} set={set} />
+            <UploadStarts
+              graph={graph}
+              now={now}
+              change={{ rows: { cardId: card.id, create: { ...addRules(config), [name]: form.create } } }}
+              lead="If you save this:"
+            />
+          </>
+        )}
         onSave={(name, entry, before) =>
           save(withKey(config, "collections", withEntry(config.collections, name, entry, before)))
         }
@@ -132,6 +147,14 @@ export function ActiveSiteData({
 
 type Rules = NonNullable<CollectionConfig["rules"]>;
 type RuleName = keyof Rules;
+/** Who may add a row, by collection. */
+const addRules = ({ collections }: ActiveConfig) =>
+  Object.fromEntries(
+    Object.entries(collections ?? {}).map(([name, { rules }]) => [
+      name,
+      rules?.create ?? DEFAULT_ROW_RULES.create,
+    ]),
+  );
 interface CollectionForm {
   readonly read: (typeof ROW_RULES)[number];
   readonly create: (typeof CREATE_RULES)[number];

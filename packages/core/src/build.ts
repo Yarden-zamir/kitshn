@@ -8,6 +8,7 @@ import {
   KITSHN_ROOM_ID,
   childrenOf,
   isRestrictedVerifier,
+  isStandardVerifier,
   targetKey,
   unseenPlace,
   type Graph,
@@ -90,8 +91,12 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     for (const ref of childrenOf(member)) {
       const child = members.get(ref);
       if (member.kind === "set" && !child) missing("member", member.id, "memberIds", ref);
-      if (child?.kind === "leaf" && isRestrictedVerifier(child.verifier))
-        issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
+      const alone =
+        child?.kind === "leaf" &&
+        (member.kind === "identity"
+          ? !isStandardVerifier(child.verifier)
+          : isRestrictedVerifier(child.verifier));
+      if (alone) issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
       if (isGuest(child)) issues.push({ issue: "guest-membership", memberId: member.id, leafId: ref });
     }
   }

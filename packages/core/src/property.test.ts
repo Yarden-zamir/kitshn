@@ -91,7 +91,7 @@ function oracle(input: GraphInput) {
         leaves(w.asks).some((id) =>
           personOf(id) === personOf(leaf)
             ? w.self !== false && isPerson(id)
-            : !isRestrictedVerifier(verifierOf(id)),
+            : !isRestrictedVerifier(verifierOf(id)) && verifierOf(id) !== "oauth",
         ),
     )
       ? "ask"
