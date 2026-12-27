@@ -138,8 +138,20 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   const plain = { ...full, asks: null, needsPasskey: false };
   putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
+  let on = true;
   /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
-  const flags = { enabled: true, passkeys: true, late: false };
+  const flags = {
+    passkeys: true,
+    late: false,
+    get enabled() {
+      return on;
+    },
+    /** As an owner does it, so everything that reads the switch sees it too. */
+    set enabled(next: boolean) {
+      if (next !== on) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: next ? "on" : "off" }));
+      on = next;
+    },
+  };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
     stage: () => undefined,

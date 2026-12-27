@@ -7,7 +7,8 @@ import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
-import { switchedOnAt } from "./identity-switch.ts";
+import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
+import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
@@ -4530,6 +4531,7 @@ export function createAsk(
       endOver();
       result = store.createAsk(storage.sql, row, now);
     }
+    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller);
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(
