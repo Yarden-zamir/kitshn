@@ -14,6 +14,7 @@
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
 | Put files into a Site without a browser, or copy a Site | [Copy a Site](user/copy-site.md) |
 | Add Google sign-in to the map | [Google login](user/google-login.md) |
+| Connect an app that speaks MCP and OAuth | [Connected apps](user/connected-apps.md) |
 | Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
 | Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |

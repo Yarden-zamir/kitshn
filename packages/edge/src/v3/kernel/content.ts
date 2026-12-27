@@ -53,6 +53,7 @@ import { pauseModeOf } from "./op.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { isBlocked } from "./visitors.ts";
+import { endAllConnections } from "../oauth/connections.ts";
 
 export type ContentRequest =
   /** A hostname that a card can own, with the raw URL path. */
@@ -138,9 +139,11 @@ export const signedOutAt = (sql: SqlStorage) => Number(store.getMeta(sql, SIGNED
 /** Whether somebody signed out everywhere since a person did this. In the same second counts too, because logins do. */
 export const signedOutSince = (sql: SqlStorage, at: number) =>
   Math.floor(at / 1000) * 1000 <= signedOutAt(sql);
-/** Ends every login from before `now`. In whole seconds, as a login says when it began. */
-export const signOutEverybody = (sql: SqlStorage, now: number) =>
+/** Ends every login from before `now`, in whole seconds, as a login says when it began. The tokens of apps end too. */
+export function signOutEverybody(sql: SqlStorage, now: number): void {
   store.putMeta(sql, SIGNED_OUT_KEY, String(Math.floor(now / 1000) * 1000));
+  endAllConnections(sql, "signed out everywhere", now);
+}
 
 /** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
 export interface ContentViewer {

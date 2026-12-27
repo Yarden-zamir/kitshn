@@ -62,6 +62,7 @@ const spec: AskSpec = {
   requestedDuration: "once",
   answer: null,
   requestedWire: propose().input,
+  applies: true,
 };
 
 describe("read-only Wire preview", () => {
@@ -176,10 +177,7 @@ describe("read-only Wire preview", () => {
       ],
     });
     if (first.kind !== "direct" || second.kind !== "direct") throw Error("expected direct grants");
-    expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([
-      ...first.effects,
-      "Approval permits one creation of this Wire.",
-    ]);
+    expect(proposedEffects(graph, spec, 100).lines.map((line) => line.text)).toEqual([...first.effects]);
     expect(first.effects[0]).toContain("can use");
     expect(second.targets).toHaveLength(1);
     expect(second.targets[0]?.target).toEqual(onCard("second"));
@@ -234,6 +232,28 @@ describe("read-only Wire preview", () => {
       kind: "caller-proof",
       afterProof: { kind: "approval", approverId: "alice", oneUse: true },
     });
+  });
+  it("names a person by their address only to somebody who manages all Members", () => {
+    const dana = { ...leaf("dana", "person", "dana@example.com"), name: "dana@example.com" };
+    const graph = buildGraph(
+      world(
+        [
+          owner,
+          wire("kims", onRoom("work"), "kim", { level: "control" }),
+          wire("sees", onRoom("kitshn"), "kim", { level: "control", ops: ["state.read"] }),
+        ],
+        {
+          cards: [journal("first")],
+          members: [leaf("kim", "person"), dana, set("friends", "dana", "kim")],
+        },
+      ),
+    );
+    const effects = (memberId: string) => {
+      const preview = previewWire(graph, propose({ who: M("dana") }), { ...context, memberId: M(memberId) });
+      return "effects" in preview ? preview.effects.join(" ") : preview.kind;
+    };
+    expect(effects("alice")).toContain("dana@example.com can use first");
+    expect(effects("kim")).toContain("dana can use first");
   });
   it("lists a login once even with overlapping grants and explains replacement", () => {
     const graph = graphOf(wire("edit", onCard("first"), "bob", { level: "use" }));

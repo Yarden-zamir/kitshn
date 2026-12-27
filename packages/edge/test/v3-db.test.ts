@@ -9,14 +9,7 @@ import {
   toPolicyWire,
 } from "../src/v3/db/identity-store.ts";
 import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
-import {
-  CONSENT_WINDOW_MS,
-  startConsent,
-  consentView,
-  decideConsent,
-  type ConsentContext,
-} from "../src/v3/oauth/pending.ts";
-import type { ConsentRequest } from "../src/v3/oauth/authorization.ts";
+
 import type { MemberId, WireId } from "@kitshn/core/client";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -563,192 +556,126 @@ it("serves fresh rows when SQLite refuses a snapshot write and retries on the ne
 
 describe("private OAuth storage", () => {
   const hash = "a".repeat(64);
-  const insertRequest = (sql: SqlStorage, id: string) => {
+  const seed = (sql: SqlStorage) => {
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "delegated", body: {} });
+    putRoom(sql, room("team"));
+    putCard(sql, card("calendar", "team"));
+    putWire(sql, wire("ordinary"));
+    putWire(sql, wire("delegated-read", { who: "delegated", level: "view", endsAt: NOW + DAY }));
+    sql.exec(
+      `INSERT INTO oauth_connections
+      (id,client_id,client_name,redirect_host,member_id,granted_by,state,generation,refresh_hash,renewed_at,created_at,expires_at)
+      VALUES ('connection','client','Example','app.example','delegated','ana','connected',1,?,?,?,?)`,
+      hash,
+      NOW,
+      NOW,
+      NOW + DAY,
+    );
     sql.exec(
       `INSERT INTO oauth_auth_requests
-      (id,client_id,redirect_uri,redirect_host,state_param,browser_hash,issuer,resource,scope,allows_refresh,
-       code_challenge,code_challenge_method,initiator_id,status,created_at,expires_at)
-      VALUES (?,'client','https://app.example/cb','app.example','private-state',?,
-        'https://home.example','https://home.example/oauth/mcp','mcp:read',1,?,'S256','ana','proposed',?,?)`,
-      id,
-      hash,
+      (id,client_id,client_name,redirect_uri,state_param,allows_refresh,code_challenge,initiator_id,status,created_at,expires_at)
+      VALUES ('request','client','Example','https://app.example/cb','private-state',1,?,'ana','proposed',?,?)`,
       "X".repeat(43),
       NOW,
       NOW + 60000,
     );
   };
-  const seed = (sql: SqlStorage) => {
-    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
-    putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "connection", body: {} });
-    putRoom(sql, room("team"));
-    putCard(sql, card("calendar", "team"));
-    putWire(sql, wire("ordinary"));
-    putWire(
-      sql,
-      wire("delegated-read", {
-        who: "delegated",
-        targetKind: "card",
-        targetId: "calendar",
-        level: "view",
-        ops: ["card.read"],
-        endsAt: NOW + DAY,
-      }),
-    );
-    sql.exec(
-      `INSERT INTO oauth_clients
-      (client_id, kind, client_name, redirect_uris, token_endpoint_auth_method, allows_refresh, metadata, created_at, last_used_at)
-      VALUES ('client','dcr','Example','["https://app.example/cb"]','none',1,'{}',?,?)`,
-      NOW,
-      NOW,
-    );
-    insertRequest(sql, "request");
-    sql.exec(
-      `INSERT INTO oauth_connections
-      (id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,member_id,granted_by,state,created_at,expires_at)
-      VALUES ('connection','client','Example','app.example','https://home.example','https://home.example/oauth/mcp',
-        'mcp:read',1,'["calendar"]','delegated','ana','connected',?,?)`,
-      NOW,
-      NOW + DAY,
-    );
-    sql.exec(
-      `INSERT INTO oauth_tokens
-      (token_hash,connection_id,kind,family_id,generation,issuer,resource,issued_at,expires_at)
-      VALUES (?,'connection','access','family',1,'https://home.example','https://home.example/oauth/mcp',?,?)`,
-      "b".repeat(64),
-      NOW,
-      NOW + 60000,
-    );
-  };
 
-  it("adds strict private tables to a current store without changing the version or losing data on restart", () =>
+  it("replaces the tables of the closed code, and an older kitshn that comes back still starts", () =>
     withDb((sql, storage) => {
-      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
-      for (const name of ["oauth_tokens", "oauth_auth_requests", "oauth_connections", "oauth_clients"])
-        sql.exec(`DROP TABLE ${name}`);
-      putMember(sql, leaf("legacy"));
-      const version = getMeta(sql, "v3_schema_version");
+      const old = (table: string, columns: string) => {
+        sql.exec(`DROP TABLE IF EXISTS ${table}`);
+        sql.exec(`CREATE TABLE ${table} (${columns}) STRICT, WITHOUT ROWID`);
+      };
+      const again = () => sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      again();
+      old("oauth_auth_requests", "id TEXT PRIMARY KEY, card_ids TEXT");
+      old("oauth_connections", "id TEXT PRIMARY KEY, card_ids TEXT NOT NULL");
+      old("oauth_clients", "client_id TEXT PRIMARY KEY");
+      old(
+        "oauth_tokens",
+        "token_hash TEXT PRIMARY KEY, connection_id TEXT REFERENCES oauth_connections (id)",
+      );
       migrateV3(storage);
       seed(sql);
+      const names = () =>
+        sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'oauth_*' ORDER BY name",
+          )
+          .toArray()
+          .map(({ name }) => name);
+      expect(names()).toEqual(["oauth_auth_requests", "oauth_connections"]);
+      // The older one makes its two other tables and its indexes. Then this one comes again, with the rows as they were.
+      old("oauth_clients", "client_id TEXT PRIMARY KEY");
+      old(
+        "oauth_tokens",
+        "token_hash TEXT PRIMARY KEY, connection_id TEXT REFERENCES oauth_connections (id)",
+      );
+      for (const index of [
+        "a ON oauth_auth_requests (initiator_id, status, expires_at)",
+        "b ON oauth_auth_requests (expires_at) WHERE status NOT IN ('completed', 'denied', 'expired')",
+        "c ON oauth_auth_requests (code_hash) WHERE code_hash IS NOT NULL",
+        "d ON oauth_connections (state, expires_at)",
+        "e ON oauth_connections (granted_by, state)",
+      ])
+        sql.exec("CREATE INDEX " + index);
+      again();
       migrateV3(storage);
-      expect(getMeta(sql, "v3_schema_version")).toBe(version);
-      expect(getMember(sql, "legacy")).toEqual(leaf("legacy"));
-      const definitions = sql
-        .exec<{ name: string; sql: string }>(
-          "SELECT name, sql FROM sqlite_master WHERE type='table' AND name GLOB 'oauth_*'",
-        )
-        .toArray();
-      expect(definitions).toHaveLength(4);
-      for (const table of definitions) {
-        expect(table.sql).toContain("STRICT, WITHOUT ROWID");
-        expect(sql.exec(`SELECT 1 FROM ${table.name}`).toArray()).toHaveLength(1);
-      }
-      expect(
-        sql.exec("SELECT browser_hash,state_param,allows_refresh FROM oauth_auth_requests").one(),
-      ).toEqual({ browser_hash: hash, state_param: "private-state", allows_refresh: 1 });
+      expect(names()).toEqual(["oauth_auth_requests", "oauth_connections"]);
+      expect(sql.exec("SELECT state FROM oauth_connections").toArray()).toEqual([{ state: "connected" }]);
     }));
 
-  it("rejects plaintext credentials, broader scopes, invalid selections and duplicate code digests", () =>
+  it("rejects plaintext credentials, a code without a choice and tokens after the end", () =>
     withDb((sql) => {
       seed(sql);
       for (const assignment of [
-        "browser_hash='raw-cookie'",
         "code_hash='raw-code'",
-        "scope='mcp:write'",
-        "code_challenge_method='plain'",
-        "status='approved_awaiting_return'",
+        "status='code_issued'",
         "allows_refresh=2",
-        "resource='https://elsewhere.example/oauth/mcp'",
+        "choice='{'",
       ])
         expect(() => sql.exec(`UPDATE oauth_auth_requests SET ${assignment}`)).toThrow("CHECK");
       for (const assignment of [
-        "scope='mcp:write'",
-        "card_ids='[]'",
-        "card_ids='{}'",
+        "refresh_hash='raw'",
+        "state='revoked'",
         "expires_at=created_at",
+        "generation=0",
       ])
         expect(() => sql.exec(`UPDATE oauth_connections SET ${assignment}`)).toThrow("CHECK");
-      expect(() => sql.exec("UPDATE oauth_tokens SET token_hash='raw-token'")).toThrow("CHECK");
-      expect(() =>
-        sql.exec("UPDATE oauth_clients SET token_endpoint_auth_method='client_secret_basic'"),
-      ).toThrow("CHECK");
-      insertRequest(sql, "other");
-      sql.exec(
-        `UPDATE oauth_auth_requests SET status='code_issued',card_ids='["calendar"]',grant_expires_at=?,
-        code_hash=?,code_issued_at=?,code_expires_at=? WHERE id='request'`,
-        NOW + DAY,
-        hash,
-        NOW,
-        NOW + 30000,
-      );
-      expect(() => sql.exec("UPDATE oauth_auth_requests SET code_hash=? WHERE id='other'", hash)).toThrow(
-        "UNIQUE",
-      );
     }));
 
-  it("keeps private data, delegated Members, Wires and pending consent out of ordinary restores", () =>
-    withDb((sql) => {
-      seed(sql);
-      putMember(sql, set("group"));
-      for (const id of ["private-ask", "ordinary-ask"])
-        createAsk(
-          sql,
-          {
-            id,
-            caller: "ana",
-            approver: "ana",
-            shape: "call",
-            target: "card:calendar",
-            spec: {},
-            argsHash: id,
-            expiresAt: NOW + DAY,
-          },
-          NOW,
-        );
-      sql.exec("UPDATE oauth_auth_requests SET ask_id='private-ask'");
-      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
-      const rows = copiedRows(sql);
-      expect(JSON.stringify(rows)).not.toMatch(
-        /private-state|delegated|private-ask|oauth_|graph_snapshot|graph_revision/,
-      );
-      expect(rows.members.map((row) => row["id"])).toEqual(expect.arrayContaining(["ana", "group"]));
-      expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
-      expect(rows).not.toHaveProperty("asks");
-      expect(getWire(sql, "delegated-read")).not.toBeNull();
-    }));
-
-  it("brings back no delegated grant, also while the connection still holds", async () => {
+  it("keeps private data and delegated Members out of a copy, and brings none back", async () => {
     const copy = await withDb((sql) => {
       seed(sql);
-      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
+      const rows = copiedRows(sql);
+      expect(JSON.stringify(rows)).not.toMatch(/private-state|delegated|oauth_/);
+      expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
       return copyOf(sql);
     });
     await withEmpty(async (sql, storage) => {
       await returnInto(storage, copy);
       expect(sql.exec("SELECT id FROM members WHERE verifier='oauth'").toArray()).toHaveLength(0);
       expect(getWire(sql, "delegated-read")).toBeNull();
-      for (const graph of [loadGraph(sql), wokenGraph(sql, storage).graph]) {
-        expect(
-          [...graph.members.values()].filter((m) => m.kind === "leaf" && m.verifier === "oauth"),
-        ).toHaveLength(0);
-        expect([...graph.wires.keys()]).toContain("ordinary");
-        expect([...graph.wires.keys()]).not.toContain("delegated-read");
-      }
+      expect([...wokenGraph(sql, storage).graph.wires.keys()]).not.toContain("delegated-read");
     });
   });
 
-  it("preserves the audit row on Member removal and cascades grantor deletion to credentials", () =>
+  it("ends the connection with its Member, and removes it with the person who made it", () =>
     withDb((sql) => {
       seed(sql);
-      expect(() => sql.exec("DELETE FROM oauth_clients")).toThrow("FOREIGN KEY");
-      sql.exec("UPDATE oauth_connections SET state='revoked', revoked_at=?", NOW + 1);
       deleteMember(sql, "delegated");
-      expect(getWire(sql, "delegated-read")).toBeNull();
-      expect(sql.exec("SELECT member_id,state FROM oauth_connections").one()).toEqual({
+      expect(
+        sql.exec("SELECT member_id, state, refresh_hash, ended_reason FROM oauth_connections").one(),
+      ).toEqual({
         member_id: null,
         state: "revoked",
+        refresh_hash: null,
+        ended_reason: "disconnected",
       });
       deleteMember(sql, "ana");
-      for (const table of ["oauth_auth_requests", "oauth_connections", "oauth_tokens"])
+      for (const table of ["oauth_auth_requests", "oauth_connections"])
         expect(sql.exec(`SELECT 1 FROM ${table}`).toArray()).toEqual([]);
     }));
 });
@@ -952,11 +879,15 @@ describe("migrateV3", () => {
       expect(people()).toEqual(["dana", "full", "old"]);
     }));
 
-  it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
+  it("guards the identity of an app on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");
-      sql.exec("DROP TRIGGER member_edges_no_oauth");
+      sql.exec("DROP TRIGGER member_edges_no_oauth_account");
       sql.exec("DROP TRIGGER members_no_oauth_conversion");
+      // The guard of an older kitshn, which kept apps out of groups too.
+      sql.exec(`CREATE TRIGGER member_edges_no_oauth BEFORE INSERT ON member_edges
+        WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
+        BEGIN SELECT RAISE(ABORT, 'old guard'); END`);
       const version = getMeta(sql, "v3_schema_version");
       putMember(sql, leaf("legacy"));
       putMember(sql, set("group"));
@@ -970,11 +901,10 @@ describe("migrateV3", () => {
       expect(getMember(sql, "app")).toEqual(app);
       expect(() => putMember(sql, { ...app, id: "legacy", externalId: "other" })).toThrow("cannot change");
       expect(() => putMember(sql, leaf("app"))).toThrow("cannot change");
-      for (const holder of ["group", "identity"])
-        expect(() => addMemberEdge(sql, holder, "app")).toThrow("cannot join");
-      expect(store.membersOf(sql, "group")).toEqual(["legacy"]);
+      expect(() => addMemberEdge(sql, "identity", "app")).toThrow("cannot join");
+      addMemberEdge(sql, "group", "app");
+      expect(store.membersOf(sql, "group")).toEqual(["app", "legacy"]);
       expect(getMember(sql, "legacy")).toEqual(leaf("legacy"));
-      expect(sql.exec("SELECT set_id FROM member_edges WHERE member_id='app'").toArray()).toEqual([]);
     }));
 
   it("indexes Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
@@ -2029,105 +1959,6 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       expect(read()).toEqual([plain]);
     }
   }));
-
-describe("pending connected app decisions", () => {
-  const context: ConsentContext = {
-    issuer: "https://kit.example.com",
-    browserHash: "a".repeat(64),
-    personId: "ana" as MemberId,
-    now: NOW,
-    enabled: true,
-  };
-  const redirectUri = "https://app.example/return?from=private";
-  const proposal: ConsentRequest = {
-    clientName: "Reader",
-    clientId: "sample-client",
-    allowsRefresh: true,
-    redirectUri,
-    redirectUris: [redirectUri],
-    returnOrigin: "https://app.example",
-    initiatorId: context.personId,
-    challenge: "c".repeat(43),
-    scope: "mcp:read",
-    resource: context.issuer + "/oauth/mcp",
-    state: "private-state",
-  };
-  const approve = { type: "approve", selection: { cardIds: ["calendar"], duration: "1h" } } as const;
-  const setup = (sql: SqlStorage) => {
-    for (const id of ["ana", "bob"])
-      putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id, body: {} });
-    putRoom(sql, room("team"));
-    putCard(sql, card("calendar", "team"));
-    putWire(sql, wire("control", { level: "control" }));
-  };
-  it("resumes a bound request after restart and stages approval without adding access", () =>
-    withDb((sql, storage) => {
-      setup(sql);
-      const { requestId, expiresAt } = startConsent(storage, context, proposal)!;
-      expect(expiresAt).toBe(NOW + CONSENT_WINDOW_MS);
-      migrateV3(storage);
-      const view = consentView(sql, context, requestId);
-      expect(view).toMatchObject({
-        clientName: "Reader",
-        returnOrigin: "https://app.example",
-        cards: [{ cardId: "calendar", roomName: "team", durations: ["1h", "1d", "7d"] }],
-      });
-      expect(JSON.stringify(view)).not.toMatch(/private|sample-client|aaaaaaa/);
-      const before = copiedRows(sql);
-      expect(JSON.stringify(before)).not.toMatch(/private-state|sample-client|aaaaaaa/);
-      expect(decideConsent(storage, context, requestId, approve)).toBe("approved_awaiting_return");
-      expect(decideConsent(storage, context, requestId, { type: "deny" })).toBeNull();
-      expect(consentView(sql, context, requestId)).toBeNull();
-      expect(
-        sql.exec("SELECT card_ids,grant_expires_at,approver_id,code_hash FROM oauth_auth_requests").one(),
-      ).toEqual({
-        card_ids: '["calendar"]',
-        grant_expires_at: NOW + 3600000,
-        approver_id: "ana",
-        code_hash: null,
-      });
-      expect(copiedRows(sql)).toEqual(before);
-      expect(sql.exec("SELECT * FROM oauth_tokens").toArray()).toEqual([]);
-      expect(sql.exec("SELECT * FROM oauth_connections").toArray()).toEqual([]);
-    }));
-  it("checks person, browser, issuer, expiry and current access before accepting a decision", () =>
-    withDb((sql, storage) => {
-      setup(sql);
-      const { requestId, expiresAt } = startConsent(storage, context, proposal)!;
-      for (const change of [
-        { enabled: false },
-        { now: expiresAt },
-        { now: NOW - 1 },
-        { personId: "bob" as MemberId },
-        { browserHash: "b".repeat(64) },
-        { issuer: "https://other.example.com" },
-      ]) {
-        const changed = { ...context, ...change };
-        expect(consentView(sql, changed, requestId)).toBeNull();
-        expect(decideConsent(storage, changed, requestId, approve)).toBeNull();
-        expect(decideConsent(storage, changed, requestId, { type: "deny" })).toBeNull();
-      }
-      for (const mode of ["pause", "lockdown"]) {
-        store.putMeta(sql, "pause_mode", mode);
-        expect(decideConsent(storage, context, requestId, approve)).toBeNull();
-      }
-      store.putMeta(sql, "pause_mode", "off");
-      store.deleteWire(sql, "control");
-      expect(decideConsent(storage, context, requestId, approve)).toBeNull();
-      expect(decideConsent(storage, context, requestId, { type: "deny" })).toBe("denied");
-      expect(decideConsent(storage, context, requestId, approve)).toBeNull();
-      expect(sql.exec("SELECT state_param FROM oauth_auth_requests").one().state_param).toBeNull();
-    }));
-  it("caps pending consent per person and frees capacity at expiry", () =>
-    withDb((sql, storage) => {
-      setup(sql);
-      for (let i = 0; i < PENDING_ASKS_PER_CALLER; i++)
-        expect(startConsent(storage, context, proposal)).not.toBeNull();
-      expect(startConsent(storage, context, { ...proposal, clientId: "another" })).toBeNull();
-      expect(sql.exec("SELECT count(*) AS n FROM oauth_clients").one().n).toBe(1);
-      expect(startConsent(storage, { ...context, now: NOW + CONSENT_WINDOW_MS }, proposal)).not.toBeNull();
-    }));
-});
 
 describe("Identity reader and activation", () => {
   const policy = { extendedWrites: true, supported: () => true, authorize: () => true };

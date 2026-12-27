@@ -18,6 +18,7 @@ import {
   undoable,
   type Must,
 } from "./consequences.ts";
+import { AppOrigin, EndApp } from "./AskingApp.tsx";
 import { Decision, Pill } from "./Decision.tsx";
 import { shareParts } from "./share-parts.tsx";
 import {
@@ -329,6 +330,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         : runText(run)}
                   </p>
                 )}
+                {status === "denied" && ask.app?.ends && (
+                  <EndApp memberId={ask.caller.id} name={ask.caller.name} />
+                )}
               </>
             ),
             actions: (revocable || newer || openRun || nextButton) && (
@@ -400,9 +404,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
     <Decision
       key={seen.looks}
       arriving={props.arriving === true || seen.looks > 0}
-      who={{ ...ask.caller, open: openCaller }}
+      who={{ ...ask.caller, open: openCaller, ...(ask.app && { about: <AppOrigin app={ask.app} /> }) }}
       title={parts.title ?? <Title op={ask.op}>{sentenceOf(ask).text}</Title>}
       why={ask.intent}
+      whyFrom={ask.app ? ask.caller.name : null}
       pills={
         <>
           {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}

@@ -235,6 +235,11 @@ export class Command {
     return this.linkedAsk !== undefined;
   }
 
+  /** The request that an earlier try of this command made. */
+  get askId() {
+    return this.linkedAsk;
+  }
+
   legacyAsk() {
     return this.linkedAsk !== undefined && getAsk(this.sql, this.linkedAsk) !== null;
   }

@@ -1128,8 +1128,11 @@ it.each(["signout", "removed", "changed", "share", "pause", "lockdown"])(
 );
 
 class AlarmInstallation extends Installation {
-  override offlineZones = true;
   backup = false;
+  constructor(...given: ConstructorParameters<typeof Installation>) {
+    super(...given);
+    this.offlineZones = true;
+  }
   protected override backupKey() {
     return this.backup ? "test-key" : null;
   }

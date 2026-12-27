@@ -5,23 +5,29 @@ import { encodePatch } from "../kernel/changes.ts";
 import { signsInToSites } from "../kernel/content.ts";
 import { openPorts, outsideOf, type SignedOut } from "../kernel/openers.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
+import { appsOpenedBy } from "../oauth/connections.ts";
 import { allow, digest, wellFormed, type Session, type Sessions } from "./session.ts";
 import type { Transport } from "./transport.ts";
 
-/** What stays open when somebody signs these logins of this person out. They read it before they do. */
+/** Which apps lose their access, and what stays open, when somebody signs these logins of this person out. They read it before they do. */
 export function leftOpen(s: Sessions, member: string) {
   let sites: boolean | undefined;
   return (who: SignedOut) => {
     const ports = openPorts(s.sql, outsideOf(s.sql, who, s.now()));
     sites ??= signsInToSites(s.sql, member as MemberId, s.now());
-    return { ...(ports.length > 0 ? { ports } : {}), ...(sites ? { sites } : {}) };
+    const apps = appsOpenedBy(s.sql, who).map((row) => row.client_name);
+    return {
+      ...(apps.length > 0 ? { apps } : {}),
+      ...(ports.length > 0 ? { ports } : {}),
+      ...(sites ? { sites } : {}),
+    };
   };
 }
 
 /** What closed and what stays open, for the person who signed a login out. `requests`: how many of its requests closed. */
 export function afterwards(
   sql: SqlStorage,
-  { closes, looks, codes, outside }: EndedAccess,
+  { closes, looks, codes, outside, apps }: EndedAccess,
   requests: number,
   other: "" | "other ",
   here: boolean,
@@ -29,6 +35,11 @@ export function afterwards(
   const closed = closes.length + looks.length + outside.filter((each) => "tail" in each).length > 0;
   return [
     ...(closed ? ["kitshn closed what it had open, such as a terminal or a port."] : []),
+    ...(apps.length > 0
+      ? [
+          `${new Intl.ListFormat("en", { type: "conjunction" }).format(apps)} ${apps.length === 1 ? "is" : "are"} disconnected.`,
+        ]
+      : []),
     ...(codes.length > 0 ? ["The code that it got for a machine does not work any more."] : []),
     ...openPorts(sql, outside).map((port) =>
       port.until === null
@@ -118,7 +129,7 @@ export function signOut(
     const closed = who.logins.length === 0 ? 0 : (requests?.actions(actor).endRequests(who.logins) ?? 0);
     if (kind === "devices") s.revokeKey(actor.id, target);
     if (who.logins.length > 0) s.end(who);
-    const access = who.logins.length === 0 ? NOTHING_ENDED : endAccess(s.sql, who, s.now());
+    const access = who.logins.length === 0 ? NOTHING_ENDED : endAccess(s.store, who, s.now());
     ended = access;
     // Every owner reads History, and only this person may read the name of their login.
     addChange(s.sql, {

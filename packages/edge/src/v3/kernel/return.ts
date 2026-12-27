@@ -39,6 +39,8 @@ import {
 import { cardTitle, combinedRequirements, omittedWires, wholeGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
+import { APPS_KEY } from "../oauth/connections.ts";
+import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
 import { KEPT_CHOICE } from "./machine-copies.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
 import { OWNERS_SET_ID } from "./owners.ts";
@@ -546,6 +548,7 @@ const KEPT_META = [
   "publishing_zones",
   "push_vapid_jwk",
   RECOVERY_KEY_SEEN,
+  APPS_KEY,
   ...KEPT_CHOICE,
 ] as const satisfies readonly MetaKey[];
 /** Kept only when the copy has none: the copy brings the blocked visitors, and their IDs belong to its own key. */
@@ -646,9 +649,10 @@ function giveBack(sql: SqlStorage, kept: Kept, before: string, now: number): voi
  * Cloudflare changed after the copy, so nobody knows what its objects hold now. The next run of the reconciler writes
  * each of them again and ends the sessions of each application.
  */
-function distrustCloudflare(sql: SqlStorage, now: number): void {
+// The two of connected apps have a check of their own, against a fresh list (`mcp-oauth.ts`).
+export function distrustCloudflare(sql: SqlStorage, now: number): void {
   sql.exec(
-    "UPDATE cf_objects SET retry_at = NULL, error = ? WHERE applied IS NOT NULL",
+    `UPDATE cf_objects SET retry_at = NULL, error = ? WHERE applied IS NOT NULL AND ${NOT_FOR_APPS}`,
     JSON.stringify({
       message: "kitshn came back from a copy, so it writes this again.",
       attempts: 0,
@@ -657,7 +661,7 @@ function distrustCloudflare(sql: SqlStorage, now: number): void {
     }),
   );
   sql.exec(
-    "UPDATE cf_objects SET applied = json_set(applied, '$.revoke', json('true')) WHERE kind = 'access_app' AND json_type(applied, '$.id') = 'text'",
+    `UPDATE cf_objects SET applied = json_set(applied, '$.revoke', json('true')) WHERE kind = 'access_app' AND json_type(applied, '$.id') = 'text' AND ${NOT_FOR_APPS}`,
   );
 }
 
@@ -816,8 +820,11 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
       state: !source.managesCloudflare
         ? "unmanaged"
         : !returned.leftovers.done ||
-            sql.exec("SELECT 1 FROM cf_objects WHERE error IS NOT NULL OR desired IS NULL LIMIT 1").toArray()
-              .length > 0
+            sql
+              .exec(
+                `SELECT 1 FROM cf_objects WHERE (error IS NOT NULL OR desired IS NULL) AND ${NOT_FOR_APPS} LIMIT 1`,
+              )
+              .toArray().length > 0
           ? "closing"
           : "closed",
       unknown: returned.leftovers.closed,
