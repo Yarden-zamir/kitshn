@@ -44,7 +44,15 @@ import {
   wholeGraph,
 } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
-import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep, tradeOnce } from "./join.ts";
+import {
+  codeRecords,
+  DEVICE_JOIN_PATH,
+  type Holds,
+  type JoinAnswer,
+  noteUsed,
+  sweep,
+  tradeOnce,
+} from "./join.ts";
 import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
 import { commit, pauseModeOf } from "./op.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
@@ -81,14 +89,7 @@ const InviteRecord = Schema.Struct({
 type InviteRecord = typeof InviteRecord.Type;
 const decodeInvite = (blob: ArrayBuffer) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(InviteRecord))(new TextDecoder().decode(blob));
-export const inviteRows = (sql: SqlStorage) =>
-  sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      DEVICE_INVITE_KIND,
-    )
-    .toArray()
-    .map((row) => ({ hash: row.scope_key, record: decodeInvite(row.blob) }));
+export const inviteRows = (sql: SqlStorage) => codeRecords(sql, DEVICE_INVITE_KIND, decodeInvite);
 const encodeInvite = (record: InviteRecord) =>
   new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer;
 

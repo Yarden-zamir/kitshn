@@ -74,6 +74,8 @@ export type Projection = {
   }[];
   /** The recipe that the request changes. A newer one of the same caller takes its place. */
   recipe?: RecipePart;
+  /** Why the request ended, in words, where its state does not say it (same-computer.ts). */
+  why?: string;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
   /** Who took the request back before it ran. */

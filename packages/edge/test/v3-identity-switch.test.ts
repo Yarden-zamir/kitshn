@@ -10,6 +10,7 @@ import {
   type MemberId,
   type SiteDrop,
 } from "@kitshn/core";
+import { canonicalJson } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1958,4 +1959,64 @@ scenario("nobody else resumes through the command line or MCP during a Pause", a
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params });
   await (await f.fetchAs("owner", "/mcp", { method: "POST", body })).text();
   expect(pauseModeOf(f.sql)).toBe("pause");
+});
+
+/** kim pressed a prepared button of a Site, and sam has to approve it. */
+async function pressWaits(f: Awaited<ReturnType<typeof fixture>>) {
+  const { sql } = f;
+  // The Sites of all tests share their data.
+  const panel = "panel" + crypto.randomUUID().slice(0, 8);
+  const button = {
+    cardId: panel,
+    op: "site.kv_set",
+    fixedInput: { key: "lamp" },
+    allowInputKeys: ["value"],
+    grantedBy: "owner",
+  };
+  putMember(sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
+  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const kv = { workload: { driver: "site" }, data: { kv: true } } as never;
+  putCard(sql, card(panel, { roomId: "garden", capabilities: kv }));
+  const site = { workload: { driver: "site" }, data: { ops: { lamp: button } } } as never;
+  putCard(sql, card("site", { roomId: "garden", capabilities: site }));
+  const [kim, sam] = ["kim" as MemberId, "sam" as MemberId];
+  putWire(sql, { ...admin, id: "opens", targetKind: "card", targetId: "site", who: kim, level: "use" });
+  putWire(sql, { ...admin, id: "kims", targetId: "garden", who: kim, asks: sam });
+  putWire(sql, { ...admin, id: "sams", targetId: "garden", who: sam });
+  const press = { id: crypto.randomUUID(), config: canonicalJson(button) };
+  const person = { leafId: kim, passkey: false };
+  const { progress } = (await f.map.siteOpWithReceipt("site", "lamp", person, { value: "on" }, press)) as {
+    progress: { askId: string };
+  };
+  const written = async () => {
+    const read = await f.op("site.kv_get", { cardId: panel, key: "lamp" });
+    return (read as unknown as { data: { value: unknown } }).data.value === "on";
+  };
+  expect(await written()).toBe(false);
+  return {
+    written,
+    yes: async () => {
+      const answer = approve({ ok: false, askId: progress.askId });
+      const { ok } = await f.op("ask.answer", answer, { passkey: false, person: "sam" });
+      await vi.waitFor(() =>
+        expect(f.sql.exec("SELECT 1 FROM run_restarts WHERE due IS NOT NULL").toArray()).toEqual([]),
+      );
+      return ok;
+    },
+  };
+}
+scenario("a press from before the first start runs after its approval", async (f) => {
+  const press = await pressWaits(f);
+  await f.turnOn();
+  expect((await f.status()).state).toBe("on");
+  expect([await press.yes(), await press.written()]).toEqual([true, true]);
+});
+scenario("a press from before the first start ends with its person, also when they come back", async (f) => {
+  const press = await pressWaits(f);
+  await f.turnOn();
+  const gone = await f.op("member.delete", { memberId: "kim" });
+  expect(gone).toMatchObject({ ok: true });
+  const { changeId } = (gone as unknown as { data: { changeId: string } }).data;
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+  expect([await press.yes(), await press.written()]).toEqual([false, false]);
 });

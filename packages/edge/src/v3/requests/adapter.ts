@@ -80,6 +80,8 @@ export interface Kernel {
   stage(
     change: Change & {
       ready: boolean;
+      /** The request is over. */
+      closed?: boolean;
       prompts: readonly { rowId: string; nonce: string; leaves: readonly string[] }[];
     },
   ): undefined;
@@ -433,7 +435,7 @@ class Authority implements RequestAuthority {
     });
     if (closed) this.clear(review.id + ":answer:");
     const ready = !closed && review.rows.every((row) => row.answer !== null);
-    steady(this.kernel.stage({ ...change, prompts, ready }) === undefined);
+    steady(this.kernel.stage({ ...change, prompts, ready, closed }) === undefined);
     return undefined;
   }
 }
