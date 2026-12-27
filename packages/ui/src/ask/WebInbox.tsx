@@ -1,7 +1,7 @@
 import { isRecord, methodLabel } from "@kitshn/core/client";
-import { TemporaryAccess } from "./TemporaryAccess.tsx";
+import { SharingClient } from "../rooms/sharing-client.ts";
 import { useEffect, useMemo, useState } from "react";
-import type { RequestResponse } from "@kitshn/core/client";
+import type { MemberId, RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -271,7 +271,22 @@ function Connected({
         await identityLogin("session", signal);
         await client.refresh(signal);
       },
-      temporary: (body) => client.send("temporary", body, signal),
+      forAWhile: {
+        offer: (request) => {
+          const { member: viewer, installation } = client.account;
+          return client.send("offer", { viewer, installation, request }, signal);
+        },
+        share: (revision) =>
+          new SharingClient(client, () => {}).editor(
+            {
+              viewer: client.account.member as MemberId,
+              revision,
+              extendedWrites: true,
+              manageTrust: false,
+            },
+            signal,
+          ),
+      },
       disown: async (requestId) => {
         const { message: done } = await client.send("disown", { requestId }, signal);
         check(typeof done === "string");
@@ -330,17 +345,6 @@ function Connected({
       {source && (
         <RequestInbox source={source} {...view}>
           <div className="request-inbox">
-            {controller && (
-              <TemporaryAccess
-                account={client.account}
-                subscribe={client.subscribe}
-                changed={client.invalidate}
-                send={async (body) => {
-                  await client.refresh(controller.signal);
-                  return client.send("temporary", body, controller.signal);
-                }}
-              />
-            )}
             <div className="request-row">
               <strong>
                 <RequestText value={client.account.email} />

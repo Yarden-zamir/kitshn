@@ -176,7 +176,10 @@ export class SharingClient {
     };
   }
 
-  editor(snapshot: Snapshot, signal: AbortSignal): IdentitySharing {
+  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
+    snapshot: S,
+    signal: AbortSignal,
+  ): S & Pick<IdentitySharing, "review" | "commit" | "status"> {
     const allowed = (p: Proposal) =>
       check(
         snapshot.extendedWrites &&

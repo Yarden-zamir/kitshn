@@ -1,24 +1,26 @@
-// The third time that somebody asks for the same thing, its request offers a share for a while (`offerFor` of the Worker,
-// identity/temporary.ts): this caller, this card and this operation. The person reads what it gives before they give it.
-import { refusalIn, wantWords, type RequestView } from "@kitshn/core/client";
+// The third time that somebody asks for the same thing, its request offers a share for a while (`identity/offer.ts` of the
+// Worker): this caller, this card and this operation. The person gives it like any other share, and reads it before.
+import { isRecord, wantWords, type RequestView, type WireId } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
+import type { IdentityReview, IdentitySharing, Proposal } from "../rooms/identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
 import { reasonFor } from "./identity.ts";
 import { namesOf } from "./RequestPrompt.tsx";
 import { plain } from "./RequestText.tsx";
 
-type Send = (body: object) => Promise<Record<string, unknown>>;
+export interface ForAWhile {
+  readonly offer: (request: string) => Promise<Record<string, unknown>>;
+  /** The way of every share, for the map that the offer was made from. */
+  readonly share: (revision: string) => Pick<IdentitySharing, "viewer" | "review" | "commit" | "status">;
+}
 interface Offer {
-  readonly id: string;
   readonly count: number;
   readonly expiresAt: number;
-}
-interface Account {
-  readonly member: string;
-  readonly installation: string;
+  /** The share without its ID and its end. */
+  readonly scope: object;
 }
 
 const MINUTE = 60_000;
@@ -39,12 +41,14 @@ const clock = (at: number) =>
   });
 const ordinal = (count: number) => (count === 3 ? "third" : `${count}th`);
 const isOffer = (value: unknown): value is Offer =>
-  typeof value === "object" && value !== null && typeof Reflect.get(value, "id") === "string";
+  isRecord(value) &&
+  Number.isInteger(value["count"]) &&
+  Number.isInteger(value["expiresAt"]) &&
+  isRecord(value["scope"]);
 
 /** `note`: under the buttons of the request. `page`: in place of the request, once somebody wants to give the share. */
 export function useAccessForAWhile(
-  account: Account,
-  send: Send | undefined,
+  source: ForAWhile | undefined,
   request: RequestView | undefined,
   /** The share is there, or waits for others: what to say on the request. */
   onDone: (notice: string) => void,
@@ -55,15 +59,13 @@ export function useAccessForAWhile(
   const [open, setOpen] = useState(false);
   const mine = request?.state === "pending" && request.rows.some((row) => row.actions.includes("approve"));
   const id = mine ? request.id : null;
-  const call = (action: string, body: object) =>
-    send!({ ...body, action, viewer: account.member, installation: account.installation });
   useEffect(() => {
     setOffer(null);
     setOpen(false);
-    if (id === null || !send) return;
+    if (id === null || !source) return;
     let gone = false;
     // Without an offer the request is as always, so a failed look says nothing.
-    call("offer", { request: id }).then(
+    source.offer(id).then(
       ({ offer, revision }) => {
         if (!gone && isOffer(offer) && typeof revision === "string")
           setOffer({ ...offer, request: id, revision });
@@ -71,8 +73,8 @@ export function useAccessForAWhile(
       () => {},
     );
     return () => void (gone = true);
-  }, [id, send]);
-  if (!offer || !request || offer.request !== request.id) return { note: null, page: null };
+  }, [id, source]);
+  if (!offer || !source || !request || offer.request !== request.id) return { note: null, page: null };
   return {
     note: (
       <div className="decision-again">
@@ -84,10 +86,9 @@ export function useAccessForAWhile(
     ),
     page: open ? (
       <Give
-        key={offer.id}
         offer={offer}
         request={request}
-        call={call}
+        source={source}
         onClose={() => setOpen(false)}
         onDone={(notice) => {
           setOpen(false);
@@ -100,48 +101,37 @@ export function useAccessForAWhile(
 }
 
 function Give(props: {
-  readonly offer: Offer & { readonly request: string; readonly revision: string };
+  readonly offer: Offer & { readonly revision: string };
   readonly request: RequestView;
-  readonly call: (action: string, body: object) => Promise<Record<string, unknown>>;
+  readonly source: ForAWhile;
   readonly onClose: () => void;
   readonly onDone: (notice: string) => void;
 }) {
-  const { offer, request, call, onClose, onDone } = props;
+  const { offer, request, source, onClose, onDone } = props;
   const names = namesOf(request);
   const [who, target] = [plain(names.caller), plain(names.target)];
   const any = ANY[request.op];
   const [time, setTime] = useState<Time>(request.op === "exec.run" ? "15m" : "1h");
-  const [review, setReview] = useState<{
-    binding: string;
-    effects: string[];
-    change: object;
-    endsAt: number;
-  } | null>(null);
+  const [review, setReview] = useState<(IdentityReview & { readonly endsAt: number }) | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   useHold(busy);
+  const [share] = useState(() => source.share(offer.revision));
   // One ID for one share, so a lost answer never makes two.
   const requestId = useRef(crypto.randomUUID());
   useEffect(() => {
     let gone = false;
     setReview(null);
     const endsAt = Math.min(Date.now() + TIMES[time].ms, offer.expiresAt);
-    const change = {
-      request: offer.request,
-      requestId: requestId.current,
-      id: offer.id,
-      revision: offer.revision,
-      endsAt,
-    };
-    call("review", change).then(
-      ({ binding, effects }) => {
-        if (gone) return;
-        if (typeof binding === "string" && Array.isArray(effects))
-          setReview({ binding, effects: effects.map(String), change, endsAt });
-        else setNotice("kitshn cannot give this share now. Close this and open the request again.");
-      },
+    const { viewer } = share;
+    const wire = { ...offer.scope, id: requestId.current as WireId, endsAt };
+    // The Worker reads the whole share again.
+    const proposal = { viewer, revision: offer.revision, requestId: requestId.current, wires: [wire] };
+    share.review(proposal as unknown as Proposal).then(
+      (review) => !gone && setReview({ ...review, endsAt }),
       (error: unknown) => {
-        if (!gone) setNotice(reasonFor(error, "Could not check this share. Check your connection."));
+        if (!gone)
+          setNotice(reasonFor(error, "Could not check this share. Close this and open the request again."));
       },
     );
     return () => void (gone = true);
@@ -156,21 +146,18 @@ function Give(props: {
     setBusy(true);
     setNotice("");
     try {
-      const answer = await call("commit", { ...review.change, binding: review.binding });
-      const refused = refusalIn(answer);
-      if (refused) return setNotice(refused);
-      const { state } = answer;
-      if (state !== "committed" && state !== "pending") throw new Error("Unknown answer");
+      const { endsAt: _, ...read } = review;
+      let state = await share.commit(read);
+      // The answer got lost, or the share itself needs a passkey first.
+      if (state === "pending") state = await share.status(requestId.current);
+      if (state === "stale") return setNotice("Access changed. Close this and open the request again.");
       onDone(
         state === "committed"
           ? `Shared until ${until}. ${who} can send it again now.`
-          : "This share needs an approval too. It waits in the Inbox.",
+          : "Not shared yet: kitshn wants one more step from you, or it did not answer. Go on in the Inbox of the map.",
       );
     } catch (error) {
-      const status = await call("status", { requestId: requestId.current }).catch(() => null);
-      if (status?.["state"] === "committed")
-        return onDone(`Shared until ${until}. ${who} can send it again now.`);
-      setNotice(reasonFor(error, "kitshn did not answer. You can press again: it never shares twice."));
+      setNotice(reasonFor(error, "Could not share this. Close this and open the request again."));
     } finally {
       setBusy(false);
     }

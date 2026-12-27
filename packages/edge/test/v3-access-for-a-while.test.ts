@@ -6,12 +6,24 @@ import { type Fixture, HOUR, TWO, both, machineOf, scenario } from "./two-approv
 
 type Offer = {
   revision: string;
-  offer: null | { id: string; count: number; label: string; expiresAt: number };
+  offer: null | { count: number; expiresAt: number; scope: { ops: string[] } };
 };
-const temporary = <T>(f: Fixture, who: string, action: string, body: object = {}) =>
-  f.identity<T>(who, "temporary", { installation: "home", viewer: who, action, ...body });
-const offerOf = async (f: Fixture, who: string, request: string | undefined) =>
-  temporary<Offer>(f, who, "offer", { request });
+const offerOf = (f: Fixture, who: string, request: string | undefined) =>
+  f.identity<Offer>(who, "offer", { installation: "home", viewer: who, request });
+/** Gives the offered share, as the page does: the way of any other share. */
+const give = async (f: Fixture, who: string, { revision, offer }: Offer, ms: number) => {
+  const id = crypto.randomUUID();
+  const wires = [{ ...offer!.scope, id, endsAt: Date.now() + ms }];
+  const review = await f.identity<{ effects: string[] }>(who, "sharing/review", {
+    viewer: who,
+    revision,
+    requestId: id,
+    wires,
+  });
+  expect(review.effects?.length, JSON.stringify(review)).toBeGreaterThan(0);
+  const commit = () => f.identity<{ state: string; parent?: string }>(who, "sharing/commit", review);
+  return { answer: await commit(), commit };
+};
 const rename = (f: Fixture, name: string, card = "app") =>
   f.op("bot", "card.set_data", { cardId: card, name });
 const ran = async (f: Fixture, name: string, card = "app") => {
@@ -34,23 +46,9 @@ describe("the offer", () => {
       expect(await rename(f, name)).toMatchObject({ ok: true });
     }
     const { askId } = await rename(f, "three");
-    const { revision, offer } = await offerOf(f, "jo", askId);
-    expect(offer).toMatchObject({ count: 3, label: expect.stringContaining("card.set_data") });
-    const change = {
-      request: askId,
-      requestId: crypto.randomUUID(),
-      id: offer!.id,
-      revision,
-      endsAt: Date.now() + HOUR,
-    };
-    const { binding, effects } = await temporary<{ binding: string; effects: string[] }>(
-      f,
-      "jo",
-      "review",
-      change,
-    );
-    expect(effects.length, JSON.stringify(effects)).toBeGreaterThan(0);
-    expect(await temporary(f, "jo", "commit", { ...change, binding })).toEqual({ state: "committed" });
+    const offered = await offerOf(f, "jo", askId);
+    expect(offered.offer).toMatchObject({ count: 3, scope: { who: "bot", ops: ["card.set_data"] } });
+    expect((await give(f, "jo", offered, HOUR)).answer).toEqual({ state: "committed" });
     f.changed();
     const asksWhom = async (asked: { askId?: string }) => {
       expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
@@ -97,18 +95,33 @@ describe("the offer", () => {
     });
     expect((await offerOf(f, "jo", askId)).offer).toBeNull();
   });
-  scenario("lasts a day at most, and gives nothing for another offer", async (f) => {
+  scenario("lasts a day at most, and answers only its own person", async (f) => {
     setUp(f);
     await ran(f, "one");
     await ran(f, "two");
     const { askId } = await rename(f, "three");
-    const { revision, offer } = await offerOf(f, "jo", askId);
-    const change = { request: askId, requestId: crypto.randomUUID(), id: offer!.id, revision };
-    const review = (more: object) =>
-      temporary<{ binding?: string }>(f, "jo", "review", { ...change, endsAt: Date.now() + HOUR, ...more });
-    expect((await review({})).binding).toBeTruthy();
-    for (const more of [{ endsAt: Date.now() + 25 * HOUR }, { id: "x" }, { request: crypto.randomUUID() }])
-      expect((await review(more)).binding, JSON.stringify(more)).toBeUndefined();
+    const { offer } = await offerOf(f, "jo", askId);
+    expect(offer!.expiresAt).toBe(Date.now() + 24 * HOUR);
+    const post = (more: object) =>
+      f.identity<Partial<Offer>>("jo", "offer", {
+        installation: "home",
+        viewer: "jo",
+        request: askId,
+        ...more,
+      });
+    for (const more of [{ viewer: "owner" }, { installation: "other" }, { request: "x" }, { more: 1 }])
+      expect((await post(more)).offer, JSON.stringify(more)).toBeUndefined();
+  });
+  scenario("does not come for an approver who needs somebody else to share", async (f) => {
+    // jo changes cards alone, so jo can approve that for bot. For anything else, such as a share, jo needs the owner.
+    f.grant("garden", "jo", { id: "jo", ops: ["card.*", "state.read"] });
+    f.grant("garden", "jo", { asks: "owner" });
+    f.changed();
+    await ran(f, "one");
+    await ran(f, "two");
+    const { askId } = await rename(f, "three");
+    expect((await offerOf(f, "jo", askId)).offer).toBeNull();
+    expect((await offerOf(f, "owner", askId)).offer).toMatchObject({ count: 3 });
   });
   scenario("covers commands on one machine, and the open request ends or goes on", async (f) => {
     setUp(f);
@@ -123,17 +136,9 @@ describe("the offer", () => {
       await f.done();
     }
     const { askId } = await send("three");
-    const { revision, offer } = await offerOf(f, "jo", askId);
-    expect(offer).toMatchObject({ count: 3 });
-    const change = {
-      request: askId,
-      requestId: crypto.randomUUID(),
-      id: offer!.id,
-      revision,
-      endsAt: Date.now() + HOUR / 4,
-    };
-    const { binding } = await temporary<{ binding: string }>(f, "jo", "review", change);
-    expect(await temporary(f, "jo", "commit", { ...change, binding })).toEqual({ state: "committed" });
+    const offered = await offerOf(f, "jo", askId);
+    expect(offered.offer).toMatchObject({ count: 3 });
+    expect((await give(f, "jo", offered, HOUR / 4)).answer).toEqual({ state: "committed" });
     f.changed();
     // Another command asks the owner only, for a quarter of an hour.
     const other = await send("four");

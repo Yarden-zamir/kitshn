@@ -6,7 +6,7 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import { useAccessForAWhile } from "./AccessForAWhile.tsx";
+import { type ForAWhile, useAccessForAWhile } from "./AccessForAWhile.tsx";
 import { namesOf, RequestPrompt, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 
@@ -27,8 +27,8 @@ export interface RequestSource extends Account {
   /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
   readonly reconnect: () => Promise<void>;
-  /** The shares that end by themselves. Missing: this host offers none on a request. */
-  readonly temporary?: (body: object) => Promise<Record<string, unknown>>;
+  /** Missing: this host offers no share on a request. */
+  readonly forAWhile?: ForAWhile;
 }
 
 interface Props {
@@ -162,7 +162,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
   const text = review && readOf(review);
   if (text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
-  const again = useAccessForAWhile(source, source.temporary, review, (done) => {
+  const again = useAccessForAWhile(source.forAWhile, review, (done) => {
     setNotice(done);
     see(null);
     setMoved(true);
