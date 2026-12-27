@@ -428,31 +428,11 @@ test("inherited age, Pause and changes to the selected Wire stale outstanding ac
   expect(alice.start(call)).toMatchObject({ id: last.id, state: "stale" });
   expect(alice.start(call).state).toBe("direct");
 });
-test("anonymous retry requires the private continuation and cannot mint work from a rejected retry", async ({
-  s,
-  state,
-  operation,
-  api,
-  login,
-  response,
-  count,
-}) => {
+test("whoever did not sign in makes no request", async ({ state, operation, api, count }) => {
   state.wires = [grant("public", "everyone", approval("bob")), grant("bob", "bob")];
   operation.completion = "retry";
-  const publicApi = api("everyone");
-  const result = publicApi.start(call);
-  if (result.state !== "pending" || !result.continuation) throw Error("missing continuation");
-  const { id, continuation } = result;
-  expect(JSON.stringify(s.sql.exec("SELECT * FROM request_parents").toArray())).not.toContain(continuation);
-  expect(publicApi.read(id)).toBeNull();
-  expect(() => publicApi.start({ ...call, continuation: "other" })).toThrow();
-  expect(() => publicApi.start(call, id)).toThrow();
-  expect(count("request_parents")).toBe(1);
-  const bob = await login("bob");
-  expect(bob.answer(response(bob, id, "approve"))).toBe(true);
-  expect(publicApi.start({ ...call, continuation })).toMatchObject({ state: "consumed", id });
-  expect(() => publicApi.start({ ...call, continuation })).toThrow();
-  expect(count("dispatch")).toBe(1);
+  expect(() => api("everyone").start(call)).toThrow();
+  expect(count("request_parents")).toBe(0);
 });
 test("equivalent requests reuse two distinct row proofs until their signed expiry", async ({
   state,

@@ -35,7 +35,6 @@ export type OpAnswer<T = unknown> =
       readonly withoutInput?: true;
       /** An earlier call of the same command did something already (`withApprovals`). */
       readonly later?: true;
-      readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
   | { readonly ok: false; readonly error: OpError };
@@ -148,7 +147,6 @@ function toAnswer(value: unknown): OpAnswer | null {
       ok: false,
       askId: value["askId"],
       ...(value["requestRecovery"] === "unavailable" ? { requestRecovery: "unavailable" as const } : {}),
-      ...(typeof value["continuation"] === "string" ? { continuation: value["continuation"] } : {}),
     };
   const error = value["error"];
   if (isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string")
@@ -311,7 +309,6 @@ export function opClient(
             raw["ok"] !== false ||
             typeof raw["askId"] !== "string" ||
             !REQUEST_ID.test(raw["askId"]) ||
-            "continuation" in raw ||
             "error" in raw ||
             "data" in raw
           )

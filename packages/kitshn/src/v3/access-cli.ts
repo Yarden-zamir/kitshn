@@ -451,7 +451,6 @@ export async function access(
     } catch (error) {
       if (!(error instanceof AskedError)) throw error;
       const hint = repeatHint(flags.until, mutation.op === "wire.set" ? mutation.input.endsAt : null);
-      // The answer can hold a private continuation.
       const { answer: _, ...detail } = result;
       throw error.with(hint === null ? undefined : [hint], detail);
     }

@@ -164,7 +164,7 @@ export class Requests {
     return this.storage.transactionSync(() => {
       check(Number.isSafeInteger(ask.expiresAt) && ask.expiresAt > now && ask.expiresAt <= now + ASK_TTL_MS);
       const { origin } = ask;
-      check((origin.caller === EVERYONE_MEMBER_ID) === (origin.reference.kind === "anonymous"));
+      check(origin.caller !== EVERYONE_MEMBER_ID);
       check(origin.reference.kind !== "command" || !!origin.reference.scope);
       check(ask.paths.length > 0);
       check(

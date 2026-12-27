@@ -74,7 +74,6 @@ import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } f
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
-  CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   isInputLine,
   type AnyShows,
@@ -746,7 +745,6 @@ export function machineZoneRefusal(
 
 /** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
 export interface AskHint {
-  readonly continuation?: string;
   readonly intent: string | null;
   readonly requestedDuration: AskDuration;
   /** The labels of an attested plugin subject; null for any other caller. */
@@ -785,7 +783,6 @@ export interface OpOutcome {
         readonly startsItself?: true;
         /** The client offered input only because it always does, and the command will get none. */
         readonly withoutInput?: true;
-        readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };
   readonly events: readonly Broadcast[];
@@ -1296,20 +1293,6 @@ async function dispatch(
         "refused",
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
-    if (
-      caller.memberId === EVERYONE_MEMBER_ID &&
-      isJsonObject(rawInput) &&
-      Object.hasOwn(rawInput, CONTINUATION_ARG)
-    ) {
-      const { [CONTINUATION_ARG]: continuation, ...input } = rawInput;
-      if (
-        typeof continuation !== "string" ||
-        (continuation.length !== 36 && !(plugins.identityRequest && /^[A-Za-z0-9_-]{43}$/.test(continuation)))
-      )
-        throw invalid("Invalid continuation.");
-      caller = { ...caller, ask: { ...caller.ask, continuation } };
-      rawInput = input;
-    }
     // Before anybody is asked. `openerOf` refuses the same at the moment that something opens.
     if (lastsAnHour(name) || plugins.registry.ops.get(name)?.op.opens) openerOf(caller);
     checkPreviews(storage.sql, caller, name, rawInput, now);
@@ -2297,9 +2280,6 @@ const allowed = (
 
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. */
 function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCall): boolean {
-  const { continuation } = caller.ask;
-  const argsHash =
-    caller.memberId === EVERYONE_MEMBER_ID && continuation ? fingerprint(hash, continuation) : hash;
   return (
     sql
       .exec(
@@ -2307,7 +2287,7 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
           state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
         caller.memberId,
         op,
-        argsHash,
+        hash,
         Date.now(),
       )
       .toArray().length > 0
@@ -2721,6 +2701,8 @@ export function gate(
     caller.siteAction?.action.started();
     return allowed(storage.sql, graph);
   }
+  // Nobody could judge a request when nobody knows who sent it.
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to ask.");
   call.beforeAsk?.(true);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
@@ -2757,18 +2739,12 @@ function askOne(
   ended?: string,
 ): Gated {
   const { needsPerson, personAsks, review, wireChange: wire } = call;
-  // A shared identity never looks up an approval by input alone. First calls always mint their own token.
-  const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
-  const retry = caller.ask.continuation;
-  const hash = anonymous && retry ? fingerprint(call.hash, retry) : call.hash;
   const sources = call.reads?.().sources;
   const approval =
-    anonymous && !retry
+    // A Pause ends each approval that nobody used, also for what still runs during it.
+    paused
       ? null
-      : // A Pause ends each approval that nobody used, also for what still runs during it.
-        paused
-        ? null
-        : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
+      : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: call.hash }, now);
   if (
     approval &&
     approval.id !== ended &&
@@ -2810,24 +2786,6 @@ function askOne(
   }
   if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
-  if (anonymous && retry) {
-    const pending = store.findPendingAsk(
-      storage.sql,
-      {
-        caller: caller.memberId,
-        shape: call.op,
-        target: targetKey(verdict.pending[0]!.requirement),
-        argsHash: hash,
-      },
-      now,
-    );
-    if (pending)
-      return {
-        kind: "ask",
-        outcome: { result: { ok: false, askId: pending.id as AskId, continuation: retry }, events: [] },
-      };
-    throw new OpFailure("refused", "This continuation is no longer valid.");
-  }
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   // A request that nobody could approve helps no one, so an approver without a person is no approver here.
   const pending = needsPerson
@@ -4028,8 +3986,7 @@ export function createAsk(
   const approver = pickApprover(ask.pending);
   if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
   const op = ask.op;
-  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
-  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
+  const argsHash = ask.hash;
   const openRequest = () =>
     store.findPendingAsk(
       storage.sql,
@@ -4210,7 +4167,6 @@ export function createAsk(
     result: {
       ok: false,
       askId,
-      ...(continuation ? { continuation } : {}),
     },
     events,
     ...(recovery ? { storedAskReference: true } : {}),

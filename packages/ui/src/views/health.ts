@@ -117,6 +117,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   proxy_backend_bypass: "Proxy backend reachable directly",
   public_proxy_spend: "Public proxy spend",
   wire_public: "Public Wire above view",
+  visitors_ask: "Visitors sign in to ask",
   cloudflare_problem: "Cloudflare problem",
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
@@ -523,6 +524,18 @@ function permissionIssues(input: HealthInput): Issue[] {
           ? ({ kind: "room", roomId: wire.targetId as RoomId } as const)
           : ({ kind: "card", cardId, label: "Change access" } as const),
     };
+    // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
+    if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
+      return [
+        issue({
+          ...base,
+          id: `visitors:${wire.id}`,
+          kind: "visitors_ask",
+          when: "later",
+          icon: "globe",
+          text: `Everyone may ask to ${CAN[wire.level]} it. Visitors have to sign in for that.`,
+        }),
+      ];
     if (wire.who === EVERYONE_MEMBER_ID && (wire.level !== "view" || wire.targetId === KITSHN_ROOM_ID))
       return [
         issue({

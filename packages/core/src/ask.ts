@@ -166,8 +166,6 @@ export const NO_ASK_HEADER = "x-kitshn-no-ask";
  * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
  */
 export const REPEAT_HEADER = "x-kitshn-repeat";
-/** Resend this opaque token alongside the exact input on an anonymous retry. */
-export const CONTINUATION_ARG = "_continuation";
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 

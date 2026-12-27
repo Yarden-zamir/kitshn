@@ -81,6 +81,13 @@ export function endOf(
   if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
+  // Whoever did not sign in cannot ask. An older kitshn let them.
+  if (
+    ask.caller === EVERYONE_MEMBER_ID &&
+    ask.expiresAt > now &&
+    (ask.state === "pending" || usable(ask, spec, now))
+  )
+    return "changed";
   // It would start by itself for a login that its person ended.
   if (
     ask.state === "pending" &&

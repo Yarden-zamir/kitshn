@@ -2,7 +2,14 @@
 // outage. The view shows each issue in words, with one button or the name of who can fix it.
 import type { PlanView } from "@kitshn/core/usage";
 import { opNames } from "@kitshn/core";
-import { buildGraph, type CardId, type GraphInput, type JobId, type MemberId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  type CardId,
+  type GraphInput,
+  type JobId,
+  type MemberId,
+  type WireId,
+} from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -473,6 +480,17 @@ describe("what counts as Fix now", () => {
     });
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
+  });
+  it("says of a share for everyone with an approval that visitors have to sign in", () => {
+    const demo = demoGraph(NOW);
+    const [first] = demo.wires;
+    const more = { who: "everyone" as MemberId, level: "use" as const, needsPasskey: false, endsAt: null };
+    const wire = { ...first!, ...more, id: "ask" as WireId, asks: first!.who };
+    const found = healthIssues(input({ graph: buildGraph({ ...demo, wires: [...demo.wires, wire] }) }));
+    expect(only("visitors_ask", found)).toMatchObject([
+      { when: "later", text: "Everyone may ask to use it. Visitors have to sign in for that." },
+    ]);
+    expect(only("wire_public", found).filter(({ id }) => id.includes("ask"))).toEqual([]);
   });
 });
 

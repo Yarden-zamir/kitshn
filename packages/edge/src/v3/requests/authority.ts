@@ -10,11 +10,10 @@ export type Origin = {
   readonly principal: string;
   /** Keyed verifier/external identity, workflow, plugin, preview, site and cause binding. */
   readonly identity: string;
-  /** Ask hash including the anonymous continuation, if any. */
   readonly argsHash: string;
   readonly reference:
     | { readonly kind: "command"; readonly scope: string; readonly binding: string }
-    | { readonly kind: "exact" | "anonymous"; readonly binding: string };
+    | { readonly kind: "exact"; readonly binding: string };
 };
 
 /** `login` stays the same while its Access assertion renews. */
