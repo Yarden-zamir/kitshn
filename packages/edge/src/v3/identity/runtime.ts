@@ -37,6 +37,7 @@ import type { SharingHooks } from "../sharing/policy.ts";
 import { type Session, Sessions, allow, steady } from "./session.ts";
 import { loadGraph } from "../kernel/graph.ts";
 import { shownRequest } from "../kernel/shown-members.ts";
+import { askingApp } from "../oauth/asking.ts";
 import { leftOpen } from "./sign-out.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
@@ -47,6 +48,16 @@ export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" 
   allowed?: SharingHooks["allowed"];
   // Extended writes require a transactional audit and external reconciliation handoff.
   sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
+}
+
+/** Who asks and for what, as this reader may know it. */
+function whoAsks(sql: SqlStorage, reader: MemberId, now: number) {
+  const names = requestNames(sql, reader, now);
+  const graph = loadGraph(sql);
+  return (view: Pick<RequestView, "caller" | "target">) => {
+    const app = askingApp(sql, graph, view.caller as MemberId, reader, now);
+    return { names: names(view), ...(app && { app }) };
+  };
 }
 
 export function requiresPolicyReader(sql: SqlStorage) {
@@ -252,7 +263,7 @@ export function runtimeRequests(
           )
           .one().login;
       const api = actions(actor);
-      const names = requestNames(s.sql, actor.member as MemberId, s.now());
+      const names = whoAsks(s.sql, actor.member as MemberId, s.now());
       const shown = shownRequest(loadGraph(s.sql), actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
       // decision without exposing the existence of an invisible or missing parent.
@@ -283,7 +294,7 @@ export function runtimeRequests(
         return [
           shown({
             ...view,
-            names: names(view),
+            ...names(view),
             ...(view.login ? { login: { ...view.login, ...keepsOpen(view, () => sender!) } } : {}),
           }),
           ...waiting(),
@@ -297,7 +308,7 @@ export function runtimeRequests(
             ? [
                 shown({
                   ...view,
-                  names: names(view),
+                  ...names(view),
                   ...requestRun(s.sql, view),
                   ...requestCommand(s.sql, id),
                   ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
@@ -327,7 +338,7 @@ export function runtimeRequests(
       const still = new Sessions({ sql: onceSql(s.sql), transactionSync: (look) => look() }, auth, s.now);
       const reads = kernelOf(still);
       let source: ReturnType<Kernel["source"]> | undefined;
-      let names: ReturnType<typeof requestNames> | undefined;
+      let names: ReturnType<typeof whoAsks> | undefined;
       let told: ReturnType<typeof shownRequest> | undefined;
       const look = requestAdapter(
         still,
@@ -341,9 +352,9 @@ export function runtimeRequests(
       const before = pastView(still, memberId, session);
       return (id) => {
         const named = (view: RequestView) => {
-          names ??= requestNames(still.sql, memberId, s.now());
+          names ??= whoAsks(still.sql, memberId, s.now());
           told ??= shownRequest(loadGraph(still.sql), memberId, s.now());
-          return told({ ...view, names: names(view) });
+          return told({ ...view, ...names(view) });
         };
         if (!still.sql.exec(STORED_REQUEST, id).toArray().length) {
           const { sender: _, ...view } = before(id) ?? { sender: undefined };
