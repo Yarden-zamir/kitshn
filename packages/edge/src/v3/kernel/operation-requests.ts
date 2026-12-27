@@ -327,6 +327,13 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // It deletes files, and another version is live now.
       if (!app && versionChanged(s.sql, spec)) return null;
       const gives = requestedGrant(spec);
+      if (!started && projection.review.instead) {
+        const { requirements, share, gains } = spec;
+        const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
+        // Somebody of the shares can give it now, or the caller may not ask for it any more.
+        if (peopleFor(scope.readers, graph, caller, { ...call, gives }, s.now()).asks !== "an owner")
+          return null;
+      }
       // A share never lasts longer because its approval came late.
       if (!started && gives && gives.endsAt !== null && gives.endsAt <= s.now()) return null;
       const { names } = spec;
@@ -344,6 +351,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         revision: "one-description",
         lent,
         readers,
+        instead: projection.review.instead,
         // A deploy to an app that exists says only what else opens (`names`), but a page names everybody.
         audience: isDeploy(op) && op !== MAKES_APP && !spec.publish ? false : undefined,
         requestedWire: gives,
@@ -460,6 +468,46 @@ const startedOnTakenBack = (
       return !another && review.op === op && targetOf(review.spec, review.app) === target;
     });
 
+/**
+ * Whom a call asks by the shares of its caller. `lent`: the right to add people, which one of them lends for a new
+ * address. `asks`: whether one owner takes their place, because no single one of them can give it.
+ */
+function peopleFor(
+  ask: ReturnType<typeof requestMaintenance>["readers"],
+  graph: Graph,
+  caller: MemberId,
+  call: {
+    readonly requirements: readonly Requirement[];
+    readonly share?: Describing["share"] | undefined;
+    readonly gaining?: readonly MemberId[] | undefined;
+    readonly gives: ReturnType<typeof requestedGrant>;
+  },
+  now: number,
+) {
+  const { requirements, share, gaining, gives } = call;
+  const people = (needs: readonly Requirement[], given: typeof gives) =>
+    needs.every((need) => exists(graph, need)) ? ask(caller, needs, now, gaining, given) : null;
+  let readers = people(requirements, gives);
+  let lent: readonly Requirement[] = [];
+  // A new address needs a right of its own. Whoever approves the share can lend it.
+  const enrolls = readers ? [] : requirements.filter((need) => share && isEnrollment(need));
+  const rest = requirements.filter((need) => !enrolls.includes(need));
+  if (enrolls.length > 0) {
+    const others = people(rest, gives);
+    const may = lender(graph, caller, others ?? []);
+    if (enrolls.every((need) => lends(may, graph, need, now))) [readers, lent] = [others, enrolls];
+  }
+  // They hold the rest, or a share of theirs asks one person for it. Without that, no owner is asked for them.
+  const one = gives ? people(rest, undefined) : null;
+  const mayAsk = one !== null && new Set(one).size <= 1;
+  return {
+    readers,
+    lent,
+    holdLess: !readers?.length && !!people(requirements, undefined)?.length,
+    asks: mayAsk && new Set(readers).size !== 1 ? ("an owner" as const) : ("them" as const),
+  };
+}
+
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
   hooks: OperationRequest,
@@ -481,25 +529,26 @@ export function gateSeveral(
   // Also where the caller holds it: the approvers give it.
   if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
-  const askable = (needs: readonly Requirement[], given: typeof gives) =>
-    needs.every((need) => exists(graph, need))
-      ? maintenance.readers(caller.memberId, needs, s.now(), call.gaining, given)
-      : null;
-  let readers = askable(call.requirements, gives);
-  // A new address needs a right of its own. Whoever approves the share can lend it.
-  const enrolls = readers ? [] : call.requirements.filter((need) => call.share && isEnrollment(need));
-  if (enrolls.length > 0) {
-    const requirements = call.requirements.filter((need) => !enrolls.includes(need));
-    const others = askable(requirements, gives);
-    const may = lender(graph, caller.memberId, others ?? []);
-    if (enrolls.every((need) => lends(may, graph, need, s.now()))) {
-      call = { ...call, requirements, lent: enrolls };
-      readers = others;
-    }
-  }
+  const people = peopleFor(maintenance.readers, graph, caller.memberId, { ...call, gives }, s.now());
+  let { readers } = people;
+  let instead: MemberId | undefined;
   // One owner is enough, where no single person of the shares can give it.
-  if (gives && call.ownerInstead && new Set(readers).size !== 1) return null;
-  if (gives && !readers?.length && askable(call.requirements, undefined)?.length)
+  if (gives && call.ownerInstead && people.asks === "an owner") {
+    instead = maintenance
+      .owners(s.now())
+      .find(
+        (owner) =>
+          maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)
+            ?.length === 1,
+      );
+    readers = instead ? [instead] : [];
+  } else if (people.lent.length > 0)
+    call = {
+      ...call,
+      requirements: call.requirements.filter((need) => !people.lent.includes(need)),
+      lent: people.lent,
+    };
+  if (gives && !readers?.length && (call.ownerInstead || people.holdLess))
     throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
   // Another share of the caller can ask somebody else for the same thing.
   if (readers && call.window) readers = [caller.memberId];
@@ -570,6 +619,7 @@ export function gateSeveral(
       readers,
       ...(app ? { app } : {}),
       ...(lent ? { lent } : {}),
+      ...(instead ? { instead } : {}),
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),

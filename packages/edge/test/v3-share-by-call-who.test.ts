@@ -1,7 +1,7 @@
 // A share by a call asks the same way, whether it needs one person or several. Whoever calls, and whatever the call is.
-// Only where the one person holds too little, an owner is asked in the way from before.
+// Where the one person holds too little, one owner is asked (`v3-owner-instead.test.ts`).
 import { describe, expect } from "vitest";
-import { getAsk, putMember, putWire } from "../src/v3/db/store.ts";
+import { putMember, putWire } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
 
 const APP = { memberId: "app1", verifier: "oauth", externalId: "client-1" };
@@ -97,11 +97,13 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
         const input = { ...CALLS[op](), level: "control" };
         const asked = await send(f, op, input);
         expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-        expect(getAsk(f.sql, asked.askId as never)).toMatchObject({ approver: "owner" });
-        expect(fresh(f)).toBe(0);
-        await yes(f, "jo", asked.askId).catch(() => null);
+        expect([old(f), fresh(f)]).toEqual([0, 1]);
+        expect(await f.approve("jo", asked.askId).catch(() => null)).not.toEqual({ accepted: true });
         await f.settle();
         expect(wires(f)).toBe(0);
+        expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
+        await f.settle();
+        expect(wires(f)).toBe(1);
       });
       // Several shares of the caller that all cover the call.
       scenario(`${op}: a share that asks one beside a share that asks two`, async (f) => {
@@ -127,9 +129,10 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
           f.grant("garden", member, { id: "easy", asks: "kim2" });
           f.changed();
           const asked = await send(f, op, { ...CALLS[op](), level: "control" });
-          expect(getAsk(f.sql, asked.askId as never), JSON.stringify(asked)).toMatchObject({
-            approver: "owner",
-          });
+          expect([old(f), fresh(f)], JSON.stringify(asked)).toEqual([0, 1]);
+          expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
+          await f.settle();
+          expect(wires(f)).toBe(1);
         },
       );
       for (const near of [false, true])
@@ -185,7 +188,7 @@ for (const on of [false, true])
         expect((await f.op("bot", "ask.read", { askId: first.askId })).data.state).toBe("expired");
         const next = await send();
         expect(next.askId).not.toBe(first.askId);
-        expect(getAsk(f.sql, next.askId as never)).toMatchObject({ approver: "owner" });
+        expect(next.identityRequest ?? false).toBe(on);
         await yes(f, "owner", next.askId);
         await f.settle();
         expect(wires(f)).toBe(1);

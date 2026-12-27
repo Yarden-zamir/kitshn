@@ -9,6 +9,8 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  KITSHN_ROOM_ID,
+  leavesOf,
   methodLabel,
   normalizeWireRequirements,
   principalOf,
@@ -73,6 +75,8 @@ export type Operation = {
    * they would answer for can be unavailable.
    */
   readers?: readonly MemberId[];
+  /** The owner whom it asks, because nobody of the caller's shares can give it alone (`ownerInstead`). */
+  instead?: MemberId | undefined;
   /** false: the page does not say who can open the target, so another share changes nothing about the request. */
   audience?: false | undefined;
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
@@ -179,6 +183,60 @@ export function index(source: Source, trustVersion: string) {
           p.subject === row.subject &&
           p.revision,
       );
+  const conditions = (wire: (typeof input.wires)[number]) => normalizeWireRequirements(wire);
+  /** Who controls all of kitshn without an approval, in a fixed order: a permanent share first. */
+  const owners = (now: number): MemberId[] => [
+    ...new Set(
+      input.wires
+        .filter(
+          (wire) =>
+            wire.targetId === KITSHN_ROOM_ID &&
+            wire.level === "control" &&
+            wire.ops === null &&
+            (wire.endsAt === null || wire.endsAt > now) &&
+            conditions(wire).every(({ kind }) => kind === "verification"),
+        )
+        .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
+        .map(({ who }) => who),
+    ),
+  ];
+  /**
+   * The rule for one request that asks an owner: as if the caller had a share that asks this owner, for the operations
+   * of this request. It lives only in the answer of this function. No list, no map and no check of another call sees
+   * it. null: this Member is no owner any more.
+   */
+  function ownerInstead(
+    request: string,
+    {
+      caller,
+      owner,
+      needs,
+    }: {
+      readonly caller: MemberId;
+      readonly owner: MemberId;
+      readonly needs: readonly PolicyRequirement[];
+    },
+    now: number,
+  ): ReturnType<typeof buildWirePolicy> | null {
+    if (!owners(now).includes(owner)) return null;
+    // A share of the caller can say that this owner approves no request of their own.
+    const self = !input.wires.some(
+      (wire) =>
+        leavesOf(graph, wire.who).has(caller) &&
+        conditions(wire).some((row) => row.kind === "approval" && row.memberId === owner && !row.self),
+    );
+    const wire = {
+      id: ("owner-instead:" + request) as WireId,
+      who: caller,
+      targetKind: "room",
+      targetId: KITSHN_ROOM_ID,
+      level: "control",
+      ops: [...new Set(needs.flatMap(({ op }) => (op === null ? [] : [op])))],
+      endsAt: null,
+      requirements: [{ kind: "approval", memberId: owner, self }],
+    } as const;
+    return buildWirePolicy({ ...input, wires: [...input.wires, wire] }, settings);
+  }
   /** `answers`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
   function plan(
     locator: Locator,
@@ -192,6 +250,11 @@ export function index(source: Source, trustVersion: string) {
     const providers = (row: SignedCheckRow) => trusted(row, locator);
     const caller = origin.caller as MemberId;
     if (!revision || op !== spec.op || actor(caller)?.principal !== origin.principal) return null;
+    const { instead } = operation;
+    const rule = instead
+      ? ownerInstead(locator.id, { caller, owner: instead, needs: spec.requirements }, now)
+      : policy;
+    if (!rule) return { refused: "missing" as const };
     const requestedWire = operation.requestedWire ?? spec.requestedWire;
     if (op === "wire.set" && !requestedWire && !operation.approversGive) return null;
     const base = {
@@ -205,7 +268,7 @@ export function index(source: Source, trustVersion: string) {
       signedCheck: (row: SignedCheckRow) =>
         providers(row).length ? ("pending" as const) : ("unavailable" as const),
     };
-    const decision = policy.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
+    const decision = rule.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
     if (decision.verdict === "refuse") return { refused: decision.reason };
     const same = (ids: readonly MemberId[]) => canonicalJson([...new Set(ids)].sort());
     if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
@@ -290,6 +353,8 @@ export function index(source: Source, trustVersion: string) {
       assurance,
     ]);
     function label(row: WireRequirement) {
+      // Whoever asks may not know who the owners are.
+      if (row.kind === "approval" && row.memberId === instead) return "An owner";
       if (row.kind === "approval") return publicName(graph, row.memberId);
       if (row.kind === "signed-check")
         return [row.predicate, row.subject, canonicalJson(row.parameters)].join(" · ");
@@ -322,11 +387,11 @@ export function index(source: Source, trustVersion: string) {
       answerVerified: PolicyCall["answerVerified"],
       verified: PolicyCall["verified"] = base.verified,
       signedCheck: PolicyCall["signedCheck"] = base.signedCheck,
-    ) => policy.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
-    function canDeny(member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) {
-      const result = policy.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
+    ) => rule.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
+    const canDeny = (member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) => {
+      const result = rule.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
       return result.verdict !== "refuse" && result.deniers.get(member)?.includes(denier) === true;
-    }
+    };
     return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
   }
   /**
@@ -340,8 +405,12 @@ export function index(source: Source, trustVersion: string) {
     gains?: readonly MemberId[],
     /** The share that they would make. */
     gives?: PolicyGrant,
+    /** An owner whom no share names (`ownerInstead`). */
+    owner?: MemberId,
   ) {
-    const decision = probed(caller, requirements, now, gains, gives);
+    const rule = owner ? ownerInstead("", { caller, owner, needs: requirements }, now) : policy;
+    if (!rule) return null;
+    const decision = probed(caller, requirements, now, gains, gives, rule);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -356,6 +425,7 @@ export function index(source: Source, trustVersion: string) {
     now: number,
     gains?: readonly MemberId[],
     gives?: PolicyGrant,
+    rule: Pick<typeof policy, "evaluate"> = policy,
   ) {
     const probe: Locator = {
       id: "",
@@ -381,7 +451,7 @@ export function index(source: Source, trustVersion: string) {
       signedCheck: (row: SignedCheckRow) =>
         trusted(row, probe).length ? ("pending" as const) : ("unavailable" as const),
     };
-    return policy.evaluate(call, now);
+    return rule.evaluate(call, now);
   }
   // Operation rendering and authorization must see the same snapshot. Keep the
   // review graph private so a stripped Wire can never authorize an operation.
@@ -389,8 +459,9 @@ export function index(source: Source, trustVersion: string) {
     cards: graph.cards,
     rooms: graph.rooms,
     checkK105: policy.checkK105,
+    readers,
   };
-  return { actor, origin, plan, readers, verifies, scope };
+  return { actor, origin, plan, readers, owners, verifies, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

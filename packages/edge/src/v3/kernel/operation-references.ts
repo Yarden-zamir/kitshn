@@ -28,6 +28,8 @@ export interface Described {
   lent?: readonly Requirement[];
   /** Where a new app goes. */
   place?: CardId;
+  /** The owner whom it asks in place of the people of the shares (`peopleFor`). */
+  instead?: MemberId;
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {
