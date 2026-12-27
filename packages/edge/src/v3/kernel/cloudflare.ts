@@ -558,10 +558,10 @@ const decodeFreshPasskey = Schema.decodeUnknownOption(
 const WAITS_KEY = "v3_cf_waits";
 export const cfWaits = (sql: SqlStorage): Waits => decodeWaits(store.getMeta(sql, WAITS_KEY));
 /** The next run asks Cloudflare again for each of them. Whether there is one. */
-export function endCfWaits(sql: SqlStorage): boolean {
+export function endCfWaits(sql: SqlStorage, now: number): boolean {
   const waits = Object.entries(cfWaits(sql));
   if (waits.length === 0) return false;
-  const ended = Object.fromEntries(waits.map(([name, wait]) => [name, { ...wait, retryAt: 0 }]));
+  const ended = Object.fromEntries(waits.map(([name, wait]) => [name, { ...wait, retryAt: now }]));
   store.putMeta(sql, WAITS_KEY, JSON.stringify(ended));
   return true;
 }

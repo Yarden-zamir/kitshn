@@ -2,14 +2,16 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
-import { putMember, putRoom, totalChanges } from "../src/v3/db/store.ts";
-import { cfWaits, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
-import { putReturned } from "../src/v3/kernel/closed.ts";
+import { patchCapabilityConfig, putMember, putRoom, totalChanges } from "../src/v3/db/store.ts";
+import { cfWaits, forgetAdminApp, leftoverWaits, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { putReturned, type Returned } from "../src/v3/kernel/closed.ts";
+import { unconfirmedWaits } from "../src/v3/kernel/release-store.ts";
+import { CALLS_PER_RUN, CfApiError } from "../src/v3/reconcile/engine.ts";
 import { pruneForgotten } from "../src/v3/kernel/forgotten.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
-import type { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
+import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { inDb, stub } from "./kernel.ts";
 import { HOST, PAGE, ana, live, op, seed, type Site } from "./site.ts";
 
@@ -28,6 +30,24 @@ async function routing() {
   await live(site, PAGE);
   return site;
 }
+const RETURNED: Returned = {
+  madeAt: 1,
+  returnedAt: 1,
+  seal: "s",
+  filesGone: false,
+  address: "kit.example.com",
+  sameAccount: true,
+  checked: true,
+  before: null,
+  ownKeys: false,
+  combinedApprovals: "off",
+  owners: [],
+  named: [],
+  leftovers: { closed: [], done: false },
+  sitesChecked: true,
+  resumedAt: 1,
+  settled: false,
+};
 const keyOf = (call: FakeCloudflare["calls"][number]) => ("key" in call ? call.key : undefined);
 /** Runs the reconciler at `now`, with the applications and policies of the installer in Cloudflare. */
 async function reconcile(site: Site, now: number, before: (cf: FakeCloudflare) => void = () => {}) {
@@ -119,26 +139,7 @@ it("a Site waits for an old application on its own address, and no other Site do
   ] as const) {
     const site = await routing();
     const now = Date.now();
-    await inDb(site.object, (sql) =>
-      putReturned(sql, {
-        madeAt: 1,
-        returnedAt: 1,
-        seal: "s",
-        filesGone: false,
-        address: "kit.example.com",
-        sameAccount: true,
-        checked: true,
-        before: null,
-        ownKeys: false,
-        combinedApprovals: "off",
-        owners: [],
-        named: [],
-        leftovers: { closed: [], done: false },
-        sitesChecked: true,
-        resumedAt: 1,
-        settled: false,
-      }),
-    );
+    await inDb(site.object, (sql) => putReturned(sql, RETURNED));
     const old = {
       id: "old",
       name: "kitshn old",
@@ -173,34 +174,162 @@ it("asks Cloudflare again at once after a start with another token", async () =>
   const site = await routing();
   const now = Date.now();
   await reconcile(site, now, (cf) => cf.fail((call) => keyOf(call) === "kitshn admin people", 403));
-  const start = (id: string) =>
+  const past = expect.toSatisfy((at) => at !== null && Number(at) <= Date.now()) as unknown;
+  /** Starts in one turn, so no alarm runs between them. */
+  const starts = (...ids: string[]) =>
     runInDurableObject(stub(site.object), async (instance, state) => {
       const object = instance as unknown as {
         deployment(): object;
         repairAlarm(before: number): Promise<void>;
       };
-      vi.spyOn(object, "deployment").mockReturnValue({
-        version: "one",
-        id,
-        host: "kit.example.com",
-        zone: null,
-      });
       const { sql } = state.storage;
-      await object.repairAlarm(totalChanges(sql));
-      return { alarm: await state.storage.getAlarm(), wait: cfWaits(sql).admin };
+      const writes: boolean[] = [];
+      for (const id of ids) {
+        vi.spyOn(object, "deployment").mockReturnValue({
+          version: "one",
+          id,
+          host: "kit.example.com",
+          zone: null,
+        });
+        const before = totalChanges(sql);
+        await object.repairAlarm(before);
+        writes.push(totalChanges(sql) > before);
+      }
+      return { writes, alarm: await state.storage.getAlarm(), wait: cfWaits(sql).admin };
     });
-  // The first start of a deployment looks at once, and the next one of the same waits on.
-  expect(await start("a")).toMatchObject({
-    alarm: expect.toSatisfy((at) => Number(at) <= Date.now()),
-    wait: { retryAt: 0 },
+  // The first start of a deployment looks at once, also when it stops before its run. Another start writes nothing more.
+  expect(await starts("a", "a", "a")).toMatchObject({
+    writes: [true, false, false],
+    alarm: past,
+    wait: { retryAt: past },
   });
   await reconcile(site, now + MINUTE, (cf) => cf.fail((call) => keyOf(call) === "kitshn admin people", 403));
-  await runInDurableObject(stub(site.object), (_, state) => state.storage.deleteAlarm());
-  const same = await start("a");
-  expect(same.wait).toMatchObject({ attempts: 2, since: now, retryAt: now + MINUTE + HOUR });
+  expect((await starts("a")).wait).toMatchObject({ attempts: 2, since: now, retryAt: now + MINUTE + HOUR });
   // The version is the same, only a secret changed.
-  expect((await start("b")).wait).toMatchObject({ attempts: 2, since: now, retryAt: 0 });
+  expect((await starts("b")).wait).toMatchObject({ attempts: 2, since: now, retryAt: past });
   expect((await reconcile(site, now + 2 * MINUTE)).problems).toEqual([]);
+});
+
+/** A copy came back, and `domains` stand in Cloudflare from before it. It refuses to change those that `refused` names. */
+async function withOld(site: Site, domains: readonly string[], refused = (_domain: string) => true) {
+  await inDb(site.object, (sql) => putReturned(sql, RETURNED));
+  return (cf: FakeCloudflare) => {
+    const policies = [{ id: "p", decision: "allow" }];
+    const old = domains.map((domain) => ({
+      id: "old " + domain,
+      name: "kitshn old",
+      domain,
+      aud: "o",
+      policies,
+    }));
+    if (!cf.accessApps.some(({ id }) => id === old[0]!.id))
+      cf.accessApps = [...cf.accessApps, ...old] as never;
+    cf.fail((call) => !!call.id?.startsWith("old ") && refused(call.id.slice(4)), 403);
+  };
+}
+const waitsOf = (site: Site) =>
+  runInDurableObject(stub(site.object), (_, { storage }) => {
+    const graph = loadGraph(storage.sql);
+    const waits = cfWaits(storage.sql);
+    const { leftovers } = waits;
+    const old = leftovers ? (leftovers.open ?? null) : [];
+    const later = Date.now() + HOUR;
+    return {
+      live: unconfirmedWaits(storage.sql, graph, later, false, old).get(site.cardId as never)?.text,
+      card: leftoverWaits(graph, waits).get(site.cardId)?.text,
+    };
+  });
+
+it("many refused old applications hold no Site of another address, and each has its turn", async () => {
+  const site = await routing();
+  const now = Date.now();
+  const domains = Array.from({ length: 6 }, (_, n) => `old${n}.example.com`);
+  const before = await withOld(site, domains, (domain) => /^old[0-3]/.test(domain));
+  const first = await reconcile(site, now, before);
+  expect(first.state).toBe("confirmed");
+  // It did not try all of them, so it goes on soon.
+  expect(first.result.nextRetryAt).toBe(now + MINUTE);
+  const second = await reconcile(site, now + MINUTE, before);
+  expect(second.calls.filter((call) => call.startsWith("revoke"))).toEqual([
+    "revoke old old4.example.com",
+    "revoke old old5.example.com",
+  ]);
+  // The two that it closed leave room for two of the refused ones. Every run stays far below the calls of one alarm.
+  for (const { calls } of [first, second]) expect(calls.length).toBeLessThanOrEqual(CALLS_PER_RUN / 2);
+});
+
+it("writes nothing about old applications when there is none", async () => {
+  const site = await routing();
+  const now = Date.now();
+  await reconcile(site, now);
+  const writes = await runInDurableObject(stub(site.object), (_, { storage }) =>
+    storage.sql.exec("SELECT key, value FROM meta WHERE key IN ('v3_cf_waits','returned_copy')").toArray(),
+  );
+  expect(writes).toEqual([]);
+  await inDb(site.object, (sql) =>
+    putReturned(sql, { ...RETURNED, leftovers: { closed: ["a.example.com"], done: true } }),
+  );
+  const count = () => inDb(site.object, (sql) => totalChanges(sql));
+  const from = await count();
+  await reconcile(site, now + MINUTE);
+  expect(await count()).toBe(from);
+});
+
+it("goes on a minute after the list of Cloudflare is back, however long it was away", async () => {
+  const site = await routing();
+  const before = await withOld(site, ["old.example.com"]);
+  const now = Date.now();
+  let down = true;
+  const list = (cf: FakeCloudflare) => {
+    before(cf);
+    const plain = FakeCloudflare.prototype.listAccessApps.bind(cf);
+    cf.listAccessApps = () => (down ? Promise.reject(new CfApiError(503, "down")) : plain());
+  };
+  for (const minute of [0, 1, 2, 3, 40]) {
+    const run = await reconcile(site, now + minute * MINUTE, list);
+    expect([run.state, run.result.nextRetryAt]).toEqual(["routing", now + (minute + 1) * MINUTE]);
+  }
+  down = false;
+  expect((await reconcile(site, now + 41 * MINUTE, list)).state).toBe("confirmed");
+});
+
+it("tries at once when the map changes, and when somebody makes the admin application again", async () => {
+  const site = await routing();
+  const now = Date.now();
+  const other = "elsewhere.example.com";
+  const before = await withOld(site, [other]);
+  await reconcile(site, now, (cf) => {
+    before(cf);
+    cf.fail((call) => keyOf(call) === "kitshn admin people", 403);
+  });
+  expect(await inDb(site.object, (sql) => Object.keys(cfWaits(sql)).sort())).toEqual(["admin", "leftovers"]);
+  await inDb(site.object, (sql) => {
+    patchCapabilityConfig(sql, site.cardId as never, "workload", (config) => ({
+      ...config,
+      hostnames: [HOST, other],
+    }));
+    forgetAdminApp(sql);
+  });
+  // The Card takes the old application over with its own policies.
+  const again = await reconcile(site, now + MINUTE);
+  expect(again.calls).toContain("put kitshn admin people");
+  expect(again.result.heldCards.size).toBe(0);
+  const last = await reconcile(site, now + 2 * MINUTE);
+  expect([last.result.settled, await inDb(site.object, (sql) => cfWaits(sql))]).toEqual([true, {}]);
+});
+
+it("the Card says that an old application holds it", async () => {
+  const text =
+    "An old Access application still stands at its address, and kitshn could not close it yet. It tries again by itself. An owner finds the reason in Health.";
+  for (const [domain, live, card] of [
+    [HOST + "/path", `Its new version is live. ${text}`, text],
+    ["*.example.com", `Its new version is live. ${text}`, undefined],
+    ["elsewhere.example.com", undefined, undefined],
+  ] as const) {
+    const site = await routing();
+    await reconcile(site, Date.now(), await withOld(site, [domain]));
+    expect(await waitsOf(site), domain).toEqual({ live, card });
+  }
 });
 
 it("removes what names a card or a call that is gone, once nothing can bring it back", async () => {

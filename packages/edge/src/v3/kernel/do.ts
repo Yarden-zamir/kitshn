@@ -8200,7 +8200,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A new version of kitshn can finish what the one before left, so it looks at once.
     // So does one with another token for Cloudflare, which can end what Cloudflare refused.
-    if (settings !== this.alarmSettings && (endCfWaits(sql) || unconfirmed(sql).length > 0))
+    if (settings !== this.alarmSettings && (endCfWaits(sql, Date.now()) || unconfirmed(sql).length > 0))
       return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
