@@ -75,6 +75,7 @@ Known limits:
 - `card.set_place` cannot transfer a deployed release or Active Site data. To take a live site to a machine, [deploy it with `runsOn`](#move-a-live-site-to-your-machine). See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
 - `site.kv_*`, `site.rows_list`, `site.rows_mutate` and `site.uploads_stats` work on both. `site.sql`, `site.export`, `site.import`, `site.upload_add` and `site.upload_read` work on `place-edge` only. A backup of the machine holds all data of its sites.
 - A machine gets its update of kitshn before it can take these features. Until then a deploy that uses them says which machine it waits for, and changes nothing.
+- A site on a machine needs a Mac or Linux. A deploy passes over the Windows machines of `runsOn`, and refuses when there is no other.
 - A published site cannot leave its machine. If its `runsOn` names other machines, the deploy stops and changes nothing. Without `runsOn`, the site stays where it is.
 - A person is one person on a machine, with all of their logins. What a login wrote before your machine knew this belongs to the person from the next visit with that login. Until then their other logins do not see it as theirs.
 - Only Members sign in to a site on a machine. It cannot have a Wire to **Anyone who signs in**.
