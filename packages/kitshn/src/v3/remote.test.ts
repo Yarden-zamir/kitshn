@@ -1304,6 +1304,7 @@ describe("kitshn cp", () => {
     expect(cpEnd("C:\\data", "/home").kind).toBe("local");
     expect(cpEnd("./a:b", "/home").kind).toBe("local");
     expect(tarCreate("/srv/data")).toEqual(["tar", "-cf", "-", "-C", "/srv", "data"]);
+    expect(tarCreate("/srv/-C")).toEqual(["tar", "-cf", "-", "-C", "/srv", "./-C"]);
     expect(tarCreate("/")).toEqual(["tar", "-cf", "-", "-C", "/", "."]);
     expect(tarExtract("/tmp/x y")).toEqual({
       argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", "/tmp/x y"],

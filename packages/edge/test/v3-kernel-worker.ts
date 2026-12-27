@@ -274,6 +274,8 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly pushes: { endpoint: string; message: object }[] = [];
   /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
   readonly online = new Set<string>();
+  /** What a machine runs, such as `win32 x64`. */
+  readonly os = new Map<string, string>();
   /** The Cloudflare Tunnel of each place; a place with none has no tunnel. */
   readonly tunnels = new Map<string, string>();
   /** `<method> <path>` of each call of `cf-app` to the Workers API that is no read. */
@@ -362,7 +364,7 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   protected override machineStatus(placeId: CardId): PlaceRuntimeInfo {
-    return { online: this.online.has(placeId), version: null, os: null };
+    return { online: this.online.has(placeId), version: null, os: this.os.get(placeId) ?? null };
   }
 
   /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */

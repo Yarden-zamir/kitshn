@@ -59,6 +59,7 @@ import {
   askLink,
   credentials,
   hasOidc,
+  isRedirect,
   opClient,
   serviceToken,
   type CallOptions,
@@ -1044,6 +1045,13 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   return finishRun(remote, "exec.run", cardId, data, key, route, flags, file, hint);
 }
 
+/** Whether no machine runs this Action. An unknown one too, so that kitshn says that it is not there. */
+async function runsWithoutMachine(client: OpClient, cardId: string, action: string): Promise<boolean> {
+  const card = (await readState(client)).cards.find(({ id }) => id === cardId);
+  const found = card && configOf(card, "actions")[action];
+  return card !== undefined && (!isRecord(found) || found["kind"] === "http");
+}
+
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
 export async function doAction(
   remote: Remote,
@@ -1063,8 +1071,13 @@ export async function doAction(
     params[pair.slice(0, equals)] = pair.slice(equals + 1);
   }
   const name = `action.${action}`;
-  const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key, file } = await runInput(flags);
+  const session = !flags.json && !flags.detach;
+  const route = session ? await availableSessionRoute(remote) : null;
+  // kitshn itself calls the address of an `http` Action, so that one needs no login for a machine.
+  const here = session && route === null;
+  if (here && !(await runsWithoutMachine(remote.client, cardId, action)))
+    return fail(sessionLoginMessage(remote.client.server));
+  const { input, key, file } = await runInput(here ? { ...flags, json: true, timeoutMs: null } : flags);
   const data = await callData(remote.client, name, { cardId, params, ...input });
   return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
@@ -1414,7 +1427,8 @@ export function tarCreate(path: string, windows = isWindowsPath(path)): string[]
   // `parse` handles POSIX roots (`/`), Windows drive roots (`C:\`, `C:`) and UNC share roots (`\\server\share`):
   // all have an empty `base`, so tar packs the whole folder with `.`.
   const { dir, base } = paths.parse(path);
-  return ["tar", "-cf", "-", "-C", dir || ".", base || "."];
+  // `./` keeps a name that starts with `-` from being an option.
+  return ["tar", "-cf", "-", "-C", dir || ".", base.startsWith("-") ? `./${base}` : base || "."];
 }
 
 /** A remote command, and the variables that it reads. */
@@ -1863,11 +1877,6 @@ const OUTPUT_READ_MS = 60_000;
 
 /** The op errors that another read can get past. */
 const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
-
-export const isRedirect = (error: unknown) =>
-  error instanceof TypeError &&
-  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
-    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
 
 /** Why a read (`callData`) failed, and whether another read can get past that. */
 function readProblem(io: CliIo, error: unknown): { readonly problem: string; readonly again: boolean } {

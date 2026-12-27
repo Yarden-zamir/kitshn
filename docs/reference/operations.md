@@ -213,7 +213,7 @@ External integrations declare their own operations at registration.
 | site         | release.deploy    | no          | no     |
 | file         | release.deploy    | no          | no     |
 | ports        | ports.set         | no          | yes    |
-| service      | service.apply     | yes         | yes    |
+| service      | service.apply     | yes         | no     |
 | card-actions | actions.configure | no          | no     |
 
 ## Events
