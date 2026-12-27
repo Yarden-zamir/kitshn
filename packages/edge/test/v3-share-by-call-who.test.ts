@@ -130,8 +130,12 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
           f.changed();
           const asked = await send(f, op, { ...CALLS[op](), level: "control" });
           expect([old(f), fresh(f)], JSON.stringify(asked)).toEqual([0, 1]);
-          expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
-          await f.settle();
+          // No owner takes their place: the two of the other share can give it together.
+          for (const who of ["owner", "jo"]) {
+            expect(wires(f)).toBe(0);
+            await f.approve(who, asked.askId);
+            await f.settle();
+          }
           expect(wires(f)).toBe(1);
         },
       );

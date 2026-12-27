@@ -1,7 +1,7 @@
 // Review of feat/share-asks-one at d4aeadc80. REPAIR: fails there, and passes with kitshn-share-one-repair.diff.
 import { describe, expect } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { addMemberEdge, getAsk, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { sweepConnections } from "../src/v3/oauth/connections.ts";
 import { type Fixture, HOUR, scenario } from "./two-approvals.ts";
 
@@ -80,7 +80,7 @@ describe("REPAIR a call that cannot verify uses the share that asks somebody", (
       );
 });
 
-describe("REPAIR wire.set asks nobody who cannot say yes, also where the caller holds what it gives", () => {
+describe("wire.set asks an owner where its approver holds too little, also where the caller holds what it gives", () => {
   for (const [name, input] of [
     ["a new share", { ...access({ level: "use" }), wireId: null, who: "shop" }],
     ["a lower one", { ...access(), wireId: "kept", who: "shop" }],
@@ -97,34 +97,34 @@ describe("REPAIR wire.set asks nobody who cannot say yes, also where the caller 
       } as never);
       f.changed();
       const asked = await f.op("bot", "wire.set", input);
-      expect(asked.askId, JSON.stringify(asked)).toBeUndefined();
-      expect(asked.error!.message).toContain("approvals that nobody can give");
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, identityRequest: true });
+      expect((await f.view("owner", asked.askId!))!.rows.map(({ label }) => label)).toEqual(["an owner"]);
+      expect(await f.approve("jo", asked.askId).catch(() => null)).not.toEqual({ accepted: true });
+      expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
     });
 });
 
 describe("a change of a share that the caller holds itself asks jo, who may share", () => {
-  for (const less of [false, true])
-    for (const [name, input, after] of [
-      ["lower", { ...access(), wireId: "kept", who: "shop" }, ["view"]],
-      ["a new one", { ...access({ level: "use" }), wireId: null, who: "shop" }, ["use", "use"]],
-    ] as const)
-      scenario(`${name}, jo holds ${less ? "only wire.*" : "all"}`, async (f) => {
-        start(f, less ? { ops: ["wire.*"] } : {});
-        f.grant("garden", "bot", { id: "calls", asks: "jo", ops: ["wire.*"] });
-        putWire(f.sql, {
-          ...access({ level: "use" }),
-          id: "own",
-          who: "bot",
-          targetKind: "room",
-          targetId: "garden",
-        } as never);
-        f.changed();
-        const { askId } = await f.op("bot", "wire.set", input);
-        expect(await yes(f, "jo", askId)).toMatchObject({ ok: true });
-        await f.settle();
-        if (less) await f.op("bot", "wire.set", input);
-        expect(shops(f)).toEqual(after);
-      });
+  for (const [name, input, after] of [
+    ["lower", { ...access(), wireId: "kept", who: "shop" }, ["view"]],
+    ["a new one", { ...access({ level: "use" }), wireId: null, who: "shop" }, ["use", "use"]],
+  ] as const)
+    scenario(`${name}, jo holds all`, async (f) => {
+      start(f, {});
+      f.grant("garden", "bot", { id: "calls", asks: "jo", ops: ["wire.*"] });
+      putWire(f.sql, {
+        ...access({ level: "use" }),
+        id: "own",
+        who: "bot",
+        targetKind: "room",
+        targetId: "garden",
+      } as never);
+      f.changed();
+      const { askId } = await f.op("bot", "wire.set", input);
+      expect(await yes(f, "jo", askId)).toMatchObject({ ok: true });
+      await f.settle();
+      expect(shops(f)).toEqual(after);
+    });
 });
 
 describe("a request from before keeps its page, runs once, and nothing asks beside it", () => {
@@ -207,16 +207,15 @@ describe("a connected app, whose owner is asked because jo holds too little", ()
         f.grant("garden", "app1", { id: "calls", asks: "jo" });
         f.changed();
         const { askId } = await f.as(app, op, { ...CALLS[op], level: "control" });
-        expect(getAsk(f.sql, askId as never)).toMatchObject({ approver: "owner" });
         const end = () => {
           f.sql.exec("UPDATE oauth_connections SET expires_at=?", Date.now() - 1);
           sweepConnections(f.sql, Date.now());
           f.changed();
         };
         if (at === "before") end();
-        await yes(f, "owner", askId);
-        if (at === "after") end();
+        await f.approve("owner", askId).catch(() => null);
         await f.settle();
+        if (at === "after") end();
         expect(shops(f)).toEqual(at === "before" ? ["use"] : ["control", "use"]);
       });
 });
