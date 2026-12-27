@@ -160,3 +160,12 @@ export function invitationText(share: {
   const end = share.endsAt === null ? "" : ` You can open it ${endText(share.endsAt, share.timeZone)}.`;
   return `${share.name} is shared with you: ${share.link}\nSign in with ${share.address}.${end}`;
 }
+
+const UTC_END = /until \w+ (\d{1,2} \w+ \d{4}), (\d\d:\d\d) \(UTC\)/g;
+
+/** Each end that `endText` wrote in UTC, in the time zone of the reader. */
+export const endsIn = (text: string, timeZone: string | undefined): string =>
+  text.replace(UTC_END, (whole, day: string, time: string) => {
+    const at = Date.parse(`${day} ${time} UTC`);
+    return timeZone === undefined || Number.isNaN(at) ? whole : endText(at, timeZone);
+  });

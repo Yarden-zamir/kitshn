@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled } from "./identity.ts";
 import { whenVisible } from "../lib/visible.ts";
+import { askedBy } from "./RequestPrompt.tsx";
 
 type State = "loading" | "offline" | "signed-out" | "unknown" | Identity;
 // A push opens a route, never an action. Only dismiss Kitshn request notifications after an
@@ -65,9 +66,11 @@ export function useIdentity(
     client: Identity;
     live: MovingRequest[];
     mine: MovingRequest[];
+    asked: RequestView[];
   } | null>(null);
   const requests = badge?.client === current ? badge.live : NONE;
   const mine = badge?.client === current ? badge.mine : NONE;
+  const asked = badge?.client === current ? badge.asked : NONE;
   const pending = requests.map((item) => item.id);
   const [dismissed, dismiss] = useState<string[]>([]);
   useEffect(() => {
@@ -94,7 +97,7 @@ export function useIdentity(
         const live = open.filter((item) => item.rows.some((row) => row.actions.length && !row.answered));
         const ids = live.map((item) => item.id);
         const mine = open.filter((item) => item.caller === viewer);
-        setBadge({ client: current, live, mine });
+        setBadge({ client: current, live, mine, asked: askedBy(viewer, all, now) });
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
@@ -138,6 +141,8 @@ export function useIdentity(
     requests,
     /** Those that this person made. */
     mine,
+    /** Those of this person that wait for others, or for this person to send them again. */
+    asked,
     pending,
     count: current instanceof Identity ? pending.length : 0,
     announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),
