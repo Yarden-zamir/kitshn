@@ -14,7 +14,7 @@ import { exact, machineOf, type AccessCommand } from "./access.ts";
 import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
-import { exactUntil, repeatHint } from "./until.ts";
+import { againHint, exactUntil, repeatHint } from "./until.ts";
 
 type Share = Extract<AccessCommand, { kind: "share" }>;
 type Recipient = OpInput<"wire.share">["who"][number];
@@ -161,6 +161,8 @@ export async function shareAccess(
       ? `Shared ${end}. Undo takes back what this command shared (change ${shared.changeId}).`
       : `Nothing changed. This share is already there, ${end}.`,
   );
+  const again = changed ? againHint(flags.until, input.endsAt) : null;
+  if (again !== null) line(again);
   for (const [index, { address, memberId, created, existing, invitation }] of shared.wires.entries()) {
     const machine = recipients[index]?.machine === undefined ? null : recipients[index].name;
     line("");

@@ -1608,11 +1608,14 @@ export default defineApps({
   it("goes on with the other apps when the build of one fails, and ends with 1", async () => {
     files({
       "kitshn.recipe.ts": recipe(`{
-        a: site({ card: "a", output: "dist", build: "exit 7" }),
+        a,
         b: site({ card: "b", output: "dist" }),
-        c: site({ card: "c", output: "dist", needs: { apps: ["a"] } }),
+        c: site({ card: "c", output: "dist", needs: [a] }),
         d: cfApp({ card: "d", main: "worker.js", compatibilityDate: "2026-10-20", hostname: "d", build: "exit 8" }),
-      }`),
+      }`).replace(
+        "export default",
+        'const a = site({ card: "a", output: "dist", build: "exit 7" });\nexport default',
+      ),
       "dist/index.html": "ok",
       "worker.js": "export default {}",
     });
@@ -2750,13 +2753,14 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`),
     });
     writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
-    await expect(
-      cli(["deploy"], () => run({}), {
+    expect(
+      await cli(["deploy"], () => run({}), {
         GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
         GITHUB_EVENT_PATH: eventFile,
       }),
-    ).rejects.toThrow("exit 7");
+    ).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("the build failed with exit code 7.");
     expect(op("deploy.ensure_card")).toBeUndefined();
 
     // 2. The pull request that switches the recipe to site() skips its preview with the note, and its check stays green.

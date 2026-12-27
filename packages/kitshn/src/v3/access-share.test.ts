@@ -134,6 +134,7 @@ async function cli(args: string, replies: unknown[], allowUnusedReplies = false)
 describe("access grant with an address", () => {
   it("shares with a new address in one call and prints the invitation", async () => {
     const r = await cli("menu Dana@example.com --level view --until 3d", [...reads, ok(shared)]);
+    expect(r.text).toContain("To run this again without a second share, run the same command with --until ");
     expect(r.code).toBe(0);
     expect(r.shares).toHaveLength(1);
     expect(decodeOpInput("wire.share", r.shares[0])).toEqual({
