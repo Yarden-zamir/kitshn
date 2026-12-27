@@ -314,6 +314,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
             ? { replaces: SERVICE_STARTS }
             : {}),
         completion: "retry",
+        ...(projection.window ? { alone: true } : {}),
         revision: "one-description",
         lent,
         readers,
@@ -442,9 +443,11 @@ export function gateSeveral(
   if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
   const maintenance = requestMaintenance(s, operationKernel(hooks));
-  const readers = call.requirements.every((need) => exists(graph, need))
+  const people = call.requirements.every((need) => exists(graph, need))
     ? maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining)
     : null;
+  // Another share of the caller can ask somebody else for the same thing.
+  const readers = people && call.window ? [caller.memberId] : people;
   if (
     call.gaining?.length &&
     !readers?.length &&
@@ -600,6 +603,7 @@ export function gateSeveral(
   });
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  if (outcome.state === "refused" && call.window) return null;
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
   const { id, state } = outcome;
   const open = state === "ready" || state === "pending";

@@ -1,6 +1,13 @@
 // The third time that somebody asks for the same thing, its request offers a share for a while (`identity/offer.ts` of the
 // Worker): this caller, this card and this operation. The person gives it like any other share, and reads it before.
-import { canonicalJson, isRecord, wantWords, type RequestView, type WireId } from "@kitshn/core/client";
+import {
+  ANY_COMMAND,
+  canonicalJson,
+  isRecord,
+  wantWords,
+  type RequestView,
+  type WireId,
+} from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -35,18 +42,16 @@ const TIMES = {
 } as const;
 type Time = keyof typeof TIMES;
 /** What a share covers besides this one request, when that is whatever the caller sends next. null: its words say all. */
-function anyOf({ op, command, caller }: RequestView): { what: string; can: string; more?: string } | null {
-  const more = caller.startsWith("repo:") && {
-    more: "That counts for each later run of any workflow on its trusted branches and tags.",
-  };
+function anyOf({ op, command }: RequestView): { what: string; can: string } | null {
+  if (Object.hasOwn(ANY_COMMAND, op)) return { what: "command", can: ANY_COMMAND[op]! };
   // A service comes with a command of its own, so it is more than its files.
   if (command && !op.startsWith("action."))
     return command.query
-      ? { what: "query", can: "run any query on", ...more }
-      : { what: "command", can: "run any command on", ...more };
+      ? { what: "query", can: "run any query on" }
+      : { what: "command", can: ANY_COMMAND["exec.run"]! };
   // Not by the name of the plugin: `service.stop` and `cf-app.logs` publish nothing.
   return wantWords(op, { kind: "card" }) === wantWords("release.deploy", { kind: "card" })
-    ? { what: "files", can: "publish any files to", ...more }
+    ? { what: "files", can: "publish any files to" }
     : null;
 }
 /** The words name the one Action, because another one of the card still asks. */
@@ -218,6 +223,9 @@ function Give(props: {
   }, [time]);
   const endsAt = review?.endsAt ?? Math.min(Date.now() + TIMES[time].ms, offer.expiresAt);
   const until = clock(endsAt);
+  const later = request.caller.startsWith("repo:")
+    ? ["That counts for each later run of any workflow on its trusted branches and tags."]
+    : [];
   const words = `${who} can ${any ? any.can : canDo(request.op)} ${target}`;
   const others = request.rows.filter((row) => row.kind === "approval" && !row.actions.includes("approve"));
 
@@ -286,7 +294,7 @@ function Give(props: {
                 tone: "coral",
                 lines: [
                   `${words}, not only ${any.what === "files" ? "these" : "this one"}, until ${until}.`,
-                  ...(any.more ? [any.more] : []),
+                  ...later,
                 ],
               },
             ]
@@ -294,7 +302,7 @@ function Give(props: {
       }
       changes={[
         ...news.map(plain),
-        ...(any ? [] : [`${words} until ${until}, as often as needed.`]),
+        ...(any ? [] : [`${words} until ${until}, as often as needed.`, ...later]),
         ...(others.length
           ? [
               `You are not asked again until then. ${new Intl.ListFormat("en").format(others.map(({ label }) => plain(label)))} still ${others.length === 1 ? "approves" : "approve"} each time.`,

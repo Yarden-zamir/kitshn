@@ -41,6 +41,8 @@ export interface PolicyCall {
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
   readonly requestedWire?: PolicyGrant;
+  /** The caller goes on alone, so a share that asks anybody else does not count. */
+  readonly alone?: boolean | undefined;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
   /** Only server-validated evidence for this exact operation and effects. */
@@ -133,6 +135,7 @@ export function buildWirePolicy(
       const choices: WirePath[] = [];
       for (const wireId of ids) {
         const rows = unionRequirements(conditions.get(wireId)!);
+        if (call.alone && rows.some(({ kind }) => kind !== "verification")) continue;
         const pending: WireRequirement[] = [];
         let available = true;
         for (const row of rows) {

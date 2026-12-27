@@ -5,6 +5,7 @@ import {
   principalOf,
   VERIFIERS,
   buildGraph,
+  keepRequirements,
   getLeaf,
   hasCapability,
   showValue,
@@ -329,12 +330,11 @@ function graphs(sql: SqlStorage) {
 
 function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
-  recordings.set(graph, {
-    wires: rows.recorded,
-    requirements: new Map(
-      rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
-    ),
-  });
+  const requirements = new Map(
+    rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
+  );
+  recordings.set(graph, { wires: rows.recorded, requirements });
+  keepRequirements(graph, requirements);
   return graph;
 }
 

@@ -212,6 +212,16 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
 };
 
+/**
+ * What somebody can do who may call one of these as often as they like, before the name of its target: their words do not
+ * say that it can be any command.
+ */
+export const ANY_COMMAND: Readonly<Record<string, string>> = {
+  "exec.run": "run any command on",
+  "exec.ssh": "open a terminal and run any command on",
+  "actions.configure": "set up any command as an Action of",
+};
+
 /** For an operation of an outside plugin: its name never shows. */
 const OTHER: OpWords = ["change", "changed"];
 

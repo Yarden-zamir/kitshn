@@ -192,6 +192,33 @@ it.each([
   for (const words of saysNot) expect(red).not.toContain(words);
   expect(screen.getByRole("button", { name: "Share for 15 min" })).toBeTruthy();
 });
+it.each([
+  ["actions.configure", "agent can set up any command as an Action of shop, not only this one, until"],
+  ["exec.ssh", "agent can open a terminal and run any command on shop, not only this one, until"],
+])("says first that a share for %s can be any command, and takes 15 minutes", async (op, says) => {
+  // Neither of them comes with a command.
+  show(answers(), request(op));
+  await open();
+  expect((await screen.findByRole("region", { name: "Any command" })).textContent).toContain(says);
+  expect(screen.getByRole("button", { name: "Share for 15 min" })).toBeTruthy();
+});
+it.each(["action.backup", "compose.restart"])(
+  "says that %s counts for each later run of a repository",
+  async (op) => {
+    const command = { argv: ["x"], facts: [], variables: [], input: "none" };
+    const more = op.startsWith("action.") ? { command } : {};
+    show(answers(), request(op, { caller: "repo:acme/shop", ...more }));
+    await open();
+    await screen.findByText(/^That counts for each later run of any workflow/);
+    expect(screen.queryByText(/^Any /)).toBeNull();
+  },
+);
+it("says nothing about workflows for an agent", async () => {
+  show(answers(), request("compose.restart"));
+  await open();
+  await screen.findByText(/as often as needed/);
+  expect(document.body.textContent).not.toContain("workflow");
+});
 it("names the one Action that the share is for", async () => {
   const command = { argv: ["make", "backup"], facts: [], variables: [], input: "none" };
   show(answers(), request("action.backup", { command }));

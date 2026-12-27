@@ -60,6 +60,8 @@ export type Operation = {
   target: string;
   completion: FrozenAsk["completion"];
   requestedWire?: PolicyGrant;
+  /** `PolicyCall.alone` */
+  alone?: boolean;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
   /**
@@ -189,6 +191,7 @@ export function index(source: Source, trustVersion: string) {
     const base = {
       caller,
       requirements: spec.requirements,
+      alone: operation.alone,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire } : {}),
       verified: () => false,
