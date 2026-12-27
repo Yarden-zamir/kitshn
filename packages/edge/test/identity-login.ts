@@ -3,7 +3,7 @@
 import "../src/v3/identity/browser-ceremony.ts";
 import { Refused } from "../src/v3/identity/session.ts";
 import { type PushTarget } from "../src/v3/kernel/push.ts";
-import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { CLIENT_HEADER, CLIENT_VERSION, KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -129,7 +129,10 @@ export async function fixture(state: DurableObjectState) {
     const r = await post("capabilities", { version: 1 });
     expect(r.status).toBe(200);
     if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
-    else headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
+    else {
+      headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
+      headers[CLIENT_HEADER] = `cli/${CLIENT_VERSION}`;
+    }
     const op = (name: string, body: unknown, parent?: string, request = "first") =>
       post("/op/" + name, body, {
         "Kitshn-Identity": "1",

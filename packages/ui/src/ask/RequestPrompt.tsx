@@ -4,8 +4,10 @@ import {
   visibleText,
   DATA_WORDS,
   lastsAnHour,
+  leftOutShares,
   lookMs,
   programName,
+  requestEnd,
   scriptLines,
   wantWords,
   wentAhead,
@@ -42,7 +44,7 @@ import {
   warningsOf,
 } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
-import { countdown, ends, runNeedsYou, runText } from "./model.ts";
+import { countdown, runNeedsYou } from "./model.ts";
 import "./request.css";
 
 export interface RequestPromptProps {
@@ -71,23 +73,6 @@ const labels: Record<RequestAction, string> = {
   verify: "Verify",
   attest: "Sign check",
 };
-const outcomes = {
-  ready: "Everybody approved. It goes ahead as soon as the one who asked sends it again.",
-  consumed: "Everybody approved, and it went ahead.",
-  expired: "Nobody answered in time, so nothing happened.",
-  stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
-  cancelled: "It was taken back, so nothing happened.",
-  denied: "Somebody denied it, so nothing happened.",
-};
-const codeText = (op: string, code: NonNullable<RequestView["code"]>): string => {
-  const who = op === "device.invite" ? "device" : "computer";
-  return {
-    open: `Everybody approved. No ${who} has used the code yet.`,
-    used: `Everybody approved, and a ${who} used the code.`,
-    ended: `Everybody approved, but the code ended before a ${who} used it.`,
-  }[code];
-};
-const NOT_THEIRS = "The person whose name it has did not send it";
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
   verification: ["verify"],
@@ -198,30 +183,8 @@ function Review(props: RequestPromptProps) {
   const [disowning, disown] = useState(false);
   const locked = useRef(false);
   const ended =
-    request.state !== "pending"
-      ? request.run
-        ? runText(request.run)
-        : request.ran
-          ? [
-              request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
-              request.why ?? (request.ran === "refused" ? "The next call asks again." : undefined),
-            ]
-              .filter(Boolean)
-              .join(" ")
-          : request.takenBackBy
-            ? `${request.takenBackBy} took it back, so nothing happened.`
-            : request.disowned && request.state === "cancelled"
-              ? `${NOT_THEIRS}, so nothing happened.`
-              : request.endedByPause
-                ? "It ended with a Pause, so nothing happened. It can be asked again."
-                : request.code
-                  ? codeText(request.op, request.code)
-                  : outcomes[request.state]
-      : now >= request.expiresAt
-        ? outcomes.expired
-        : !(now < validThrough(request))
-          ? "Verification expired. Refresh the request."
-          : null;
+    requestEnd(request, now) ??
+    (now < validThrough(request) ? null : "Verification expired. Refresh the request.");
 
   async function respond(response: RequestResponse) {
     if (locked.current || !(Date.now() < validThrough(request))) return;
@@ -256,6 +219,7 @@ function Review(props: RequestPromptProps) {
       : {}),
   };
   const bare = request.rows.find((row) => row.without === "shares");
+  const leftOut = leftOutShares(request, ended !== null);
   const access = accessText(bare ? "none" : decision.access, request.op);
   const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
@@ -287,8 +251,7 @@ function Review(props: RequestPromptProps) {
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
       ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
       : null;
-  const outcome =
-    ended && request.disowned && !ended.includes(NOT_THEIRS) ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
+  const outcome = ended ?? waits;
   const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"
@@ -362,20 +325,16 @@ function Review(props: RequestPromptProps) {
       }
       musts={[
         // The rest of the page still says what the recipe asked for.
-        ...(bare
-          ? [
+        ...(leftOut === null
+          ? []
+          : [
               {
                 title: "Without the shares",
                 icon: "lock" as const,
                 tone: "plain" as const,
-                lines: [
-                  ended
-                    ? `${plain(bare.label)} left out the shares. ${request.state === "consumed" ? "The app came without them, so what this page says about them did not happen." : ""}`.trim()
-                    : `${plain(bare.label)} leaves out the shares, so the app comes without them, whatever this page says about them.`,
-                ],
+                lines: [plain(leftOut)],
               },
-            ]
-          : []),
+            ]),
         ...(hasRows(decision)
           ? [
               inputsOf(decision),

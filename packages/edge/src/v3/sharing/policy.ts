@@ -463,6 +463,12 @@ export function prepare(
       );
       if (!old && wire.targetKind === "room")
         say(`This also covers what somebody puts into ${on(wire)} later.`);
+      const isGroup = (id: MemberId) =>
+        id !== KERNEL_SETS.signedIn.id &&
+        input.members.some((member) => member.id === id && member.kind === "set");
+      if (isGroup(wire.who)) say(`Later members of ${name(wire.who)} get this access too.`);
+      for (const id of new Set(approvers.filter(isGroup)))
+        say(`Later members of ${name(id)} can approve its requests too.`);
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }

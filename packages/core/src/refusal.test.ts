@@ -12,6 +12,7 @@ const refusal = (reason: string) =>
     approvers: [who],
     by: "you",
     devices: ["trusted device"],
+    link: "https://kit.example.com/ask/one",
     passkey: null,
     predicate: "built",
     problem: "Not here.",

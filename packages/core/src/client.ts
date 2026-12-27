@@ -30,6 +30,8 @@ export * from "./code-change.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
 export * from "./script.ts";
+export * from "./command-page.ts";
+export * from "./request-end.ts";
 export * from "./op-words.ts";
 export * from "./connected-apps.ts";
 export * from "./jobs.ts";

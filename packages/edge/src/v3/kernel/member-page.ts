@@ -5,6 +5,11 @@ import {
   KITSHN_ROOM_ID,
   LEADS_TO_EVERYTHING,
   atLeast,
+  buildGraph,
+  canUsePasskey,
+  coversGrant,
+  effectiveWires,
+  isApprover,
   cardTarget,
   roomTarget,
   childrenOf,
@@ -33,7 +38,7 @@ import { changeText } from "@kitshn/core/change-text";
 import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
-import { approvalsOf, permission } from "./asks.ts";
+import { approvalsOf, permission, requirementsOf } from "./asks.ts";
 import { movedLogin, type RowPatch } from "./changes.ts";
 import { cardTitle, findLeaf, nameOf, namedGraph, reviewGraph, serviceTokenIdOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
@@ -297,6 +302,154 @@ function newFor(plan: Pick<Plan, "graph" | "before" | "after">, who: MemberId, a
       (wire) => approvalsOf(plan.graph, wire).some(({ memberId }) => has.has(memberId) && !had.has(memberId)),
     ),
   };
+}
+
+/**
+ * Who can approve requests through this share for `approval`, with the people as they are `then` (`aloneMap`): they are in
+ * it, may do it for somebody who asks, and hold themselves what the share gives. `some`: whoever holds only a part of it.
+ */
+function approversOf(
+  then: Graph,
+  wire: Wire,
+  { memberId, self }: ReturnType<typeof approvalsOf>[number],
+  now: number,
+): { readonly all: readonly MemberId[]; readonly some: boolean } {
+  const askers = loginsOf(then.members, wire.who);
+  const may = loginsOf(then.members, memberId).filter((leaf) =>
+    askers.some((asker) => isApprover(then, leaf, memberId, asker, self)),
+  );
+  const verifies = (leaf: MemberId) => {
+    const member = then.members.get(leaf);
+    return member?.kind === "leaf" && canUsePasskey(member.verifier);
+  };
+  const held = effectiveWires(then, targetOf(then, wire.targetId)).filter((each) => isActive(each, now));
+  return {
+    all: may.filter((leaf) =>
+      coversGrant(
+        then,
+        leaf,
+        { ...wire, endsAt: now },
+        now,
+        ({ needsPasskey }) => !needsPasskey || verifies(leaf),
+      ),
+    ),
+    some: may.some((leaf) =>
+      held.some((each) => leavesOf(then, each.who).has(leaf) && (!each.needsPasskey || verifies(leaf))),
+    ),
+  };
+}
+/** The map with these people, and only with the shares that let somebody act alone. */
+const aloneMap = (graph: Graph, members: Members): Graph =>
+  buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    // Whoever is deleted can still stand in a group here.
+    members: [...members.values()].map((member) =>
+      member.kind === "set"
+        ? { ...member, memberIds: member.memberIds.filter((id) => members.has(id)) }
+        : member.kind === "identity"
+          ? { ...member, leafIds: member.leafIds.filter((id) => members.has(id)) }
+          : member,
+    ),
+    wires: [...graph.wires.values()].filter(
+      (wire) =>
+        members.has(wire.who) &&
+        (requirementsOf(graph, wire)?.every(({ kind }) => kind === "verification") ?? wire.asks === null),
+    ),
+  });
+
+/**
+ * Who of them can no longer approve something, and whether somebody else still can. Fewer people then watch those shares,
+ * so it never folds.
+ */
+function stopLines(
+  { graph, before, after }: Pick<Plan, "graph" | "before" | "after">,
+  who: readonly MemberId[],
+  sees: Sees,
+  now: number,
+): readonly AskLine[] {
+  const name = nameIn(graph, before);
+  const lost = who.flatMap((id) => {
+    const had = holdersOf(before, id);
+    // Whoever is deleted can still stand in a group here.
+    const has = after.has(id) ? holdersOf(after, id) : new Set<MemberId>();
+    const own = personOf({ before }, id);
+    // An agent or a device never approves for its own person.
+    const member = before.get(id);
+    const alone = member?.kind === "leaf" && member.verifier !== "person";
+    return dutiesOf(graph, had, now).flatMap((wire) => {
+      const theirs = approvalsOf(graph, wire).filter(({ memberId }) => had.has(memberId));
+      const ends = theirs.filter(({ memberId }) => !has.has(memberId));
+      // Nobody loses what they could never give.
+      const could =
+        (!alone && ends.some(({ self }) => self)) ||
+        loginsOf(before, wire.who).some((login) => !own.includes(login));
+      // Whoever still gives another approval of the share goes on, but the group has one person less.
+      return ends.length > 0 && could ? [{ id, wire, ends, whole: ends.length === theirs.length }] : [];
+    });
+  });
+  if (lost.length === 0) return [];
+  const stopped = lost.filter(({ whole }) => whole);
+  const wiresIn = (some: typeof lost) => new Set(some.map(({ wire }) => wire));
+  const groups = [...new Set(lost.flatMap(({ ends }) => ends.map(({ memberId }) => memberId)))];
+  const of = (id: MemberId) => lost.filter(({ ends }) => ends.some(({ memberId }) => memberId === id));
+  const then = aloneMap(graph, after);
+  return [
+    ...(stopped.length === 0
+      ? []
+      : [
+          line.power(
+            said`${named(
+              stopped.map(({ id }) => id),
+              name,
+              ["person", "people"],
+              undefined,
+              undefined,
+              NAMED,
+            )!} can no longer approve requests for: ${placesOf(graph, [...wiresIn(stopped)], sees)!}`.text,
+          ),
+        ]),
+    ...groups.flatMap((id) => {
+      const parts = of(id).filter(({ whole }) => !whole);
+      const less = new Set(parts.map((each) => each.id)).size;
+      const wires = [...wiresIn(of(id))];
+      const each = wires.map((wire) =>
+        approversOf(
+          then,
+          wire,
+          approvalsOf(graph, wire).find(({ memberId }) => memberId === id)!,
+          now,
+        ),
+      );
+      const rest = each[0]!.all.filter((login) => each.every(({ all }) => all.includes(login)));
+      return [
+        ...(less === 0
+          ? []
+          : [
+              line.power(
+                said`${name(id)} has ${many(less, "person", "people")} less to approve requests for: ${placesOf(graph, [...wiresIn(parts)], sees)!}`
+                  .text,
+              ),
+            ]),
+        line.power(
+          (rest.length > 0
+            ? said`In ${name(id)}, these can still approve them: ${named(rest, name, ["person", "people"], undefined, undefined, NAMED)!}`
+            : each.some(({ some }) => some)
+              ? said`Nobody else in ${name(id)} can approve all of them.`
+              : said`Nobody else in ${name(id)} can approve them.`
+          ).text,
+        ),
+      ];
+    }),
+    ...[...wiresIn(stopped)]
+      .filter((wire) => sees(targetOf(graph, wire.targetId)))
+      .map((wire) =>
+        line.detail(
+          said`No longer approves for ${placeName(graph)(wire.targetId)}: requests of ${nameOf(graph, wire.who)}`
+            .text,
+        ),
+      ),
+  ];
 }
 
 /**
@@ -807,6 +960,14 @@ export function undoLines(
     );
   }
   for (const split of splitsOf(plan)) lines.push(...apartLines(split, sees, now));
+  lines.push(
+    ...stopLines(
+      plan,
+      loginsIn(before).map(({ id }) => id),
+      sees,
+      now,
+    ),
+  );
   const add = (text: Said) => lines.push(line.change(text.text));
   for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(map), before)(id)}`);
   for (const { member, was, joins, leaves } of differences(before, after)) {
@@ -985,8 +1146,10 @@ export function memberLines(
               .text,
           ),
         );
+      const stops = stopLines(plan, plan.leaves, sees, now);
       lines.push(
-        line.change(losesText(who, plan.leaves.length, gone)),
+        ...stops,
+        ...(gone === null && stops.length > 0 ? [] : [line.change(losesText(who, plan.leaves.length, gone))]),
         ...termsOf(plan.graph, new Set(lose), sees),
       );
     }
@@ -1023,13 +1186,20 @@ export function memberLines(
   // The logins of one account go on without each other.
   const account = plan.graph.identityOf.get(id);
   const others = account === undefined ? [] : loginsOf(plan.before, account).filter((each) => each !== id);
+  // Whoever is in a deleted group stays, without what the group gave.
+  const stops = stopLines(plan, member?.kind === "set" ? inside : [id], sees, now);
   return [
     ...lines,
-    line.change(
-      member?.kind === "set" && inside.length === 0
-        ? said`Nobody is in it. Its shares end: ${gone ?? said`none`}`.text
-        : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
-    ),
+    ...stops,
+    ...(gone === null && stops.length > 0
+      ? []
+      : [
+          line.change(
+            member?.kind === "set" && inside.length === 0
+              ? said`Nobody is in it. Its shares end: ${gone ?? said`none`}`.text
+              : losesText(who, member?.kind === "set" ? inside.length : 1, gone),
+          ),
+        ]),
     ...(events > 0 ? [line.change(said`What they set up stops: ${many(events, "event")}`.text)] : []),
     ...appsEnd(sql, plan.before, plan.after, now),
     ...(others.length > 0
