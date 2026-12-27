@@ -161,13 +161,20 @@ it.each([
     {},
     "Any files",
     ["agent can publish any files to shop, not only these, until"],
-    ["Each later run"],
+    ["each later run"],
   ],
   [
     "release.deploy",
     { caller: "repo:acme/shop" },
     "Any files",
-    ["not only these", "Each later run of its workflow publishes without asking."],
+    ["not only these", "each later run of any workflow"],
+    [],
+  ],
+  [
+    "service.apply",
+    { command: { argv: ["serve"], service: true, facts: [], variables: [], input: "none" } },
+    "Any command",
+    ["agent can run any command on shop, not only this one"],
     [],
   ],
   [
@@ -210,4 +217,28 @@ it("promises no time that the share of the caller does not have", async () => {
   await open();
   await screen.findByRole("button", { name: /^Share until / });
   expect(screen.queryByRole("button", { name: "Share for 1 hour" })).toBeNull();
+});
+
+it.each([
+  "cf-app.teardown",
+  "service.stop",
+  "service.logs",
+  "cf-app.logs",
+  "release.rollback",
+  "deploy.recipe_read",
+])("says no word of files for %s", async (op) => {
+  show(answers(), request(op));
+  await open();
+  await screen.findByText(/You are not asked|Nobody is asked/);
+  expect(document.body.textContent).not.toContain("any files");
+});
+it("does not say that a run asks nobody while dana still approves", async () => {
+  const rows = [
+    ...request("x").rows,
+    { id: "b", kind: "approval", label: "dana", actions: [], answered: false },
+  ];
+  show(answers(), request("release.deploy", { caller: "repo:acme/shop", rows }));
+  await open();
+  await screen.findByText(/dana still approves each time/);
+  expect(document.body.textContent).not.toContain("without asking");
 });

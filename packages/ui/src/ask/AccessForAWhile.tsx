@@ -7,7 +7,6 @@ import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import type { IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
-import { isDeploy } from "./consequences.ts";
 import { reasonFor } from "./identity.ts";
 import { namesOf } from "./RequestPrompt.tsx";
 import { plain } from "./RequestText.tsx";
@@ -33,16 +32,18 @@ const TIMES = {
 type Time = keyof typeof TIMES;
 /** What a share covers besides this one request, when that is whatever the caller sends next. null: its words say all. */
 function anyOf({ op, command, caller }: RequestView): { what: string; can: string; more?: string } | null {
-  if (isDeploy(op))
-    return {
-      what: "files",
-      can: "publish any files to",
-      ...(caller.startsWith("repo:") && { more: "Each later run of its workflow publishes without asking." }),
-    };
-  if (!command || op.startsWith("action.")) return null;
-  return command.query
-    ? { what: "query", can: "run any query on" }
-    : { what: "command", can: "run any command on" };
+  const more = caller.startsWith("repo:") && {
+    more: "That counts for each later run of any workflow on its trusted branches and tags.",
+  };
+  // A service comes with a command of its own, so it is more than its files.
+  if (command && !op.startsWith("action."))
+    return command.query
+      ? { what: "query", can: "run any query on", ...more }
+      : { what: "command", can: "run any command on", ...more };
+  // Not by the name of the plugin: `service.stop` and `cf-app.logs` publish nothing.
+  return wantWords(op, { kind: "card" }) === wantWords("release.deploy", { kind: "card" })
+    ? { what: "files", can: "publish any files to", ...more }
+    : null;
 }
 /** The words name the one Action, because another one of the card still asks. */
 const canDo = (op: string) =>
