@@ -2959,14 +2959,7 @@ function askOne(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
-        ...(call.share
-          ? {
-              subjects: [
-                ...call.share.who.flatMap((who) => ("memberId" in who ? [who.memberId] : [])),
-                ...(call.share.asks ? [call.share.asks] : []),
-              ],
-            }
-          : {}),
+        ...(call.share ? { subjects: peopleOf(call.share) } : {}),
         ...(review ? { oneUse: true, review } : {}),
         ...(call.joins ? { subjects: call.joins() } : {}),
         ...(call.gains ? { gaining: call.gains() } : {}),
@@ -3966,6 +3959,12 @@ const askerOf = (ask: store.Ask, spec: AskSpec): Caller => ({
   ask: NO_ASK_HINT,
   plugin: null,
 });
+
+/** Whom a share names. A request ends when one of them is another person, also where its page hides the address. */
+export const peopleOf = ({ who, asks }: Pick<Share, "who" | "asks">): MemberId[] => [
+  ...who.flatMap((each) => ("memberId" in each ? [each.memberId] : [])),
+  ...(asks ? [asks] : []),
+];
 
 /**
  * Whether the approval of a share can make it (`approval/takes-effect`). The call of a button or of a pull request has a

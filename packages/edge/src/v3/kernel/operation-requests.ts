@@ -101,6 +101,7 @@ import {
   type Caller,
   type Gated,
   PAUSED_ASK_MESSAGE,
+  peopleOf,
   refused,
 } from "./op.ts";
 
@@ -538,6 +539,10 @@ export function gateSeveral(
       ),
       ...recipeLine(op, asks),
     ],
+    ...(call.share ? { subjects: peopleOf(call.share) } : {}),
+    ...(call.wireChange
+      ? { subjects: peopleOf({ who: [{ memberId: call.wireChange.who }], asks: call.wireChange.asks }) }
+      : {}),
     ...(call.joins ? { subjects: call.joins() } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),

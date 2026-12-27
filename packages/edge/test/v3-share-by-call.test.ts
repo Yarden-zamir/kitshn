@@ -74,7 +74,7 @@ describe("a share by a call", () => {
       };
       expect(wiresOf(f)).toEqual([made]);
       // A command line that waits sends the call again then, also one from before.
-      expect(approvalDecision(await status(f, id), id, op)).toBe("retryExact");
+      expect(approvalDecision(await status(f, id), id, op)).toBe("done");
       const again = await f.op("bot", op, call);
       expect(again).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
       expect(await f.op("bot", op, call)).toEqual(again);
