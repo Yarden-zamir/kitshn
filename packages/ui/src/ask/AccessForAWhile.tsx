@@ -8,7 +8,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import type { IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
 import { reasonFor } from "./identity.ts";
-import { namesOf } from "./RequestPrompt.tsx";
+import { namesOf, readOf } from "./RequestPrompt.tsx";
 import { plain } from "./RequestText.tsx";
 
 export interface ForAWhile {
@@ -64,6 +64,13 @@ const isOffer = (value: unknown): value is Offer =>
   Number.isInteger(value["expiresAt"]) &&
   isRecord(value["scope"]);
 
+/** Without an offer the request is as always, so a failed read says nothing. */
+const offerOf = (source: ForAWhile, request: string) =>
+  source.offer(request).then(
+    ({ offer, revision }) => (isOffer(offer) && typeof revision === "string" ? { ...offer, revision } : null),
+    () => null,
+  );
+
 /** `note`: under the buttons of the request. `page`: in place of the request, once somebody wants to give the share. */
 export function useAccessForAWhile(
   source: ForAWhile | undefined,
@@ -71,52 +78,57 @@ export function useAccessForAWhile(
   /** The share is there, or waits for others: what to say on the request. */
   onDone: (notice: string) => void,
 ): { readonly note: ReactNode; readonly page: ReactNode } {
-  const [offer, setOffer] = useState<
-    (Offer & { readonly request: string; readonly revision: string }) | null
-  >(null);
-  const [open, setOpen] = useState(false);
-  /** A change of the map makes an offer too old, so each look at the page starts from a new one. */
-  const [look, setLook] = useState(0);
   const mine = request?.state === "pending" && request.rows.some((row) => row.actions.includes("approve"));
-  const id = mine ? request.id : null;
+  /** The request as it was when kitshn made the offer. Another version of it gets another offer. */
+  const about = mine ? readOf(request) : null;
+  const [state, setState] = useState<{
+    readonly about: string;
+    readonly source: ForAWhile;
+    readonly offer: Offer & { readonly revision: string };
+    readonly page: "closed" | "opening" | "open";
+  } | null>(null);
   useEffect(() => {
-    setOffer(null);
-    setOpen(false);
-    if (id === null || !source) return;
+    setState(null);
+    if (about === null || !request || !source) return;
     let gone = false;
-    // Without an offer the request is as always, so a failed look says nothing.
-    source.offer(id).then(
-      ({ offer, revision }) => {
-        if (!gone && isOffer(offer) && typeof revision === "string")
-          setOffer({ ...offer, request: id, revision });
-      },
-      () => {},
-    );
+    void offerOf(source, request.id).then((offer) => {
+      if (!gone) setState(offer && { about, source, offer, page: "closed" });
+    });
     return () => void (gone = true);
-  }, [id, source, look]);
-  if (!offer || !source || !request || offer.request !== request.id) return { note: null, page: null };
+  }, [about, source]);
+  if (!state || !request || state.about !== about || state.source !== source)
+    return { note: null, page: null };
+  const { offer, page } = state;
+  /** Each change of the map makes an offer too old, so the page starts from a new one. */
+  async function open(before: NonNullable<typeof state>) {
+    const opening = { ...before, page: "opening" } as const;
+    setState(opening);
+    const offer = await offerOf(before.source, request!.id);
+    // Without a new one the check of the share says what is wrong with the old one.
+    setState((now) => (now === opening ? { ...opening, offer: offer ?? opening.offer, page: "open" } : now));
+  }
   return {
     note: (
       <div className="decision-again">
         <span className="muted">Asked for the {ordinal(offer.count)} time today.</span>
-        <Button size="sm" onClick={() => setOpen(true)}>
+        <Button size="sm" disabled={page === "opening"} onClick={() => void open(state)}>
           Give access for a while…
         </Button>
       </div>
     ),
-    page: open ? (
-      <Give
-        offer={offer}
-        request={request}
-        source={source}
-        onClose={() => setLook(look + 1)}
-        onDone={(notice) => {
-          setOpen(false);
-          setOffer(null);
-          onDone(notice);
-        }}
-      />
-    ) : null,
+    page:
+      page === "open" ? (
+        <Give
+          offer={offer}
+          request={request}
+          source={source}
+          onClose={() => setState({ ...state, page: "closed" })}
+          onDone={(notice) => {
+            setState(null);
+            onDone(notice);
+          }}
+        />
+      ) : null,
   };
 }
 

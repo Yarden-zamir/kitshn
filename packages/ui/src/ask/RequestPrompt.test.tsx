@@ -2,6 +2,7 @@ import { line, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
+import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt, requestWords } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
@@ -967,6 +968,88 @@ it("keeps Approve when somebody else approves in the meantime", async () => {
   await enabled("Approve once");
   await act(async () => click("Approve once"));
   expect(source.respond).toHaveBeenCalledOnce();
+});
+
+/** The third request for the same thing, so kitshn offers a share for a while. */
+function offering() {
+  const made = fixture();
+  const scope = { who: "builder", targetKind: "card", targetId: "blog", level: "control", ops: ["deploy"] };
+  const share = {
+    viewer: account.member as never,
+    review: vi.fn(async (proposal: Proposal) => ({
+      proposal,
+      reviewKey: "k",
+      effects: ["Builder can deploy"],
+    })),
+    commit: vi.fn(async () => "committed" as const),
+    status: vi.fn(async () => "committed" as const),
+  };
+  const offer = vi.fn(async () => ({
+    revision: "v1",
+    offer: { count: 3, expiresAt: Date.now() + 24 * 3600_000, scope: { ...scope, requirements: [] } },
+  }));
+  // The Worker sends each list anew.
+  made.source.load.mockImplementation(async () => ({ ...account, requests: [structuredClone(request)] }));
+  return { ...made, offer, source: { ...made.source, forAWhile: { offer, share: () => share } } };
+}
+
+it("leaves an open request as it is while the map changes, and asks for no other offer", async () => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Give access for a while…");
+  await enabled("Approve once");
+  const button = approve()!;
+  button.focus();
+  for (let change = 0; change < 20; change++) {
+    const list = Promise.withResolvers<Awaited<ReturnType<RequestSource["load"]>>>();
+    source.load.mockReturnValueOnce(list.promise);
+    await refresh();
+    expect(approve()).toBe(button);
+    await act(async () => list.resolve({ ...account, requests: [structuredClone(request)] }));
+    expect(approve()).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(button.matches(":disabled, :disabled *")).toBe(false);
+  }
+  expect(source.load).toHaveBeenCalledTimes(21);
+  expect(offer).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the page of a share for a while open, with the time that the person picked", async () => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByText("Give access for a while…"));
+  const day = await screen.findByRole("button", { name: "24 hours" });
+  fireEvent.click(day);
+  for (let change = 0; change < 3; change++) await refresh();
+  expect(screen.getByRole("button", { name: "24 hours" })).toBe(day);
+  expect(day.getAttribute("aria-pressed")).toBe("true");
+  // One for the request, and one for the page.
+  expect(offer).toHaveBeenCalledTimes(2);
+});
+
+it.each(["request", "page of the share"])("shows at once what somebody else did, on the %s", async (on) => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  const button = await screen.findByText("Give access for a while…");
+  if (on !== "request") {
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "24 hours" });
+  }
+  const before = offer.mock.calls.length;
+  const changed = { ...request, effects: ["Delete the site"] };
+  source.load.mockResolvedValue({ ...account, requests: [changed] });
+  await refresh();
+  expect(screen.getByText(/request changed/i)).toBeTruthy();
+  expect(approve()).toBeNull();
+  expect(screen.queryByRole("button", { name: "24 hours" })).toBeNull();
+  // It stands where Approve was, so it rests first.
+  expect(screen.getByRole("button", { name: "Look again" }).matches(":disabled, :disabled *")).toBe(true);
+  expect(offer).toHaveBeenCalledTimes(before + 1);
+  source.load.mockResolvedValue({ ...account, requests: [{ ...changed, state: "denied" }] });
+  await refresh();
+  expect(screen.queryByText(/request changed/i)).toBeNull();
+  expect(screen.getByText(/denied/i)).toBeTruthy();
+  expect(offer).toHaveBeenCalledTimes(before + 1);
 });
 
 it("shows the way to the next request only after this one has a result", async () => {
