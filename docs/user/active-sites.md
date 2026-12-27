@@ -782,7 +782,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | What | Limit |
 | --- | --- |
 | Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
-| Value or row | 256 KiB of JSON |
+| Value or row | 256 KiB of JSON; at most 100 levels of lists and objects inside each other |
 | Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
 | List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
 | Queries | 32 per site, 500 rows per answer |

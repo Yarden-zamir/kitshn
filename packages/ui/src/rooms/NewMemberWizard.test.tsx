@@ -7,13 +7,14 @@ import {
   type OpResult,
   type RoomId,
 } from "@kitshn/core/client";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { DevicesSource } from "./devices.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
-import { emailError, NewMemberWizard, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
+import { emailError, newShare, NewMemberWizard, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
+import { WireEditor, type NewShare } from "./WireEditor.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -219,7 +220,7 @@ describe("NewMemberWizard", () => {
   });
 
   it("starts from the Access Matrix with the target pill, a draft Wire and its diff", async () => {
-    const { dialog } = setup({ initialTarget: roomTarget("games" as RoomId), initialLevel: "use" });
+    const { dialog } = setup({ initialShare: newShare(roomTarget("games" as RoomId), "use") });
     expect(within(dialog).getByText("For Games · USE")).toBeTruthy();
     await pick(dialog, /^Person/);
     await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");
@@ -229,9 +230,85 @@ describe("NewMemberWizard", () => {
     expect(diff.querySelector(".chip.diff-gain")?.textContent).toContain("alex");
   });
 
+  it("takes over everything that somebody chose in the share editor, up to the call", async () => {
+    const onNewMember = vi.fn<(share: NewShare) => void>();
+    const { unmount } = render(
+      <WireEditor
+        graph={buildGraph(demoGraph(NOW))}
+        target={roomTarget("games" as RoomId)}
+        wire={null}
+        level="use"
+        now={NOW}
+        memberIcon={() => "person"}
+        onSend={() => {}}
+        onNewMember={onNewMember}
+        onClose={() => {}}
+      />,
+    );
+    const form = within(document.body);
+    const press = (name: string | RegExp) => userEvent.click(form.getByRole("button", { name }));
+    // A passkey needs a person, so somebody chose one first and then thought again.
+    await userEvent.type(form.getAllByRole("searchbox")[0]!, "dana");
+    await userEvent.click(form.getAllByRole("button", { name: /^dana/ })[0]!);
+    await userEvent.click(form.getByText("Operations, approval and passkey"));
+    await press("+ exec.run");
+    await press("+ compose.logs");
+    await userEvent.click(form.getByLabelText("Needs a passkey"));
+    const asks = within(form.getByRole("group", { name: "Asks" }));
+    await userEvent.type(asks.getByRole("searchbox"), "dana");
+    await userEvent.click(asks.getAllByRole("button", { name: /^dana/ })[0]!);
+    await press("24h");
+    await userEvent.click(form.getByRole("button", { name: "+ Someone new…" }));
+    const [share] = onNewMember.mock.calls[0]!;
+    unmount();
+
+    const { dialog, store } = setup({ initialShare: share });
+    await pick(dialog, /^Person/);
+    await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Next: Grant access/ }));
+    const row = within(dialog).getByRole("listitem", { name: "Wire on Games" });
+    expect(within(row).getByText("exec.run, compose.logs · Approval by dana · Passkey")).toBeTruthy();
+    expect(within(row).getByText("24h")).toBeTruthy();
+    const before = Date.now();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Create & grant 1 Wire/ }));
+    await waitFor(() => expect(store.runBatch).toHaveBeenCalled());
+    const [{ input }] = store.runBatch.mock.calls[0]![0] as unknown as [{ input: Record<string, unknown> }];
+    expect(input).toMatchObject({
+      who: "new-1",
+      targetId: "games",
+      level: "use",
+      ops: ["exec.run", "compose.logs"],
+      needsPasskey: true,
+      asks: "dana",
+    });
+    expect(Number(input["endsAt"]) - before).toBeGreaterThanOrEqual(24 * 3_600_000);
+    expect(Number(input["endsAt"]) - before).toBeLessThan(24 * 3_600_000 + 10_000);
+  });
+
+  it("keeps the exact end, and says when a passkey cannot go with it", async () => {
+    const end = Date.now() + 5 * 3_600_000;
+    const { dialog, store } = setup({
+      initialShare: {
+        ...newShare(roomTarget("games" as RoomId)),
+        needsPasskey: true,
+        expiry: "custom",
+        end,
+      },
+    });
+    await pick(dialog, /^GitHub repo/);
+    await userEvent.type(within(dialog).getByLabelText("Repository (owner/name)"), "acme/web");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Next: Grant access/ }));
+    const row = within(within(dialog).getByRole("listitem", { name: "Wire on Games" }));
+    expect(row.getByRole("alert").textContent).toContain("this Wire asks for none");
+    expect(row.getByText(/^Ends /)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Create & grant 1 Wire/ }));
+    await waitFor(() => expect(store.runBatch).toHaveBeenCalled());
+    expect(store.runBatch.mock.calls[0]![0][0]!.input).toMatchObject({ endsAt: end, needsPasskey: false });
+  });
+
   it("lets only a person or a group with a person prove a passkey", async () => {
     const draft = async (kind: RegExp, fill: (dialog: HTMLElement) => Promise<void>) => {
-      const { dialog } = setup({ initialTarget: roomTarget("games" as RoomId) });
+      const { dialog } = setup({ initialShare: newShare(roomTarget("games" as RoomId)) });
       await pick(dialog, kind);
       await fill(dialog);
       await userEvent.click(within(dialog).getByRole("button", { name: /^Next: Grant access/ }));
@@ -263,7 +340,7 @@ describe("NewMemberWizard", () => {
       ...input,
       rooms: [...input.rooms, { id: "empty" as RoomId, parentRoomId: null, name: "Empty" }],
     };
-    const { dialog } = setup({ initialTarget: roomTarget("empty" as RoomId) }, empty);
+    const { dialog } = setup({ initialShare: newShare(roomTarget("empty" as RoomId)) }, empty);
     await pick(dialog, /^Person/);
     await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");
     await userEvent.click(within(dialog).getByRole("button", { name: /^Next: Grant access/ }));
@@ -273,7 +350,7 @@ describe("NewMemberWizard", () => {
   });
 
   it("keeps the made Member after a failed Wire and retries only the Wires that did not run", async () => {
-    const { dialog, store } = setup({ initialTarget: roomTarget("games" as RoomId) });
+    const { dialog, store } = setup({ initialShare: newShare(roomTarget("games" as RoomId)) });
     store.runBatch.mockResolvedValueOnce([
       ok({ wireId: "w1", changeId: "c2" }),
       { ok: false, error: { code: "refused", message: "Needs control on Sites." } },
