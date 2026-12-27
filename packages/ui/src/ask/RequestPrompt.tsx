@@ -61,6 +61,7 @@ export interface RequestPromptProps {
   readonly notice?: string;
 }
 
+export const WITHOUT_SHARES = "Make it, without the shares";
 const labels: Record<RequestAction, string> = {
   approve: "Approve once",
   deny: "Deny",
@@ -247,7 +248,8 @@ function Review(props: RequestPromptProps) {
         }
       : {}),
   };
-  const access = accessText(decision.access, request.op);
+  const bare = request.rows.find((row) => row.without === "shares");
+  const access = accessText(bare ? "none" : decision.access, request.op);
   const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
@@ -273,7 +275,6 @@ function Review(props: RequestPromptProps) {
   /** The person can close it or sign that login out, as long as one of them is left to do. */
   const disownable = foreign && (open || request.login.ended !== true);
   /** Nothing is left for this person, and others still have to answer. */
-  const bare = request.rows.find((row) => row.without === "shares");
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
@@ -350,8 +351,23 @@ function Review(props: RequestPromptProps) {
           )}
         </>
       }
-      musts={
-        hasRows(decision)
+      musts={[
+        // The rest of the page still says what the recipe asked for.
+        ...(bare
+          ? [
+              {
+                title: "Without the shares",
+                icon: "lock" as const,
+                tone: "plain" as const,
+                lines: [
+                  ended
+                    ? `${plain(bare.label)} left out the shares. ${request.state === "consumed" ? "The app came without them, so what this page says about them did not happen." : ""}`.trim()
+                    : `${plain(bare.label)} leaves out the shares, so the app comes without them, whatever this page says about them.`,
+                ],
+              },
+            ]
+          : []),
+        ...(hasRows(decision)
           ? [
               inputsOf(decision),
               ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
@@ -375,8 +391,8 @@ function Review(props: RequestPromptProps) {
                   : []),
               // The command above says these already.
               ...(request.command || stands ? [] : [inputsOf(decision)]),
-            ]
-      }
+            ]),
+      ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
         (stands || minutes !== null) && approvals.some((row) => row.choices.length > 0) ? (
@@ -396,14 +412,9 @@ function Review(props: RequestPromptProps) {
         total: approvals.length,
       }}
       notice={
-        (submission === "failed" && (
+        submission === "failed" && (
           <div role="alert">Response unconfirmed. Check the details before trying again.</div>
-        )) ||
-        (bare && !ended && (
-          <div role="status">
-            <RequestText value={bare.label} /> leaves out the shares, so the app comes without them.
-          </div>
-        ))
+        )
       }
       outcome={
         text
@@ -464,7 +475,7 @@ function Review(props: RequestPromptProps) {
         ...(row.choices.includes("approve") && canLeaveShares(request) && !bare
           ? [
               {
-                label: "Make it, without the shares",
+                label: WITHOUT_SHARES,
                 needsReading: true,
                 disabled: disowning,
                 run: () =>

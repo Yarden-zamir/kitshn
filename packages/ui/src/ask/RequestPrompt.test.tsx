@@ -550,7 +550,7 @@ it("offers that choice only for shares that are still there, and says who left t
     );
     const found = [
       screen.queryByRole("button", { name: /without the shares/ }),
-      screen.queryByText(/leaves out the shares/),
+      screen.queryByRole("region", { name: "Without the shares" }),
     ];
     unmount();
     return found.map((each) => each !== null);
@@ -559,6 +559,23 @@ it("offers that choice only for shares that are still there, and says who left t
   expect(only({ ...newApp(), op: "card.move" })).toEqual([false, false]);
   expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true]);
 });
+it.each([
+  ["pending", /^Without the sharesKim leaves out the shares, so the app comes without them/],
+  ["consumed", /^Without the sharesKim left out the shares\. The app came without them/],
+  ["expired", /^Without the sharesKim left out the shares\.$/],
+] as const)(
+  "says first that somebody left out the shares, above what they would open: %s",
+  (state, words) => {
+    const made = newApp({ answered: true, without: "shares" });
+    const lines = [{ text: "Anyone, also without a login, may open it.", kind: "public" as const }];
+    const view = { ...made, state, decision: { ...made.decision!, lines } };
+    render(<RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />);
+    const boxes = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
+    expect(boxes.indexOf("Without the shares")).toBeLessThan(boxes.indexOf("Open to the internet"));
+    expect(screen.getByRole("region", { name: "Without the shares" }).textContent).toMatch(words);
+    expect(screen.queryByText("Access forever")).toBeNull();
+  },
+);
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt

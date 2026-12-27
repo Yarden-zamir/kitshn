@@ -1044,6 +1044,103 @@ describe("a new app under a share that needs two approvals", () => {
       expect((await f.view("jo", id!))!.rows.every(({ answered }) => !answered)).toBe(true);
   });
 
+  // What leaving out the shares of a new app does to each kind of share, and to answers that come together.
+  const members = (f: Fixture) =>
+    f.sql
+      .exec("SELECT id FROM members ORDER BY id")
+      .toArray()
+      .map(({ id }) => id as string);
+  const ALL = {
+    room: "Garden",
+    wires: [
+      { who: { kind: "everyone" }, level: "view" },
+      { who: { kind: "email", email: "new@example.com" }, level: "use" },
+      { who: { kind: "member", name: "Team" }, level: "use" },
+      { who: { kind: "member", name: "acme/shop" }, level: "control" },
+      { who: { kind: "member", name: "attic" }, level: "use" },
+    ],
+  };
+  for (const without of [false, true])
+    scenario(`every kind of share, ${without ? "left out" : "given"}`, async (f) => {
+      machines(f, "attic");
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+      addMemberEdge(f.sql, "team", "kim");
+      f.changed();
+      const before = members(f);
+      const input = { suggest: ALL };
+      const { askId, error } = await ensure(f, "site", input);
+      expect(error).toBeUndefined();
+      if (without) expect(await approveWithout(f, "jo", askId!)).toMatchObject({ accepted: true });
+      else await f.approve("jo", askId);
+      await f.approve("owner", askId);
+      const { data } = await ensure(f, "site", input);
+      const added = members(f).filter((id) => !before.includes(id));
+      if (without) {
+        expect(wires(f)).toEqual([]);
+        expect(added).toEqual([]);
+      } else {
+        expect(wires(f)).toHaveLength(5);
+        expect(added).toHaveLength(1);
+      }
+      expect(data.skipped).toEqual(without ? ["the shares: an approver left them out"] : []);
+    });
+  scenario("a new app: two last answers at once, a second answer and a retry", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const answers = await Promise.all([approveWithout(f, "jo", askId!), f.approve("owner", askId)]);
+    expect(answers).toEqual([{ accepted: true }, { accepted: true }]);
+    const row = (await f.view("jo", askId!))!.rows.find(({ without }) => without)!;
+    for (const more of [{}, { without: "shares" }]) {
+      const response = { requestId: askId, rowId: row.id, nonce: "x", action: "approve", ...more };
+      expect(await f.identity("jo", "respond", { response })).toMatchObject({
+        error: { reason: "already-answered" },
+      });
+    }
+    // Two calls of the deployer at once make it once.
+    const made = await Promise.all([ensure(f, "site", input), ensure(f, "site", input)]);
+    expect(made.filter(({ data }) => data?.created === true)).toHaveLength(1);
+    expect(wires(f)).toEqual([]);
+  });
+  scenario("a new app: both leave them out, each on a page from before the other answer", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const [a, b] = await Promise.all([approveWithout(f, "jo", askId!), approveWithout(f, "owner", askId!)]);
+    expect([a, b]).toEqual([{ accepted: true }, { accepted: true }]);
+    expect(await ensure(f, "site", input)).toMatchObject({ ok: true });
+    expect(wires(f)).toEqual([]);
+  });
+  scenario("a new app: a push with another recipe after one left the shares out", async (f) => {
+    const { askId } = await ensure(f, "site", { suggest: everyone });
+    await approveWithout(f, "jo", askId!);
+    const next = await ensure(f, "site", {
+      suggest: everyone,
+      envSummary: [{ key: "T", kind: "secret", optional: false }],
+    });
+    const seen = (await f.view("owner", next.askId!))!;
+    // Everybody reads and answers the new one from the start, also jo.
+    expect(next.askId).not.toBe(askId);
+    expect(seen.rows.map(({ answered }) => answered)).toEqual([false, false]);
+  });
+  scenario(
+    "a new app: one of them approves again what the other one left out, by a removed share",
+    async (f) => {
+      const input = { suggest: everyone };
+      const { askId } = await ensure(f, "site", input);
+      await approveWithout(f, "jo", askId!);
+      // jo loses the right for a moment, so their answer counts no more, and they answer again.
+      f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      f.changed();
+      const less = await f.view("owner", askId!);
+      f.grant("garden", "jo", { id: "jo" });
+      f.changed();
+      const back = await f.view("owner", askId!);
+      expect([less?.state, back?.state]).toEqual([undefined, "stale"]);
+      const retry = await ensure(f, "site", input);
+      expect(retry.askId).not.toBe(askId);
+      expect((await f.view("owner", retry.askId!))!.rows.every(({ answered }) => !answered)).toBe(true);
+    },
+  );
+
   const computer = (f: Fixture, key: string) =>
     putCard(
       f.sql,
