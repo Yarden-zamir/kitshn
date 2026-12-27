@@ -108,6 +108,7 @@ import {
   commit,
   ordinaryWaits,
   pickApprover,
+  askedBefore,
   waitsForApp,
   spendApproval,
   recordApprovalGrants,
@@ -950,6 +951,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     cardId: CardId,
     releaseDigest: string | undefined,
     repoRun: ReturnType<typeof repoRunOf>,
+    several: DeployRequests | null | undefined,
     now: number,
   ) {
     const graph = loadGraph(sql);
@@ -968,12 +970,108 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       );
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
     const needs = [control(cardTarget(cardId)), control(cardTarget(placeId))];
+    const staysOnLan = workloadIngress(graph, card) === "lan";
+    const lanPort = card.capabilities.workload?.config["lanPort"];
+    const after = lost(
+      "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.",
+    );
+    const everyone = lanPort
+      ? [
+          line.open(
+            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
+          ),
+        ]
+      : [];
+    const write = async (claim: (at: number, current: Graph) => void) => {
+      const writeTime = Date.now();
+      const changeId = storage.transactionSync(() => {
+        if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
+        const current = loadGraph(sql);
+        const fresh = current.cards.get(cardId);
+        const workload = fresh?.capabilities.workload;
+        if (fresh === undefined || workload === undefined || machinePlace(fresh) !== placeId)
+          throw new PluginError("invalid", `${cardId} changed meanwhile. Run the deploy again.`);
+        if (!joinedMachine(current, placeId))
+          throw new PluginError(
+            "refused",
+            `A LAN workload needs a joined machine, and ${placeId} has not finished joining.`,
+          );
+        if (ownWorkloadIngress(fresh) === "lan") return null;
+        claim(writeTime, current);
+        const writer = new Writer(sql);
+        writer.capability(cardId, "workload", {
+          config: { ...workload.config, ingress: "lan" },
+          grantedBy: workload.grantedBy,
+        });
+        return commit(
+          sql,
+          writer,
+          caller.memberId,
+          `${ENSURE_OP} ${cardId}: ingress lan`,
+          writeTime,
+          null,
+          after.undo.lost,
+        );
+      });
+      if (changeId !== null) {
+        publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+        await config.scheduleReconcile();
+      }
+      return { cardId, created: false, placeId, roomId: null, skipped: [], ingress: "lan" as const };
+    };
+    const asks =
+      needs.some((need) => runs(graph, caller, need, now).verdict !== "run") &&
+      !askedBefore(sql, caller.memberId, ENSURE_OP, cardId);
+    const people = (of: readonly Requirement[]) => several?.readers(caller.memberId, of) ?? null;
+    const alone = (who: readonly MemberId[] | null) => new Set(who).size === 1;
+    /** What an approver of the other part can give, so nobody of another share is asked. */
+    const lent = alone(people(needs))
+      ? undefined
+      : needs.findLast((need, at) => {
+          const who = people([needs[1 - at]!]);
+          return (
+            who !== null &&
+            runs(graph, { memberId: caller.memberId }, need, now).verdict !== "run" &&
+            (alone(who) || people([need]) === null) &&
+            lends(lender(graph, caller.memberId, who), graph, need, now)
+          );
+        });
+    const requirements = needs.filter((need) => need !== lent);
+    if (asks && several && people(requirements)?.length) {
+      const hash = await askBinding(await config.askKey(), ENSURE_OP, {
+        cardId,
+        ingress: "lan",
+        placeId,
+        ...(releaseDigest ? { releaseDigest } : {}),
+      });
+      const gated = several.gate(caller, {
+        op: ENSURE_OP,
+        hash,
+        requirements,
+        ...(lent && { lent: [lent] }),
+        restartsRun: true,
+        after,
+        text: (names) => said`Serve ${names.card(cardId)} only on the network of ${names.card(placeId)}`.text,
+        inputs: (names) => [
+          line.decides(
+            staysOnLan
+              ? said`It stays on the network of ${names.card(placeId)}, also if this machine uses the tunnel again.`
+                  .text
+              : "Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
+          ),
+          ...everyone,
+        ],
+      });
+      if (!gated) throw new PluginError("refused", refusalSentence({ reason: "interrupted" }));
+      if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
+      return await write((at) => gated.use(at));
+    }
     const text =
       `${ENSURE_OP} ${cardId}: opt in to LAN ingress on machine ${placeId}; ` +
-      (workloadIngress(graph, card) === "lan"
+      (staysOnLan
         ? "keep this app on the LAN if the machine switches to tunnel ingress"
         : "remove Cloudflare DNS, Access and tunnel routes for this app") +
-      (card.capabilities.workload?.config["lanPort"]
+      (lanPort
         ? ". An Everyone Wire can open the LAN port on every machine address, including public addresses."
         : "");
     const gated = await gateDeployEnsure(storage, gateCaller(caller), {
@@ -982,61 +1080,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       text,
       bind: { ingress: "lan", placeId, ...(releaseDigest ? { releaseDigest } : {}) },
       requirements: needs,
-      after: lost(
-        "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.",
-      ),
-      ...(card.capabilities.workload?.config["lanPort"]
-        ? {
-            lines: [
-              line.open(
-                "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
-              ),
-            ],
-          }
-        : {}),
+      after,
+      ...(everyone.length > 0 ? { lines: everyone } : {}),
       ...(repoRun === undefined ? {} : { repoRun }),
       deferUse: true,
       ...(caller.noAsk ? { noAsk: true } : {}),
       now,
     });
-    const writeTime = Date.now();
-    const changeId = storage.transactionSync(() => {
-      if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-      const current = loadGraph(sql);
-      const fresh = current.cards.get(cardId);
-      const workload = fresh?.capabilities.workload;
-      if (fresh === undefined || workload === undefined || machinePlace(fresh) !== placeId)
-        throw new PluginError("invalid", `${cardId} changed meanwhile. Run the deploy again.`);
-      if (!joinedMachine(current, placeId))
-        throw new PluginError(
-          "refused",
-          `A LAN workload needs a joined machine, and ${placeId} has not finished joining.`,
-        );
-      if (ownWorkloadIngress(fresh) === "lan") return null;
-      if (gated.approvalId) spendApproval(sql, gated.approvalId, writeTime);
-      else if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
+    return await write((at, current) => {
+      if (gated.approvalId) spendApproval(sql, gated.approvalId, at);
+      else if (needs.some((need) => runs(current, caller, need, at).verdict !== "run"))
         throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
-      const writer = new Writer(sql);
-      writer.capability(cardId, "workload", {
-        config: { ...workload.config, ingress: "lan" },
-        grantedBy: workload.grantedBy,
-      });
-      if (gated.approvalId) recordApprovalGrants(sql, gated.approvalId, writer, writeTime);
-      return commit(
-        sql,
-        writer,
-        caller.memberId,
-        `${ENSURE_OP} ${cardId}: ingress lan`,
-        writeTime,
-        null,
-        "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.",
-      );
     });
-    if (changeId !== null) {
-      publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-      await config.scheduleReconcile();
-    }
-    return { cardId, created: false, placeId, roomId: null, skipped: [], ingress: "lan" as const };
   }
 
   return {
@@ -1186,7 +1241,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (input.ingress === "lan" && ownWorkloadIngress(existing) !== "lan") {
               if (caller.preview)
                 throw new PluginError("refused", "A pull request run cannot change the ingress of the app.");
-              return await optInLan(caller, cardId, input.releaseDigest, repoRun, now);
+              return await optInLan(caller, cardId, input.releaseDigest, repoRun, several, now);
             }
             if (caller.preview) {
               if (runs(graph, caller, need, now).verdict !== "run")

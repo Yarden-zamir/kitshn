@@ -51,6 +51,8 @@ A deploy can finish within a day without asking again. A newer deploy of the sam
 
 **A service** runs directly on its machine and not in a container, so the deploy also needs the right to run commands there. With files from the recipe (`source: true`), the machine takes exactly the approved ones. Without files, it runs what is on the machine at each start, and each start by a deploy needs approvals of its own. A deploy, a stop or a removal by somebody else in between ends the request.
 
+**Only on the local network.** If an app that exists switches to `ingress: "lan"`, that asks once by itself, before the deploy. An approver of the app who also controls its machine is enough for both. Nobody can undo it.
+
 **The recipe.** The approvals of a workflow run cover the recipe that it stores, and the Actions, functions and commands in it. The app gets them when it is live, so a deploy that fails changes none.
 
 ## The functions and commands of a recipe
