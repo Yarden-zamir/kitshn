@@ -32,7 +32,7 @@ describe("Bun Active Site", () => {
     const lists = (levels: number, inside = "") => "[".repeat(levels) + inside + "]".repeat(levels);
     const first = new MachineSiteBackend(folder, C("board"));
     first.close();
-    // As a version from before the limit stored them. A Mac reads 800 levels in SQL, and Linux 1,000.
+    // As a version from before the limit stored them.
     const db = new Database(join(folder, "site.db"));
     const add = db.prepare("INSERT INTO rows VALUES('notes',?,?,1,NULL,?,1,'r0')");
     for (let n = 0; n < 600; n++) add.run("deep" + n, `{"m":${lists(1500)},"n":${n}}`, n);

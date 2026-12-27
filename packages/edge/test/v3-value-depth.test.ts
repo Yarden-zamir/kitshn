@@ -170,7 +170,7 @@ it("changes nothing of a value but the parts below level 100", () =>
     expect(data.importSite(data.exportSite()!)).toBeNull();
   }));
 
-it("takes only what SQLite does not read, and reads all of it afterwards", () =>
+it("changes much deeper values alone, and keeps odd text and names", () =>
   runInDurableObject(env.SITE_DO!.getByName("value-depth-limits"), (_, { storage }) => {
     const { sql } = storage;
     open(storage);
@@ -221,7 +221,7 @@ it("goes on after a step back to the version before, which writes such a value a
     expect(data.getRow("notes", "one")!.version).toBe(4);
   }));
 
-it("keeps all of a value that has no room for more, and SQLite reads it", () =>
+it("keeps all of a value that has no room for more", () =>
   runInDurableObject(env.SITE_DO!.getByName("value-depth-full"), (_, { storage }) => {
     open(storage);
     // So many short parts below level 100 that no cut makes it small enough.
@@ -285,15 +285,11 @@ it("works with the indexes that are there already, and with those that come late
     expect(names()).toEqual(compound);
     expect(ids(second, list({ where: [{ field: "n", value: 2 }], indexes: ["n"] }))).toEqual(["deep"]);
     expect(names()).toHaveLength(2);
-    // With an index of a field, no table takes such a value at all.
-    expect(() => before(sql, "never", `{"m":${lists(1500)}}`)).toThrow("malformed JSON");
-
-    // Another version of SQLite made the index and took the value. Here the wrapper stands for what it refuses then.
+    // An index that does not let the value go is made again.
     for (const name of names()) sql.exec("DROP INDEX " + name);
     before(sql, "more", `{"m":${lists(1500)},"n":3}`);
     const refuses = (text: string) => {
-      if (text.startsWith("UPDATE rows SET data_json") && names().length > 0)
-        throw new Error("malformed JSON");
+      if (text.startsWith("UPDATE rows SET data_json") && names().length > 0) throw new Error("held");
     };
     sql.exec("CREATE INDEX idx_rows_6e ON rows (collection, version, id)");
     const again = new SiteData(

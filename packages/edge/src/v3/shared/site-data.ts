@@ -453,17 +453,13 @@ export class SiteData {
       this.sql.all(`UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`, json, at);
     try {
       save();
-    } catch (error) {
-      if (!String(error).includes("malformed JSON")) throw error;
+    } catch {
       this.#dropFieldIndexes();
       save();
     }
   }
 
-  /**
-   * An index from another version of SQLite can hold a value that this one does not take out of it. The next use of a
-   * field makes its index again, and the next configuration a compound one.
-   */
+  /** The next use of a field makes its index again, and the next configuration a compound one. */
   #dropFieldIndexes() {
     for (const { name } of this.sql.all<{ name: string }>(
       `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='rows'
