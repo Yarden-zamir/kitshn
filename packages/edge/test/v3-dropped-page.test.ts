@@ -212,9 +212,7 @@ scenario(
     // Kim has the Room and the domain, and is no part of that request.
     expect((await create(f, await www(), "kim")).error).toEqual({ code: "refused", message: plain });
     const own = (await create(f, await www(), "owner")).error!;
-    expect(own.message).toBe(
-      `${plain} An open request holds it: https://home.example.com/ask/${askId}`,
-    );
+    expect(own.message).toBe(`${plain} An open request holds it: https://home.example.com/ask/${askId}`);
     const row = (await f.view("owner", askId!))!.rows.find(({ actions }) => actions.includes("deny"))!;
     const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "deny" };
     await f.identity("owner", "respond", { response });
