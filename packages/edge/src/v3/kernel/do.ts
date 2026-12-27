@@ -349,6 +349,7 @@ import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../ki
 import {
   needsAccessRevocation,
   addressWaits,
+  leftoverWaits,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
   relayServiceToken,
@@ -6205,7 +6206,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
     const sessions = this.sessionWaits(graph);
-    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
+    const failures = cfWaits(sql);
+    const { leftovers } = failures;
+    const old = leftoverWaits(graph, failures);
+    const releases = unconfirmedLive
+      ? unconfirmedWaits(
+          sql,
+          graph,
+          now,
+          pauseModeOf(sql) !== "off",
+          leftovers ? (leftovers.open ?? null) : [],
+        )
+      : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     const settings = store.waitingSettings(sql).flatMap((row) => {
       const what = shown.has(row.cardId) ? saysNotTaken(row) : null;
@@ -6228,10 +6240,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ),
       ...(files.length > 0 && { files }),
       ...(settings.length > 0 && { settings: Object.fromEntries(settings) }),
-      ...((address || sessions.length > 0 || releases?.size) && {
+      ...((address || sessions.length > 0 || releases?.size || old.size > 0) && {
         // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
         address: Object.fromEntries(
-          [...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
+          [...old, ...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
         ),
       }),
     };
@@ -8406,8 +8418,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
       : new Map<CardId, string>();
-    const waits = () =>
-      JSON.stringify([...(addressWaits(sql, graph, config, now) ?? []), ...this.sessionWaits(graph)]);
+    const waits = () => {
+      const { leftovers } = cfWaits(sql);
+      return JSON.stringify([
+        ...(addressWaits(sql, graph, config, now) ?? []),
+        ...this.sessionWaits(graph),
+        // It can hold any card then.
+        leftovers && (leftovers.open ?? "any"),
+      ]);
+    };
     const waited = waits();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {

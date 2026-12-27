@@ -1,7 +1,8 @@
 import { approvedHooks } from "./site-standing.ts";
 import { currentProjection, type Projection, type TimedWire } from "./external-projection.ts";
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
-import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
+import { createHash } from "node:crypto";
+import { LEFTOVER_STANDS, LEFTOVER_WAITS, observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import {
   cardTarget,
   effectiveAudience,
@@ -122,6 +123,17 @@ export function addressWaits(sql: SqlStorage, graph: Graph, config: CloudflareCo
       else if (guarded && row?.applied && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now)))
         waits.set(card.id, ALL_WORKERS);
     }
+  return waits;
+}
+
+/** The cards on an address that an application from before the copy may still open, as the last run saw it. */
+export function leftoverWaits(graph: Graph, { leftovers }: Waits): Map<string, AddressWait> {
+  const open = new Set(leftovers?.open);
+  const waits = new Map<string, AddressWait>();
+  if (open.size === 0) return waits;
+  for (const card of graph.cards.values())
+    if (cardHostnames(card).some((host) => open.has(host.toLowerCase())))
+      waits.set(card.id, { text: LEFTOVER_WAITS });
   return waits;
 }
 
@@ -560,14 +572,18 @@ function putWait(sql: SqlStorage, name: WaitName, wait: Wait | null): void {
   if (Object.keys(next).length === 0) store.deleteMeta(sql, WAITS_KEY);
   else store.putMeta(sql, WAITS_KEY, JSON.stringify(next));
 }
+/** What kitshn wants, as a wait keeps it: enough to see a change, and no address or host. */
+const markOf = (wanted: unknown) =>
+  createHash("sha256").update(JSON.stringify(wanted)).digest("hex").slice(0, 16);
 /** Runs `sync` unless its last failure still waits. Returns when to run it again, or null when nothing is left. */
 async function unlessItWaits(
   sql: SqlStorage,
   name: WaitName,
-  wanted: string,
+  wants: unknown,
   now: number,
   sync: () => Promise<CfApiError | null>,
 ): Promise<number | null> {
+  const wanted = markOf(wants);
   const before = cfWaits(sql)[name];
   const still = waitsStill(before, wanted, now);
   if (still) return still.retryAt;
@@ -585,7 +601,7 @@ async function reconcileFreshPasskey(
   now: number,
 ): Promise<number | null> {
   const desired = freshPasskeyPolicy(graph, now, currentProjection(sql));
-  return unlessItWaits(sql, "passkey", JSON.stringify(desired?.include ?? null), now, async () => {
+  return unlessItWaits(sql, "passkey", desired?.include ?? null, now, async () => {
     const text = store.getMeta(sql, FRESH_PASSKEY_KEY);
     const { known, error } = await syncFreshPasskey({
       desired,
@@ -620,7 +636,10 @@ export function adminAppId(sql: SqlStorage, host: string | null): string | null 
   return known !== null && known.host === host ? known.appId : null;
 }
 /** Somebody made the application again, so the next run of the reconciler looks for it. */
-export const forgetAdminApp = (sql: SqlStorage): void => store.deleteMeta(sql, ADMIN_KEY);
+export const forgetAdminApp = (sql: SqlStorage): void => {
+  store.deleteMeta(sql, ADMIN_KEY);
+  putWait(sql, "admin", null);
+};
 
 /** `syncAdminApp` on the stored state. Returns when it runs again, or null. */
 async function reconcileAdmin(
@@ -631,7 +650,7 @@ async function reconcileAdmin(
 ): Promise<number | null> {
   const host = config.adminHost ?? null;
   const people = adminPeople(graph);
-  return unlessItWaits(sql, "admin", JSON.stringify([host, people]), now, async () => {
+  return unlessItWaits(sql, "admin", [host, people], now, async () => {
     const text = store.getMeta(sql, ADMIN_KEY);
     const { known, error } = await syncAdminApp({
       host,
@@ -663,28 +682,35 @@ async function reconcileLeftovers(
     putWait(sql, "leftovers", null);
     return { retryAt: null, open: [] };
   }
+  const domains = objects.flatMap(({ kind, body }) =>
+    kind === "access_app" ? [body.domain.toLowerCase()] : [],
+  );
+  // A Card that gets or leaves an address changes which applications are old.
+  const wanted = markOf(domains.toSorted());
   const before = cfWaits(sql).leftovers;
-  const still = waitsStill(before, "", now);
+  const still = waitsStill(before, wanted, now);
   if (still) return { retryAt: still.retryAt, open: still.open ?? null };
   if (calls > CALLS_PER_RUN / 2) return { retryAt: now + BACKOFF_BASE_MS, open: null };
-  const { error, open, ...next } = await closeLeftovers({
+  const { error, open, failed, ...found } = await closeLeftovers({
     client,
     reservedHosts,
     closed: leftovers.closed,
+    failed: leftovers.failed ?? [],
     owned: new Set(
       store.cfObjectsOfKind(sql, "access_app").flatMap(({ applied }) => {
         const id = fieldOf(applied, "id");
         return typeof id === "string" ? [id] : [];
       }),
     ),
-    wanted: new Set(
-      objects.flatMap(({ kind, body }) => (kind === "access_app" ? [body.domain.toLowerCase()] : [])),
-    ),
+    wanted: new Set(domains),
   });
+  const next = { ...found, ...(failed.length > 0 ? { failed } : {}) };
   const returned = returnedCopy(sql);
   if (returned !== null && JSON.stringify(returned.leftovers) !== JSON.stringify(next))
     putReturned(sql, { ...returned, leftovers: next });
-  const wait = error && waitAfter(error, before, "", now);
+  let wait = error && waitAfter(error, before, wanted, now);
+  // Then every Site waits, so the end of an outage must not take them longer than this.
+  if (wait && open === null && !wait.refused) wait = { ...wait, retryAt: now + BACKOFF_BASE_MS };
   putWait(sql, "leftovers", wait && { ...wait, ...(open ? { open } : {}) });
   return { retryAt: wait?.retryAt ?? (next.done ? null : now + BACKOFF_BASE_MS), open };
 }
@@ -1013,8 +1039,7 @@ export async function reconcileCloudflare(input: {
   const leftovers = await reconcileLeftovers(sql, config, plan.objects, reads + result.calls, now);
   // An old application can let people of before in on the address of a card, so that card waits for it.
   for (const { hostname, cardId } of exposures)
-    if (leftovers.open?.includes(hostname.toLowerCase()))
-      heldCards.set(cardId, "kitshn could not close an old Access application on its address yet.");
+    if (leftovers.open?.includes(hostname.toLowerCase())) heldCards.set(cardId, LEFTOVER_STANDS);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
   if (
