@@ -94,8 +94,8 @@ export interface SettingsPanelProps {
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly pauseMode: PauseMode;
-  /** Opens the Pause dialog. */
-  readonly onPause: () => void;
+  /** Opens the Pause dialog. Missing: the viewer may not pause or resume. */
+  readonly onPause?: (() => void) | undefined;
   /** The name of a card on the map. */
   readonly cardName: (cardId: CardId) => string;
   readonly onBackups: () => void;
@@ -152,14 +152,16 @@ export function SettingsPanel(props: SettingsPanelProps) {
               </strong>
               .
             </span>
-            <Button
-              size="sm"
-              variant={pauseMode === "off" ? "danger" : "primary"}
-              aria-haspopup="dialog"
-              onClick={onPause}
-            >
-              {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
-            </Button>
+            {onPause && (
+              <Button
+                size="sm"
+                variant={pauseMode === "off" ? "danger" : "primary"}
+                aria-haspopup="dialog"
+                onClick={onPause}
+              >
+                {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
+              </Button>
+            )}
           </div>
           {admin && <SignOut source={source} />}
         </section>
