@@ -637,6 +637,58 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     });
   });
 
+  describe("the saved output of an op in the daemon that lost a part", () => {
+    const GAP = "\nkitshn: A part of this output is missing here, because this machine could not save it.\n";
+    const op = () => {
+      const logs: string[] = [];
+      const jobs = new Jobs({
+        data: tempFolder(),
+        shimCommand: async () => selfCommand(),
+        log: (line) => logs.push(line),
+        report: () => true,
+      });
+      const id = J("op");
+      jobs.openSession(id);
+      const file = join(jobs.folder(id), JOB_FILES.out);
+      return {
+        jobs,
+        logs,
+        says: (text: string) => jobs.spool(id, "stdout", new TextEncoder().encode(text)),
+        full: (is: boolean) => chmodSync(file, is ? 0o400 : 0o600),
+        ends: () => jobs.closeSession(id, { code: 0, signal: null }),
+        read: () => jobs.output(id, { out: 0, err: 0 }, 1000),
+      };
+    };
+
+    it("says so once where the part is missing, as soon as there is room", () => {
+      const { says, full, ends, read, logs } = op();
+      says("step 1\n");
+      full(true);
+      says("step 2\n");
+      says("step 3\n");
+      full(false);
+      says("step 4\n");
+      says("step 5\n");
+      ends();
+      expect(read()).toMatchObject({ out: `step 1\n${GAP}step 4\nstep 5\n`, err: "", done: true });
+      expect(logs).toHaveLength(1);
+    });
+
+    it("also when nothing comes after it, and with no line where nothing is missing", () => {
+      const lost = op();
+      lost.says("step 1\n");
+      lost.full(true);
+      lost.says("the reason\n");
+      lost.full(false);
+      lost.ends();
+      expect(lost.read()).toMatchObject({ out: `step 1\n${GAP}`, done: true });
+      const whole = op();
+      whole.says("step 1\n");
+      whole.ends();
+      expect(whole.read()).toMatchObject({ out: "step 1\n", done: true });
+    });
+  });
+
   /** Starts a real shim with no daemon, and waits for its `ready`. */
   async function readyShim(folder: string, spec: ShimSpec) {
     const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
