@@ -50,9 +50,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await must(bunRunner, "the pause", hook!.quiesce!);
     mkdirSync(join(data, "quiesced"));
     writeFileSync(join(data, "quiesced", "a.json"), "");
-    const [find, wake] = [...markerIssues(data)[0]!.detail!.matchAll(/`([^`]+)`/g)].map(
-      ([, command]) => command,
-    );
+    const [find, wake] = ["docker ps --filter status=paused", "docker unpause"] as const;
+    for (const command of [find, wake]) expect(markerIssues(data)[0]!.detail).toContain(command);
     const own = `--filter label=com.docker.compose.project=${activeProjectOf(data, cardId)}`;
     const paused = async () => (await sh(`${find} -q ${own}`)).trim();
     const container = await paused();
