@@ -1678,8 +1678,10 @@ async function run(
     call.op === "client.grant" ||
     call.op === "client.revoke"
   ) {
+    if (call.op === "client.grant") await plugins.combined?.()?.prepare();
     return storage.transactionSync(() => {
-      const outcome = clientOperation(storage, graph, caller, call, plugins, now, paused, hash);
+      // The wait can be long, so what counts is the map after it.
+      const outcome = clientOperation(storage, loadGraph(sql), caller, call, plugins, now, paused, hash);
       if (outcome.result.ok && kernelOps[call.op].read === undefined)
         plugins.command?.confirm(outcome.result.data);
       return outcome;

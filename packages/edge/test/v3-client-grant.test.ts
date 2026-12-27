@@ -1,0 +1,149 @@
+// An app on a machine asks for a connection (`client.propose`), and people approve it. T3 Code reads `client.status`
+// (`apps/server/src/fork/kitshn/KitshnMcp.ts`): these words and fields are its contract, and any other word is an error there.
+import { describe, expect } from "vitest";
+import { getCard, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
+
+const WORDS = ["pending", "approved", "denied", "expired", "revoked"];
+const MODE = { op: "studio.mcp.full_access", label: "Full access", description: "Can run commands" };
+const plugin = (f: Fixture, op: string, input: object) =>
+  f.as({ memberId: "studio", plugin: { name: "studio", placeId: "box" } }, op, input) as Promise<any>;
+const begin = async (f: Fixture, requirements: readonly object[]) => {
+  f.unshare();
+  putCard(
+    f.sql,
+    card("home", { roomId: "garden", placeId: "box", capabilities: { "external:studio": {} } as never }),
+  );
+  putMember(f.sql, { id: "studio", kind: "leaf", verifier: "place", externalId: "box", body: {} } as never);
+  const exposures = [{ cardId: "home", hostname: "studio.example.com", service: { kind: "port", port: 80 } }];
+  putPluginKv(
+    f.sql,
+    DAEMON_EXPOSURES_KIND,
+    "box/studio",
+    new TextEncoder().encode(JSON.stringify(exposures)).buffer as ArrayBuffer,
+  );
+  f.grant("home", "kim", { id: "sees", targetKind: "card", level: "view" });
+  if (requirements.length === 1 && "memberId" in requirements[0]!)
+    f.grant("garden", "kim", { id: "asks", asks: (requirements[0] as { memberId: string }).memberId });
+  else f.shareAll([{ id: "asks", who: "kim", targetId: "garden", targetKind: "room", requirements }]);
+  f.changed();
+  const ref = { connectionId: crypto.randomUUID(), cardId: "home" };
+  const proposed = await plugin(f, "client.propose", {
+    ...ref,
+    initiatorId: "kim",
+    clientName: "Orbit",
+    redirectHost: "orbit.example",
+    returnHost: "studio.example.com",
+    returnPath: "/continue",
+    modes: [{ ...MODE, level: "control" }],
+  });
+  expect(proposed, JSON.stringify(proposed)).toEqual({
+    ok: true,
+    data: { url: "https://home.example.com/ask/client-" + ref.connectionId },
+  });
+  const choice = { connectionId: ref.connectionId, cardIds: ["home"], op: MODE.op, duration: "7d" };
+  return {
+    ref,
+    choice,
+    grant: async () => {
+      const seen = await f.op("kim", "client.preview", choice);
+      expect(seen, JSON.stringify(seen)).toMatchObject({ ok: true, data: { decision: "ask" } });
+      const sent = await f.op("kim", "client.grant", { ...choice, review: seen.data.review });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      return sent;
+    },
+    askId: async () =>
+      (await f.op("kim", "client.review", { connectionId: ref.connectionId })).data.askId as string,
+    status: async () => {
+      const { data } = await plugin(f, "client.status", ref);
+      expect(WORDS).toContain(data.state);
+      expect(data.url).toBe("https://home.example.com/ask/client-" + ref.connectionId);
+      return data;
+    },
+    grants: () => [...clientGrants(f.sql, loadGraph(f.sql), "box" as never, Date.now()).values()].flat(),
+  };
+};
+const NOTHING = { memberId: null, op: null, endsAt: null, cardIds: [] };
+
+describe("one approver", () => {
+  const requirements = [approval("owner")];
+  const all = async (f: Fixture, askId: string) => {
+    for (const { memberId } of requirements) await f.approve(memberId, askId);
+    await f.settle();
+  };
+  scenario("the last approval connects it, and the app reads what it got", async (f) => {
+    const app = await begin(f, requirements);
+    expect(await app.grant()).toMatchObject({ ok: true, data: { decision: "ask" } });
+    expect(await app.status()).toMatchObject({ state: "pending", ...NOTHING });
+    const askId = await app.askId();
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+    const { effects, decision } = (await f.view("owner", askId))!;
+    expect(effects.join("\n")).toContain("Full access · control limited to " + MODE.op);
+    expect(effects.join("\n")).toMatch(/The app waits until \d\d:\d\d UTC/);
+    expect(decision?.headline).toContain("Orbit");
+    expect(app.grants()).toEqual([]);
+    await all(f, askId);
+    const status = await app.status();
+    expect(status).toMatchObject({
+      state: "approved",
+      op: MODE.op,
+      cardIds: ["home"],
+      memberId: expect.any(String),
+      endsAt: expect.any(Number),
+    });
+    expect(app.grants()).toMatchObject([{ memberId: status.memberId, cardId: "home", op: MODE.op }]);
+    expect(f.requests()).toEqual(["consumed"]);
+    expect(await plugin(f, "client.disconnect", app.ref)).toMatchObject({ ok: true, data: { ok: true } });
+    expect(await app.status()).toMatchObject({ state: "revoked", ...NOTHING });
+    expect(app.grants()).toEqual([]);
+  });
+  scenario("a no is a no", async (f) => {
+    const app = await begin(f, requirements);
+    await app.grant();
+    await f.op("owner", "ask.answer", { askId: await app.askId(), answer: "deny" });
+    expect(await app.status()).toMatchObject({ state: "denied", ...NOTHING });
+  });
+  scenario("the app stops waiting, and its request ends", async (f) => {
+    const app = await begin(f, requirements);
+    await app.grant();
+    const askId = await app.askId();
+    expect(await plugin(f, "client.disconnect", app.ref)).toMatchObject({ ok: true, data: { ok: true } });
+    expect(await app.status()).toMatchObject({ state: "denied" });
+    await all(f, askId).catch(() => {});
+    expect(app.grants()).toEqual([]);
+    expect(f.requests()).toEqual(["stale"]);
+  });
+  for (const [why, change] of [
+    ["ten minutes are over", (f: Fixture) => f.advance(11 * 60_000)],
+    [
+      "the card has another name",
+      (f: Fixture) => putCard(f.sql, { ...getCard(f.sql, "home")!, name: "Other" }),
+    ],
+    ["the one who asked lost their access", (f: Fixture) => f.sql.exec("DELETE FROM wires WHERE id='sees'")],
+    ["a Pause began", (f: Fixture) => f.pause(true)],
+  ] as const)
+    scenario(`connects nothing after ${why}`, async (f) => {
+      const app = await begin(f, requirements);
+      await app.grant();
+      const askId = await app.askId();
+      change(f);
+      f.changed();
+      await all(f, askId).catch(() => {});
+      expect(app.grants()).toEqual([]);
+      expect(["pending", "expired"]).toContain((await app.status()).state);
+      f.advance(HOUR);
+      expect(await app.status()).toMatchObject({ state: "expired", ...NOTHING });
+    });
+});
+
+scenario("a share that needs several approvals reaches no connection, and nobody is asked", async (f) => {
+  const app = await begin(f, TWO);
+  const { targets } = (await f.op("kim", "client.review", { connectionId: app.ref.connectionId })).data;
+  expect(targets).toEqual([]);
+  expect(await f.op("kim", "client.preview", app.choice)).toMatchObject({ error: { code: "refused" } });
+  expect(f.requests()).toEqual([]);
+});
