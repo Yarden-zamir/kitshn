@@ -11,6 +11,7 @@ const kernelTests = [
   "test/v3-guests.test.ts",
   "test/v3-hidden-machines.test.ts",
   "test/v3-outdated-calls.test.ts",
+  "test/v3-panel-reads.test.ts",
   "test/v3-signed-in.test.ts",
   "test/v3-stranger-starts.test.ts",
   "test/v3-recipe.test.ts",

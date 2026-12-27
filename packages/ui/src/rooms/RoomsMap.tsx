@@ -3977,6 +3977,11 @@ export function RoomsMap(props: RoomsMapProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
+        {spotlight == null && override?.cards.size === 0 && graph.cards.size > 0 && (
+          <p className="map-empty" role="status">
+            No card matches “{search.trim()}”.
+          </p>
+        )}
         {drag?.kind === "marquee" && drag.moved && (
           <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
         )}

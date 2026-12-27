@@ -411,6 +411,12 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   const startLoad = () => (latestLoad.current = loadLatest());
+  /** Waits for the load that no other one overtakes. Whether it shows the map. */
+  const newestLoad = async () => {
+    let result = await latestLoad.current;
+    while (result?.status === "stale") result = await latestLoad.current;
+    return result?.status === "ok";
+  };
   const refresh = async (initial = false) => {
     let result = await startLoad();
     while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
@@ -601,6 +607,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             endAction(staleLoad ? calls.filter((_, index) => results[index]?.ok === true) : [], landedSeq);
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
+            // Another load started meanwhile, and its answer is the one that shows the change.
+            if (staleLoad && stale)
+              void newestLoad().then((shown) => {
+                if (shown && mounted.current) startTransition(() => options.onCommit?.(results));
+              });
             const lastResult = results.at(-1);
             // The page that follows a request says whom it waits for, and stops saying so with the wait.
             const followed =

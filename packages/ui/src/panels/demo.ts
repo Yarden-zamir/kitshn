@@ -709,8 +709,9 @@ export function demoPanelsSource({
           const face = cardFace(card);
           return {
             id: card.id,
-            kind: cardLook(card),
+            look: cardLook(card),
             name: face.title,
+            roomId: card.roomId,
             // A full-level `view` Wire of `everyone` on the card makes a library item public.
             public: graph().wires.some(
               (wire) =>

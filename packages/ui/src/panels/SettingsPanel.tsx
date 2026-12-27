@@ -300,7 +300,9 @@ function PushSection({
 }) {
   const { state, reload } = useLoad(source.push);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const attempt = async (run: () => Promise<void>, done: string) => {
+    setBusy(true);
     try {
       await run();
       setNotice(done);
@@ -308,6 +310,7 @@ function PushSection({
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
   return (
     <section className="ops-group" aria-label="Push notifications">
@@ -322,6 +325,7 @@ function PushSection({
                 <Button
                   size="sm"
                   variant="primary"
+                  disabled={busy}
                   onClick={() =>
                     void attempt(
                       async () => source.subscribePush(await subscribeBrowser(vapidPublicKey)),
@@ -347,6 +351,7 @@ function PushSection({
                     </div>
                     <Button
                       size="sm"
+                      disabled={busy}
                       onClick={() => void attempt(() => source.removePush(device.id), "Removed the device.")}
                     >
                       Remove
@@ -374,7 +379,9 @@ const muteText = (until: MuteUntil | undefined) =>
 function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" | "now">) {
   const { state, reload } = useLoad(source.notifications);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const mute = async (kind: NotificationKind, until: MuteUntil | null) => {
+    setBusy(true);
     try {
       await source.mute(kind, until);
       setNotice(null);
@@ -382,6 +389,7 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
   return (
     <section className="ops-group" aria-label="Notifications">
@@ -398,15 +406,15 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
                   </div>
                   {mutes[kind] === undefined ? (
                     <>
-                      <Button size="sm" onClick={() => void mute(kind, now + HOUR)}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, now + HOUR)}>
                         Snooze 1h
                       </Button>
-                      <Button size="sm" onClick={() => void mute(kind, "forever")}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, "forever")}>
                         Mute
                       </Button>
                     </>
                   ) : (
-                    <Button size="sm" onClick={() => void mute(kind, null)}>
+                    <Button size="sm" disabled={busy} onClick={() => void mute(kind, null)}>
                       Unmute
                     </Button>
                   )}

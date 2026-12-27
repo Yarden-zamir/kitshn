@@ -84,7 +84,8 @@ export function Tooltip({ content, children }: TooltipProps) {
           >
             {content}
           </div>,
-          document.body,
+          // A modal dialog lies above everything outside it.
+          anchor.current?.closest("dialog") ?? document.body,
         )
       )}
     </>

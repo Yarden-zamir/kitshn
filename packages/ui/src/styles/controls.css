@@ -190,7 +190,12 @@
 .panel-head h2 {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 1rem;
+}
+/* The name of a card, which a double click edits, stays on one line. */
+.panel-head h2 .tip-anchor {
+  max-width: 100%;
 }
 .panel-body[hidden] {
   display: none !important;
