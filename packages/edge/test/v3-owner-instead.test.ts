@@ -192,6 +192,39 @@ describe("whom it asks", () => {
     await f.settle();
     expect(made(f)).toBe(1);
   });
+  scenario(
+    "a new address and a group: the one of its people who may add people, and then an owner",
+    async (f) => {
+      setUp(f, {});
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } } as never);
+      for (const who of ["jo", "kim"]) addMemberEdge(f.sql, "team", who);
+      f.grant("garden", "kim", { id: "kims" });
+      f.grant("garden", "bot", { id: "asks", asks: "team" });
+      putWire(f.sql, { ...top, id: "adds", who: "kim", ops: ["member.*"] } as never);
+      f.changed();
+      const who = [{ create: { verifier: "person", externalId: "new@else.example" } }];
+      const first = await share(f, { who, level: "view" });
+      expect(await asks(f, first)).toEqual(["kim"]);
+      // Kim may not add people any more, so the request ends, and an owner is asked.
+      f.sql.exec("DELETE FROM wires WHERE id='adds'");
+      f.changed();
+      expect((await f.op("bot", "ask.read", { askId: first.askId })).data).toMatchObject({
+        state: "expired",
+      });
+      const next = await share(f, { who, level: "view" });
+      expect(await asks(f, next)).toEqual(["maxine"]);
+      // And back: whoever a share names comes before an owner.
+      putWire(f.sql, { ...top, id: "adds", who: "kim", ops: ["member.*"] } as never);
+      f.changed();
+      expect((await f.op("bot", "ask.read", { askId: next.askId })).data).toMatchObject({ state: "expired" });
+      const last = await share(f, { who, level: "view" });
+      expect(await f.approve("kim", last.askId)).toEqual({ accepted: true });
+      await f.settle();
+      expect(f.sql.exec("SELECT 1 FROM members WHERE external_id='new@else.example'").toArray()).toHaveLength(
+        1,
+      );
+    },
+  );
   scenario("nobody, where no owner can give it", async (f) => {
     setUp(f);
     // Both need an approval themselves now.
