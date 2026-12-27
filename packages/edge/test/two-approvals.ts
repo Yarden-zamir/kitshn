@@ -140,9 +140,14 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
   /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
   const flags = { enabled: true, passkeys: true, late: false };
+  /** Whom a message about a request goes to. */
+  const told: string[] = [];
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
-    stage: () => undefined,
+    stage: ({ prompts }) => {
+      for (const { leaves } of prompts) told.push(...leaves);
+      return undefined;
+    },
     sharing: { extendedWrites: () => true, changed: () => undefined },
     allowed: () => true,
     // A provider that is there for the first look at the shares, and gone for the request itself.
@@ -690,6 +695,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   return {
     as,
     sql,
+    told,
     flags,
     workers,
     sites,

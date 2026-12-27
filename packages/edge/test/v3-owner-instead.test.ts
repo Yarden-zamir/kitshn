@@ -225,6 +225,47 @@ describe("whom it asks", () => {
       );
     },
   );
+  /** bot may ask the team of jo and kim, and only kim may add people. */
+  const team = (f: Fixture, self = true) => {
+    setUp(f, {});
+    putMember(f.sql, { kind: "set", id: "team", body: { name: "The team" } } as never);
+    for (const who of ["jo", "kim"]) addMemberEdge(f.sql, "team", who);
+    f.grant("garden", "kim", { id: "kims" });
+    f.sql.exec("DELETE FROM wires WHERE id='asks'");
+    const requirements = [{ kind: "approval", memberId: "team", self }];
+    f.shareAll([{ id: "asks", who: "bot", targetId: "garden", targetKind: "room", requirements } as never]);
+    putWire(f.sql, { ...top, id: "adds", who: "kim", ops: ["member.*"] } as never);
+    f.changed();
+  };
+  const NEW = { who: [{ create: { verifier: "person", externalId: "new@else.example" } }], level: "view" };
+  scenario(
+    "a new address and a group: the caller reads the group, and only who can say yes hears of it",
+    async (f) => {
+      team(f);
+      f.told.length = 0;
+      const { askId } = await share(f, NEW);
+      expect(f.told).toEqual(["kim"]);
+      expect((await f.view("kim", askId!))!.rows.map(({ label }) => label)).toEqual(["The team"]);
+      const read = JSON.stringify((await f.op("bot", "ask.read", { askId })).data);
+      expect(read).toContain('"approverName":"The team"');
+      expect(read).not.toMatch(/an owner|maxine/i);
+      expect(await f.approve("jo", askId).catch(() => null)).not.toEqual({ accepted: true });
+      expect(await f.approve("kim", askId)).toEqual({ accepted: true });
+    },
+  );
+  for (const self of [true, false])
+    scenario(
+      `the one of the group for their own token, where the share ${self ? "allows" : "forbids"} it`,
+      async (f) => {
+        team(f, self);
+        putMember(f.sql, { kind: "identity", id: "account", body: { name: "Kim" } } as never);
+        for (const id of ["kim", "bot"]) addMemberEdge(f.sql, "account", id);
+        f.changed();
+        f.told.length = 0;
+        expect(await asks(f, await share(f, NEW))).toEqual([self ? "kim" : "maxine"]);
+        expect(f.told).toEqual([self ? "kim" : "maxine"]);
+      },
+    );
   scenario("nobody, where no owner can give it", async (f) => {
     setUp(f);
     // Both need an approval themselves now.
