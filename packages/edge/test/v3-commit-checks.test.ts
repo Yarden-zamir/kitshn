@@ -2,7 +2,7 @@
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import type { CardId, Printed } from "@kitshn/core";
-import { exportPKCS8, generateKeyPair } from "jose";
+import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -60,8 +60,22 @@ const passed = job("success", true, ["success", "success", "success"]);
 /** GitHub ends a job so that got no machine for 15 to 20 minutes. The run counts as failed. */
 const unborn = job("cancelled", false);
 
+/** Each object has a GitHub App of its own, so that GitHub knows who calls. The ids count up. */
+const apps: string[] = [];
+const appOf = (object: string) =>
+  String((apps.includes(object) ? apps.indexOf(object) : apps.push(object) - 1) + 1);
+
+interface Init {
+  readonly method: string;
+  readonly body?: string;
+  readonly headers?: { readonly authorization: string };
+}
 /** GitHub, as its API answers now. */
 class GitHub {
+  /** The objects of earlier tests. What they still do is no matter of this test, so they get no answer. */
+  readonly #strangers = apps.length;
+  /** Every call with its time and its App, which a failed test prints. */
+  readonly story: string[] = [];
   readonly calls: string[] = [];
   readonly checks: Check[] = [];
   readonly runs: Run[] = [];
@@ -92,9 +106,17 @@ class GitHub {
     this.runs.push(run);
     return run;
   }
-  readonly fetch = async (input: string, init: { method: string; body?: string }): Promise<Response> => {
+  readonly fetch = async (input: string, init: Init): Promise<Response> => {
     const url = new URL(input);
     const path = `${init.method} ${url.pathname}`;
+    // The App signs for its own calls, and its tokens name it.
+    const bearer = init.headers?.authorization.replace("Bearer ", "") ?? "";
+    const app = bearer.startsWith("app-") ? bearer.slice(4) : String(decodeJwt(bearer).iss);
+    const stranger = Number(app) <= this.#strangers;
+    this.story.push(
+      `${new Date(Date.now()).toISOString().slice(11, 23)} App ${app}${stranger ? ", of an earlier test," : ""} ${path} ${init.body ?? ""}`,
+    );
+    if (stranger) throw new Error("This object belongs to an earlier test.");
     this.calls.push(path);
     if (this.down) throw new Error("GitHub is down");
     if (this.refuses?.path.test(path))
@@ -103,6 +125,7 @@ class GitHub {
       path,
       url.searchParams,
       init.body === undefined ? null : JSON.parse(init.body),
+      app,
     );
     if (this.loses?.test(path)) {
       this.loses = null;
@@ -110,7 +133,7 @@ class GitHub {
     }
     return answer;
   };
-  #answer(path: string, query: URLSearchParams, body: Record<string, unknown> | null): Response {
+  #answer(path: string, query: URLSearchParams, body: Record<string, unknown> | null, app: string): Response {
     const ran = (run: Run) => ({
       id: run.id,
       status: run.status,
@@ -120,7 +143,10 @@ class GitHub {
     });
     if (path === "GET /app/installations") return Response.json([{ id: 5 }]);
     if (path === "POST /app/installations/5/access_tokens")
-      return Response.json({ token: "t", expires_at: new Date(Date.now() + 60 * MINUTE).toISOString() });
+      return Response.json({
+        token: `app-${app}`,
+        expires_at: new Date(Date.now() + 60 * MINUTE).toISOString(),
+      });
     if (path === "GET /installation/repositories")
       return Response.json({ repositories: [{ id: 777, full_name: "acme/shop", default_branch: "main" }] });
     if (path === "POST /repos/acme/shop/check-runs") {
@@ -173,7 +199,8 @@ class GitHub {
 
 let github: GitHub;
 let offset = 0;
-beforeEach(() => {
+beforeEach(({ onTestFailed }) => {
+  onTestFailed(() => console.log(`What GitHub heard in this test:\n${github.story.join("\n")}`));
   github = new GitHub();
   vi.stubGlobal("fetch", github.fetch);
   offset = 0;
@@ -188,7 +215,7 @@ afterEach(() => {
 
 const setUp = (object: string, online = true) =>
   runInDurableObject(stub(object), async (instance) => {
-    instance.app = { id: "1", key: KEY };
+    instance.app = { id: appOf(object), key: KEY };
     if (online) instance.online.add("mac");
     await instance.stopReconciler();
   });
@@ -304,7 +331,7 @@ const relink = (sql: SqlStorage) =>
 /** Does `work` once, while GitHub hears a call that `during` takes. */
 function meanwhile(during: (path: string, body: string) => boolean, work: () => Promise<unknown>) {
   let done = false;
-  vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) => {
+  vi.stubGlobal("fetch", async (input: string, init: Init) => {
     if (!done && during(input, init.body ?? "")) {
       done = true;
       await work();
@@ -602,7 +629,7 @@ describe("the check of a commit", () => {
     await tag(object);
     const lease = (await claim(object))!;
     const answer = github.fetch;
-    vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) =>
+    vi.stubGlobal("fetch", async (input: string, init: Init) =>
       init.body?.includes("annotations")
         ? Response.json({ message: "Invalid request" }, { status: 422 })
         : answer(input, init),
@@ -1064,7 +1091,7 @@ describe("the fallback on GitHub Actions", () => {
       github = new GitHub();
       let broken = false;
       const object = await seed(FALLBACK, false);
-      vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) => {
+      vi.stubGlobal("fetch", async (input: string, init: Init) => {
         if (broken) throw new Error("The object stopped");
         const answer = await github.fetch(input, init);
         // GitHub did it, and nobody hears its answer.
@@ -1621,7 +1648,7 @@ describe("GitHub Actions without a free machine", () => {
       github = new GitHub();
       let broken = false;
       const object = await seed(FALLBACK, false);
-      vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) => {
+      vi.stubGlobal("fetch", async (input: string, init: Init) => {
         if (broken) throw new Error("The object stopped");
         const answer = await github.fetch(input, init);
         broken = github.calls.length === stopsAfter + 1;
@@ -1815,7 +1842,7 @@ describe("GitHub Actions without a free machine", () => {
     const object = await seed(FALLBACK, false);
     await tag(object);
     nothing();
-    vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) =>
+    vi.stubGlobal("fetch", async (input: string, init: Init) =>
       input.includes("/jobs?") ? Response.json([]) : github.fetch(input, init),
     );
     await passes(object, 20 * MINUTE);
@@ -2633,7 +2660,7 @@ describe("an edit of a build", () => {
     async (more) => {
       const object = await seed({ ...FALLBACK, ...more }, false);
       await tag(object);
-      vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) =>
+      vi.stubGlobal("fetch", async (input: string, init: Init) =>
         input.endsWith("/cancel") ? new Response(null, { status: 202 }) : github.fetch(input, init),
       );
       await edit(object, OTHER);
