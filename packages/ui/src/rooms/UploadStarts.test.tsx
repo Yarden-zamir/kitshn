@@ -1,4 +1,4 @@
-// The forms say that a stranger can start a command, where an upload to the Site starts one.
+// The forms say that a stranger can start a command, where an upload or a new row of the Site starts one.
 import {
   HIDDEN_RUN,
   KERNEL_SETS,
@@ -25,10 +25,14 @@ const SITE = "trek-site" as CardId;
 const SAYS = "Anyone who signs in can start this command.";
 const starts = (who: string) =>
   `${who} can start "~/bin/sort-files \\"$KITSHN_FILE\\"" on studio, with a file that they upload.`;
+const PRINTS = (who: string) => `${who} can start "~/bin/print-badge" on pi, with a row that they add.`;
 const CAN = /can start/;
 const input = demoGraph(NOW);
-/** The demo map, where trek-site takes uploads and `sub-upload` runs a command for each. `uploads`: other rules. */
-const graphOf = (uploads?: object, strangers = false) =>
+/**
+ * The demo map, where trek-site takes uploads and rows, and a command runs for each. `uploads`: other rules, and no
+ * collection but these.
+ */
+const graphOf = (uploads?: object, strangers = false, collections?: object) =>
   buildGraph(
     withStrangers(
       {
@@ -39,7 +43,7 @@ const graphOf = (uploads?: object, strangers = false) =>
                 ...card,
                 capabilities: {
                   ...card.capabilities,
-                  data: { version: 1, config: { uploads } as never, grantedBy: null },
+                  data: { version: 1, config: { uploads, collections } as never, grantedBy: null },
                 },
               }
             : card,
@@ -145,6 +149,62 @@ describe("the form of a Wire", () => {
   });
 });
 
+const panel = (graph: ReturnType<typeof graphOf>) => {
+  const source = demoEvents(noWait, NOW);
+  const list = vi.spyOn(source, "list");
+  render(
+    <Handlers value={source}>
+      <ActiveSitePanel
+        card={graph.cards.get(SITE)!}
+        graph={graph}
+        viewer={"you" as MemberId}
+        now={NOW}
+        // The count of the uploads would end after the test.
+        sites={{
+          ...demoRoomsSource({ latencyMs: 0, live: false }).sites,
+          uploadStats: () => new Promise(() => {}),
+        }}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+        onNotice={() => {}}
+      />
+    </Handlers>,
+  );
+  return list;
+};
+
+describe("a new row", () => {
+  const OFF = { enabled: false };
+  const guests = (create: string) => graphOf(OFF, false, { guests: { rules: { create } } });
+  it("is in the form of a Wire that lets strangers add one", async () => {
+    form(undefined, guests("use"));
+    await pick("Everyone");
+    expect((await screen.findByText(CAN)).textContent!.trim()).toBe(PRINTS("Anyone on the internet"));
+    await userEvent.click(
+      within(screen.getByRole("group", { name: "Level" })).getByRole("button", { name: /VIEW/ }),
+    );
+    expect(screen.queryByText(CAN)).toBeNull();
+  });
+  // Everybody may open the Site of the demo, so everybody adds rows for `view` already.
+  it.each(["control", "view"])("says nothing in the form where %s adds one", async (create) => {
+    const list = form(undefined, guests(create));
+    await pick("Everyone");
+    expect(list).not.toHaveBeenCalled();
+    expect(screen.queryByText(CAN)).toBeNull();
+  });
+  it("is in the editor of a collection, before somebody saves it", async () => {
+    panel(guests("control"));
+    await userEvent.click(screen.getByRole("button", { name: "Data" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Add collection/ }));
+    // Everybody may only open this Site.
+    expect(screen.queryByText(CAN)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Add: use" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "view" }));
+    expect((await screen.findByText(CAN)).textContent).toBe(
+      `If you save this: ${PRINTS("Anyone on the internet")}`,
+    );
+  });
+});
+
 describe("the Events of a Site", () => {
   const events = (graph: ReturnType<typeof graphOf>) =>
     render(
@@ -157,43 +217,27 @@ describe("the Events of a Site", () => {
         refreshKey=""
       />,
     );
-  it("say it at the handler of an open Site, and not at one for another event", async () => {
+  it("say it at the handlers of uploads and of new rows of an open Site", async () => {
     events(graphOf(undefined, true));
     const upload = await screen.findByRole("listitem", { name: "Subscription to site.uploaded" });
     expect(within(upload).getByRole("note").textContent).toBe(SAYS);
-    const other = screen.getByRole("listitem", { name: "Subscription to site.submitted" });
-    expect(within(other).queryByRole("note")).toBeNull();
+    const row = screen.getByRole("listitem", { name: "Subscription to site.submitted" });
+    // Everybody may open this Site, and a sign-up takes no more.
+    expect(within(row).getByRole("note").textContent).toBe("Anyone on the internet can start this command.");
+  });
+  it("say nothing at a handler of new rows while strangers add none", async () => {
+    events(graphOf({ enabled: true }, true, { guests: { rules: { create: "control" } } }));
+    const row = await screen.findByRole("listitem", { name: "Subscription to site.submitted" });
+    expect(within(row).queryByRole("note")).toBeNull();
   });
   it("say nothing while only Members upload", async () => {
     events(graphOf());
-    await screen.findByRole("listitem", { name: "Subscription to site.uploaded" });
-    await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+    const upload = await screen.findByRole("listitem", { name: "Subscription to site.uploaded" });
+    await waitFor(() => expect(within(upload).queryByRole("note")).toBeNull());
   });
 });
 
 describe("the switch for uploads", () => {
-  const panel = (graph: ReturnType<typeof graphOf>) => {
-    const source = demoEvents(noWait, NOW);
-    const list = vi.spyOn(source, "list");
-    render(
-      <Handlers value={source}>
-        <ActiveSitePanel
-          card={graph.cards.get(SITE)!}
-          graph={graph}
-          viewer={"you" as MemberId}
-          now={NOW}
-          // The count of the uploads would end after the test.
-          sites={{
-            ...demoRoomsSource({ latencyMs: 0, live: false }).sites,
-            uploadStats: () => new Promise(() => {}),
-          }}
-          gateOptions={{ complete: true, pauseMode: "off" }}
-          onNotice={() => {}}
-        />
-      </Handlers>,
-    );
-    return list;
-  };
   it("says what strangers can start before somebody turns it on", async () => {
     panel(graphOf({ enabled: false }, true));
     const note = await screen.findByText(CAN);

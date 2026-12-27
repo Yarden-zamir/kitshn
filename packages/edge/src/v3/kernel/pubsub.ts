@@ -1073,11 +1073,16 @@ type SubscriptionRow = {
  * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
  * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
  */
-function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<Subscription> {
+function* readSubscriptions(
+  sql: SqlStorage,
+  type: EventType | null,
+  or: EventType | null = type,
+): Generator<Subscription> {
   for (const row of sql.exec<SubscriptionRow>(
     `SELECT id, owner, spec, json_extract(spec,'$.approval') AS approval, version, created_at, updated_at FROM event_subscriptions
-     WHERE retired_at IS NULL AND (?1 IS NULL OR event_type = ?1) ORDER BY created_at, id`,
+     WHERE retired_at IS NULL AND (?1 IS NULL OR event_type IN (?1, ?2)) ORDER BY created_at, id`,
     type,
+    or,
   ))
     try {
       yield {
@@ -1093,8 +1098,11 @@ function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<
       console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
     }
 }
-/** The handlers of uploads, for a request that opens a Site to strangers. */
 export const uploadHandlers = (sql: SqlStorage) => [...readSubscriptions(sql, "site.uploaded")];
+/** Of uploads and of new rows, for a request that opens a Site to strangers. */
+export const visitorHandlers = (sql: SqlStorage) => [
+  ...readSubscriptions(sql, "site.uploaded", "site.submitted"),
+];
 
 /** What to say of a card whose new files start nothing in its Room, or null. */
 export const missedIn = (sql: SqlStorage, graph: Graph, card: Card) =>

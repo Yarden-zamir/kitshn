@@ -595,6 +595,11 @@ export function featureChanges(
     const { create } = uploadRulesOf(after.uploads);
     lines.push(...newStarts({ uploads: { cardId, create, maxTotalBytes } }, names));
   }
+  const collections = Object.entries(after.collections ?? {});
+  if (collections.length > 0) {
+    const create = Object.fromEntries(collections.map(([name, each]) => [name, rulesOf(each).create]));
+    lines.push(...newStarts({ rows: { cardId, create } }, names));
+  }
   // The page of a first deploy says it too, before anybody knows the features.
   if (!visitorsReachKitshn(before) && visitorsReachKitshn(after) && names.onMachine(cardId))
     lines.push({ ...line.decides(MACHINE_VISITORS), open: true });

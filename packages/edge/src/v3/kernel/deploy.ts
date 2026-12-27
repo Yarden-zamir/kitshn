@@ -1058,7 +1058,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
           ),
           /**
-           * What the recipe starts with an uploaded file. Only the page of a first deploy reads it, because no later
+           * What the recipe starts with an uploaded file or a new row. Only the page of a first deploy reads it, because no later
            * request can say it: a deploy brings its handlers last.
            */
           uploads: Schema.optionalKey(
@@ -1352,12 +1352,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ? ""
             : firstDeployHint(suggestion.missingRoom, roomId, repoRun !== undefined && input.cardId != null);
           const explain = (error: unknown) => explained(error, hint);
-          // Its approver may still change the Wires and the Room, so the page says this whoever may upload now.
-          const starts = (input.uploads ?? []).filter(
-            ({ on, where: { subject = cardId }, handler }) =>
-              on === "site.uploaded" &&
-              // As `startsFrom`, for a Site that is not on the map yet.
-              (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
+          // Its approver may still change the Wires and the Room, so the page says this whoever may add something now.
+          const starts = (input.uploads ?? []).filter(({ on, where: { subject = cardId }, handler }) =>
+            // As `startsFrom`, for a Site that is not on the map yet.
+            on === "site.submitted"
+              ? typeof subject !== "string" || subject === cardId
+              : on === "site.uploaded" &&
+                (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
           );
           /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
           const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
