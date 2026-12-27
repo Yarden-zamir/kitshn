@@ -1,9 +1,9 @@
 // K-805, K-806, K-815: the build steps of a recipe, shared by `kitshn deploy` and `kitshn try`.
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { MAX_MODULE_CHARS } from "@kitshn/core/client";
-import { fail } from "./cli-error.ts";
+import { errorText, fail } from "./cli-error.ts";
 import type { WorkerApp } from "./recipe.ts";
 
 /**
@@ -19,9 +19,22 @@ export function childEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Runs a program whose output is on the terminal. Its failure is one line, and ends only the app of this build. */
+function runStep(what: string, run: () => void) {
+  try {
+    run();
+  } catch (error) {
+    const code = error instanceof Error && "status" in error ? error.status : null;
+    fail(
+      typeof code === "number" ? `${what} failed with exit code ${code}.` : `${what}: ${errorText(error)}`,
+    );
+  }
+}
+
+/** In the shell of the system, which is `cmd.exe` on Windows. */
 export function runBuild(dir: string, command: string) {
   console.log(`kitshn: building with: ${command}`);
-  execFileSync("sh", ["-c", command], { cwd: dir, stdio: "inherit", env: childEnv() });
+  runStep("the build", () => execSync(command, { cwd: dir, stdio: "inherit", env: childEnv() }));
 }
 
 /** A path of the recipe after symlinks, or a failure when it leaves the repo. */
@@ -117,6 +130,8 @@ export function bundleWorker(dir: string, app: WorkerApp, work: string) {
   const { argv, file, metafile } = esbuildArgv(main, work);
   console.log(`kitshn: bundling ${app.main} with ${ESBUILD}`);
   const [program, ...args] = argv;
-  execFileSync(program, args, { cwd: work, stdio: "inherit", env: childEnv() });
+  runStep(`the bundle of ${app.main}`, () =>
+    execFileSync(program, args, { cwd: work, stdio: "inherit", env: childEnv() }),
+  );
   return readBundle(app, file, metafile);
 }

@@ -122,6 +122,8 @@ await emit(
   "packages/core/src/receipts.generated.ts",
   `// ${origin}
 export const receiptOperations: ReadonlySet<string> = new Set(${JSON.stringify(entries.map(([name]) => name).filter((name) => tracks(name, { registry })))});
+/** They change nothing, so whoever sends them can give up and send them again. */
+export const readOperations: ReadonlySet<string> = new Set(${JSON.stringify(descriptors.filter((tool) => tool.annotations.readOnlyHint).map((tool) => tool.name))});
 `,
 );
 await emit(

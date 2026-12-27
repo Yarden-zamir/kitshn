@@ -45,7 +45,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
-import { HttpAnswerError, type OpAnswer } from "./client.ts";
+import { HttpAnswerError, LostReplyError, type OpAnswer } from "./client.ts";
 import {
   EXIT,
   askStaysOpen,
@@ -149,7 +149,12 @@ async function readSource(target: string, name: string): Promise<Source> {
   const odd = paths.find((each) => !isRelativePath(each));
   if (odd !== undefined)
     return fail(`A page cannot hold ${JSON.stringify(odd)}. Rename it without ?, # and %.`);
-  if (paths.length === 0) return fail(`${folder} has no files to publish.`);
+  if (paths.length === 0)
+    return fail(
+      leftOut.length === 0
+        ? `${folder} has no files to publish.`
+        : `${folder} has only files that a page leaves out: ${leftOut.slice(0, 10).join(", ")}.`,
+    );
   if (paths.length > SITE_DROP_LIMIT)
     return fail(
       `${folder} has ${paths.length} files, and a page takes up to ${SITE_DROP_LIMIT}. Use kitshn deploy with a recipe.`,
@@ -341,7 +346,9 @@ const ROUTE_CHECKS = 8;
 
 /** Every step repeats safely, so whatever cut this run off, the same command continues. */
 export const publish = (remote: Remote, target: string, options: PublishOptions): Promise<number> =>
-  run(remote, target, options).catch((error: unknown) => {
+  run(remote, target, options).catch((caught: unknown) => {
+    // Its requests have an ID, so the same command finds what a lost reply left.
+    const error = caught instanceof LostReplyError ? caught.cause : caught;
     if (error instanceof CliError && !(error instanceof HttpAnswerError)) throw error;
     return fail(`${errorText(error)}\nRun the same command again. It continues with the same page.`);
   });

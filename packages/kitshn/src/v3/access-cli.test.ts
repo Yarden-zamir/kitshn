@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { INTENT_HEADER, REQUEST_HEADER, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { runCli } from "./cli.ts";
 
@@ -373,6 +373,28 @@ describe("access dispatch", () => {
     expect(r.paths).toEqual([...reads, "/op/wire.set", "/op/ask.read"]);
     expect(r.code).toBe(1);
     expect(r.error).toContain("/ask/pending");
+  });
+  it("names the exact end after a grant, because the same command again means another one", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-28T10:00:00Z"), toFake: ["Date"] });
+    try {
+      const endsAt = Date.parse("2026-12-31T10:00:00Z");
+      const proposed = { ...impact.proposed, endsAt };
+      const data = ok({ wireId: "new", changeId: "saved" });
+      const grant = (end: string) =>
+        cli(`grant book sam --level use --until ${end}`, [
+          catalog(),
+          ok(state),
+          ok({ ...impact, proposed }),
+          data,
+          ok({ ...scope, kind: "unavailable" }),
+        ]);
+      expect((await grant("3d")).text).toContain(
+        'To run this again without a second share, run the same command with --until 2026-12-31T10:00:00.000Z instead of --until "3d".',
+      );
+      expect((await grant("2026-12-31T10:00:00Z")).text).not.toContain("To run this again");
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("keeps the committed answer when verification fails or disagrees", async () => {
     for (const read of [ok({ ...scope, kind: "unavailable" }), ok({ ...card, caller: "other" }), ok(card)]) {

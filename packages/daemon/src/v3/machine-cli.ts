@@ -732,6 +732,7 @@ async function ops(command: ReadCall, io: MachineIo): Promise<number> {
         unknownOp(
           command.op,
           tools.map(({ name }: { name: string }) => name),
+          "daemon",
         ),
       );
     }
