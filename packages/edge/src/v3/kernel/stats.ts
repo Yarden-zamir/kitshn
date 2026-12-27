@@ -315,11 +315,12 @@ const issueKey = (issue: Pick<CardIssue, "kind" | "slotId">) => `${issue.kind}\u
 
 /**
  * Why the card may not carry an issue of `kind`, or null: `<plugin>.<kind>` needs `external:<plugin>`. A machine reports
- * `machine_disk`. Every other built-in Health kind is the Worker's own, never a report.
+ * `machine_disk` and `machine_marker`. Every other built-in Health kind is the Worker's own, never a report.
  */
 export function issueKindProblem(card: Card, kind: string): string | null {
   if (!ISSUE_KIND_PATTERN.test(kind)) return `${kind} is no issue kind`;
-  if (kind === "machine_disk") return hasCapability(card, "place") ? null : `card ${card.id} is no machine`;
+  if (kind === "machine_disk" || kind === "machine_marker")
+    return hasCapability(card, "place") ? null : `card ${card.id} is no machine`;
   const dot = kind.indexOf(".");
   if (dot < 0) return `${kind} is a Health kind of kitshn itself`;
   const plugin = kind.slice(0, dot);

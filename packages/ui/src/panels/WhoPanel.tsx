@@ -163,6 +163,7 @@ export function WhoPanel(props: WhoPanelProps) {
             // The Inspector shows only after the render on a narrow panel.
             requestAnimationFrame(() => document.getElementById(headingId)?.focus());
           }}
+          complete={snapshot.admin}
           searchRef={searchRef}
           onDragMember={props.onDragMember}
         />

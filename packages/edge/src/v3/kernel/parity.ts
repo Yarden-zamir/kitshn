@@ -43,13 +43,14 @@ import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
+import { changeDetail, goneNames, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
+import type { LibraryItem } from "../shared/reads.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
@@ -260,11 +261,15 @@ function jobs(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
-  const shown = shownGraph(context.graph, context.viewer, context.now);
+  const { sql, graph, viewer, now } = context;
+  const shown = shownGraph(graph, viewer, now);
+  const gone = goneNames(sql, graph, viewer, now, holdsTopRoom(graph, viewer, "change.read", now));
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(shown, job.caller) }];
+      return job === null
+        ? []
+        : [{ ...job, callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller) }];
     }),
   });
 }
@@ -1276,7 +1281,7 @@ const LibraryBody = Schema.Struct({
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
     .filter((card) => workloadDriver(card) === "site")
-    .map((card) => {
+    .map((card): LibraryItem => {
       const body = Option.getOrElse(
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),

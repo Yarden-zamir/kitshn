@@ -54,6 +54,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "machine_ssh",
   "machine_unguarded",
   "machine_disk",
+  "machine_marker",
   "app_health",
   "app_drift",
   "app_missing",
