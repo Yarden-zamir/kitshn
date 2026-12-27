@@ -48,6 +48,19 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
 }
+.connected-app {
+  font-size: 0.85rem;
+}
+.connected-app :is(p, ul) {
+  margin: 0;
+}
+.connected-app ul {
+  padding-left: 1.15em;
+}
+.connected-app summary {
+  width: fit-content;
+  cursor: pointer;
+}
 .ops-item-main {
   flex: 1;
   min-width: 0;
@@ -243,4 +256,21 @@
 }
 .connection code {
   font: 600 0.76rem var(--mono);
+}
+/* A finger has to hit each of these, and they stand close to each other. */
+.connected-apps :is(.btn, summary) {
+  min-height: 36px;
+}
+.connected-apps h3 {
+  margin: 0;
+}
+.connected-app summary {
+  display: flow-root list-item;
+  padding-block: 6px;
+}
+.connected-app .ask-entity-link {
+  min-height: 36px;
+}
+.connected-app .ops-item-main {
+  overflow-wrap: anywhere;
 }

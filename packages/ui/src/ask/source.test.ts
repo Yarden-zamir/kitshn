@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { VERIFIERS } from "@kitshn/core/client";
 import type { AskId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requestUrl, EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
@@ -188,7 +189,12 @@ describe("toAskView", () => {
     expect(() => view(askBody({ deploy: { roomId: "private" } }))).toThrow(/deploy view/);
   });
 
+  it.each(VERIFIERS)("shows a request of any kind of Member (%s)", (verifier) => {
+    expect(view(askBody({ callerVerifier: verifier })).caller.verifier).toBe(verifier);
+  });
+
   it("refuses a body that is not an enriched kernel Ask", () => {
+    expect(() => view(askBody({ callerVerifier: "robot" as never }))).toThrow(/not a kernel Ask/);
     expect(() => view(askBody({ state: "maybe" }))).toThrow(/not a kernel Ask/);
     expect(() => view(askBody({ requestedDuration: "2h" }))).toThrow(/not a kernel Ask/);
     const { callerName: _callerName, ...bare } = askBody();

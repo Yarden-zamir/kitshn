@@ -40,7 +40,7 @@ export interface Audience {
 export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
   wire.endsAt === null || now < wire.endsAt;
 
-/** Restricted grants (`oauth`, `proxy_token`) are checked separately. Only people receive a passkey Wire, even in a set. */
+/** A `proxy_token` is checked separately. Only people receive a passkey Wire, even in a set. */
 export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
   !isRestrictedVerifier(verifier) && (!wire.needsPasskey || canUsePasskey(verifier));
 

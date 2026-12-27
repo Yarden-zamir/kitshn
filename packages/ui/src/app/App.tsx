@@ -1668,6 +1668,9 @@ export function App({
                 }}
                 onBackups={() => openPanel("backups")}
                 onInspectPlugins={() => openPanel("plugins")}
+                openMember={(memberId) =>
+                  ready.members.has(memberId) ? () => inspectMember(memberId) : null
+                }
                 onClose={closePanel}
               />
             )}

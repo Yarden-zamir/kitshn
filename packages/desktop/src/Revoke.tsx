@@ -52,6 +52,7 @@ export function Revoke({
       note={again ? "This changed since you read it. Read it again, then confirm." : undefined}
       running={false}
       ports={question?.ports ?? []}
+      apps={question?.apps}
       sites={question?.sites === true}
       shared={question?.shared === true}
       also={names ? rest : logins}

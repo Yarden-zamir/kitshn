@@ -24,6 +24,8 @@ export function adminPeople(graph: Graph): string[] {
 
 /** What kitshn knows of the admin application in Cloudflare, as it last wrote or read it. `appId: null`: none. */
 export interface AdminKnown {
+  /** The host of that application. After a move, the installer made another one for the new host. */
+  readonly host?: string | undefined;
   readonly at: number;
   readonly appId: string | null;
   readonly people: readonly string[] | null;
@@ -78,8 +80,9 @@ export async function syncAdminApp(input: {
   readonly client: CfApiClient;
   readonly now: number;
 }): Promise<AdminSync> {
-  const { host, people, known, client, now } = input;
-  if (host === null || people.length === 0) return { known, settled: true };
+  const { host, people, client, now } = input;
+  if (host === null || people.length === 0) return { known: input.known, settled: true };
+  const known = input.known?.host === host ? input.known : null;
   if (known !== null && known.appId === null && known.at + ADMIN_MISSING_MS > now)
     return { known, settled: true };
   if (known !== null && known.appId !== null && sameList(known.people, people))
@@ -92,7 +95,7 @@ export async function syncAdminApp(input: {
       console.warn(
         `v3 found no kitshn Access application on ${host}; the bootstrap script makes it (K-1204)`,
       );
-      return { known: { at: now, appId: null, people: null }, settled: true };
+      return { known: { host, at: now, appId: null, people: null }, settled: true };
     }
     const live = (await client.listAccessPolicies()).find((policy) => policy.name === ADMIN_PEOPLE_NAME);
     let peopleId = live?.id ?? null;
@@ -112,7 +115,7 @@ export async function syncAdminApp(input: {
         { kind: "access_app", key: ADMIN_APP_KEY, body: appBody(app, [...current, peopleId]) },
         app.id,
       );
-    return { known: { at: now, appId: app.id, people }, settled: true };
+    return { known: { host, at: now, appId: app.id, people }, settled: true };
   } catch (error) {
     if (!(error instanceof CfApiError)) throw error;
     console.warn(`v3 could not write the kitshn Access application on ${host}: ${error.message}`);

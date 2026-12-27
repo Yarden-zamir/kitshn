@@ -4,15 +4,19 @@ import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";
 
 const OP = "wire.share";
-type Read = "pending" | "changed" | "newer" | "paused" | "approved" | "denied" | "used";
+type Read = "pending" | "changed" | "newer" | "paused" | "approved" | "denied" | "used" | "done";
 const reply = (askId: string, read: Read) => ({
   askId,
   op: OP,
-  state: ["changed", "newer", "paused"].includes(read) ? "expired" : read === "used" ? "approved" : read,
+  state: ["changed", "newer", "paused"].includes(read)
+    ? "expired"
+    : read === "used" || read === "done"
+      ? "approved"
+      : read,
   job: null,
-  used: read === "used",
+  used: read === "used" || read === "done",
   expiresAt: Date.now() + 60_000,
-  answer: read === "approved" || read === "used" ? { duration: "once" } : null,
+  answer: ["approved", "used", "done"].includes(read) ? { duration: "once" } : null,
   nextAction:
     read === "changed"
       ? { kind: "resubmit", reason: "changed" }
@@ -24,7 +28,7 @@ const reply = (askId: string, read: Read) => ({
             ? { kind: "verify", reason: "consumed" }
             : read === "paused"
               ? { kind: "stop", reason: "changed" }
-              : { kind: "wait" },
+              : { kind: read === "done" ? "done" : "wait" },
   ...(read === "paused" ? { next: "This request ended with a Pause." } : {}),
 });
 
@@ -77,6 +81,12 @@ describe("a call that waits for its approval", () => {
   it("makes one new request when the first one ended before the first read, and then stops", async () => {
     const { result, sent } = await waitFor([["changed"], ["changed"], ["approved"]]);
     expect(result).toEqual({ stopped: "resubmit", askId: "ask-2" });
+    expect(sent).toBe(2);
+  });
+
+  it("reads what the approval of a share made, with the same call", async () => {
+    const { result, sent } = await waitFor([["pending", "done"]]);
+    expect(result).toEqual({ stopped: null, answer: { ok: true, data: "ran" } });
     expect(sent).toBe(2);
   });
 

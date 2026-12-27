@@ -13,6 +13,17 @@ const NOW = Date.UTC(2026, 11, 1, 12);
 const M = (id: string) => id as MemberId;
 const ok = (data: object): OpResult<OpName> => ({ ok: true, data }) as OpResult<OpName>;
 
+it("says who sees the address of a person that this viewer does not", async () => {
+  const demo = demoGraph(NOW);
+  const members = demo.members.map((member) =>
+    member.id === "sam" && member.kind === "leaf" ? { ...member, externalId: "" } : member,
+  );
+  const { inspector, open } = setup({}, { ...demo, members });
+  await open("sam");
+  expect(inspector.textContent).toContain("Only they and whoever manages all Members see the address.");
+  expect(within(inspector).queryByRole("button", { name: /^Copy / })).toBeNull();
+});
+
 function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph(NOW)) {
   const snapshot: RoomsSnapshot = {
     graph: input,
@@ -82,10 +93,10 @@ const names = (list: HTMLElement) =>
     .map((option) => option.querySelector("strong")?.textContent);
 
 describe("WhoPanel", () => {
-  it("shows a connected app without manual grants, group membership or identity editing", async () => {
+  it("treats a connected app like a Member, and disconnects it instead of editing its identity", async () => {
     const demo = demoGraph(NOW);
     const id = M("connected-app");
-    const { inspector, list } = setup(
+    const { inspector, list, store } = setup(
       { initialMemberId: id },
       {
         ...demo,
@@ -96,11 +107,19 @@ describe("WhoPanel", () => {
       },
     );
     expect(within(list).getByRole("group", { name: "Connected apps" }).textContent).toContain("Lunch helper");
-    expect(within(inspector).getByText("This app has no active grants.")).toBeTruthy();
-    expect(within(inspector).getByText("Access follows this app’s connection.")).toBeTruthy();
-    expect(within(inspector).queryByRole("button", { name: /Grant access|Rename/ })).toBeNull();
+    expect(within(inspector).getByText(/It signs in with its own connection/)).toBeTruthy();
+    expect(within(inspector).getAllByRole("button", { name: /Grant access/ }).length).toBeGreaterThan(0);
+    expect(within(inspector).queryByRole("button", { name: /Rename/ })).toBeNull();
     await userEvent.click(within(inspector).getByRole("button", { name: "More actions" }));
-    expect(screen.queryByText(/Edit identity|Add to group|Delete member/)).toBeNull();
+    expect(screen.getByText("Add to group…")).toBeTruthy();
+    expect(screen.queryByText(/Edit identity|Delete member/)).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Disconnect app…" }));
+    const zone = within(within(inspector).getByRole("group", { name: "Disconnect app" }));
+    expect(zone.getByText(/connect it again from the app/)).toBeTruthy();
+    await userEvent.click(zone.getByRole("button", { name: "Disconnect" }));
+    expect(JSON.stringify([...store.run.mock.calls, ...store.runBatch.mock.calls])).toContain(
+      '"name":"member.delete","input":{"memberId":"connected-app"}',
+    );
   });
   it("groups the directory by kind, and narrows it by search and kind chips", async () => {
     const { panel, list } = setup();

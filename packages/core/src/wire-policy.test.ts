@@ -248,14 +248,14 @@ describe("one complete path per target", () => {
       "refuse",
     );
   });
-  it("keeps restricted and anonymous leaves out of approvals", () => {
-    const input = world([], { members: [leaf("restricted", "oauth")] });
+  it("keeps apps, proxy tokens and anonymous leaves out of approvals", () => {
+    const input = world([], { members: [leaf("restricted", "proxy_token"), leaf("app-login", "oauth")] });
     const p = buildWirePolicy(
       { ...input, wires: [extended("ask", "ci", [approval("everyone")]), wire("public", app, "everyone")] },
       settings,
     );
     expect(p.evaluate({ ...call, caller: M("restricted") }, 0).verdict).toBe("refuse");
-    for (const id of ["everyone", "restricted"])
+    for (const id of ["everyone", "restricted", "app-login"])
       expect(
         p.evaluate({ ...call, frozen: [W("ask")], answers: new Map([[M("everyone"), M(id)]]) }, 0).verdict,
       ).toBe("refuse");

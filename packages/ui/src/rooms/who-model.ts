@@ -11,6 +11,7 @@ import {
   checkK105,
   childrenOf,
   effectiveAudience,
+  isActive,
   higherLevel,
   isGuest,
   leavesOf,
@@ -32,7 +33,7 @@ import type { AskView } from "../ask/model.ts";
 import { applyCall, localRefusal } from "./apply.ts";
 import { cardFace } from "./face.ts";
 import { wireTargetDiff, type TierDiff } from "./impact.ts";
-import { activeMapWire, mapGrants, audienceLeaves, cardsInside, memberRoomCounts } from "./model.ts";
+import { audienceLeaves, cardsInside, memberRoomCounts } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 /**
@@ -131,7 +132,7 @@ function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
   const top = (room: Room | undefined) =>
     room === undefined ? undefined : room.parentRoomId === null ? room : graph.rooms.get(room.parentRoomId);
   const reaches = (target: Target) =>
-    Array.from(mapGrants(graph, target, now)).some((grant) => leaves.has(grant.leafId));
+    effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
   // A Folder counts by its own name and by the name of its Room.
   const add = (room: Room | undefined) => {
     if (room === undefined) return;
@@ -172,9 +173,7 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
   const topGrants = graph.rooms.has(KITSHN_ROOM_ID)
     ? effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants
     : [];
-  const passkeyWires = [...graph.wires.values()].filter(
-    (wire) => wire.needsPasskey && activeMapWire(graph, wire, now),
-  );
+  const passkeyWires = [...graph.wires.values()].filter((wire) => wire.needsPasskey && isActive(wire, now));
   return [...graph.members.values()]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((member) => {
@@ -267,10 +266,7 @@ export function memberAccessView(graph: Graph, memberId: MemberId, now: number):
     bypass: wire.who === EVERYONE_MEMBER_ID && wire.ops === null && wire.asks === null && !wire.needsPasskey,
   });
   const wires = [...graph.wires.values()].filter(
-    (wire) =>
-      activeMapWire(graph, wire, now) &&
-      graph.members.has(wire.who) &&
-      wireReaches(graph, wire.who, memberId),
+    (wire) => isActive(wire, now) && graph.members.has(wire.who) && wireReaches(graph, wire.who, memberId),
   );
   const global: ReachWire[] = [];
   const byRoom = new Map<Room["id"], { wires: ReachWire[]; cards: Map<Card["id"], ReachWire[]> }>();
@@ -394,11 +390,7 @@ export interface CallImpact {
 export const reachedTargets = (graph: Graph, memberId: MemberId, now: number): Target[] => {
   const targets = new Map<string, Target>();
   for (const wire of graph.wires.values())
-    if (
-      activeMapWire(graph, wire, now) &&
-      graph.members.has(wire.who) &&
-      wireReaches(graph, wire.who, memberId)
-    )
+    if (isActive(wire, now) && graph.members.has(wire.who) && wireReaches(graph, wire.who, memberId))
       targets.set(targetKey(wire), asTarget(wire));
   return [...targets.values()];
 };

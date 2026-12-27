@@ -50,15 +50,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { wireSetInput } from "./apply.ts";
 import type { ShareInput } from "./GuestShare.tsx";
-import {
-  isConnectedApp,
-  canAssignMember,
-  canJoin,
-  LEVEL_MARK,
-  holdsEveryone,
-  onTopRoom,
-  opensToAnyone,
-} from "./model.ts";
+import { canApprove, canAssignMember, LEVEL_MARK, holdsEveryone, onTopRoom, opensToAnyone } from "./model.ts";
 import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
 import { UploadStarts } from "./UploadStarts.tsx";
@@ -637,11 +629,7 @@ export function WireEditor(props: WireEditorProps) {
         {holder?.kind === "leaf" && holder.verifier === "proxy_token" && (
           <p className="matrix-note">Remove this Wire to revoke the proxy token.</p>
         )}
-        {isConnectedApp(holder) && (
-          <p className="matrix-note">
-            This app’s access comes from its connection. Removing this Wire leaves its other Cards connected.
-          </p>
-        )}
+
         <div className="matrix-actions">{dismiss}</div>
       </div>
     );
@@ -885,7 +873,7 @@ export function WireEditor(props: WireEditorProps) {
               approvers={(picked, toggle) => (
                 <ApproverChips
                   members={[...graph.members.values()].filter(
-                    (m) => canJoin(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
+                    (m) => canApprove(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
                   )}
                   picked={picked}
                   toggle={toggle}
@@ -899,7 +887,7 @@ export function WireEditor(props: WireEditorProps) {
             <summary>Operations, approval and passkey</summary>
             <div className="wire-options">
               <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-              <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
+              <AsksPicker members={members.filter(canApprove)} asks={asks} onChange={setAsks} />
 
               <Checkbox
                 label="Needs a passkey"

@@ -275,7 +275,7 @@ describe("the line", () => {
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([HIDDEN]);
   });
 
-  it("ends the request when a handler comes in between, and also an approval that nobody used", async () => {
+  it("ends the request when a handler comes in between, and keeps the share once somebody approved it", async () => {
     const calls = {
       wire: (object: string) => open(object, ANYONE),
       share: (object: string) => share(object, ANYONE),
@@ -292,13 +292,10 @@ describe("the line", () => {
       expect(await starts(object, again), name).toEqual([SIGNED_IN]);
 
       expect((await approve(object, again.askId)).ok, name).toBe(true);
+      // The approval made the share, so nothing waits for a later handler. Whoever adds one needs no approval for it.
       const handler = { kind: "command", run: "another" };
       await handle(object, { where: { subject: { room: "work" } }, handler });
-      const third = await call(object);
-      expect(third.ok, name).toBe(false);
-      expect(await starts(object, third), name).toHaveLength(2);
-      // The page that its approver reads now is the one that counts.
-      expect((await approve(object, third.askId)).ok, name).toBe(true);
+      expect((await page(object, again.askId)).state, name).toBe("approved");
       expect((await call(object)).ok, name).toBe(true);
       expect((await op(object, ana, "subscriptions.delete", { subscriptionId: first })).ok).toBe(true);
     }
