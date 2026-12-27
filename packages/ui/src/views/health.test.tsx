@@ -523,8 +523,18 @@ it("names each person who still calls with an old program, for an owner", () => 
       { memberId: "other", program: "desktop", at: NOW },
     ]),
   ).toMatchObject([
-    { when: "later", name: "Old command line of gone", facts: [["Last call", expect.any(String)]] },
-    { when: "later", name: "Old Kitshn Desktop of other", fix: { label: "Get the newest one" } },
+    {
+      when: "later",
+      name: "gone",
+      text: "Uses an old command line. Update kitshn there.",
+      facts: [["Last call", expect.any(String)]],
+    },
+    {
+      when: "later",
+      name: "other",
+      text: "Uses an old Kitshn Desktop. Update kitshn there.",
+      fix: { label: "Download" },
+    },
   ]);
   expect(found(null)).toEqual([]);
 });

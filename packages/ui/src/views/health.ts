@@ -1124,13 +1124,14 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
       kind: "client_old",
       when: "later",
       icon: "command",
-      name: `Old ${what} of ${name}`,
-      text: `${name} calls kitshn with an old ${what}. Update kitshn on that computer. A joined computer does it by itself.`,
+      name,
+      text: `Uses an old ${what}. Update kitshn there.`,
+      detail: "A joined computer updates it by itself. This entry goes three days after the last such call.",
       facts: [["Last call", new Date(at).toLocaleString()]],
       cardId: null,
       fix: {
         kind: "link",
-        label: "Get the newest one",
+        label: "Download",
         href: "https://github.com/Yarden-zamir/kitshn/releases/tag/edge",
       },
     });
