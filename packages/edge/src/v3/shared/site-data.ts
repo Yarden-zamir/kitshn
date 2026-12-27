@@ -7,11 +7,15 @@ import {
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
   MAX_ROWS_PER_COLLECTION,
+  MAX_VALUE_BYTES,
+  MAX_VALUE_DEPTH,
   PatchDepthError,
   compileQuery,
   encodeValue,
   importProblem,
+  isJsonObject,
   meets,
+  nestsDeeper,
   mergePatch,
   personalScope,
   receives,
@@ -165,7 +169,31 @@ export const DATA_SCHEMAS = [
   // row, so the share of a person costs no row of its own.
   "CREATE TABLE IF NOT EXISTS site_receipts_signed_in (id INTEGER PRIMARY KEY CHECK(id = 1), day TEXT NOT NULL, writes INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
+  // The values that `#flatten` looks for. Any other value has no entry, so a write costs nothing more.
+  "CREATE INDEX IF NOT EXISTS site_deep_rows ON rows (id) WHERE NOT json_valid(data_json)",
+  "CREATE INDEX IF NOT EXISTS site_deep_kv ON kv (key) WHERE NOT json_valid(value_json)",
 ] as const;
+
+/** What a value from before `MAX_VALUE_DEPTH` nests at most, after `#flatten`. */
+export const STORED_DEPTH = 1000;
+
+/** The JSON text of a value with each part that nests too deep as the text of its JSON. */
+function flatJson(value: Json): string {
+  const flat = (cut?: number) => {
+    const part = (each: Json, depth: number): Json =>
+      nestsDeeper(each, depth) ? JSON.stringify(each).slice(0, cut) : each;
+    return JSON.stringify(
+      isJsonObject(value)
+        ? Object.fromEntries(
+            Object.entries(value).map(([name, each]) => [name, part(each, MAX_VALUE_DEPTH - 1)]),
+          )
+        : part(value, MAX_VALUE_DEPTH),
+    );
+  };
+  const whole = flat();
+  // As text it can grow past the limit of a value, and an import refuses that.
+  return UTF8.encode(whole).byteLength > MAX_VALUE_BYTES ? flat(1000) : whole;
+}
 
 const MAX_PENDING_UPLOADS = 32;
 /**
@@ -372,6 +400,34 @@ export class SiteData {
           `CREATE TRIGGER IF NOT EXISTS site_${table}_revision_${event.split(" ")[0]} AFTER ${event} ON ${table} WHEN ${condition} BEGIN UPDATE ${table} SET revision='r'||lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END`,
         );
     }
+    this.#flatten();
+  }
+
+  /** Values from before `MAX_VALUE_DEPTH`: the deep part of one becomes text, and its owner reads or deletes it as any other. */
+  #flatten() {
+    for (const [table, column] of [
+      ["rows", "data_json"],
+      ["kv", "value_json"],
+    ] as const) {
+      const next = `SELECT rowid AS at, ${column} AS json FROM ${table} INDEXED BY site_deep_${table}
+        WHERE NOT json_valid(${column}) AND rowid > ? ORDER BY rowid LIMIT 1`;
+      let last = 0;
+      for (;;) {
+        const [found] = this.sql.all<{ at: number; json: string }>(next, last);
+        if (!found) break;
+        last = found.at;
+        try {
+          this.sql.all(
+            `UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`,
+            flatJson(JSON.parse(found.json) as Json),
+            found.at,
+          );
+        } catch (error) {
+          // The Site opens anyway.
+          console.error(`v3 site: a value of ${table} stays as it was`, error);
+        }
+      }
+    }
   }
 
   // ── KV ────────────────────────────────────────────────────────────────────
@@ -424,7 +480,7 @@ export class SiteData {
       throw error;
     }
     const encoded = encodeValue(value);
-    if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
+    if ("problem" in encoded) return { ok: false, reason: encoded.reason, message: encoded.problem };
     const entry = {
       revision: revision(),
       value,
@@ -557,7 +613,7 @@ export class SiteData {
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
         const data = stored["data_json"];
         if (typeof data !== "string") return `An existing row in ${collection} has no JSON text.`;
-        const checked = rowData(JSON.parse(data), shape);
+        const checked = rowData(JSON.parse(data), shape, STORED_DEPTH);
         const problem = "problem" in checked ? checked.problem : null;
         if (problem) return `An existing row in ${collection} does not match. ${problem}`;
       }
@@ -1249,8 +1305,8 @@ export class SiteData {
   }
 
   /** Replaces the KV keys and the rows that the snapshot holds, all or nothing. Open pages read again. */
-  importSite(snapshot: SiteImport): { readonly problem: string } | null {
-    const problem = importProblem(snapshot);
+  importSite(snapshot: SiteImport, depth?: number): { readonly problem: string } | null {
+    const problem = importProblem(snapshot, depth);
     if (problem !== null) return { problem };
     for (const row of snapshot.rows ?? []) {
       const problem = this.#shapeProblem(row.collection, row.data);

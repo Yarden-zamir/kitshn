@@ -48,7 +48,7 @@ import { newReleaseTag } from "./compose-release.ts";
 import { atKitshn, readerLoginRoute } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
 import { forVisitor, pages } from "@kitshn/edge/visitor-page";
-import { snapshotDigest, type MovingData } from "@kitshn/edge/site-data";
+import { STORED_DEPTH, snapshotDigest, type MovingData } from "@kitshn/edge/site-data";
 import { BEAM_CLOSE_WAIT_MS, BEAM_IDLE_TIMEOUT_MS, receive } from "./beam.ts";
 import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
@@ -476,7 +476,7 @@ export function sitePlugin({
     mkdirSync(whole, { mode: 0o700 });
     const copy = new MachineSiteBackend(join(work, "check"), cardId);
     try {
-      const problem = copy.data.importSite({ version: 1, kv, rows });
+      const problem = copy.data.importSite({ version: 1, kv, rows }, STORED_DEPTH);
       if (problem) throw new Error(problem.problem);
       for (const upload of uploads) copy.data.recordUpload(upload);
       if (snapshotDigest(copy.data.exportMove()!) !== digest)

@@ -1508,6 +1508,27 @@ export const MAX_KEYS_PER_SCOPE = 500;
 /** Maximum object nesting depth of an RFC 7396 JSON Merge Patch, preventing stack overflow on pathological input. */
 export const MAX_PATCH_DEPTH = 32;
 
+/** How many arrays and objects of a value may stand inside each other. */
+export const MAX_VALUE_DEPTH = 100;
+/** The same for a whole call of an operation, which has a value of a Site some levels below its top. */
+export const MAX_INPUT_DEPTH = 128;
+
+/** Whether more than `max` arrays and objects stand inside each other. */
+export function nestsDeeper(value: unknown, max: number): boolean {
+  let level = [value];
+  for (let depth = 0; level.length > 0; depth++) {
+    const inside: unknown[] = [];
+    for (const each of level) {
+      if (typeof each !== "object" || each === null) continue;
+      if (depth === max) return true;
+      for (const part of Object.values(each))
+        if (typeof part === "object" && part !== null) inside.push(part);
+    }
+    level = inside;
+  }
+  return false;
+}
+
 export class PatchDepthError extends Error {
   constructor() {
     super(`A merge patch may be nested at most ${MAX_PATCH_DEPTH} levels deep.`);
@@ -1524,11 +1545,19 @@ export function keyProblem(key: string, scope: "shared" | "me"): string | null {
   return null;
 }
 
-/** The JSON text of a value, or a problem when it is larger than `MAX_VALUE_BYTES`. */
-export function encodeValue(value: Json): { readonly json: string } | { readonly problem: string } {
+export interface ValueProblem {
+  readonly problem: string;
+  readonly reason: "invalid" | "too-large";
+}
+
+export const depthProblem = (depth = MAX_VALUE_DEPTH) => `A value nests at most ${depth} levels.`;
+
+/** The JSON text of a value, or a problem when it is larger than `MAX_VALUE_BYTES` or nests deeper than `depth`. */
+export function encodeValue(value: Json, depth = MAX_VALUE_DEPTH): { readonly json: string } | ValueProblem {
+  if (nestsDeeper(value, depth)) return { problem: depthProblem(depth), reason: "invalid" };
   const json = JSON.stringify(value);
   if (new TextEncoder().encode(json).byteLength > MAX_VALUE_BYTES)
-    return { problem: `A value holds at most ${MAX_VALUE_BYTES} bytes of JSON.` };
+    return { problem: `A value holds at most ${MAX_VALUE_BYTES} bytes of JSON.`, reason: "too-large" };
   return { json };
 }
 
@@ -1743,18 +1772,15 @@ export type RowWriteResult =
 export function rowData(
   value: Json,
   shape?: RowShape,
-):
-  | { readonly data: JsonObject; readonly json: string }
-  | { readonly problem: string; readonly reason: "invalid" | "too-large" } {
+  depth = MAX_VALUE_DEPTH,
+): { readonly data: JsonObject; readonly json: string } | ValueProblem {
   if (!isJsonObject(value)) return { problem: "A row is a JSON object.", reason: "invalid" };
   if (shape) {
     const problem = rowShapeProblem(shape, value);
     if (problem) return { problem, reason: "invalid" };
   }
-  const encoded = encodeValue(value);
-  return "problem" in encoded
-    ? { problem: encoded.problem, reason: "too-large" }
-    : { data: value, json: encoded.json };
+  const encoded = encodeValue(value, depth);
+  return "problem" in encoded ? encoded : { data: value, json: encoded.json };
 }
 
 export interface QueryResult {
@@ -1953,8 +1979,11 @@ export interface SiteImport {
   readonly rows?: readonly SiteRow[];
 }
 
-/** Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. */
-export function importProblem(snapshot: SiteImport): string | null {
+/**
+ * Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. `depth`: a Site that
+ * moves also brings values from before the limit.
+ */
+export function importProblem(snapshot: SiteImport, depth = MAX_VALUE_DEPTH): string | null {
   if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > MAX_EXPORT_BYTES)
     return `The snapshot exceeds the ${MAX_EXPORT_BYTES} byte import limit.`;
   const keys = new Set<string>();
@@ -1967,7 +1996,7 @@ export function importProblem(snapshot: SiteImport): string | null {
     const problem =
       shared && entry.key === STATE_KEY ? null : keyProblem(entry.key, shared ? "shared" : "me");
     if (problem !== null) return `kv ${entry.key}: ${problem}`;
-    const encoded = encodeValue(entry.value);
+    const encoded = encodeValue(entry.value, depth);
     if ("problem" in encoded) return `kv ${entry.key}: ${encoded.problem}`;
     const id = `${entry.scope}\n${entry.key}`;
     if (keys.has(id)) return `kv ${entry.key} appears twice in ${entry.scope}.`;
@@ -1982,7 +2011,7 @@ export function importProblem(snapshot: SiteImport): string | null {
   for (const row of snapshot.rows ?? []) {
     if (!SLUG_PATTERN.test(row.collection)) return `The collection ${row.collection} is not a slug.`;
     if (!ROW_ID_PATTERN.test(row.id)) return `The row id ${row.id} is not valid.`;
-    const data = rowData(row.data);
+    const data = rowData(row.data, undefined, depth);
     if ("problem" in data) return `row ${row.collection}/${row.id}: ${data.problem}`;
     const id = `${row.collection}\n${row.id}`;
     if (rows.has(id)) return `The row ${row.collection}/${row.id} appears twice.`;
