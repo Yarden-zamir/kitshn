@@ -360,9 +360,12 @@ scenario("without a share, a Card that exists and one that does not read the sam
   const unknown = await call("nothing");
   const noCard = (id: string) =>
     `There is no Card ${id} that you can deploy to. Name the ID of an existing Card, ask its owner to share it with you with control, or leave out card in the recipe to get a new one.`;
-  expect(unknown).toMatchObject({ error: { code: "refused", message: noCard("nothing") } });
+  expect(unknown).toEqual({ ok: false, error: { code: "refused", message: noCard("nothing") } });
   for (const more of [{}, { runsOn: ["studio"] }, { spa: true }])
-    expect(await call("site", more)).toEqual(unknown);
+    expect(await call("site", more)).toEqual({
+      ok: false,
+      error: { code: "refused", message: noCard("site") },
+    });
 });
 
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
