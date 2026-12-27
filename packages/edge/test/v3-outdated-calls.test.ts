@@ -84,22 +84,42 @@ it.each([
   }),
 );
 
-it("names who calls with an old program for three days after the last call, and keeps no computer", () =>
+const DAY = 24 * HOUR;
+const named = (object: OutdatedCalls, days: number) =>
+  object.read(null, NOW + days * DAY).oldPrograms.map((each) => each.memberId);
+
+it.each([
+  ["old on the day of a release only", [0, 0.2, 0.9], [0.9, 2, 3]],
+  ["one call and never again", [0], [0, 1.5, 5]],
+  ["a call again after a break of four days", [0, 4, 4.5], [4, 4.6, 6]],
+])("never names somebody for %s", (_, calls, looks) =>
+  within(({ storage: { sql } }) => {
+    for (const day of calls) new OutdatedCalls(() => sql).program(ana, "cli", NOW + day * DAY);
+    for (const day of looks) expect(named(new OutdatedCalls(() => sql), day), `day ${day}`).toEqual([]);
+  }),
+);
+
+it("names who stays old for more than a day, until three days after the last call", () =>
   within(({ storage: { sql } }) => {
     const object = new OutdatedCalls(() => sql);
     object.program(ana, "cli", NOW);
-    object.program(bot, "desktop", NOW + 2 * 24 * HOUR);
-    object.program(caller("nobody@example.com") as never, "cli", NOW);
-    object.program(caller("7", "repo") as never, "cli", NOW);
-    object.program(caller("box", "place") as never, "cli", NOW);
-    const at = (days: number) =>
-      object.read(null, NOW + days * 24 * HOUR).oldPrograms.map((each) => each.memberId);
-    expect(at(2.5)).toEqual(["ana", "bot"]);
-    expect(at(3.5)).toEqual(["bot"]);
-    expect(at(6)).toEqual([]);
+    object.program(bot, "desktop", NOW);
+    for (const nobody of [caller("nobody@example.com"), caller("7", "repo"), caller("box", "place")])
+      for (const day of [0, 2]) object.program(nobody as never, "cli", NOW + day * DAY);
+    expect(named(object, 1.9)).toEqual([]);
+    object.program(ana, "cli", NOW + 2 * DAY);
+    expect(named(object, 2)).toEqual(["ana"]);
+    expect(named(object, 4.9)).toEqual(["ana"]);
+    expect(named(object, 5.1)).toEqual([]);
+    // After a break the count starts again.
+    object.program(ana, "cli", NOW + 6 * DAY);
+    expect(named(object, 6)).toEqual([]);
+    object.program(ana, "cli", NOW + 8 * DAY);
+    expect(named(object, 8)).toEqual(["ana"]);
+    // All that it keeps, and nothing about a computer.
     expect(getMeta(sql, "outdated_calls")).toBe(
       JSON.stringify({
-        programs: { ana: { at: NOW, program: "cli" }, bot: { at: NOW + 2 * 24 * HOUR, program: "desktop" } },
+        programs: { ana: { since: NOW + 6 * DAY, at: NOW + 8 * DAY, program: "cli" } },
         address: null,
       }),
     );
@@ -113,15 +133,17 @@ it("counts a call also when the database takes no more rows, and after a value t
     });
     expect(() => full.program(ana, "cli", NOW)).not.toThrow();
     const object = new OutdatedCalls(() => sql);
-    object.program(ana, "cli", NOW);
-    expect(object.read("old.example.com", NOW)).toEqual({
-      oldPrograms: [{ memberId: "ana", program: "cli", at: NOW }],
+    for (const day of [0, 2]) object.program(ana, "cli", NOW + day * DAY);
+    expect(object.read("old.example.com", NOW + 2 * DAY)).toEqual({
+      oldPrograms: [{ memberId: "ana", program: "cli", at: NOW + 2 * DAY }],
       oldAddress: { host: "old.example.com", usedAt: null },
     });
   }));
 
 it("hears it from real calls, and tells it to an owner", () =>
-  within(async (_, object) => {
+  within(async ({ storage: { sql } }, object) => {
+    // An old call from the day before yesterday, which alone names nobody.
+    new OutdatedCalls(() => sql).program(ana, "cli", Date.now() - 2 * DAY);
     Object.assign(object, {
       formerHost: "old.example.com",
       releases: async () => new Response("no", { status: 503 }),

@@ -1116,8 +1116,10 @@ function usageIssues(input: HealthInput): Issue[] {
 
 /** One entry for each person or agent. It goes by itself some days after the last such call. */
 const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
-  (oldPrograms ?? []).map(({ memberId, program, at }) => {
-    const name = graph.members.get(memberId as MemberId)?.name ?? memberId;
+  (oldPrograms ?? []).flatMap(({ memberId, program, at }) => {
+    const name = graph.members.get(memberId as MemberId)?.name;
+    // Somebody whom an owner removed since.
+    if (name === undefined) return [];
     const what = program === "desktop" ? "Kitshn Desktop" : "command line";
     return issue({
       id: `client:${memberId}`,

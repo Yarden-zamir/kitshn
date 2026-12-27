@@ -8,11 +8,15 @@ import type { ForwardedCaller } from "./router.ts";
 
 const KEY = "outdated_calls";
 const HOUR = 60 * 60_000;
-/** After this time without a call, nobody seems to use that program any more. */
+/** After this time without a call, nobody seems to use that program any more, and the count starts again. */
 const KEPT_MS = 3 * 24 * HOUR;
+/** Most programs update within a day of a release. Only one that is still old after that is worth a word. */
+const STAYS_MS = 24 * HOUR;
 type Program = InstallationRead["oldPrograms"][number]["program"];
 interface State {
-  readonly programs: Readonly<Record<string, { readonly at: number; readonly program: Program }>>;
+  readonly programs: Readonly<
+    Record<string, { readonly since: number; readonly at: number; readonly program: Program }>
+  >;
   readonly address: number | null;
 }
 
@@ -58,7 +62,9 @@ export class OutdatedCalls {
       const member = leafIdOf(this.sql(), verifier, externalId);
       if (member === null || now - (programs[member]?.at ?? 0) < HOUR) return null;
       const kept = Object.entries(programs).filter(([, { at }]) => now - at < KEPT_MS);
-      return { programs: { ...Object.fromEntries(kept), [member]: { at: now, program } }, address };
+      const going = Object.fromEntries(kept);
+      const since = going[member]?.since ?? now;
+      return { programs: { ...going, [member]: { since, at: now, program } }, address };
     });
   }
 
@@ -71,8 +77,8 @@ export class OutdatedCalls {
   read(oldHost: string | null, now: number): Pick<InstallationRead, "oldPrograms" | "oldAddress"> {
     const { programs, address } = this.state();
     return {
-      oldPrograms: Object.entries(programs).flatMap(([memberId, { at, program }]) =>
-        now - at < KEPT_MS ? [{ memberId, at, program }] : [],
+      oldPrograms: Object.entries(programs).flatMap(([memberId, { since, at, program }]) =>
+        now - at < KEPT_MS && at - since > STAYS_MS ? [{ memberId, at, program }] : [],
       ),
       oldAddress: oldHost === null ? null : { host: oldHost, usedAt: address },
     };

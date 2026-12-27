@@ -125,7 +125,7 @@ export interface InstallationRead {
    * to `url`, the page of GitHub where a person repairs it. null: there is no page, and `text` is whole.
    */
   readonly github: readonly { readonly text: string; readonly url: string | null }[];
-  /** Who called in the last days with a program that is older than this kitshn (kernel/outdated-calls.ts). */
+  /** Who goes on calling with a program that is older than this kitshn, for more than a day (kernel/outdated-calls.ts). */
   readonly oldPrograms: readonly {
     readonly memberId: string;
     readonly program: "cli" | "desktop";
