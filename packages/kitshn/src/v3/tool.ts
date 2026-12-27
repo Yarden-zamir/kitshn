@@ -5,7 +5,7 @@ import { INTENT_ARG, RAW_BODY_META } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
 import { afterApproval, startsItself } from "./approval.ts";
-import { checkPlan, type Credentials, type Fetch, type OpAnswer } from "./client.ts";
+import { READ_LIMIT_MS, checkPlan, type Credentials, type Fetch, type OpAnswer } from "./client.ts";
 import type { Remote } from "./remote.ts";
 import { EXIT, askedError, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 
@@ -31,7 +31,11 @@ export async function postMcp(target: McpTarget, message: unknown, signal?: Abor
       accept: "application/json, text/event-stream",
     },
     body: JSON.stringify(message),
-    signal: signal ?? null,
+    redirect: "error",
+    // The catalog is a read. Nobody knows how long a tool takes.
+    signal:
+      signal ??
+      (isRecord(message) && message["method"] !== "tools/call" ? AbortSignal.timeout(READ_LIMIT_MS) : null),
   });
   if (response.status === 202) return null;
   const type = response.headers.get("content-type") ?? "";

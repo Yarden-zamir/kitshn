@@ -27,7 +27,10 @@ interface ShareFlags {
 /** An address that the caller can see goes by its Member, which needs no right to add people. */
 function recipientOf(state: State, who: string): Recipient {
   const machine = machineOf(who);
-  if (machine !== null) return { machine: exact(state, "card", machine) as CardId };
+  if (machine !== null) {
+    const missing = `You see no machine with the ID or the name ${machine}. List them with kitshn ls --kind machine.`;
+    return { machine: exact(state, "card", machine, missing) as CardId };
+  }
   if (!who.includes("@")) return { memberId: exact(state, "member", who) as MemberId };
   const member = state.members.find((each) => each.address === who);
   return member ? { memberId: member.id as MemberId } : { create: { verifier: "person", externalId: who } };

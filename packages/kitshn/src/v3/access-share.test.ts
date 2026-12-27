@@ -383,6 +383,7 @@ describe("machine recipient boundaries", () => {
     ]);
     expect(result.code).not.toBe(0);
     expect(result.shares).toEqual([]);
+    expect(result.error).toContain("You see no machine with the ID or the name unknown.");
   });
 
   it("refuses equal names, and an ID still chooses just that machine", async () => {

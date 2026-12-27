@@ -149,7 +149,12 @@ async function readSource(target: string, name: string): Promise<Source> {
   const odd = paths.find((each) => !isRelativePath(each));
   if (odd !== undefined)
     return fail(`A page cannot hold ${JSON.stringify(odd)}. Rename it without ?, # and %.`);
-  if (paths.length === 0) return fail(`${folder} has no files to publish.`);
+  if (paths.length === 0)
+    return fail(
+      leftOut.length === 0
+        ? `${folder} has no files to publish.`
+        : `${folder} has only files that a page leaves out: ${leftOut.slice(0, 10).join(", ")}.`,
+    );
   if (paths.length > SITE_DROP_LIMIT)
     return fail(
       `${folder} has ${paths.length} files, and a page takes up to ${SITE_DROP_LIMIT}. Use kitshn deploy with a recipe.`,

@@ -77,7 +77,8 @@ describe("kitshn tool list", () => {
     const fetch = async () => {
       throw new TypeError("fetch failed");
     };
-    await expect(cli(["tool", "list"], () => ({ json: null }), { fetch })).rejects.toThrow("fetch failed");
+    expect(await cli(["tool", "list"], () => ({ json: null }), { fetch })).toBe(EXIT.failed);
+    expect(err.join()).toContain("does not answer");
   });
 });
 

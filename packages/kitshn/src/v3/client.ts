@@ -10,6 +10,7 @@ import {
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
+  isRead,
   isRecord,
   requestIdOf,
   recoverCommand,
@@ -19,7 +20,7 @@ import {
 } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
 import { attestOf } from "../attest-source.ts";
-import { CliError, SignedOutError, fail } from "../cli-error.ts";
+import { CliError, SignedOutError, errorText, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore, type LoginTokens } from "./login.ts";
 
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
@@ -76,6 +77,61 @@ export class HttpAnswerError extends CliError {
 export class TransientHttpError extends HttpAnswerError {}
 
 export class DailyLimitError extends HttpAnswerError {}
+
+/** The socket errors of a server that cannot be reached, as Node (undici) and Bun name them. */
+const UNREACHABLE = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "FailedToOpenSocket",
+]);
+
+/** Whether `error` says that kitshn cannot be reached: no DNS, no route, no connection or a timeout. Never an answer. */
+export function isUnreachable(error: unknown): boolean {
+  if (error instanceof CliError || !(error instanceof Error)) return false;
+  if (error.name === "TimeoutError") return true;
+  const codes = [
+    error,
+    error.cause,
+    ...(error.cause instanceof AggregateError ? error.cause.errors : []),
+  ].map((each) => (isRecord(each) || each instanceof Error ? (each as { code?: unknown }).code : undefined));
+  return codes.some((code) => typeof code === "string" && UNREACHABLE.has(code));
+}
+
+/** Access sends a call without a live login to its own page, which no call follows. */
+export const isRedirect = (error: unknown) =>
+  error instanceof TypeError &&
+  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
+    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
+
+/**
+ * What a person reads instead of a stack: no connection to `server`, or a file or program that this computer does not
+ * have. Every other error is a mistake in kitshn and stays as it is.
+ */
+export function plainError(error: unknown, server?: string): unknown {
+  if (error instanceof CliError || !(error instanceof Error)) return error;
+  const there = server !== undefined && URL.canParse(server) ? new URL(server).origin : "kitshn";
+  if (isRedirect(error))
+    return new CliError(
+      `${there} sends this call to a sign-in page. Check the address, or sign in again with kitshn login.`,
+    );
+  const reason = errorText(error).replace(/^\w*Error: /, "");
+  if (isUnreachable(error) || (error instanceof TypeError && error.message === "fetch failed"))
+    return new CliError(
+      `${there} does not answer. Check your connection and the address, then run the same command again. (${reason})`,
+    );
+  return "syscall" in error ? new CliError(reason) : error;
+}
 
 /** A daemon-forwarded answer retains status and body but only the content-type header. */
 export function checkPlan(response: Response, body?: unknown) {
@@ -172,6 +228,9 @@ async function callHeaders(
   }
 }
 
+/** A read gives up after this long without an answer. kitshn itself waits 30 seconds for a machine. */
+export const READ_LIMIT_MS = 60_000;
+
 /** Ends a call when nothing of its answer came for `limitMs`. A large answer over a slow connection goes on. */
 async function withLimit(
   limitMs: number | undefined,
@@ -265,7 +324,7 @@ export function opClient(
       },
       body: options.body ?? json,
     } satisfies RequestInit;
-    const { limitMs, signal: stopped } = options;
+    const { limitMs = isRead(name) ? READ_LIMIT_MS : undefined, signal: stopped } = options;
     async function send(): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
