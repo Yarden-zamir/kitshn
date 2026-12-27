@@ -319,6 +319,54 @@ scenario("whoever may only pair devices reads no more on the page than on the ma
     expect(!read.includes(word) || map.includes(word), `${response.status} ${word} ${read}`).toBe(true);
 });
 
+describe("whoever approves without managing all Members reads no address in a name", () => {
+  const reads = async (f: Fixture, op: string, input: object) => {
+    f.grant("kitshn", "sam", { ops: ["device.*", "change.undo", "state.read"] });
+    if (op === "change.undo") {
+      f.unshare();
+      f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
+    } else {
+      const requirements = [approval("owner"), approval("sam")];
+      f.shareAll([{ id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements }]);
+    }
+    f.changed();
+    const { text } = await page(f, op, input, "bot", "sam");
+    expect(text).not.toContain("@example.com");
+    return text;
+  };
+  scenario("in the title about a device", async (f) => {
+    setUp(f);
+    person(f, "phone", "Phone of kim@example.com", "token");
+    expect(await reads(f, "device.revoke", { memberId: "phone" })).toMatch(/^Remove .?Phone of kim/);
+  });
+  scenario("in an Undo that deletes somebody", async (f) => {
+    setUp(f);
+    const lee = { kind: "leaf", memberId: null, name: "lee@example.com", verifier: "person" };
+    const { data, ...rest } = await f.op("owner", "member.set", { ...lee, externalId: "lee@example.com" });
+    expect(data, JSON.stringify(rest)).toBeDefined();
+    expect(await reads(f, "change.undo", { changeId: data.changeId })).toMatch(/Delete .?lee/);
+  });
+  scenario("in an Undo that gives an Access token back", async (f) => {
+    setUp(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "laptop",
+      verifier: "token",
+      externalId: "laptop.access",
+      body: { name: "Laptop of kim@example.com", serviceTokenId: "old-token" },
+    });
+    const { data } = await f.op("owner", "member.set", {
+      kind: "leaf",
+      memberId: "laptop",
+      name: "Laptop of kim@example.com",
+      verifier: "token",
+      externalId: "laptop.access",
+      serviceTokenId: "new-token",
+    });
+    expect(await reads(f, "change.undo", { changeId: data.changeId })).toMatch(/opens what .?Laptop of kim/);
+  });
+});
+
 describe("two at once", () => {
   scenario("two phones with one invite", async (f) => {
     setUp(f);

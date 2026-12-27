@@ -271,9 +271,8 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
 }
 
 /** A Member that not everybody who reads the page sees has its ID for a name. */
-function memberName(names: AskNames, graph: Graph, id: string): Said {
+function memberName(names: AskNames, map: MapFor, id: string): Said {
   const seen = names.member(id);
-  const map = wholeMap(graph);
   return seen.text === id ? seen : nameIn(reviewGraph(map), map.members)(id);
 }
 
@@ -314,8 +313,9 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         },
         headline:
           ({ name, identityId, memberSetId }) =>
-          (names) => {
-            const member = (id: string) => memberName(names, loadGraph(sql), id);
+          (names, shown) => {
+            const map = shown(loadGraph(sql));
+            const member = (id: string) => memberName(names, map, id);
             return (
               identityId !== undefined
                 ? said`Pair ${name} as ${member(identityId)}`
@@ -395,8 +395,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         lowersAccess: true,
         headline:
           ({ memberId }) =>
-          (names) =>
-            said`Remove ${memberName(names, wholeGraph(sql), memberId)}`.text,
+          (names, shown) =>
+            said`Remove ${memberName(names, shown(wholeGraph(sql)), memberId)}`.text,
         oneTimeReview:
           ({ memberId }, _binding, caller) =>
           (reads) =>

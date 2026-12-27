@@ -1985,7 +1985,7 @@ async function run(
     ...(people.length > 0 && attempt
       ? {
           subjects: people.map(({ id }) => id),
-          lines: tokensBack(sql, wholeMap(graph), people),
+          oneTimeReview: () => (({ shown }) => tokensBack(sql, shown(graph), people)) satisfies Reviewed,
           gains: () => {
             try {
               return undoGains(graph, attempt(), now);

@@ -823,8 +823,7 @@ export function undoLines(
   }
   for (const split of splitsOf(plan)) lines.push(...apartLines(split, sees, now));
   const add = (text: Said) => lines.push(line.change(text.text));
-  for (const { id } of gone(before, after))
-    add(said`Delete ${nameIn(reviewGraph(wholeMap(map)), before)(id)}`);
+  for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(shown(map)), before)(id)}`);
   for (const { member, was, joins, leaves } of differences(before, after)) {
     if (was === undefined) add(said`Bring back ${name(member.id)}`);
     else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);

@@ -1247,10 +1247,11 @@ export async function signOutAll(
 
 function machines(context: ParityContext): Response {
   const places = [...context.graph.cards.values()].filter((card) => isMachineCard(card));
+  const map = shownGraph(context.graph, context.viewer, context.now);
   return Response.json({
     machines: places.map((card) => {
       const status = context.machineStatus(card.id);
-      const described = describePlace(wholeMap(context.graph), card, status);
+      const described = describePlace(map, card, status);
       return {
         id: card.id,
         name: cardTitle(card),
