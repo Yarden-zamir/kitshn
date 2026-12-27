@@ -1042,7 +1042,7 @@ const mayLook = (graph: Graph, id: MemberId) => {
   );
 };
 
-/** Whether only several people can give this caller what `need` asks for. */
+/** Whether somebody has to approve before this caller gets what `need` asks for. */
 function onlyApproved(
   graph: Graph,
   caller: Caller,
@@ -1052,18 +1052,17 @@ function onlyApproved(
 ) {
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: [need] }, now);
   return (
-    rule.verdict === "refuse" &&
-    rule.reason === "missing" &&
+    (rule.verdict === "ask" || (rule.verdict === "refuse" && rule.reason === "missing")) &&
     combined.readers(caller.memberId, [need]) !== null
   );
 }
-/** The highest level above `view` at which this caller sees the data of a Site only with several approvals. */
+/** The highest level above `view` at which this caller sees the data of a Site only with an approval. */
 const dataLevel = (graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) =>
   (["control", "use"] as const).find((level) =>
     onlyApproved(graph, caller, { ...cardTarget(card.id), level, op: null }, now, combined),
   );
 
-/** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
+/** What this caller reads only with an approval, and no open look covers. Anything else keeps its own way. */
 function lookNeeds(
   graph: Graph,
   caller: Caller,
@@ -1099,7 +1098,7 @@ function checkLook(
   if (!data && level !== undefined) throw invalid("Only a look into the data of a Site has a level.");
   const none = ops.find((op) => !lookOps(card, data).includes(op));
   if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
-  const combined = plugins.combined?.();
+  const combined = plugins.combined?.("any");
   if (!combined || !mayLook(graph, caller.memberId))
     throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
   // An open look never lengthens itself.
@@ -1110,7 +1109,7 @@ function checkLook(
 }
 
 /**
- * Whoever may read the logs, Jobs or status of a Card only with several approvals asks once for all of it, for an hour
+ * Whoever may read the logs, Jobs or status of a Card only with an approval asks once for all of it, for an hour
  * (`card.look`). null: this call needs no look, or nobody could approve one.
  */
 async function lookFirst(
@@ -1124,23 +1123,25 @@ async function lookFirst(
   const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
   if (!isLook(name) || typeof cardId !== "string") return null;
   if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
-  const combined = plugins.combined?.();
+  const reads = (graph: Graph) => {
+    const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
+    return evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now).verdict;
+  };
+  // Most reads need nobody, and the rest of this costs rows.
+  if (reads(loadGraph(storage.sql)) === "run") return null;
+  const combined = plugins.combined?.("any");
   if (!combined) return null;
   // Until this ran, a share that needs a verification counts as not there.
   await combined.prepare();
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
+  // Somebody asked for this read alone before kitshn asked for looks.
+  if (reads(graph) === "ask" && ordinaryWaits(storage.sql, caller, { op: name })) return null;
   // Whoever started a Job follows it without any share.
   const { jobId } = rawInput as { readonly jobId?: unknown };
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const data = looksIntoData(name);
-  if (data) {
-    // An ordinary share reads the data as its rules allow, and asks nobody for that.
-    const requirements = [{ ...cardTarget(card.id), level: lookLevel(name), op: name }];
-    const asker = { caller: caller.memberId, passkey: true, requirements };
-    if (evaluateRule(graph, asker, now).verdict !== "refuse") return null;
-  }
   const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
   const ops = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
   if (!ops.includes(name)) return null;
@@ -2295,19 +2296,23 @@ const allowed = (
   again,
 });
 
-/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. */
-function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCall): boolean {
+/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
+function ordinaryWaits(
+  sql: SqlStorage,
+  caller: Caller,
+  { op, hash }: { readonly op: string; readonly hash?: string },
+): boolean {
   const { continuation } = caller.ask;
   const argsHash =
-    caller.memberId === EVERYONE_MEMBER_ID && continuation ? fingerprint(hash, continuation) : hash;
+    caller.memberId === EVERYONE_MEMBER_ID && continuation && hash ? fingerprint(hash, continuation) : hash;
   return (
     sql
       .exec(
-        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=? AND expires_at>? AND (state='pending' OR
+        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=coalesce(?,args_hash) AND expires_at>? AND (state='pending' OR
           state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
         caller.memberId,
         op,
-        argsHash,
+        argsHash ?? null,
         Date.now(),
       )
       .toArray().length > 0
@@ -2422,7 +2427,7 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "refuse" ? combined?.()?.look(caller, call.requirements) : null;
+      const id = rule.verdict === "run" ? null : combined?.("any")?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -2432,7 +2437,7 @@ export function severalOf(
   // exists, and a passkey that only a login of the page could renew.
   const asker = { ...caller, ...asItself(caller) };
   const oneAsks = (call: SeveralCall, rule: Rule) => {
-    if (rule.verdict !== "ask" || !call.command || ordinaryWaits(sql, caller, call)) return null;
+    if (rule.verdict !== "ask" || ordinaryWaits(sql, caller, call)) return null;
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
     return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.("any") : null;
   };
