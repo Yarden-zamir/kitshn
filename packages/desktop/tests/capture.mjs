@@ -47,21 +47,6 @@ try {
             window.sent++;
             return;
           }
-          if (cmd === "temporary") {
-            const { action } = args.body;
-            if (action === "list")
-              return {
-                revision: "one",
-                writable: true,
-                grants: [{ id: "t", label: "Alex · Garden · edit", expiresAt: deadline }],
-                suggestions: [
-                  { id: "offer", label: "Lee · Garden · card.set_tags", count: 3, expiresAt: deadline },
-                ],
-              };
-            if (action === "review")
-              return { effects: ["Grant Lee permission to edit tags on Garden."], binding: "reviewed" };
-            throw new Error(action);
-          }
           if (cmd === "act") {
             (window.acts ??= []).push(args.action.type);
             if (window.slow) await new Promise((resolve) => (window.waiting ??= []).push(resolve));
@@ -346,16 +331,9 @@ try {
     await first.getByText("Publish the garden notes").first().waitFor();
     assert.equal(await done.count(), 0);
     await first.getByRole("button", { name: "Manage access" }).click();
-    await first.getByText("Temporary access").click();
-    await first.getByText("Alex · Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
     await page.screenshot({ path: out + "/settings-" + colorScheme + ".png", fullPage: false });
-    await first.getByText("Review temporary grant").click();
-    await first.getByText("Grant access").waitFor();
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
-    await page.screenshot({ path: out + "/temporary-" + colorScheme + ".png", fullPage: false });
-    await first.getByText("Cancel", { exact: true }).click();
     await page.evaluate(() => {
       window.mode = "offline";
       window.dispatchEvent(new Event("focus"));

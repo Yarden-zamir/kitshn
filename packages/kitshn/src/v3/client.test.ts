@@ -96,6 +96,8 @@ describe("opClient", () => {
     expect(call?.input).toEqual({ cardId: "a", toRoomId: "r" });
     expect(call?.headers["cf-access-client-id"]).toBe("id");
     expect(call?.headers["cf-access-client-secret"]).toBe("secret");
+    // What program calls, and nothing about the computer.
+    expect(call?.headers["kitshn-client"]).toMatch(/^cli\/\d+$/);
   });
 
   it("routes a passkey call through /op/passkey/<name>", async () => {

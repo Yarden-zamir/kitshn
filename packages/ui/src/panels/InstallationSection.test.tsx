@@ -36,7 +36,19 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
       read={
         read instanceof Error
           ? { status: "failed", message: read.message, locked: false }
-          : { status: "ready", data: { version: OLD, newest: OLD, backups: [], copies, github: [], ...read } }
+          : {
+              status: "ready",
+              data: {
+                version: OLD,
+                newest: OLD,
+                backups: [],
+                copies,
+                github: [],
+                oldPrograms: [],
+                oldAddress: null,
+                ...read,
+              },
+            }
       }
       now={NOW}
       cardName={(cardId) => NAMES[cardId] ?? cardId}
@@ -63,6 +75,14 @@ describe("This installation", () => {
     expect(section.queryByText(/[A-Z]+_[A-Z]+/)).toBeNull();
     await userEvent.click(section.getByRole("button", { name: /^Secrets are encrypted/ }));
     expect(section.getByText("KITSHN_STORES_KEY")).toBeTruthy();
+  });
+
+  it.each([
+    [NOW - 3 * HOUR, "old.example.com works too. Last used 3h ago."],
+    [null, "old.example.com works too. Nobody has used it since kitshn counts."],
+  ])("says when somebody last used the old address: %s", async (usedAt, text) => {
+    const { section } = await show({ oldAddress: { host: "old.example.com", usedAt } });
+    expect(section.getByText(text)).toBeTruthy();
   });
 
   it("links to what changed when a newer version is out", async () => {

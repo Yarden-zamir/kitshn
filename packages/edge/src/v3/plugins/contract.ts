@@ -167,6 +167,8 @@ export interface PluginCaller {
   readonly basis?: import("../kernel/passes.ts").Basis;
   readonly commandId?: string;
   readonly memberId: MemberId;
+  /** The Member itself calls, and not something that acts for it or may do less (`asItself` in kernel/op.ts). */
+  readonly asItself?: true;
   /** The client id with which the machine of the caller signed in this request (`Caller.machineClient`). */
   readonly machineClient?: string;
   /** `Caller.login` */

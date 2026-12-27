@@ -84,7 +84,7 @@ import { RoomLine, RoomPicker, movePreview, roomLabel } from "./MoveTo.tsx";
 import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
-import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts";
 import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";

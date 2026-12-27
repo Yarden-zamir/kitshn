@@ -6,6 +6,7 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
+import { type ForAWhile, useAccessForAWhile } from "./AccessForAWhile.tsx";
 import { namesOf, RequestPrompt, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 
@@ -26,6 +27,8 @@ export interface RequestSource extends Account {
   /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
   readonly reconnect: () => Promise<void>;
+  /** Missing: this host offers no share on a request. */
+  readonly forAWhile?: ForAWhile;
 }
 
 interface Props {
@@ -159,6 +162,12 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
   const text = review && readOf(review);
   if (text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
+  const again = useAccessForAWhile(source.forAWhile, review, (done) => {
+    setNotice(done);
+    see(null);
+    setMoved(true);
+    refresh();
+  });
   const next = others[0] && { count: others.length, go: () => select(others[0]!.id) };
   const needsRefresh = pending.some((item) => now >= validThrough(item));
   useEffect(() => {
@@ -262,8 +271,11 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
         <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
       ) : selected ? (
         <>
-          {review ? (
+          {again.page ? (
+            again.page
+          ) : review ? (
             <RequestPrompt
+              below={again.note}
               onMap
               request={review}
               {...(did && { notice: did })}

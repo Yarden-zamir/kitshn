@@ -131,6 +131,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   site_closed: "App closed while it goes back in time",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
+  client_old: "Old command line",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -207,6 +208,8 @@ export interface HealthInput extends Pick<
   readonly copies?: InstallationRead["copies"] | null;
   /** What the GitHub App lacks for the subscriptions. null for anyone but an owner in person. */
   readonly github?: InstallationRead["github"] | null;
+  /** Who still calls with an old program. null for anyone but an owner in person. */
+  readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1111,6 +1114,31 @@ function usageIssues(input: HealthInput): Issue[] {
   return [...plan, ...signInIssues(input), ...quotas, ...anomalies];
 }
 
+/** One entry for each person or agent. It goes by itself some days after the last such call. */
+const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
+  (oldPrograms ?? []).flatMap(({ memberId, program, at }) => {
+    const name = graph.members.get(memberId as MemberId)?.name;
+    // Somebody whom an owner removed since.
+    if (name === undefined) return [];
+    const what = program === "desktop" ? "Kitshn Desktop" : "command line";
+    return issue({
+      id: `client:${memberId}`,
+      kind: "client_old",
+      when: "later",
+      icon: "command",
+      name,
+      text: `Uses an old ${what}. Update kitshn there.`,
+      detail: "A joined computer updates it by itself. This entry goes three days after the last such call.",
+      facts: [["Last call", new Date(at).toLocaleString()]],
+      cardId: null,
+      fix: {
+        kind: "link",
+        label: "Download",
+        href: "https://github.com/Yarden-zamir/kitshn/releases/tag/edge",
+      },
+    });
+  });
+
 /** The way back after a loss is missing. Nobody notices that today. */
 function copyIssues({ copies, now }: HealthInput): Issue[] {
   const failing = copies ? copiesFailing(copies, now) : null;
@@ -1209,6 +1237,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...gitHubIssues(input),
     ...missedFiles(input),
     ...copyIssues(input),
+    ...programIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

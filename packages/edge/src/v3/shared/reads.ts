@@ -125,6 +125,14 @@ export interface InstallationRead {
    * to `url`, the page of GitHub where a person repairs it. null: there is no page, and `text` is whole.
    */
   readonly github: readonly { readonly text: string; readonly url: string | null }[];
+  /** Who goes on calling with a program that is older than this kitshn, for more than a day (kernel/outdated-calls.ts). */
+  readonly oldPrograms: readonly {
+    readonly memberId: string;
+    readonly program: "cli" | "desktop";
+    readonly at: number;
+  }[];
+  /** The address from before a move, and the last call to it. null: there is none, or nobody called since kitshn counts. */
+  readonly oldAddress: { readonly host: string; readonly usedAt: number | null } | null;
   /** The copies of kitshn itself (kernel/copies.ts). */
   readonly copies: {
     /** What this installation lacks to keep copies, or null. */

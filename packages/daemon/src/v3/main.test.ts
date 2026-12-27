@@ -887,6 +887,7 @@ async function agentUser(
   const asSubject = {
     "cf-access-client-id": "cid",
     "cf-access-client-secret": "sec",
+    "kitshn-client": "cli/1",
     "x-kitshn-attest": token,
   };
   return { ...m, env, key, sent, token, asSubject };

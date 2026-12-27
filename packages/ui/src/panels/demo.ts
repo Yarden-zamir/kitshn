@@ -653,6 +653,8 @@ export function demoPanelsSource({
         })),
         copies: copies.status(),
         github: [],
+        oldPrograms: [],
+        oldAddress: null,
       };
     },
     copies: copies.source,

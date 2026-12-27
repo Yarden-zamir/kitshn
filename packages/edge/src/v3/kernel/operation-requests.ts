@@ -372,6 +372,7 @@ export type SeveralCall = Describing & {
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask" | "login" | "onlyOn">> & {
+    asItself?: true;
     noAsk?: boolean;
     repeats?: boolean;
     oidcRunAttempt?: string | null;
@@ -500,6 +501,7 @@ export function gateSeveral(
   };
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
+    ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
       spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished),

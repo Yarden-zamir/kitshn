@@ -1,5 +1,5 @@
 import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
+import { CLIENT_HEADER, CLIENT_VERSION, REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -75,7 +75,7 @@ async function post(
     redirect: "error",
     credentials: "omit",
     signal: signal ?? null,
-    headers: { ...headers, "content-type": "application/json" },
+    headers: { ...headers, [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
   checkPlan(response);

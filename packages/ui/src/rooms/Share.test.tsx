@@ -7,7 +7,7 @@ import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.
 import { App } from "../app/App.tsx";
 import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
-import type { IdentitySharing } from "./identity-sharing.ts";
+import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
