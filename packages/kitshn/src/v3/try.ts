@@ -43,7 +43,7 @@ export interface Proc {
 export interface TryDeps {
   readonly start: (
     argv: Argv,
-    options: { readonly cwd: string; readonly env: Env; readonly quiet?: boolean },
+    options: { readonly cwd: string; readonly env: Env; readonly quiet?: boolean; readonly shell?: boolean },
   ) => Proc;
   /** The route check. */
   readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -74,12 +74,13 @@ export interface TryIo {
 
 export function nodeTryDeps(): TryDeps {
   return {
-    start(argv, { cwd, env, quiet = false }) {
+    start(argv, { cwd, env, quiet = false, shell = false }) {
       const [program, ...args] = argv;
       // No stdin: a background process group that reads the terminal stops.
       const child = spawn(program, args, {
         cwd,
         env,
+        shell,
         detached: true,
         stdio: ["ignore", quiet ? "ignore" : "inherit", quiet ? "ignore" : "inherit"],
       });
@@ -274,14 +275,16 @@ async function step(
   argv: Argv,
   options: {
     readonly quiet?: boolean;
+    /** `argv` is one line for the shell of the system. */
+    readonly shell?: boolean;
     readonly stoppable?: boolean;
     readonly env?: Env;
     readonly cwd?: string;
   } = {},
 ) {
-  const { stoppable = true, quiet = false, env = childEnv(), cwd = run.dir } = options;
+  const { stoppable = true, quiet = false, shell = false, env = childEnv(), cwd = run.dir } = options;
   if (stoppable && run.stopping.aborted) throw new CliError(`${title} did not start: try stops.`);
-  const proc = run.deps.start(argv, { cwd, env, quiet });
+  const proc = run.deps.start(argv, { cwd, env, quiet, shell });
   const end = () => void stop(proc, run.hurry);
   if (stoppable) run.stopping.addEventListener("abort", end, { once: true });
   const code = await proc.exited;
@@ -566,7 +569,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       const child = { ...run, root: mkdtempSync(join(root, "backend-")) };
       const port = await nextPort();
       if (interrupted()) return false;
-      if (options.build && cf?.build) await step(child, "the backend build", ["sh", "-c", cf.build]);
+      if (options.build && cf?.build) await step(child, "the backend build", [cf.build], { shell: true });
       const main = cf ? await workerModule(child, io, cf) : null;
       if (interrupted()) return false;
       const proc = cf
@@ -603,7 +606,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
             : undefined;
     if (build !== undefined) {
       io.err(`kitshn: building with: ${build}`);
-      await step(run, "the build", ["sh", "-c", build]);
+      await step(run, "the build", [build], { shell: true });
     }
     const port = (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await nextPort());
     if (interrupted()) return false;

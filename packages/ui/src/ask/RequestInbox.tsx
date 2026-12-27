@@ -33,6 +33,8 @@ export interface RequestSource extends Account {
   readonly verify: (response: RequestResponse) => Promise<void>;
   /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
+  /** Ends a request of this person that did not run yet, with every approval so far. */
+  readonly takeBack: (requestId: string) => Promise<void>;
   readonly reconnect: () => Promise<void>;
   /** Missing: this host offers no share on a request. */
   readonly forAWhile?: ForAWhile;
@@ -304,6 +306,16 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
               onClose={onClose ?? (() => select(undefined))}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
+              onTakeBack={
+                review.caller === source.member
+                  ? async () => {
+                      await source.takeBack(review.id);
+                      // Our own press changed it.
+                      see(null);
+                      refresh();
+                    }
+                  : undefined
+              }
             />
           ) : (
             <Gone

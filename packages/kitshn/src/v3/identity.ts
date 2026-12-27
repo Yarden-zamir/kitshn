@@ -229,7 +229,9 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
   async function inbox(opened?: string, signal?: AbortSignal) {
     const session =
       (await personalLogin()) ??
-      fail("Requests need a personal login on a supported server. Run kitshn login.");
+      fail(
+        "Combined approvals are off on this kitshn, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
+      );
     const data = await post(fetcher, origin, session.headers, "inbox", opened ? { opened } : {}, signal);
     let result;
     try {

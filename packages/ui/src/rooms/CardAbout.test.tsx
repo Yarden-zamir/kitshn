@@ -2,6 +2,7 @@ import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { draftKey, forgetDrafts } from "../lib/drafts.ts";
 import { reloadView } from "../lib/reload.ts";
 import { CardAbout } from "./CardAbout.tsx";
 import { demoGraph } from "./demo.ts";
@@ -62,6 +63,46 @@ describe("the name and notes of a card", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(field.value).toBe("Theirs again");
     expect(reloadView().held).toBe(false);
+  });
+
+  it("keeps what somebody typed when they close the card, until they save or reset it", async () => {
+    const card = graph.cards.get("docs" as CardId)!;
+    const run = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const open = (cardId = "docs", viewer = "you") =>
+      render(
+        <CardAbout
+          card={graph.cards.get(cardId as CardId)!}
+          graph={graph}
+          viewer={viewer as MemberId}
+          now={NOW}
+          gateOptions={{ complete: true, pauseMode: "off" }}
+          store={{ run: run as never }}
+        />,
+      );
+    const notes = () => (screen.getByLabelText("Notes") as HTMLTextAreaElement).value;
+    const first = open();
+    await userEvent.type(screen.getByLabelText("Notes"), "Half a thought");
+    first.unmount();
+    const other = open("riffle");
+    expect(notes()).not.toContain("Half a thought");
+    other.unmount();
+    const again = open();
+    expect(notes()).toBe(`${card.notes}Half a thought`);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(run).toHaveBeenCalledOnce();
+    again.unmount();
+    open();
+    expect(notes()).toBe(card.notes);
+  });
+
+  it("keeps no draft of somebody else in this tab, and none after a sign-out", () => {
+    sessionStorage.setItem(draftKey("you", "docs"), "{}");
+    sessionStorage.setItem(draftKey("dana", "docs"), "{}");
+    sessionStorage.setItem("other", "stays");
+    forgetDrafts("you");
+    expect(Object.keys(sessionStorage).toSorted()).toEqual([draftKey("you", "docs"), "other"].toSorted());
+    forgetDrafts();
+    expect(Object.keys(sessionStorage)).toEqual(["other"]);
   });
 
   it("shows only the notes to a viewer who may not change the card", () => {

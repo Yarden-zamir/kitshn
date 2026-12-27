@@ -29,6 +29,7 @@ function files(entries: Record<string, string>) {
 
 interface Started {
   readonly argv: readonly string[];
+  readonly shell: boolean;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signals: string[];
@@ -52,10 +53,10 @@ function fakeDeps(
   const started: Started[] = [];
   let handler: (() => void) | null = null;
   const deps: TryDeps = {
-    start(argv, { env, cwd }) {
+    start(argv, { env, cwd, shell = false }) {
       const signals: string[] = [];
       const { promise, resolve } = Promise.withResolvers<number | null>();
-      started.push({ argv, cwd, env, signals, exit: () => resolve(1) });
+      started.push({ argv, shell, cwd, env, signals, exit: () => resolve(1) });
       const flag = (name: string) =>
         argv.find((word) => word.startsWith(`--${name}=`))?.slice(name.length + 3);
       const outfile = flag("outfile");
@@ -211,17 +212,19 @@ describe("kitshn try: which app runs how", () => {
     const built = await wranglerOf(app);
     expect(built.ok).toBe(true);
     expect(built.started.map((proc) => proc.argv.slice(0, 3))).toEqual([
-      ["sh", "-c", "npm run build"],
+      ["npm run build"],
       ["npx", "--yes", "--registry=https://registry.npmjs.org"],
     ]);
+    // The shell of the system reads the line of the recipe, and no other command.
+    expect(built.started.map((proc) => proc.shell)).toEqual([true, false]);
     expect(built.started[0]!.cwd).toBe(dir);
     expect(err).toContain("kitshn: building with: npm run build");
     const skipped = await wranglerOf(app, { build: false });
-    expect(skipped.started.some((proc) => proc.argv[0] === "sh")).toBe(false);
+    expect(skipped.started.some((proc) => proc.shell)).toBe(false);
   });
 
   it("stops at a build that fails and starts no wrangler", async () => {
-    const fake = fakeDeps({ fails: (argv) => argv[0] === "sh" });
+    const fake = fakeDeps({ fails: (argv) => argv[0] === "exit 1" });
     const app: App = { site: { output: "dist", build: "exit 1" } };
     await expect(wranglerOf(app, {}, fake)).rejects.toThrow("the build failed with exit code 1.");
     expect(fake.started).toHaveLength(1);
@@ -247,7 +250,7 @@ describe("kitshn try: which app runs how", () => {
     };
     const run = await wranglerOf(app, {}, fakeDeps({ exports: ["Room"] }));
     expect(run.ok).toBe(true);
-    expect(run.started.map((proc) => proc.argv[0] === "sh" || proc.argv[3])).toEqual([
+    expect(run.started.map((proc) => proc.shell || proc.argv[3])).toEqual([
       true,
       "esbuild@0.28.2",
       "wrangler@4.158.0",

@@ -23,7 +23,7 @@ export function skillText(guide?: string): string {
       : existsSync(path)
         ? readFileSync(path, "utf8")
         : undefined;
-  if (!text) throw new CliError("Unknown guide. Run kitshn skill show to choose a task.");
+  if (!text) throw new CliError(`Unknown guide ${guide}. Run kitshn skill show to see the guides.`);
   return text;
 }
 
@@ -74,6 +74,8 @@ export async function showSkill(
     try {
       text = (await fetchSkill(server, guide, fetcher)).text;
     } catch {
+      // Without a copy here either, the guide itself is not there, and nothing is wrong with the installation.
+      text = offline(guide);
       warn("kitshn: could not read this guide from the installation. An offline copy may be out of date.");
     }
   }

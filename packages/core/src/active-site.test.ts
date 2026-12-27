@@ -53,6 +53,10 @@ import {
   secretsEqual,
   DEFAULT_NOTIFY_RATE_LIMIT,
   type OpButtonConfig,
+  MAX_VALUE_DEPTH,
+  encodeValue,
+  nestsDeeper,
+  type SiteRow,
 } from "./active-site.ts";
 
 describe("Active Site helpers", () => {
@@ -70,6 +74,26 @@ describe("Active Site helpers", () => {
     let deep: Json = 1;
     for (let i = 0; i <= MAX_PATCH_DEPTH + 2; i++) deep = { a: deep };
     expect(() => mergePatch(undefined, deep)).toThrow(PatchDepthError);
+  });
+
+  it("takes a value of at most 100 levels, however deep the refused one is", () => {
+    const nested = (levels: number, inner: Json = 1): Json => {
+      let value = inner;
+      for (let n = 0; n < levels; n++) value = n % 2 ? [value] : { a: value };
+      return value;
+    };
+    expect(encodeValue(nested(MAX_VALUE_DEPTH))).toHaveProperty("json");
+    const refused = { problem: "A value nests at most 100 levels.", reason: "invalid" };
+    expect(encodeValue(nested(MAX_VALUE_DEPTH + 1))).toEqual(refused);
+    expect(encodeValue(nested(200_000))).toEqual(refused);
+    expect(encodeValue([1, nested(MAX_VALUE_DEPTH), "x"])).toEqual(refused);
+    // Many values beside each other are no depth.
+    expect(encodeValue(Array.from({ length: 5000 }, () => [{}]))).toHaveProperty("json");
+    expect([nestsDeeper("text", 0), nestsDeeper([], 0), nestsDeeper({}, 1)]).toEqual([false, true, false]);
+    expect(rowData({ m: nested(MAX_VALUE_DEPTH) })).toEqual(refused);
+    const row = { collection: "notes", id: "one", version: 1, createdBy: null, createdAt: 1, updatedAt: 1 };
+    const data = { m: nested(MAX_VALUE_DEPTH) } as SiteRow["data"];
+    expect(importProblem({ version: 1, rows: [{ ...row, data }] })).toBe(`row notes/one: ${refused.problem}`);
   });
 
   it("prefixes personal scopes so a Member named shared never collides with the shared scope", () => {

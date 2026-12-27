@@ -41,6 +41,7 @@ it("names no button that is gone, when another approver left out the shares mean
     }),
     verify: vi.fn(),
     disown: vi.fn(),
+    takeBack: vi.fn(),
     reconnect: vi.fn(),
   } as unknown as RequestSource;
   render(<RequestInbox source={source} opened="r1" />);

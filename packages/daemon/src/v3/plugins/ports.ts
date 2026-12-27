@@ -1,7 +1,7 @@
 // The `ports` machine plugin: game servers and other TCP/UDP ports (`port` cards). It declares DNS `A`/`AAAA`/`SRV`
 // records as a `dns` exposure, and keeps per-person nftables doors (K-2005): a public card needs no door; otherwise a
 // person with reach opens a door for their address, which the kernel's nftables set times out on its own.
-import type { CardId } from "@kitshn/core/client";
+import { type CardId, DOOR_REFUSAL } from "@kitshn/core/client";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import type { BackupHook } from "../backup.ts";
@@ -219,7 +219,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
           };
           await serialize(async () => {
             find(cardId);
-            if (endOf(door, cards()) === null) throw new Error("This door needs a current use grant.");
+            if (endOf(door, cards()) === null) throw new Error(DOOR_REFUSAL);
             // Somebody else behind the same address has a door of their own.
             const others = doors().filter(
               (each) => each.cardId !== cardId || each.ip !== ip || each.externalId !== who.externalId,

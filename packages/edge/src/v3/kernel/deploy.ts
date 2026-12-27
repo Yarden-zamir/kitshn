@@ -1339,7 +1339,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
-          const criteria = { ...(runsOn === undefined ? {} : { runsOn }), ...(lan ? { lan } : {}) };
+          const criteria = {
+            ...(runsOn === undefined ? {} : { runsOn }),
+            ...(lan ? { lan } : {}),
+            ...(input.driver === "site" ? { site: true } : {}),
+          };
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
@@ -1533,7 +1537,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const noMachine = () =>
             new PluginError(
               "invalid",
-              `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(lan)}`,
+              `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(criteria)}`,
             );
           /** Runs in the transaction of its approvals: the new Room and Members, the card and its Wires land together. */
           const create = (

@@ -87,7 +87,7 @@ import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts"
 import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
-import { WireEditor } from "./WireEditor.tsx";
+import { WireEditor, type NewShare } from "./WireEditor.tsx";
 import { OpenLooks } from "./LookInside.tsx";
 import { plural } from "../lib/format.ts";
 
@@ -229,7 +229,7 @@ export interface AccessMatrixProps {
   readonly onClose?: () => void;
   readonly nav?: EntityNav | undefined;
   /** Adds `+ Someone new…` to the Who picker of a new Wire. */
-  readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
+  readonly onNewMember?: ((share: NewShare) => void) | undefined;
   readonly style?: CSSProperties;
   readonly ref?: Ref<HTMLDivElement> | undefined;
   /**

@@ -476,7 +476,7 @@ export function sitePlugin({
     mkdirSync(whole, { mode: 0o700 });
     const copy = new MachineSiteBackend(join(work, "check"), cardId);
     try {
-      const problem = copy.data.importSite({ version: 1, kv, rows });
+      const problem = copy.data.importSite({ version: 1, kv, rows }, Infinity);
       if (problem) throw new Error(problem.problem);
       for (const upload of uploads) copy.data.recordUpload(upload);
       if (snapshotDigest(copy.data.exportMove()!) !== digest)

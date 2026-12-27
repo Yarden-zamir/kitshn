@@ -167,6 +167,14 @@
   border-radius: var(--r-room);
   box-shadow: var(--shadow);
 }
+.dialog-late {
+  flex: 1 0 100%;
+  margin: 0;
+}
+/* It only disables the buttons in it. */
+.dialog fieldset.dialog-actions {
+  display: contents;
+}
 .dialog::backdrop {
   background: #0006;
 }

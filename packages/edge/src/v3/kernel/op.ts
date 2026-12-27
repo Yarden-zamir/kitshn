@@ -5323,10 +5323,7 @@ async function answer(
     } else if (matches.length === 1) {
       chosenPlaceId = matches[0]!.id;
     } else if (matches.length === 0) {
-      throw new OpFailure(
-        "invalid",
-        `No machine is one of ${among}. ${addMachineText(spec.placeCriteria.lan)}`,
-      );
+      throw new OpFailure("invalid", `No machine is one of ${among}. ${addMachineText(spec.placeCriteria)}`);
     } else {
       throw new OpFailure(
         "invalid",
