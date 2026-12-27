@@ -221,7 +221,7 @@ describe("only the local network", () => {
     putCard(f.sql, app);
     f.changed();
     await f.everybody((await optIn(f)).askId).catch(() => {});
-    const both = await Promise.all([optIn(f), optIn(f)]);
+    await Promise.all([optIn(f), optIn(f)]);
     expect(ingress(f)).toBe("lan");
     expect(f.requests().filter((closed) => closed === "consumed").length).toBe(1);
   });
