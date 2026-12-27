@@ -2283,36 +2283,37 @@ const allowed = (
 
 /** Whether an ordinary request for this app is open, or approved and not used yet. It came before kitshn asked here. */
 export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardId: CardId): boolean =>
-  sql
-    .exec(
-      `SELECT 1 FROM asks WHERE caller=? AND shape=? AND target=? AND expires_at>? AND (state='pending' OR
-        state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
-      caller,
-      op,
-      targetKey(cardTarget(cardId)),
-      Date.now(),
-    )
-    .toArray().length > 0;
+  waitsFor(
+    sql,
+    "expires_at>? AND +caller=? AND +shape=? AND target=?",
+    caller,
+    op,
+    targetKey(cardTarget(cardId)),
+  );
 
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
-export function ordinaryWaits(
+export const ordinaryWaits = (
   sql: SqlStorage,
-  caller: Pick<Caller, "memberId">,
+  { memberId }: Pick<Caller, "memberId">,
   { op, hash }: { readonly op: string; readonly hash?: string },
-): boolean {
-  return (
-    sql
-      .exec(
-        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=coalesce(?,args_hash) AND expires_at>? AND (state='pending' OR
-          state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
-        caller.memberId,
-        op,
-        hash ?? null,
-        Date.now(),
-      )
-      .toArray().length > 0
-  );
-}
+): boolean =>
+  hash === undefined
+    ? waitsFor(sql, "expires_at>? AND +caller=? AND +shape=?", memberId, op)
+    : waitsFor(sql, "+expires_at>? AND caller=? AND shape=? AND args_hash=?", memberId, op, hash);
+
+/** "+" keeps SQLite from the wrong index: of all that did not expire, or of each old Ask of the caller. */
+const waitsFor = (sql: SqlStorage, which: string, ...of: string[]): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM asks WHERE state='pending' AND ${which}
+        UNION ALL SELECT 1 FROM asks WHERE state='approved' AND json_extract(spec,'$.usedAt') IS NULL
+          AND ${which} LIMIT 1`,
+      Date.now(),
+      ...of,
+      Date.now(),
+      ...of,
+    )
+    .toArray().length > 0;
 
 /** Something that acts for a member, such as a button or an event. Approvals that the member opened are not for it. */
 const notInPerson = (caller: Caller) =>
