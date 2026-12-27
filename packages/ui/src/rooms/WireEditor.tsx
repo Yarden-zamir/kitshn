@@ -69,6 +69,18 @@ export const EXPIRY_PRESETS = [
   { value: "7d", label: "7d", ms: 7 * 24 * 60 * MINUTE },
 ] as const;
 export const EXPIRY_OPTIONS = EXPIRY_PRESETS.map(({ value, label }) => ({ value, label }));
+/** A share for somebody who is not made yet. */
+export interface NewShare {
+  readonly target: Target;
+  readonly level: Level;
+  /** Empty: the full level. */
+  readonly ops: readonly string[];
+  readonly needsPasskey: boolean;
+  readonly asks: MemberId | null;
+  /** `custom`: it ends at `end`. */
+  readonly expiry: (typeof EXPIRY_PRESETS)[number]["value"] | "custom";
+  readonly end: number | null;
+}
 /** `keep`: an edit leaves the end time of the Wire as it is. */
 type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom" | (typeof EXTEND)[number]["label"];
 
@@ -427,7 +439,7 @@ export interface WireEditorProps {
   readonly onShare?: ((share: ShareInput) => void) | undefined;
   readonly onClose: () => void;
   /** Opens the New Member wizard with this target and level, from the end of the Who picker. */
-  readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
+  readonly onNewMember?: ((share: NewShare) => void) | undefined;
 }
 
 export function WireEditor(props: WireEditorProps) {
@@ -711,9 +723,29 @@ export function WireEditor(props: WireEditorProps) {
               />
             )}
             {props.onNewMember && (
-              <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
+              <Button
+                size="sm"
+                disabled={invalidEnd || rows.length > 0}
+                onClick={() =>
+                  props.onNewMember?.({
+                    target,
+                    level,
+                    ops,
+                    needsPasskey: needsPasskey && (who === null || passkeyOk),
+                    asks,
+                    // Only an edit has the other choices.
+                    expiry: expiry as NewShare["expiry"],
+                    end,
+                  })
+                }
+              >
                 + Someone new…
               </Button>
+            )}
+            {props.onNewMember && rows.length > 0 && !guestError && (
+              <p className="matrix-note">
+                Somebody new starts without requirements. Add those to their Wire afterwards.
+              </p>
             )}
           </div>
         </>

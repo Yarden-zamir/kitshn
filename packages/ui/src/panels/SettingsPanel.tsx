@@ -23,6 +23,7 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
+import { forgetDrafts } from "../lib/drafts.ts";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import {
   NOTIFICATION_KINDS,
@@ -450,7 +451,9 @@ function SignOut({ source }: Pick<SettingsPanelProps, "source">) {
   const signOut = async () => {
     setState({ status: "sending" });
     try {
-      setState({ status: "done", result: await source.signOutAll() });
+      const result = await source.signOutAll();
+      forgetDrafts();
+      setState({ status: "done", result });
     } catch (error) {
       setState({ status: "failed", message: messageOf(error) });
     }
