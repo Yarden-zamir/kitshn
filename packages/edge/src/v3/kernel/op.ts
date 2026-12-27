@@ -2736,14 +2736,14 @@ function asksNoOne(
       now,
       requestedGrant(call),
     ).verdict;
-  // No request can hold the passkey of somebody whom no login names. A button of a Site is for its visitors.
-  if (verdict(false) !== "ask")
-    return verdict(true) === "ask" &&
-      isPerson(graph, caller.memberId) &&
-      !caller.siteButton &&
-      caller.from !== "button"
-      ? refused({ reason: "no-login-to-verify", browser: caller.from === "browser" })
-      : null;
+  // No request can hold the passkey of somebody whom no login names. A page on another address never has one.
+  if (verdict(false) !== "ask") {
+    if (verdict(true) !== "ask" || !isPerson(graph, caller.memberId)) return null;
+    return refused({
+      reason: "no-login-to-verify",
+      from: caller.siteButton ? "button" : (caller.from ?? "program"),
+    });
+  }
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 

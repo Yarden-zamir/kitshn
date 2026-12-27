@@ -4012,6 +4012,29 @@ describe("what the buttons of a Site keep to", () => {
     // The token of an agent with a share of its own.
     expect(f.requests()).toHaveLength(1);
   });
+  for (const more of [
+    { asks: "jo" },
+    {
+      requirements: [
+        approval("jo"),
+        { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const,
+      ],
+    },
+  ])
+    scenario(`a visitor whose share needs a passkey and an approval: ${Object.keys(more)[0]}`, async (f) => {
+      await ready(f);
+      await passed(f, () => set(f));
+      const share = { targetKind: "card", level: "use" } as const;
+      if ("asks" in more) f.grant("panel", "kim", { ...share, ...more, needsPasskey: true });
+      else f.shareAll([{ id: "panel", who: "kim", targetId: "panel", ...share, ...more }]);
+      f.changed();
+      const pressed = await press(f, "kim");
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ status: "error" });
+      if ("asks" in more)
+        expect(JSON.stringify(pressed)).toContain("Nobody was asked. Do the same on the map of kitshn.");
+      expect(f.requests().filter((state) => state !== "consumed")).toEqual([]);
+      expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    });
   scenario("a visitor whose share asks one person, or needs a passkey", async (f) => {
     await ready(f);
     await passed(f, () => set(f));

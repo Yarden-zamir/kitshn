@@ -4,7 +4,7 @@ import { builtinOperations } from "../builtins.generated.ts";
 import type { Caller } from "./op.ts";
 
 type Made = { readonly op: string; readonly newApp?: unknown };
-type By = Pick<Caller, "plugin" | "preview" | "cause" | "passkey" | "login" | "siteButton" | "from">;
+type By = Pick<Caller, "plugin" | "preview" | "cause" | "passkey" | "login" | "siteButton">;
 const CASES: Readonly<Record<string, (made: Made, by: By) => boolean>> = {
   "a new app or its builds from a repository without a share: may it keep control?": ({ newApp }) =>
     newApp !== undefined,
@@ -13,10 +13,6 @@ const CASES: Readonly<Record<string, (made: Made, by: By) => boolean>> = {
   "going back in time with a Site: each approver has to verify": ({ op }) =>
     op === "site.go_back" || op === "site.undo_go_back",
   "turning combined approvals on or off: goes with the move": ({ op }) => op === "identity.set",
-  "a plugin on a machine: nobody can ask for it before": (_, { plugin }) =>
-    plugin !== null && plugin !== undefined,
-  "a button of a Site that needs a passkey and an approval: its visitor has no login here": (_, by) =>
-    (by.siteButton !== undefined || by.from === "button") && by.passkey,
 };
 
 const HOUR = 60 * 60_000;
@@ -32,7 +28,15 @@ export const oldRequests = {
 /** `waits`: an older request of the same caller for this still waits there, so this one goes there too. */
 export function nameOldRequest(made: Made, by: By, waits: boolean): void {
   if (Object.values(CASES).some((is) => is(made, by)) || waits) return;
-  const kind = by.cause ? "an event" : by.siteButton ? "a button" : by.login ? "a login" : "no login";
+  const kind = by.cause
+    ? "an event"
+    : by.plugin
+      ? "a plugin"
+      : by.siteButton
+        ? "a button"
+        : by.login
+          ? "a login"
+          : "no login";
   // An Action has the name that its owner gave it.
   const op = builtinOperations.has(made.op) ? made.op : "an operation of a card";
   oldRequests.unnamed(`${op} (${kind}${by.passkey ? ", with a passkey" : ""})`, Date.now());
