@@ -52,6 +52,8 @@ import {
   compileAccess,
   cardTarget,
   daemonGrants,
+  DOOR_REFUSAL,
+  atLeast,
   evaluateRule,
   externalPluginOf,
   higherLevel,
@@ -96,6 +98,7 @@ import {
   afterOf,
   isRecord,
   withHostnames,
+  proxySlug,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -225,7 +228,7 @@ import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
 import type { EventEngine } from "./pubsub.ts";
-import { PROXY_CALL_OP, proxyConfigOf, proxyPath, proxySlug } from "../plugins/proxy.ts";
+import { PROXY_CALL_OP, proxyConfigOf, proxyPath } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
@@ -2971,6 +2974,9 @@ export class ConnectBridge {
       // The page could not say what it does, and the machine would refuse it.
       if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
       if (asks) checkPlace();
+      // Before the passkey: the machine would refuse the call after it too.
+      if (!asks && name === DOOR_OP && !plugin.external && !this.opensDoor(cardId, memberId))
+        throw new PluginError("refused", DOOR_REFUSAL);
       if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
         const { releaseTag } = rawInput as { readonly releaseTag?: string };
         const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
@@ -3527,6 +3533,18 @@ export class ConnectBridge {
       );
   }
 
+  /** Whether a share of this person opens a port, also when the machine cannot ask for a proof any more. */
+  private opensDoor(cardId: CardId, memberId: MemberId) {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    const table =
+      currentProjection(sql)?.daemon(cardId, now, "off") ?? daemonGrants(loadGraph(sql), cardId, now);
+    return (
+      table.public ||
+      table.rows.some((row) => row.leafId === memberId && !row.needsPasskey && atLeast(row.level, "use"))
+    );
+  }
+
   /** Opens a port on approvals: the machine first hears for which address and until when. */
   private async openDoor(
     placeId: CardId,
@@ -3626,9 +3644,7 @@ export class ConnectBridge {
           leaf.externalId !== caller.externalId ||
           (!approved && !doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
         )
-          return Promise.reject(
-            new PluginError("refused", "This door requires a current unprotected use grant."),
-          );
+          return Promise.reject(new PluginError("refused", DOOR_REFUSAL));
       }
     }
     return this.request(

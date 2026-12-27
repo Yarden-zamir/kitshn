@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { buildGraph, validateGraph } from "./build.ts";
 import { effectiveAudience } from "./audience.ts";
-import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
+import { compileAccess, daemonGrants } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import { VERIFIERS, type Wire } from "./model.ts";
 import { decodeOpInput, type OpInput } from "./ops.ts";
@@ -37,12 +37,11 @@ describe("a connected app", () => {
       expect(evaluateRule(keyed, { ...request, passkey }, 1).verdict).toBe("refuse");
   });
 
-  it("stays out of Access, doors and the rows of a machine, which cannot check its proof", () => {
+  it("stays out of Access and the rows of a machine, which cannot check its proof", () => {
     const graph = graphWith(wire("top", onRoom("kitshn"), client.id, { level: "control" }));
     expect(effectiveAudience(graph, doc, 1).grants).toMatchObject([{ leafId: client.id }]);
     expect(compileAccess(graph, C("doc"), 1)).toMatchObject({ allow: [], bypass: false });
     expect(daemonGrants(graph, C("doc"), 1).rows).toEqual([]);
-    expect(doorProjection(graph, C("doc"), 1)).toMatchObject({ openToAll: false, people: [] });
   });
 
   it("has no duty: it is no owner and approves nothing, also inside a group", () => {

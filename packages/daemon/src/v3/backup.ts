@@ -6,10 +6,13 @@
 // - Else: one pass while the workload runs.
 // restic runs in a pinned, network-less container and reaches R2 through a per-job Unix-socket proxy (K-1813).
 import { BACKUP_LIMIT_BYTES, BACKUP_POLICY, PACK_MIB } from "@kitshn/core/backups";
-import { storageText } from "@kitshn/core/client";
+import { CARD_ISSUE_DETAIL_MAX, type CardIssue, storageText } from "@kitshn/core/client";
+import { Schema } from "effect";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonFile } from "./job-shim.ts";
+import { decode, readEach } from "./plugins/common.ts";
 import type { BackupReport } from "./protocol.ts";
 import { type Argv, type Runner, errorText, must } from "./run.ts";
 
@@ -106,6 +109,69 @@ const quiescedFolder = (data: string) => join(data, "quiesced");
 /** K-1820: the marker of a restore in progress. */
 const restoringFolder = (data: string) => join(data, "restoring");
 const markerName = (cardId: string) => `${shortName(cardId)}.json`;
+const Words = Schema.NonEmptyArray(Schema.String);
+const QuiesceMarker = Schema.Struct({ cardId: Schema.String, resume: Words });
+const RestoreMarker = Schema.Struct({
+  cardId: Schema.String,
+  phase: Schema.Literals(["writing", "swapping", "cleaning"]),
+  paths: Schema.Array(
+    Schema.Union([
+      Schema.Struct({ name: Schema.String, volume: Schema.String }),
+      Schema.Struct({ name: Schema.String, folder: Schema.String }),
+    ]),
+  ),
+  stop: Schema.NullOr(Words),
+  start: Schema.NullOr(Words),
+});
+type RestoreMarker = typeof RestoreMarker.Type;
+
+/** What a person has to do when a marker of this kind cannot be read. kitshn never guesses which app it was. */
+const UNREADABLE = {
+  quiesced:
+    "A backup stopped in the middle, and its app can still be paused. Find it with docker ps --filter status=paused and wake it with docker unpause. Then delete",
+  restoring: `A restore stopped in the middle. Look at the data of its app: a folder ${BEFORE} holds the files from before. Then delete`,
+} as const;
+
+/** The markers of one kind with their files. One that cannot be read stays there, and the log says what to do. */
+const markersIn = <S extends Schema.Top & Schema.Decoder<unknown>>(
+  data: string,
+  kind: keyof typeof UNREADABLE,
+  schema: S,
+  onError: (name: string, error: unknown) => void,
+): { readonly file: string; readonly marker: S["Type"] }[] =>
+  readEach(
+    join(data, kind),
+    (name) => {
+      const file = join(data, kind, name);
+      return name.endsWith(".json")
+        ? { file, marker: decode(schema, JSON.parse(readFileSync(file, "utf8"))) }
+        : null;
+    },
+    onError,
+  );
+const says = (data: string, kind: keyof typeof UNREADABLE, log: (text: string) => void) => (name: string) =>
+  log(`cannot read ${join(data, kind, name)}. ${UNREADABLE[kind]} this file.`);
+
+/** The markers that nobody can read, as problems of the machine. Each goes when somebody deletes its file. */
+export function markerIssues(data: string): CardIssue[] {
+  const issues: CardIssue[] = [];
+  const found = (kind: keyof typeof UNREADABLE, schema: Schema.Top & Schema.Decoder<unknown>) =>
+    markersIn(data, kind, schema, (name) => {
+      const since = statSync(join(data, kind, name), { throwIfNoEntry: false })?.mtimeMs;
+      if (since === undefined) return;
+      const file = `${kind}/${name}`;
+      issues.push({
+        kind: "machine_marker",
+        severity: "critical",
+        slotId: `${kind}_${shortName(name)}`,
+        since: Math.floor(since),
+        detail: `${UNREADABLE[kind]} ${file}.`.slice(0, CARD_ISSUE_DETAIL_MAX),
+      });
+    });
+  found("quiesced", QuiesceMarker);
+  found("restoring", RestoreMarker);
+  return issues;
+}
 
 const mountOf = (path: BackupPath) => ("volume" in path ? path.volume : path.folder);
 
@@ -238,15 +304,13 @@ async function openRepository(env: BackupEnv, cardId: string, password: string, 
 
 /** K-1816: resumes each workload whose backup stopped while it was quiesced. A failed resume keeps its marker. */
 export async function resumeQuiesced(env: BackupEnv, log: (text: string) => void) {
-  const folder = quiescedFolder(env.data);
-  if (!existsSync(folder)) return;
-  for (const file of readdirSync(folder)) {
-    const marker = JSON.parse(readFileSync(join(folder, file), "utf8")) as { cardId: string; resume: Argv };
+  const markers = markersIn(env.data, "quiesced", QuiesceMarker, says(env.data, "quiesced", log));
+  for (const { file, marker } of markers) {
     const ran = await env.runner.run(marker.resume);
     log(
       `resume of ${marker.cardId} after a stop in the middle of a backup: ${ran.code === 0 ? "done" : ran.stderr.trim()}`,
     );
-    if (ran.code === 0) rmSync(join(folder, file), { force: true });
+    if (ran.code === 0) rmSync(file, { force: true });
   }
 }
 
@@ -294,7 +358,7 @@ async function backupRun(
   let quiet: Awaited<ReturnType<Restic["backup"]>>;
   try {
     mkdirSync(quiescedFolder(env.data), { recursive: true });
-    writeFileSync(marker, JSON.stringify({ cardId, resume }));
+    writeJsonFile(marker, { cardId, resume });
     quiescedAt = now();
     await must(env.runner, "the quiesce command", hook.quiesce);
     limit = setTimeout(() => void env.runner.run(["docker", "kill", container]), limitMs);
@@ -443,18 +507,11 @@ rmdir ${BEFORE}`;
 const CLEAN_RESTORE = `rm -rf /s/${RESTORING}`;
 const CLEAN_BEFORE = `rm -rf /s/${BEFORE} /s/${MOVED_IN}`;
 
-type RestorePhase = "writing" | "swapping" | "cleaning";
-interface RestoreMarker {
-  readonly cardId: string;
-  readonly phase: RestorePhase;
-  readonly paths: readonly BackupPath[];
-  readonly stop: Argv | null;
-  readonly start: Argv | null;
-}
+type RestorePhase = RestoreMarker["phase"];
 
 function markRestore(data: string, marker: RestoreMarker) {
   mkdirSync(restoringFolder(data), { recursive: true });
-  writeFileSync(join(restoringFolder(data), markerName(marker.cardId)), JSON.stringify(marker));
+  writeJsonFile(join(restoringFolder(data), markerName(marker.cardId)), marker);
 }
 const unmarkRestore = (data: string, cardId: string) =>
   rmSync(join(restoringFolder(data), markerName(cardId)), { force: true });
@@ -464,10 +521,8 @@ const unmarkRestore = (data: string, cardId: string) =>
  * stops, the files of now come back, and it starts. While cleaning: the old files go.
  */
 export async function finishRestores(env: BackupEnv, log: (text: string) => void) {
-  const folder = restoringFolder(env.data);
-  if (!existsSync(folder)) return;
-  for (const file of readdirSync(folder)) {
-    const marker = JSON.parse(readFileSync(join(folder, file), "utf8")) as RestoreMarker;
+  const markers = markersIn(env.data, "restoring", RestoreMarker, says(env.data, "restoring", log));
+  for (const { file, marker } of markers) {
     try {
       if (marker.phase === "swapping" && marker.stop) await must(env.runner, "the stop command", marker.stop);
       for (const path of marker.paths) {
@@ -481,7 +536,7 @@ export async function finishRestores(env: BackupEnv, log: (text: string) => void
       }
       if (marker.phase === "swapping" && marker.start)
         await must(env.runner, "the start command", marker.start);
-      rmSync(join(folder, file), { force: true });
+      rmSync(file, { force: true });
       log(`finished the restore of ${marker.cardId} that stopped while ${marker.phase}`);
     } catch (error) {
       log(

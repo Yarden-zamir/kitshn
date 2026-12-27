@@ -8,7 +8,8 @@ export default defineApps({
     hostname: ["kitshn-site", "kitshn.com"],
     previews: true,
     visitorChoices: true,
-    // The checks of each pull request of this repository. GitHub Actions runs them when no Mac can.
+    // The checks of each pull request of this repository. edge.yml runs them for each commit too, so they need no
+    // `fallback` until this check is required and edge.yml leaves them out (docs/operations/delivery.md).
     subscriptions: {
       checks: subscribe({
         on: "github.pr_synced",
@@ -16,7 +17,6 @@ export default defineApps({
         run: "scripts/checks.sh",
         timeout: "30m",
         concurrency: { mode: "cancel-previous", key: "pr" },
-        fallback: "checks.yml",
       }),
     },
   }),

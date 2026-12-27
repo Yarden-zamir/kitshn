@@ -1,5 +1,6 @@
 // `kitshn publish` against a fake kitshn that keeps pages, requests and approvals, and can lose an answer after the
 // step took effect.
+import { filesProblem } from "@kitshn/core/paths";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,8 @@ interface Request {
   readonly roomId: string;
   readonly host: string | null;
   files: Files;
+  /** What its first `release.deploy` sent. The request ID never takes another one. */
+  manifest?: string;
   readonly sent: Map<string, string>;
   state: "asked" | "staging" | "routing" | "confirmed" | "denied" | "changed" | "cancelled";
   version: number;
@@ -152,6 +155,8 @@ function answer(call: Recorded): Reply {
     }
     case "card.create": {
       const { requestId, hostname, files } = input.siteDrop;
+      const problem = filesProblem(files);
+      if (problem) return refuse(problem, "invalid");
       let request = find(requestId);
       const taken = [...cards, ...requests.filter((each) => each.state === "asked")].some(
         (each) => each.host === hostname && each !== request,
@@ -188,6 +193,8 @@ function answer(call: Recorded): Reply {
       return run({ cardId: request.cardId, changeId: "c" });
     }
     case "release.deploy": {
+      const problem = filesProblem(input.manifest.files);
+      if (problem) return refuse(problem, "invalid");
       let request = find(input.requestId);
       if (!request) {
         const card = cards.find((each) => each.id === input.cardId);
@@ -207,6 +214,9 @@ function answer(call: Recorded): Reply {
         };
         requests.push(request);
       }
+      request.manifest ??= JSON.stringify(input.manifest);
+      if (request.manifest !== JSON.stringify(input.manifest))
+        return refuse("This request ID already names a release with a different manifest.", "invalid");
       return gate(request) ?? run(report(request));
     }
     case "release.missing": {
@@ -626,6 +636,28 @@ describe("kitshn publish", () => {
     expect(requests[1]!.files.map((file) => file.path)).toEqual(["menu.txt"]);
   });
 
+  it.each([
+    ["capitals and digits", ["2024.jpg", "IMG_0001.JPG", "README.txt"]],
+    ["folders and emoji", ["a/b/c.txt", "a.txt", "z/😀.txt", "\ufb01.txt", "é.txt"]],
+    ["two folders of one start page", ["index.htm", "index/a.txt", "indexes.txt"]],
+  ])("publishes a folder without index.html whose names have %s", async (_, names) => {
+    files(Object.fromEntries(names.map((name) => [`photos/${name}`, name])));
+    expect(await publish(["photos"]), err.join("\n")).toBe(EXIT.ok);
+    expect([...requests[0]!.sent.keys()].sort()).toEqual([...names, "index.html"].sort());
+    files({ "photos/Another.txt": "new" });
+    expect(await publish(["photos"]), err.join("\n")).toBe(EXIT.ok);
+    expect(err[0]).toBe('Version 2 of "photos".');
+  });
+
+  it("names a folder that kitshn keeps for itself before it sends anything", async () => {
+    files({ "app/index.html": "one", "app/_uploads/a.png": "png" });
+    expect(await publish(["app"])).toBe(EXIT.failed);
+    expect(err).toEqual([
+      "kitshn: A Site cannot hold _uploads/a.png, because kitshn keeps the folder _uploads/ for itself. Rename it.",
+    ]);
+    expect(calls("card.create")).toEqual([]);
+  });
+
   it("takes the build folder of a project and names the page after the project", async () => {
     files({ "shop/dist/index.html": "built", "shop/src/main.ts": "source" });
     expect(await publish(["shop"])).toBe(EXIT.ok);
@@ -792,6 +824,21 @@ describe("kitshn publish", () => {
     requests[0]!.state = "changed";
     expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
     expect(out).toEqual(["https://chosen.example.com"]);
+  });
+
+  it("publishes the same files again after the page got another address", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    for (const [host, version] of [
+      ["second.example.com", 2],
+      ["third.example.com", 2],
+    ] as const) {
+      cards[0]!.host = host;
+      expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+      expect(out).toEqual([`https://${host}`]);
+      expect(live("card-1")).toHaveLength(version);
+    }
+    expect(err).toEqual(['No changes. Version 2 of "report".']);
   });
 
   it.each([

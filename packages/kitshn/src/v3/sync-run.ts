@@ -192,7 +192,7 @@ function packLocal(dir: string, files: readonly string[]) {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
   });
   tar.stdin!.on("error", () => {});
-  tar.stdin!.end(files.map((file) => `${file}\0`).join(""));
+  tar.stdin!.end(files.map((file) => `./${file}\0`).join(""));
   return tar;
 }
 

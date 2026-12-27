@@ -285,10 +285,12 @@ describe("before the first Resume", () => {
       viewer: "sam" as MemberId,
     }));
     render(<App demo source={source} />);
-    expect(await screen.findByText(/^Changes and new requests wait/)).toBeTruthy();
+    expect(await screen.findByText(/kitshn refuses changes and new requests/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
-    await click("Resume…");
-    await dialog("kitshn is paused");
+    // Nothing offers a button that kitshn would refuse.
+    expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
+    await click("Menu");
+    expect(screen.queryByRole("menuitem", { name: /Resume|Pause/ })).toBeNull();
   });
 
   it("takes a read without an answer for failed after 10 seconds, and can resume then", async () => {

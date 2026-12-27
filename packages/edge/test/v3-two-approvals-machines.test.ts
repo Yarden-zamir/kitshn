@@ -1,5 +1,6 @@
 // What needs the approvals of several people, part two: running and new apps, services, and an hour on a machine.
 import {
+  DOOR_REFUSAL,
   EACH_ASKS,
   type JsonObject,
   KERNEL_SETS,
@@ -3012,6 +3013,43 @@ describe("one exact thing on a machine", () => {
       expect(await call(f)).toMatchObject({ ok: true });
     });
 
+    describe("with a share that needs a passkey says so, before it asks for the passkey", () => {
+      const refusal = { ok: false, error: { code: "refused", message: DOOR_REFUSAL } };
+      const verify = (maxAgeMs: number) =>
+        [{ kind: "verification", methods: ["access-passkey"], maxAgeMs }] as const;
+      const shares: Readonly<Record<string, (f: Fixture) => unknown>> = {
+        "from before": (f) => {
+          f.unshare();
+          f.grant("garden", "kim", { level: "use", needsPasskey: true });
+        },
+        "of one day": (f) => f.share(verify(86_400_000), { who: "kim" }),
+        "of ten minutes": (f) => f.share(verify(600_000), { who: "kim" }),
+      };
+      for (const [what, share] of Object.entries(shares))
+        scenario(`a share ${what}`, async (f) => {
+          ready(f);
+          share(f);
+          f.changed();
+          for (const answer of [
+            await call(f),
+            await f.own("kim", "ports.open_door", { cardId: "game", ip: here }),
+          ])
+            expect(answer, JSON.stringify(answer)).toMatchObject(refusal);
+          expect(f.requests()).toEqual([]);
+          expect(f.sites.calls).not.toContain("ports.open_door");
+        });
+
+      scenario("also without combined approvals", async (f) => {
+        ready(f);
+        shares["from before"]!(f);
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+        f.flags.enabled = false;
+        f.changed();
+        expect(await call(f)).toMatchObject(refusal);
+        expect(f.sites.calls).not.toContain("ports.open_door");
+      });
+    });
+
     scenario("asks nobody where it cannot work", async (f) => {
       ready(f, "4.21.0");
       expect((await call(f)).error!.message).toContain("Update that machine first");
@@ -3081,10 +3119,10 @@ describe("one exact thing on a machine", () => {
             input: { ip },
           });
         await expect(as("kim", here)).resolves.toBeTruthy();
-        await expect(as("kim", there)).rejects.toThrow("current unprotected");
+        await expect(as("kim", there)).rejects.toThrow(DOOR_REFUSAL);
         await expect(as("jo", here)).resolves.toBeTruthy();
         f.pause(true);
-        await expect(as("kim", here)).rejects.toThrow("current unprotected");
+        await expect(as("kim", here)).rejects.toThrow(DOOR_REFUSAL);
         f.pause(false);
         f.advance(600_000);
         expect(await call(f)).toMatchObject({ ok: true });
@@ -3092,7 +3130,7 @@ describe("one exact thing on a machine", () => {
         expect(await f.op("kim", "card.look_end", { cardId: "game", request: id })).toMatchObject({
           ok: true,
         });
-        await expect(as("kim", here)).rejects.toThrow("current unprotected");
+        await expect(as("kim", here)).rejects.toThrow(DOOR_REFUSAL);
       });
 
       const more: Readonly<Record<string, (f: Fixture) => unknown>> = {

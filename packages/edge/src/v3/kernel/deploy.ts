@@ -195,7 +195,7 @@ import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts"
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
-import { lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
+import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
   OpFailure,
@@ -1342,7 +1342,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
-          const criteria = { ...(runsOn === undefined ? {} : { runsOn }), ...(lan ? { lan } : {}) };
+          const criteria = {
+            ...(runsOn === undefined ? {} : { runsOn }),
+            ...(lan ? { lan } : {}),
+            ...(input.driver === "site" ? { site: true } : {}),
+          };
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
@@ -1570,15 +1574,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const whole = names([...asks, ...theirs]);
               const all = whole.length === 1 ? whole : names(from);
               // Together the needs can be more than their approver holds.
-              const [who = null, ...others] =
+              const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
-              together ||= names([...app, ...there]).length > 0;
-              if (from.length === 0 || others.length > 0) return [];
+              together ||= giveTogether(names, graph, caller.memberId, [...app, ...there], now);
+              if (from.length === 0) return [];
+              let who = others.length > 0 ? null : one;
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
-              if (who !== null && names(theirs).join() !== who) return [];
-              const gaps = app.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
+              // Those whom the shares ask cannot give all that the shares ask them for: then only an owner can.
+              if (who !== null && names(theirs).join() !== who) who = null;
+              const gaps = app.filter((need) =>
+                who === null ? verdict(need) === "refuse" : verdict(need) !== "run" && !theirs.includes(need),
+              );
               return [{ placeId, needs: [...app, ...there], who, gaps }];
             });
             return requests.asksOne(caller.memberId, options, !together, session);
@@ -1593,7 +1601,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const noMachine = () =>
             new PluginError(
               "invalid",
-              `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(lan)}`,
+              `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(criteria)}`,
             );
           /** Runs in the transaction of its approvals: the new Room and Members, the card and its Wires land together. */
           const create = (

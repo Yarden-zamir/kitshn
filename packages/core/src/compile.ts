@@ -415,20 +415,6 @@ export type Doors =
       readonly people: readonly { readonly leafId: MemberId; readonly externalId: string }[];
     };
 
-export function doorProjection(graph: Graph, cardId: CardId, now: number): Doors {
-  const { publicView, grants } = reachGrants(graph, cardId, now);
-  if (publicView) return { cardId, openToAll: true };
-  const people = new Map<MemberId, string>();
-  for (const grant of grants) if (grant.verifier === "person") people.set(grant.leafId, grant.externalId);
-  return {
-    cardId,
-    openToAll: false,
-    people: [...people]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([leafId, externalId]) => ({ leafId, externalId })),
-  };
-}
-
 /**
  * Project the same graph at Wire boundaries. A weaker or independent grant survives a stronger grant's end.
  * Limit the work of a single push. A dense burst shortens the lease to the first unexamined boundary.

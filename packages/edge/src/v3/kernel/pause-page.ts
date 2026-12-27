@@ -12,7 +12,7 @@ export const pauseLines = ({ lockdown }: Pause): readonly AskLine[] => [
   line.final(
     "What rests on approvals ends: open terminals and ports, unused codes, and what runs by itself.",
   ),
-  line.change("Changes and new requests wait."),
+  line.change("kitshn refuses changes and new requests until somebody resumes."),
   line.change(lockdown ? "Public sites need a login too." : "Public sites stay up."),
   line.change("Nobody can ask to resume. Only somebody who may do it without an approval can."),
   line.detail("The hour ends in which somebody may read the logs or the data of an app after an approval."),

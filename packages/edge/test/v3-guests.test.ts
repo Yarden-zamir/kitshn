@@ -3,7 +3,7 @@ import type { CardId, MemberId } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { pageAsk } from "../src/v3/kernel/page.ts";
 import { shownGraph } from "../src/v3/kernel/shown-members.ts";
-import { KERNEL_SETS, KITSHN_ROOM_ID } from "@kitshn/core";
+import { KERNEL_SETS, KITSHN_ROOM_ID, MEMBER_HEADER } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -269,6 +269,40 @@ describe("sharing with an address that nobody has", () => {
       await op(object, ana, "wire.share", share("menu", [address("dana"), address("DANA")])),
     ).toMatchObject({ ok: false, error: { message: expect.stringContaining("twice") } });
   });
+});
+
+it("says with a mark of its own that kitshn has nobody for this login, and only then", async () => {
+  const object = await seed();
+  const dana = { verifier: "person", externalId: "dana@example.com" };
+  const reads = async (who: Identity) =>
+    Promise.all(
+      ["/api/state", "/api/asks/pending"].map(async (path) => {
+        const answer = await request(object, who, path);
+        return [answer.status, answer.headers.get(MEMBER_HEADER)];
+      }),
+    );
+  const open = [
+    [200, null],
+    [200, null],
+  ];
+  const unknown = [
+    [403, "none"],
+    [403, "none"],
+  ];
+  expect(await reads(dana)).toEqual(unknown);
+  const { wireId } = wireOf(await done(object, ana, "wire.share", share("menu", [address("dana")])));
+  expect(await reads(dana)).toEqual(open);
+  // Their last share ends.
+  await done(object, ana, "wire.delete", { wireId });
+  expect(await reads(dana)).toEqual(unknown);
+  // A new share, and then somebody deletes the Member.
+  await done(object, ana, "wire.share", share("menu", [address("dana")]));
+  expect(await reads(dana)).toEqual(open);
+  await done(object, ana, "member.delete", { memberId: await idOf(object, "dana") });
+  expect(await reads(dana)).toEqual(unknown);
+  // Another refusal of the same read has no mark: the map is not for agents.
+  const refused = await request(object, agent, "/api/state");
+  expect([refused.status, refused.headers.get(MEMBER_HEADER)]).toEqual([403, null]);
 });
 
 describe("who reads an email address (state/addresses)", () => {

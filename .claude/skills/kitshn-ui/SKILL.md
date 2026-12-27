@@ -113,7 +113,7 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **`Switch` / `Checkbox`:** Native `<input>` with `appearance: none`, `--r-ctl` track, spring knob, full `<label>` hit target.
 - **`Field`:** `.field` with `--focus` ring and `aria-invalid` error tint.
 - **`Menu`:** `.menu` popover (`--r-card`, `--shadow-sm`), keyboard arrow nav, Escape to close, opens on right-click, `⋯`, or touch long-press. On a map card a touch long-press selects instead, so the map drops the `contextmenu` of that press and the card menu stays on `⋯`.
-- **`Dialog` & `OverlayPanel`:** `--r-room`, `--shadow`, flat `#0006` scrim (no backdrop blur). Overlay panels float over the map with title, Enlarge, and Close.
+- **`Dialog` & `OverlayPanel`:** `--r-room`, `--shadow`, flat `#0006` scrim (no backdrop blur). A `Dialog` stays open while its change is on its way: `postOp` tells it (`dialogSends`), so it needs no `disabled` on Cancel. Pass `busy` only for other work, such as reading a file. Overlay panels float over the map with title, Enlarge, and Close.
 - **`Tooltip`:** Portal-rendered card (`--r-ctl`, `--shadow-sm`), `aria-describedby`, one short sentence. Never put required info only in a tooltip. Note: `Tooltip` renders a hidden `<span role="tooltip">` right after `.tip-anchor`, which breaks CSS `+` adjacent-sibling selectors — use `~` or a wrapper class instead.
 - **`Tag` / `Dot`:** `--r-tag` uppercase metadata chip; `6px` `50%` status LED (`--green` online, `--coral` offline/stopped, `--warning` unknown).
 

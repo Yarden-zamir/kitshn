@@ -211,7 +211,6 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 64%;
   min-width: 0;
 }
 .room-tab {
@@ -327,16 +326,17 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.rename-dialog .panel-head h2 {
-  overflow-wrap: anywhere;
-}
 .room-rename {
   height: 30px;
   min-width: 12rem;
   font-weight: 800;
 }
+/* Out of the way while nobody sees it, so the name takes the whole width. */
 .room-actions {
+  position: absolute;
+  right: 0;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   margin-left: auto;
@@ -351,6 +351,7 @@
 .room:focus-within .room-actions,
 .room.open .room-actions,
 .room.lit .room-actions {
+  position: static;
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -1634,6 +1635,9 @@ body:has(.pick-bar) {
 }
 
 @media (hover: none) {
+  .room-actions {
+    position: static;
+  }
   .room-actions,
   .room-knob,
   .tile.selected .knob {

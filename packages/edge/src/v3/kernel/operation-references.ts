@@ -10,7 +10,6 @@ import type { Run } from "./run-restarts.ts";
 import type { StandingEnd } from "./standing.ts";
 
 type LocalName = (typeof mapOperations)[number];
-export type DeployName = (typeof deployOperations)[number];
 export const isMapOperation = (name: string) => mapOperations.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   isMapOperation(call.op);

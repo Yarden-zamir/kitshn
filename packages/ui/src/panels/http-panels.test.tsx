@@ -13,7 +13,7 @@ import { MachinesPanel } from "./MachinesPanel.tsx";
 import { PluginsPanel } from "./PluginsPanel.tsx";
 import { PortsReposPanel } from "./PortsReposPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { REFUSED_INSTALLATION, httpPanelsSource as source } from "./source.ts";
+import { REFUSED_INSTALLATION, httpPanelsSource as source, type LibraryItem } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -486,13 +486,13 @@ describe("over the Worker", () => {
         items: [
           {
             id: "trek-site",
-            kind: "site",
+            look: "site",
             name: "trek-site",
             roomId: "sites",
             public: true,
             url: "https://trek.example.com",
             size: 2048,
-          },
+          } satisfies Record<keyof LibraryItem, unknown>,
         ],
       },
       "POST /op/files.delete": { ok: true, data: {} },
@@ -579,7 +579,10 @@ describe("over the Worker", () => {
       keys: { p256dh: "p", auth: "a" },
       label: "Mac",
     };
-    const subscribeBrowser = vi.fn(async () => newDevice);
+    let give: () => void = () => {};
+    const subscribeBrowser = vi.fn(
+      () => new Promise<typeof newDevice>((resolve) => (give = () => resolve(newDevice))),
+    );
     const onInspectPlugins = vi.fn();
     render(
       <SettingsPanel
@@ -594,8 +597,11 @@ describe("over the Worker", () => {
       />,
     );
 
-    await userEvent.click(await screen.findByRole("button", { name: "Subscribe this browser" }));
-    expect(subscribeBrowser).toHaveBeenCalledWith("BKey");
+    const subscribe = await screen.findByRole("button", { name: "Subscribe this browser" });
+    await userEvent.click(subscribe);
+    await userEvent.click(subscribe);
+    expect(subscribeBrowser.mock.calls).toEqual([["BKey"]]);
+    give();
     await screen.findByText("This browser gets pushes now.");
     await userEvent.click(
       within(screen.getByRole("listitem", { name: "Mac" })).getByRole("button", { name: "Remove" }),

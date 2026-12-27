@@ -1179,7 +1179,6 @@ function compileApps(
         break;
       case "ports":
         out["ports"] = { ...config, hostname: host(config["hostname"]) };
-        if (backup !== undefined) out["backup"] = backup;
         break;
       case "site": {
         const active = Object.fromEntries(
@@ -1215,12 +1214,13 @@ function compileApps(
       case "plugin": {
         const { kind, config: pluginConfig } = config;
         out["plugin"] = { kind, config: pluginConfig ?? null };
-        if (backup !== undefined) out["backup"] = backup;
         break;
       }
       default:
         out[field] = config;
     }
+    // Also where an app takes none, so that the check says so instead of nobody.
+    if (backup !== undefined) out["backup"] ??= backup;
     if (gateway !== undefined) {
       out["gateway"] = gateway;
       // A gateway serves only LAN workloads, so the first deploy already asks for a LAN card.

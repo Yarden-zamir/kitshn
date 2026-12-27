@@ -57,7 +57,9 @@ export type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
   /** The last map stays on the screen, with every draft in its panels. `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
-  | { readonly status: "failed"; readonly message: string; readonly auth: boolean };
+  | { readonly status: "failed"; readonly message: string; readonly auth: boolean }
+  /** kitshn does not know the viewer any more: their last share ended, or somebody deleted them. */
+  | { readonly status: "nothing" };
 
 /** What the map says when its read answers 401. */
 export const MAP_SESSION_EXPIRED = "Your session expired. Sign in again to continue.";
@@ -368,6 +370,21 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
   };
 
+  /**
+   * Nothing is shared with the viewer any more, so the map goes. The socket goes on trying, and its first message after
+   * a new share loads the map again.
+   */
+  const lostAccess = (error: unknown) => {
+    if (!(error instanceof KernelReadError) || !error.noMember) return false;
+    latestSnapshot.current = null;
+    if (mounted.current) {
+      setSnapshot(null);
+      setNotice(null);
+      setLoad({ status: "nothing" });
+    }
+    return true;
+  };
+
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
     | {
@@ -394,13 +411,19 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   const startLoad = () => (latestLoad.current = loadLatest());
+  /** Waits for the load that no other one overtakes. Whether it shows the map. */
+  const newestLoad = async () => {
+    let result = await latestLoad.current;
+    while (result?.status === "stale") result = await latestLoad.current;
+    return result?.status === "ok";
+  };
   const refresh = async (initial = false) => {
     let result = await startLoad();
     while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
       const { error } = result;
-      if (error instanceof PlanLimitError) return;
+      if (error instanceof PlanLimitError || lostAccess(error)) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
       // The reload prompt already says why, and another try cannot work.
@@ -557,21 +580,23 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             }
           }
           const reloaded =
-            loaded.status === "ok"
-              ? {
-                  next: loaded.snapshot,
-                  seq: loaded.seq,
-                  startedLiveSeq: loaded.startedLiveSeq,
-                  failure: null,
-                }
-              : loaded.status === "error"
+            loaded.status === "error" && lostAccess(loaded.error)
+              ? { next: null, seq: null, startedLiveSeq: 0, failure: null }
+              : loaded.status === "ok"
                 ? {
-                    next: null,
-                    seq: null,
-                    startedLiveSeq: 0,
-                    failure: `${RELOAD_FAILED}: ${message(loaded.error)}`,
+                    next: loaded.snapshot,
+                    seq: loaded.seq,
+                    startedLiveSeq: loaded.startedLiveSeq,
+                    failure: null,
                   }
-                : { next: null, seq: null, startedLiveSeq: 0, failure: null };
+                : loaded.status === "error"
+                  ? {
+                      next: null,
+                      seq: null,
+                      startedLiveSeq: 0,
+                      failure: `${RELOAD_FAILED}: ${message(loaded.error)}`,
+                    }
+                  : { next: null, seq: null, startedLiveSeq: 0, failure: null };
           const commit = () => {
             // The snapshot and the end of the action land in one render, so a moved card replaces its ghost in place.
             if (reloaded.next !== null && reloaded.seq !== null) {
@@ -582,6 +607,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             endAction(staleLoad ? calls.filter((_, index) => results[index]?.ok === true) : [], landedSeq);
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
+            // Another load started meanwhile, and its answer is the one that shows the change.
+            if (staleLoad && stale)
+              void newestLoad().then((shown) => {
+                if (shown && mounted.current) startTransition(() => options.onCommit?.(results));
+              });
             const lastResult = results.at(-1);
             // The page that follows a request says whom it waits for, and stops saying so with the wait.
             const followed =

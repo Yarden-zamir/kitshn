@@ -141,7 +141,7 @@ const ask = (over: Partial<HistoryAskItem> = {}): HistoryAskItem => ({
 });
 
 describe("sentenceOf", () => {
-  it.each([
+  it.each<readonly [HistoryItem, string]>([
     [job({ kind: "deploy", state: "succeeded" }), "you deployed riffle"],
     [job({ kind: "deploy", state: "running" }), "you started to deploy riffle [Running]"],
     [job({ kind: "deploy", state: "lost" }), "you started to deploy riffle [Result unknown]"],
@@ -221,9 +221,32 @@ describe("sentenceOf", () => {
       change({ op: "address.take_over", summary: "address.take_over docs.example.com docs-old" }),
       "you let kitshn take docs.example.com over from the Worker docs-old",
     ],
+    // What the share was then. Now sam has control there.
+    ...(
+      [
+        [null, "view", "you gave Sam view on minecraft"],
+        ["control", "use", "you changed what Sam can do on minecraft from control to use"],
+        ["use", "use", "you changed what Sam can do on minecraft"],
+        ["control", null, "you took control on minecraft away from Sam"],
+      ] as const
+    ).map(
+      ([before, after, words]) =>
+        [
+          change({
+            op: after ? "wire.set" : "wire.delete",
+            summary: "wire.set w-mc-sam on card:minecraft",
+            share: { whoName: "Sam", targetKind: "card", targetId: "minecraft", before, after },
+          }),
+          words,
+        ] as const,
+    ),
     [
-      change({ op: "wire.set", summary: "wire.set w-mc-sam on card:minecraft" }),
-      "you gave sam control on minecraft",
+      change({
+        op: "wire.set",
+        summary: "wire.set w on room:gone",
+        share: { whoName: "Sam", targetKind: "room", targetId: "gone", before: null, after: "use" },
+      }),
+      "you gave Sam use on a Room that is gone",
     ],
     [
       change({ op: "wire.share", summary: "wire.share card:minecraft 1" }),

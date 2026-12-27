@@ -5,7 +5,7 @@ import { CONTENT_MFA_MS, LEASE_MS } from "@kitshn/core";
 import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
-import { sha256Hex } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 
 const mfa = Schema.is(
   Schema.Struct({

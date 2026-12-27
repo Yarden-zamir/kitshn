@@ -154,14 +154,15 @@ function entry(path, key, mine, debounceMs) {
     }),
     get,
     subscribe(cb) {
-      let alive = true;
-      const read = () => get().then((value) => alive && cb(value), console.error);
+      let turn = 0, last = 0;
+      // Each value has the turn in which its read or its event came. A read that answers late never replaces a newer one.
+      const show = (at) => (value) => at < last || (last = at, cb(value));
       const stop = listen((m) => {
-        if (m.type === "connected") read();
-        else if (m.type === "kv" && m.key === key && (mine ? m.scope !== "shared" : m.scope === "shared")) cb(m);
+        if (m.type === "connected") get().then(show(++turn), console.error);
+        else if (m.type === "kv" && m.key === key && (mine ? m.scope !== "shared" : m.scope === "shared")) show(++turn)(m);
       });
       return () => {
-        alive = false;
+        last = Infinity;
         stop();
       };
     },
