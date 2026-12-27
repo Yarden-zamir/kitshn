@@ -2302,9 +2302,9 @@ export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardI
     .toArray().length > 0;
 
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
-function ordinaryWaits(
+export function ordinaryWaits(
   sql: SqlStorage,
-  caller: Caller,
+  caller: Pick<Caller, "memberId">,
   { op, hash }: { readonly op: string; readonly hash?: string },
 ): boolean {
   return (

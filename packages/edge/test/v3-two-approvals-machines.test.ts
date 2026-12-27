@@ -1301,17 +1301,20 @@ describe("a new app under a share that needs two approvals", () => {
   });
 
   describe("beside a share that asks one person", () => {
-    const one = async (f: Fixture, asked: Answer) => {
-      expect(asked).toMatchObject(asks);
-      expect(asked.identityRequest).toBeUndefined();
-      expect(f.requests()).toEqual([]);
+    /** Only the owner reads it and says yes, and jo of the other share does not. */
+    const one = async (f: Fixture, send: () => Promise<Answer>) => {
+      const asked = await send();
+      expect(asked).toMatchObject({ ...asks, identityRequest: true });
+      expect(await f.view("jo", asked.askId!)).toBeUndefined();
+      await f.approve("owner", asked.askId);
+      expect(await send()).toMatchObject({ ok: true, data: { created: true } });
     };
     scenario("asks that person, who can give the zone too", async (f) => {
       f.unshare();
       f.grant("garden", "bot", { asks: "owner" });
       f.shareWith("jo", { targetId: "zone-example_com" });
       f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
-      await one(f, await ensure(f, "site", { hostnames: ["web.example.com"] }));
+      await one(f, () => ensure(f, "site", { hostnames: ["web.example.com"] }));
     });
     scenario("asks that person, who can pick the machine", async (f) => {
       machines(f, "box");
@@ -1319,7 +1322,7 @@ describe("a new app under a share that needs two approvals", () => {
       f.grant("garden", "bot", { asks: "owner" });
       f.grant("shed", "jo");
       f.share(TWO, { targetKind: "card", targetId: "box" });
-      await one(f, await ensure(f, "compose"));
+      await one(f, () => ensure(f, "compose"));
     });
     scenario("asks the others when that person cannot give the rest", async (f) => {
       machines(f, "box");
@@ -1387,19 +1390,16 @@ describe("a new app under a share that needs two approvals", () => {
     const open = (f: Fixture) =>
       Object.fromEntries(openUploads(loadGraph(f.sql), Date.now(), undefined, true));
 
-    scenario("says it to one person, whose approval covers everything until strangers upload", async (f) => {
+    scenario("says it to one person, who makes the app and then says yes to its files", async (f) => {
       askOne(f);
       const asked = await make(f, signedIn);
       expect(await fills(f, asked)).toEqual(says("Anyone who signs in"));
-      const answer = { answer: "approve", duration: "forever", targetScope: "room", opScope: "level" };
-      expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...answer })).toMatchObject({
-        ok: true,
-      });
+      await f.everybody(asked.askId);
       expect(await make(f, signedIn)).toMatchObject({ ok: true, data: { created: true } });
       expect(wires(f)).toContainEqual({ who: KERNEL_SETS.signedIn.id, level: "use" });
       const release = f.releaseOf("web", { active: { uploads: { enabled: true } } });
-      const { data, askId } = await release.deploy();
-      expect(askId).toBeUndefined();
+      await f.everybody((await release.deploy()).askId);
+      const { data } = await release.deploy();
       await release.upload(data.revision);
       expect((await release.activate(data.revision)).ok).toBe(true);
       expect(open(f)).toEqual({ web: "signed-in" });

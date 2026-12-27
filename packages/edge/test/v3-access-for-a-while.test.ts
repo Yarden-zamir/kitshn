@@ -59,9 +59,8 @@ describe("the offer", () => {
     };
     // Only the owner is asked now, as for a share with one approver.
     const { askId: next } = await rename(f, "four");
-    expect(getAsk(f.sql, next as never)).toMatchObject({ approver: "owner", state: "pending" });
-    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", { askId: next, ...yes })).toMatchObject({ ok: true });
+    expect(await asksWhom({ askId: next, ok: false } as never)).toEqual(["owner"]);
+    await f.everybody(next);
     expect(await rename(f, "four")).toMatchObject({ ok: true });
     // Another operation, and another card, ask both as before.
     expect(await asksWhom(await f.op("bot", "card.set_tags", { cardId: "app", tags: ["archived"] }))).toEqual(

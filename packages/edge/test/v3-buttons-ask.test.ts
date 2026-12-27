@@ -65,8 +65,8 @@ const versionOf = async (f: Fixture) =>
 const before = new WeakMap<Fixture, number>();
 /** How often the button wrote its value. */
 const runs = async (f: Fixture) => (await versionOf(f)) - before.get(f)!;
-const pageOf = async (f: Fixture, way: Way, askId: string) => {
-  if (way === "several") return (await f.view("jo", askId))!;
+const pageOf = async (f: Fixture, askId: string) => {
+  if (f.flags.enabled) return (await f.view("jo", askId))!;
   const response = await f.page("jo", askId);
   return response.json<{ ran?: string; why?: string }>();
 };
@@ -88,7 +88,7 @@ for (const way of WAYS)
       expect(await press.submit()).toEqual(done);
       await f.settle();
       expect(await runs(f)).toBe(1);
-      expect(await pageOf(f, way, asked.askId!)).toMatchObject({ ran: "well" });
+      expect(await pageOf(f, asked.askId!)).toMatchObject({ ran: "well" });
     });
     scenario("a page that presses again at that moment does not make it two", async (f) => {
       await setUp(f, way);
@@ -151,7 +151,7 @@ for (const way of WAYS)
         expect(await runs(f)).toBe(0);
         expect(press.check()).toEqual({ status: "expired", askId });
       };
-      const page = async () => (await pageOf(f, way, askId!)).ran ?? null;
+      const page = async () => (await pageOf(f, askId!)).ran ?? null;
       await f.op("jo", "pause.set", { paused: true });
       f.restart();
       await over();
@@ -184,7 +184,7 @@ for (const way of WAYS)
     scenario("the page of the request says who pressed what, and where", async (f) => {
       await setUp(f, way);
       const { askId } = await prepared(f).submit();
-      const page = JSON.stringify(await pageOf(f, way, askId!));
+      const page = JSON.stringify(await pageOf(f, askId!));
       expect(page).toContain("The page site asks for this as kim, with the button lamp. owner set it up.");
       expect(page).not.toContain("The op button");
     });
@@ -234,7 +234,7 @@ for (const way of WAYS)
         await f.settle();
         expect(sent).not.toHaveBeenCalled();
         expect(press.check()).toMatchObject({ status: "checking" });
-        expect(await pageOf(f, way, askId!)).toMatchObject({ ran: "starts" });
+        expect(await pageOf(f, askId!)).toMatchObject({ ran: "starts" });
         f.sites.offline = false;
         f.advance(60_000);
       } else await approve(f, way, askId);
@@ -244,7 +244,7 @@ for (const way of WAYS)
       expect(press.check()).toMatchObject({ status: "started" });
       f.sql.exec("UPDATE jobs SET state='succeeded'");
       expect(press.check()).toMatchObject({ status: "completed" });
-      if (way === "several") expect(await pageOf(f, way, askId!)).toMatchObject({ ran: "well" });
+      if (way === "several") expect(await pageOf(f, askId!)).toMatchObject({ ran: "well" });
     });
   });
 
@@ -257,7 +257,9 @@ scenario("two last approvals at the same moment press it once", async (f) => {
   expect(await runs(f)).toBe(1);
   expect(press.check()).toMatchObject({ status: "completed" });
 });
+// Only where combined approvals are off, an approval lasts longer than one press.
 scenario("a longer approval gives its share, and presses it once", async (f) => {
+  f.flags.enabled = false;
   await setUp(f, "one approver");
   const press = prepared(f);
   const { askId } = await press.submit();
@@ -291,7 +293,9 @@ scenario("somebody without a share asks nobody", async (f) => {
   expect(answer).toMatchObject({ status: "error", code: "refused" });
   expect(f.requests()).toEqual([]);
 });
+// Only where combined approvals are off, an approval lasts longer than one press.
 scenario("an approval for an hour starts nothing for another login of the same name", async (f) => {
+  f.flags.enabled = false;
   await setUp(f, "one approver");
   const { askId } = await prepared(f).submit();
   vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
@@ -302,7 +306,7 @@ scenario("an approval for an hour starts nothing for another login of the same n
   f.restart();
   await f.settle();
   expect(await runs(f)).toBe(0);
-  expect(await pageOf(f, "one approver", askId!)).toMatchObject({
+  expect(await pageOf(f, askId!)).toMatchObject({
     ran: "refused",
     why: "The login that pressed the button has ended.",
   });

@@ -102,7 +102,14 @@ import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
-import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGrants } from "./op.ts";
+import {
+  askableVerdict,
+  commit,
+  ordinaryWaits,
+  pickApprover,
+  spendApproval,
+  recordApprovalGrants,
+} from "./op.ts";
 import {
   checkRecipeSize,
   recipeByCard,
@@ -1400,9 +1407,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(askedPlace === null ? [] : [placeNeed(askedPlace.id)]),
           ];
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
+          const ruleWith = (passkey: boolean) =>
+            askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
           const oneIsEnough = () => {
             const { memberId, passkey = false } = caller;
-            const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, zoneNeeds, now);
+            const rule = ruleWith(passkey);
             if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
             if (rule.verdict === "run") return true;
             const approverId = pickApprover(rule.pending);
@@ -1419,8 +1428,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               )
             );
           };
-          const combined = oneIsEnough()
-            ? null
+          /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
+          const asksOne = async () =>
+            ruleWith(false).verdict === "ask" &&
+            !ordinaryWaits(sql, caller, {
+              op: ENSURE_OP,
+              hash: await askBinding(await config.askKey(), text, bind),
+            });
+          const enough = oneIsEnough();
+          const one = enough && !!several && (await asksOne());
+          const combined = enough
+            ? one
+              ? several
+              : null
             : severalFor([...requirements, ...(direct === null ? machines : [])]);
           const noMachine = () =>
             new PluginError(
@@ -1542,7 +1562,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
              * counts only when nobody can lend it.
              */
             const covered = (need: Requirement) => {
-              if (runs(graph, { memberId: caller.memberId }, need, now).verdict === "run") return true;
+              const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
+              // The one approver lends the rest, so nobody of another share is asked.
+              if (verdict === "run" || one) return verdict !== "refuse";
               const readers = combined.readers(caller.memberId, [need]);
               return !!readers?.length && !readers.includes(caller.memberId);
             };
