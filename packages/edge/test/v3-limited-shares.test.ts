@@ -811,6 +811,7 @@ const NOT_REACHED = [
     (name) => "release." + name,
   ),
   // They ask nobody, whoever calls.
+  ...["deny", "disconnect", "grant", "list", "review"].map((name) => "oauth." + name),
   ...["propose", "status", "disconnect", "review", "preview", "grant", "revoke"].map(
     (name) => "client." + name,
   ),
