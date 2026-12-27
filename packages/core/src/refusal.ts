@@ -52,8 +52,12 @@ const CLOSED: Record<Closed, string> = {
   consumed: "This request already ran.",
 };
 
-/** For each caller, whoever decides them, and as many again for a Pause. A request that is there already is no new one. */
+/**
+ * For each caller, whoever decides them. A request that is there already is no new one. What a page asks for its visitor
+ * counts apart, for each page, and so does a Pause: nobody runs out of their own requests by the others.
+ */
 export const NEW_REQUESTS_AN_HOUR = 60;
+export const NEW_PAUSES_AN_HOUR = 10;
 
 const REASONS = {
   hidden: says("This depends on access that you can't see.", "Ask an owner of this kitshn."),
@@ -96,11 +100,26 @@ const REASONS = {
   "method-not-allowed": says("This share doesn't accept that way to verify.", "Choose another way."),
   "this-login": says("This request comes from the login that you use now.", "Sign out here instead."),
   "session-gone": says("That login has ended already.", null),
-  "asked-too-often": own<{ readonly until: number; readonly pause: boolean }>(({ until, pause }) => ({
-    message: `You made ${NEW_REQUESTS_AN_HOUR} new requests${pause ? " for a Pause" : ""} in the last hour, and kitshn takes no more than that.`,
-    // The next whole minute, so that it is true then.
-    next: `Ask again after ${new Date(Math.ceil(until / 60_000) * 60_000).toISOString().slice(11, 16)} UTC.${pause ? "" : " You can still ask for a Pause."}`,
-  })),
+  "asked-too-often": own<{ readonly until: number; readonly by: "you" | "pause" | "page" }>(
+    ({ until, by }) => {
+      // The next whole minute, so that it is true then.
+      const time = `${new Date(Math.ceil(until / 60_000) * 60_000).toISOString().slice(11, 16)} UTC`;
+      if (by === "page")
+        return {
+          message: `This page made ${NEW_REQUESTS_AN_HOUR} new requests as you in the last hour, and kitshn takes no more than that from it.`,
+          next: `Press again after ${time}. Your own requests do not count here.`,
+        };
+      return by === "pause"
+        ? {
+            message: `You made ${NEW_PAUSES_AN_HOUR} new requests for a Pause in the last hour, and kitshn takes no more than that.`,
+            next: `Ask again after ${time}.`,
+          }
+        : {
+            message: `You made ${NEW_REQUESTS_AN_HOUR} new requests in the last hour, and kitshn takes no more than that.`,
+            next: `Ask again after ${time}. You can still ask for a Pause.`,
+          };
+    },
+  ),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
   "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),
   "request-changed": says("This request changed.", "Look at it again before you answer."),

@@ -19,6 +19,7 @@ import {
   type JsonObject,
   type LinkRelation,
   type ManagedBy,
+  NEW_PAUSES_AN_HOUR,
   NEW_REQUESTS_AN_HOUR,
   type Refusal,
 } from "@kitshn/core/client";
@@ -1421,9 +1422,7 @@ export type NewAsk = Omit<Ask, "state" | "createdAt">;
 export type CreateAskResult =
   | { readonly kind: "created"; readonly ask: Ask }
   | { readonly kind: "duplicate"; readonly ask: Ask }
-  | { readonly kind: "capped" }
-  /** This caller made too many new ones. */
-  | { readonly kind: "often"; readonly refusal: Refusal };
+  | { readonly kind: "capped" };
 
 export const getAsk = (sql: SqlStorage, id: string): Ask | null => {
   const row = first(sql.exec<AskRow>("SELECT * FROM asks WHERE id = ?", id).toArray());
@@ -1467,35 +1466,43 @@ const HOUR = 60 * 60 * 1000;
 const WAITS = 24 * HOUR;
 /**
  * Why this caller can make no new request now, or null. It counts the ones of the last hour, of one person and of
- * several, also those that were taken back. The ones for a Pause count apart, so nobody's other requests keep them from
- * asking for one. The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
+ * several, also those that were taken back. The ones for a Pause count apart, and so do the ones that a page made for its
+ * visitor (`page`). The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
  * what everybody asked or ended in that hour.
  */
-export function askedTooOften(sql: SqlStorage, caller: string, op: string, now: number): Refusal | null {
+export function askedTooOften(
+  sql: SqlStorage,
+  { caller, op, page }: { readonly caller: string; readonly op: string; readonly page?: string | undefined },
+  now: number,
+): Refusal | null {
   const pause = op === "pause.set";
   const same = pause ? "=" : "<>";
   const since = now - HOUR;
+  const several = `caller=?2 AND expires_at>?1+?3 AND json_extract(frozen,'$.op')${same}'pause.set'
+    AND (SELECT json_extract(projection,'$.page') FROM request_operation_refs WHERE parent=request_parents.id) IS ?4`;
   const times = [
     ...sql.exec<{ at: number }>(
-      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=? AND shape${same}'pause.set'`,
+      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=? AND shape${same}'pause.set'
+        AND json_extract(spec,'$.page') IS ?`,
       since,
       caller,
+      page ?? null,
     ),
     ...(identityEnabled(sql)
       ? sql.exec<{ at: number }>(
-          `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND caller=?2 AND expires_at>?1+?3
-             AND json_extract(frozen,'$.op')${same}'pause.set'
-           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND caller=?2 AND expires_at>?1+?3
-             AND json_extract(frozen,'$.op')${same}'pause.set'`,
+          `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND ${several}
+           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND ${several}`,
           WAITS,
           caller,
           since,
+          page ?? null,
         )
       : []),
   ].map(({ at }) => at);
-  if (times.length < NEW_REQUESTS_AN_HOUR) return null;
-  const until = times.sort((a, b) => b - a)[NEW_REQUESTS_AN_HOUR - 1]! + HOUR;
-  return { reason: "asked-too-often", until, pause };
+  const most = pause ? NEW_PAUSES_AN_HOUR : NEW_REQUESTS_AN_HOUR;
+  if (times.length < most) return null;
+  const until = times.sort((a, b) => b - a)[most - 1]! + HOUR;
+  return { reason: "asked-too-often", until, by: pause ? "pause" : page === undefined ? "you" : "page" };
 }
 
 /**
@@ -1515,8 +1522,6 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
   // Nobody's other requests keep them from asking for a Pause.
   const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
   if (pending >= places) return { kind: "capped" };
-  const often = askedTooOften(sql, value.caller, value.shape, now);
-  if (often) return { kind: "often", refusal: often };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)

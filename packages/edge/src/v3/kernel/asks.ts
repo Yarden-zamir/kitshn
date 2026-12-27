@@ -208,6 +208,8 @@ const AskSpec = Schema.Struct({
   newer: Schema.optionalKey(Schema.String),
   /** Tells the same call from another one where the binding of its approval holds more than the call. */
   sameCall: Schema.optionalKey(Schema.String),
+  /** The Site whose page made it for its visitor. Those count apart (`askedTooOften`). */
+  page: Schema.optionalKey(Schema.String),
   /** A read of values: a digest of the cards that they came from when it asked. Other ones ask again. */
   sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */

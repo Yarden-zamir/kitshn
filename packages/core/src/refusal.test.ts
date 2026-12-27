@@ -10,10 +10,10 @@ const refusal = (reason: string) =>
     who,
     approver: "Owners",
     approvers: [who],
+    by: "you",
     devices: ["trusted device"],
     passkey: null,
     predicate: "built",
-    pause: false,
     problem: "Not here.",
     state: "denied",
     until: 0,
@@ -43,11 +43,14 @@ describe("refusals", () => {
       expect(refusalIn(none)).toBeNull();
   });
   it("says a time at which asking works again", () => {
-    const next = (until: number) => refusalSentence({ reason: "asked-too-often", until, pause: false });
+    const next = (until: number) => refusalSentence({ reason: "asked-too-often", until, by: "you" });
     expect(next(Date.UTC(2027, 0, 5, 9, 41))).toContain("Ask again after 09:41 UTC.");
     expect(next(Date.UTC(2027, 0, 5, 23, 59, 0, 1))).toContain("Ask again after 00:00 UTC.");
-    expect(refusalSentence({ reason: "asked-too-often", until: 0, pause: true })).toBe(
-      "You made 60 new requests for a Pause in the last hour, and kitshn takes no more than that. Ask again after 00:00 UTC.",
+    expect(refusalSentence({ reason: "asked-too-often", until: 0, by: "pause" })).toBe(
+      "You made 10 new requests for a Pause in the last hour, and kitshn takes no more than that. Ask again after 00:00 UTC.",
+    );
+    expect(refusalSentence({ reason: "asked-too-often", until: 0, by: "page" })).toMatch(
+      /^This page made 60 new requests as you .* Press again after 00:00 UTC\. Your own requests do not count here\.$/,
     );
   });
   it("names nobody whom the reader cannot see", () => {

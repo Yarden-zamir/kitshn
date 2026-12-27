@@ -34,6 +34,8 @@ export type Projection = {
   identity: Identity;
   /** The Member itself asked. Missing: something that may do less asked for it, or kitshn does not know. */
   asItself?: true;
+  /** The Site whose page asked for its visitor (`askedTooOften`). */
+  page?: string;
   review: Described;
   run?: Omit<Run, "attempt">;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */

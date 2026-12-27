@@ -4010,6 +4010,40 @@ export function createAsk(
       ...(recovery ? { storedAskReference: true } : {}),
     };
   }
+  const page = pageOf(caller);
+  const often = store.askedTooOften(storage.sql, { caller: caller.memberId, op, page }, now);
+  /** Requests of the same call that a new one ends, whatever else their bindings hold. */
+  const othersOf = (prior: store.Ask | null) =>
+    ask.sameCall
+      ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
+          (each) =>
+            each.id !== prior?.id &&
+            // The code of an older push is out of date.
+            (op === PREVIEW_OP ||
+              endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
+        )
+      : [];
+  /** What the new request would have ended still ends, or people could approve an older deploy. */
+  const refuse = (often: Refusal): never => {
+    storage.transactionSync(() => {
+      const prior = openRequest();
+      const older = [
+        ...(prior ? [prior] : []),
+        ...othersOf(prior),
+        ...(ask.app === undefined ? [] : openRequests(storage.sql, ask.app, now)),
+      ];
+      for (const { id, state } of older)
+        storage.sql.exec(
+          state === "pending"
+            ? "UPDATE asks SET state='expired', spec=json_set(spec,'$.replaced',json('true')) WHERE id=?"
+            : "UPDATE asks SET spec=json_set(spec,'$.superseded',json('true')) WHERE id=?",
+          id,
+        );
+    });
+    throw refused(often);
+  };
+  // Before the change is tried out. A request that may still stand is no new one, and the transaction below looks at it.
+  if (often && (ask.tryOut || openRequest() === null)) return refuse(often);
   const finished = ask.tryOut?.();
   const said = { ...ask, lines: [...(ask.lines ?? []), ...recipeLine(op, ask.repoRun)] };
   const described = describeAsk(storage.sql, graph, caller, said, approver, argsHash, now, finished);
@@ -4023,6 +4057,7 @@ export function createAsk(
   const logins = leavesOf(graph, approver);
   const spec: AskSpec = {
     ...base,
+    ...(page === undefined ? {} : { page }),
     // A sign-in of anybody has no such list.
     ...(logins.has(EVERYONE_MEMBER_ID)
       ? {}
@@ -4050,7 +4085,7 @@ export function createAsk(
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const { created, recovery, ended, gone } = storage.transactionSync(() => {
+  const stored = storage.transactionSync(() => {
     const prior = openRequest();
     const over = (each: store.Ask) => {
       const old = decodeSpec(each.spec);
@@ -4063,6 +4098,7 @@ export function createAsk(
     };
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
+    if (often && same === null) return null;
     const id = same ?? crypto.randomUUID();
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
     storage.sql.exec(
@@ -4075,15 +4111,7 @@ export function createAsk(
     );
     // The binding of a release holds the state before it, and of a new page its request ID. The same call finds its
     // ended request by `sameCall` then.
-    const others = ask.sameCall
-      ? sameCalls(storage.sql, caller.memberId, ask.sameCall, now).filter(
-          (each) =>
-            each.id !== prior?.id &&
-            // The code of an older push is out of date.
-            (op === PREVIEW_OP ||
-              endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
-        )
-      : [];
+    const others = othersOf(prior);
     const newer = others.find(({ spec }) => {
       const { repoRun } = decodeSpec(spec);
       return op === PREVIEW_OP && repoRun && ask.repoRun && newerRun(repoRun, ask.repoRun);
@@ -4134,7 +4162,6 @@ export function createAsk(
       result = store.createAsk(storage.sql, row, now);
     }
     // Inside the transaction, so that no older request ends without a newer one.
-    if (result.kind === "often") throw refused(result.refusal);
     if (result.kind === "capped")
       throw new OpFailure(
         "refused",
@@ -4153,6 +4180,8 @@ export function createAsk(
     const recovery = command?.associate(result.ask.id);
     return { created: result, recovery, ended, gone };
   });
+  if (stored === null) return refuse(often!);
+  const { created, recovery, ended, gone } = stored;
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
@@ -4173,6 +4202,10 @@ export function createAsk(
     ...(recovery ? { storedAskReference: true } : {}),
   };
 }
+
+/** The Site whose page makes this call for its visitor. */
+export const pageOf = ({ pressed, siteButton }: Pick<Caller, "pressed" | "siteButton">) =>
+  siteButton && (pressed?.site ?? siteButton.cardId);
 
 /** The requests of this caller for one call that nobody used yet, whatever else its binding holds. */
 const sameCalls = (sql: SqlStorage, caller: MemberId, key: string, now: number): store.Ask[] =>

@@ -516,8 +516,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
-        const often = askedTooOften(s.sql, origin.caller, call.op, now);
-        if (often) throw new Refused(often);
+        const often = askedTooOften(s.sql, { caller: origin.caller, op: call.op, page: call.page }, now);
+        if (often) {
+          // The older deploy ends all the same, or people could approve it later.
+          if (operation.replaces) requests.replace(operation.replaces, operation.target, actor.leaf, now);
+          return { state: "often", refusal: often } as const;
+        }
         if (ref.kind === "command")
           s.sql.exec(
             "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,?,?,?,'unknown',NULL)",

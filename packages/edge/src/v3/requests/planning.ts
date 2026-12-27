@@ -80,6 +80,8 @@ export type Call = {
   /** K-1714 keyed binding. */
   argsHash: string;
   command?: Extract<Origin["reference"], { kind: "command" }>;
+  /** The Site whose page makes it for its visitor (`askedTooOften`). */
+  page?: string;
 };
 
 export const rowId = (row: WireRequirement) => digest(requirementKey(row));
