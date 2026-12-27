@@ -17,7 +17,6 @@ import {
   addMemberEdge,
   deleteWire,
   removeMemberEdge,
-  getAsk,
   getCard,
   getRoom,
   getJob,
@@ -2486,10 +2485,11 @@ scenario(
   },
 );
 
-scenario("an ordinary request says which command strangers can start too", async ({ sql, login }) => {
+scenario("a request to one person says which command strangers can start too", async ({ sql, login }) => {
   opensToStrangers(sql, "owner");
   putWire(sql, { ...owner, id: "asks", who: "sam", asks: "owner" });
   const sam = await login("sam");
+  const reader = await login("owner");
   const who = KERNEL_SETS.signedIn.id;
   const grant = { targetKind: "card", targetId: "site", level: "use", ops: null, needsPasskey: false };
   for (const [name, input] of [
@@ -2497,8 +2497,9 @@ scenario("an ordinary request says which command strangers can start too", async
     ["wire.share", { ...grant, asks: null, endsAt: null, who: [{ memberId: who }] }],
   ] as const) {
     const asked = await (await sam.legacy("/op/" + name, input)).json<{ askId: AskId }>();
-    expect(asked.askId, name).toBeTypeOf("string");
-    expect(JSON.stringify(getAsk(sql, asked.askId)!.spec), name).toContain(SAYS);
+    expect(asked, name).toMatchObject({ identityRequest: true, askId: expect.any(String) });
+    const page = (await reader.inbox(asked.askId)).find(({ id }) => id === asked.askId);
+    expect(page?.effects.join("\n"), name).toContain(SAYS);
   }
 });
 
