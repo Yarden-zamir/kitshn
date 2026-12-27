@@ -2,7 +2,7 @@
 // socket, for a user that cannot read machine.json, such as an agent user in the group of the socket. The daemon checks
 // the attestation and adds the machine's Access service token, so this process never holds the machine secrets.
 // It loads no `effect`, so the CLI starts fast.
-import { LOCAL_ROUTE_HEADER, isRecord } from "@kitshn/core/client";
+import { CLIENT_HEADER, LOCAL_ROUTE_HEADER, isRecord } from "@kitshn/core/client";
 import type { Fetch } from "kitshn/v3";
 import type { AttestSource } from "kitshn/attest-source";
 import { CliError, RefusedError } from "kitshn/cli-error";
@@ -28,6 +28,8 @@ export function daemonFetch(socket: string, server: string, attest: AttestSource
     if (method !== "POST") throw new CliError(`the daemon on ${socket} forwards only POST, not ${method}.`);
     const headers = Object.fromEntries(new Headers(init.headers));
     if (!local) delete headers[LOCAL_ROUTE_HEADER];
+    // The daemon says it itself. An older one refuses a call with a header that it does not know.
+    delete headers[CLIENT_HEADER.toLowerCase()];
     if (init.signal?.aborted) throw new DOMException("The call was aborted.", "AbortError");
     const body = init.body === undefined || init.body === null ? null : new Response(init.body).body;
     const reader = body?.getReader();

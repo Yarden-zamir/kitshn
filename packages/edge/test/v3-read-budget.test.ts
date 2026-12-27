@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import {
   type CardId,
   type MemberId,
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -1643,6 +1645,7 @@ async function measure(state: DurableObjectState, n: number) {
         new Request("https://kit.example.com/" + path, {
           headers: {
             ...(id ? { [REQUEST_HEADER]: id } : {}),
+            [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
             [CALLER_HEADER]: JSON.stringify(
               path === "device/machines" ? { ...owner, verifier: "token", externalId: "device" } : owner,
             ),

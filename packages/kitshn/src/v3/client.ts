@@ -1,6 +1,8 @@
 // The `/op` client of the CLI (docs/v3/architecture.md section 6.1): the same endpoint as the UI and `/mcp`, so the
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
 import {
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   INTENT_HEADER,
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
@@ -252,6 +254,7 @@ export function opClient(
       headers: {
         ...authHeaders,
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
+        [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
         [REQUEST_HEADER]: requestId,
         ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
         ...(options.repeats ? { [REPEAT_HEADER]: "1" } : {}),

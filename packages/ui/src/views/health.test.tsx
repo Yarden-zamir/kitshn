@@ -514,6 +514,33 @@ describe("the GitHub App", () => {
   });
 });
 
+it("names each person who still calls with an old program, for an owner", () => {
+  const [one, two] = [...input().graph.members.values()];
+  const found = (oldPrograms: HealthInput["oldPrograms"]) =>
+    only("client_old", healthIssues(input({ oldPrograms: oldPrograms ?? null })));
+  expect(
+    found([
+      { memberId: one!.id, program: "cli", at: NOW - HOUR },
+      { memberId: "removed-since", program: "cli", at: NOW },
+      { memberId: two!.id, program: "desktop", at: NOW },
+    ]),
+  ).toMatchObject([
+    {
+      when: "later",
+      name: one!.name,
+      text: "Uses an old command line. Update kitshn there.",
+      facts: [["Last call", expect.any(String)]],
+    },
+    {
+      when: "later",
+      name: two!.name,
+      text: "Uses an old Kitshn Desktop. Update kitshn there.",
+      fix: { label: "Download" },
+    },
+  ]);
+  expect(found(null)).toEqual([]);
+});
+
 describe("the copies of kitshn", () => {
   const DAYS = 24 * HOUR;
   const last = (at: number) => ({ at, bytes: 1, unknown: [] });
