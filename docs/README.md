@@ -19,7 +19,7 @@
 | Identify visitors | [App identity](user/app-identity.md) |
 | Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |
 | Run a named task by hand or on a schedule | [Actions](user/actions.md) |
-| React to a change | [Events and subscriptions](user/events.md) |
+| React to a change | [Events and subscriptions](user/events.md) · [Build commits on your machines](user/commit-builds.md) |
 | Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) · [Command coverage](reference/commands.md) |
 
 On a joined machine, run `kitshn skill install` to install the [app guide](../packages/kitshn/skill/SKILL.md) for coding agents.

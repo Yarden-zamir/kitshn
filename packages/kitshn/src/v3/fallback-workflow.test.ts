@@ -64,7 +64,7 @@ describe("workflowLacks", () => {
 });
 
 it("takes the workflow of the guide", async () => {
-  const guide = readFileSync(new URL("../../../../docs/user/events.md", import.meta.url), "utf8");
+  const guide = readFileSync(new URL("../../../../docs/user/commit-builds.md", import.meta.url), "utf8");
   const [, workflow = ""] = /```yaml\n(on:[^]*?)```/.exec(guide) ?? [];
   expect(workflow).toContain("workflow_dispatch");
   expect(await workflowLacks(workflow, "github.pr_synced")).toBeNull();
