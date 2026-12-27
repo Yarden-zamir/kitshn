@@ -5,6 +5,7 @@ import {
   ACCESS_WINDOW_MS,
   CONTENT_MFA_MS,
   KERNEL_SETS,
+  KITSHN_ROOM_ID,
   LEASE_MS,
   type WireRequirement,
   type CardId,
@@ -32,7 +33,8 @@ import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/extern
 import { resolveActiveSite, resolveContent, SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { block } from "../src/v3/kernel/visitors.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
-import { planDesired, appKey, freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
+import { planDesired, appKey, freshPasskeyPolicy, PUBLIC_OP_KEY } from "../src/v3/reconcile/plan.ts";
 
 const db = () => (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
 const host = "site.example.com";
@@ -160,6 +162,58 @@ it("rechecks resumed and refresh sockets after the fence", async () => {
     if (latest.type !== "grants") throw Error("missing current lease");
     await ack(latest.policy!.revision);
     expect(pendingPlace()).toEqual([]);
+  });
+});
+const asks = (memberId: string) =>
+  ({ kind: "approval", memberId: memberId as MemberId, self: true }) as const;
+const verifies = wire.requirements[0];
+it.each([
+  ["no approval", { requirements: [] }, true],
+  ["one approver, in the older form", { asks: "ana", needsPasskey: false }, false],
+  ["one approver", { requirements: [asks("ana")] }, false],
+  ["several approvers", { requirements: [asks("ana"), asks("jo")] }, false],
+  ["several approvers and a passkey", { requirements: [verifies, asks("ana"), asks("jo")] }, false],
+])("opens /public/op for a share of everyone with %s: %#", async (_name, conditions, open) => {
+  await runInDurableObject(db(), async (_, { storage }) => {
+    seed(storage);
+    const { sql } = storage;
+    putMember(sql, { id: "jo", kind: "leaf", verifier: "person", externalId: "jo@example.com", body: {} });
+    putWire(sql, {
+      ...plainWire,
+      id: "admin",
+      targetKind: "room",
+      targetId: KITSHN_ROOM_ID,
+      level: "control",
+    });
+    migrateV3(storage, "activate-identity");
+    // A share from before combined approvals keeps its form.
+    if ("asks" in conditions) putWire(sql, { ...plainWire, who: "everyone", ...conditions });
+    else {
+      const { revision } = identitySnapshot(sql);
+      changeIdentity(
+        storage,
+        { revision, wires: [{ ...plainScope, who: "everyone", ...conditions }] } as never,
+        policy,
+      );
+    }
+    const now = Date.now();
+    const { objects } = planDesired({
+      graph: loadGraph(sql),
+      projection: currentProjection(sql),
+      exposures: [],
+      now,
+      edgeScript: "edge",
+      serviceTokenId: () => null,
+      pauseMode: "off",
+      teamName: null,
+      accessApps: [],
+      tunnels: new Map(),
+      adminHost: "kit.example.com",
+    });
+    expect(objects.some(({ key }) => key === PUBLIC_OP_KEY)).toBe(open);
+    // What the map gets: Health reads there whether somebody is asked (`visitors_ask`).
+    const shown = policyMap(identitySnapshot(sql), "ana" as MemberId, now).visible.wires;
+    expect(shown.find((each) => each.id === "w")!.asks === null).toBe(open);
   });
 });
 it("keeps kernel discovery separate from Access and rechecks actual and hypothetical site levels", async () => {

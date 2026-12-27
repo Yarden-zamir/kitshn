@@ -70,6 +70,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "proxy_backend_bypass",
   "public_proxy_spend",
   "wire_public",
+  "visitors_ask",
   "cloudflare_problem",
   "runtime_unconfigured",
   "reconcile_off",

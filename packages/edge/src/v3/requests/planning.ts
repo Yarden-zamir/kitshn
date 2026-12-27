@@ -79,9 +79,8 @@ export type Operation = {
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
   op: string;
-  /** K-1714 keyed binding before anonymous continuation. */
+  /** K-1714 keyed binding. */
   argsHash: string;
-  continuation?: string;
   command?: Extract<Origin["reference"], { kind: "command" }>;
 };
 
@@ -131,7 +130,8 @@ export function index(source: Source, trustVersion: string) {
       !who ||
       member?.kind !== "leaf" ||
       !call.argsHash ||
-      (call.command && memberId === EVERYONE_MEMBER_ID)
+      // Whoever did not sign in cannot ask.
+      memberId === EVERYONE_MEMBER_ID
     )
       throw Error("Request unavailable");
     const binding = fingerprint(call.argsHash, [
@@ -158,7 +158,7 @@ export function index(source: Source, trustVersion: string) {
       argsHash: call.argsHash,
       reference: call.command
         ? { kind: "command", scope: call.command.scope, binding: call.command.binding }
-        : { kind: memberId === EVERYONE_MEMBER_ID ? "anonymous" : "exact", binding },
+        : { kind: "exact", binding },
     };
   }
   const trusted = (row: SignedCheckRow, locator: Locator) =>

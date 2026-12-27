@@ -632,7 +632,7 @@ it.each<Refusal>([
   expect(f.err.join()).not.toContain("unconfirmed");
 });
 it("returns a service approval link without a login or personal wait", async () => {
-  for (const extra of [{}, { continuation: "private" }, { askId: "../bad" }]) {
+  for (const extra of [{}, { error: "private" }, { askId: "../bad" }]) {
     const f = fixture(() =>
       Response.json({ ok: false, identityRequest: true, askId: "req", ...extra }, { status: 202 }),
     );

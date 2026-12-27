@@ -247,7 +247,6 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
   );
 
 interface OpAnswer {
-  continuation?: string;
   ok: boolean;
   data?: Record<string, unknown>;
   askId?: string;
@@ -4853,26 +4852,36 @@ describe("everyone", () => {
     expect([locked.status, locked.body.error?.code]).toEqual([423, "paused"]);
   });
 
-  it("isolates identical anonymous calls and spends only the original continuation once", async () => {
+  it("asks nobody for a visitor, and a signed-in member with the same share still asks", async () => {
     const object = await seed();
     await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
     const input = { cardId: "vault", notes: "anon" };
-    const call = (token?: string) => publicOp(object, "card.set_data", { ...input, _continuation: token });
-    const first = (await call()).body;
-    const second = (await call()).body;
-    expect(first.continuation).toHaveLength(36);
-    expect(second.askId).not.toBe(first.askId);
-    expect((await call(first.continuation)).body).toEqual(first);
-    expect(JSON.stringify(await inDb(object, (sql) => getAsk(sql, first.askId!)))).not.toContain(
-      first.continuation,
-    );
-    const approve = { askId: first.askId, answer: "approve", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "1h" })).status).toBe(400);
-    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "once" })).status).toBe(200);
-    expect((await call(second.continuation)).status).toBe(202);
-    expect((await call()).status).toBe(202);
-    expect((await call(first.continuation)).status).toBe(200);
-    expect((await call(first.continuation)).status).toBe(403);
+    const refused = await publicOp(object, "card.set_data", input);
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { error: { message: expect.stringContaining("Sign in") } },
+    });
+    // Whether there is such a share, another card without one, or no card at all: one answer.
+    for (const cardId of ["app", "no-such-card"])
+      expect(await publicOp(object, "card.set_data", { ...input, cardId })).toEqual(refused);
+    const secret = { ...input, _continuation: crypto.randomUUID() };
+    expect((await publicOp(object, "card.set_data", secret)).body.ok).toBe(false);
+    const asks = () => inDb(object, (sql) => sql.exec("SELECT caller FROM asks").toArray());
+    expect(await asks()).toEqual([]);
+    expect((await op(object, "bob", "card.set_data", input)).status).toBe(202);
+    expect(await asks()).toEqual([{ caller: "bob" }]);
+  });
+
+  it("ends the request of a visitor that an older kitshn let in", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
+    const { askId } = (await op(object, "bob", "card.set_data", { cardId: "vault", notes: "x" })).body;
+    const read = async () => (await op(object, "ana", "ask.read", { askId })).body.data as { state: string };
+    expect((await read()).state).toBe("pending");
+    await inDb(object, (sql) => void sql.exec("UPDATE asks SET caller='everyone' WHERE id=?", askId!));
+    const approve = { askId, answer: "approve", targetScope: "card", opScope: "op", duration: "once" };
+    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(false);
+    expect((await read()).state).not.toBe("pending");
   });
 
   it("asks everyone: a signed-in member who holds the call reads and answers it, everyone never does", async () => {
@@ -4901,12 +4910,6 @@ describe("everyone", () => {
     expect((await publicOp(object, "ask.read", { askId })).status).toBe(403);
     expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(403);
     expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
-    // An anonymous Ask never appears in another visitor's `/public/op/state.read` `myAsks`.
-    const anonAsk = await publicOp(object, "card.set_data", { cardId: "vault", notes: "anon" });
-    expect(anonAsk.status).toBe(202);
-    const anonState = await publicOp(object, "state.read", {});
-    expect(anonState.status).toBe(200);
-    expect((anonState.body.data as { myAsks?: unknown[] })?.myAsks).toEqual([]);
     const other = await op(object, "bob", "card.set_data", { cardId: "app", notes: "no" });
     expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
       true,

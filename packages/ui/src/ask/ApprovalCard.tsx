@@ -394,7 +394,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const whole = aboutAll(ask.op, ask.card === null ? ask.room?.id : null);
   const ends = exactEnd(lasts);
   /** The button says all of it. */
-  const nothingToChoose = fixed || ask.oneUse === true || ask.caller.verifier === "everyone";
+  const nothingToChoose = fixed || ask.oneUse === true;
 
   const screen = (parts: DecisionParts) => (
     <Decision
