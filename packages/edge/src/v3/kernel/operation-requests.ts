@@ -62,6 +62,7 @@ import { recipeLine } from "./run-approvals.ts";
 import { readsOf, reviewedFor } from "./member-page.ts";
 import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
+import { anotherComputer, requestComputer } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -279,6 +280,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
+        (!started && anotherComputer(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
@@ -1092,18 +1094,26 @@ export function requestCommand(
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const press = stored && !cancelled() ? pressed(sql, id) : null;
+  const stale = () =>
+    sql.exec("SELECT 1 FROM request_parents WHERE id=? AND closed='stale'", id).toArray().length > 0;
+  const why =
+    restart?.why ??
+    press?.why ??
+    (stored?.review.spec.computer && !stored.job && stale()
+      ? requestComputer(sql, loadGraph(sql), id)
+      : null);
   const ran = stored?.job
     ? howItRan(sql, stored.job)
     : restart
       ? restart.due
         ? "starts"
         : "refused"
-      : (press?.ran ?? null);
+      : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
-    ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
+    ...(why ? { why } : {}),
     ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
@@ -1131,7 +1141,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
-  const { code } = requestCommand(sessions.sql, id);
+  const { code, why } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1164,9 +1174,11 @@ export async function requestStatus(
                   "The person whose name this request has did not send it, so nothing ran.",
                   STATUS.cancelled[2],
                 ]
-              : code
-                ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                : STATUS[view.state];
+              : view.state === "stale" && why
+                ? [STATUS.stale[0], why, STATUS.stale[2]]
+                : code
+                  ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                  : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");

@@ -85,7 +85,8 @@ import {
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Found } from "../plugins/contract.ts";
-import { RequirementSchema, requirementsText } from "./asks.ts";
+import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
+import { anotherComputer, computerOf } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
@@ -487,6 +488,8 @@ interface Plan {
   readonly lowersAccess: boolean;
   /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
+  /** A command: the computer that would run it now. */
+  readonly computer?: AskSpec["computer"];
   /** Where the command of an Action runs. An `http` Action has no such place. */
   readonly runsAt?: RunsAt;
   /** The stores that an Action reads: its own and those of the call. */
@@ -643,6 +646,7 @@ async function runOnce(
         after,
         inputs,
         ...(run === undefined ? {} : { run }),
+        ...(plan.computer === undefined ? {} : { computer: plan.computer }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
         ...(plan.checksFirst ? { beforeAsk: () => plan.check(true) } : {}),
       },
@@ -1696,6 +1700,8 @@ function dispatchAllowed(
     readonly origin?: ExecutionOrigin;
     readonly name?: string;
     readonly actionName?: string;
+    /** The computer of the plan. Missing: no machine runs it, or nobody planned it. */
+    readonly computer?: AskSpec["computer"];
   },
   caller: JobCaller,
   basis: Basis,
@@ -1706,6 +1712,7 @@ function dispatchAllowed(
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
+  if (anotherComputer(graph, input) !== null) return false;
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
@@ -1810,9 +1817,10 @@ function launchPlan(input: LaunchInput): Plan {
     if (runtime.connected(placeId) && !runtime.checksInput(placeId)) throw invalid(EXACT_INPUT_UPDATE);
   }
   const notify = input.notify ?? notifyOf(options.notify, undefined);
+  const computer = computerOf(loadGraph(sql), placeId);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");
-    return sessionPlan({
+    const plan = sessionPlan({
       sql,
       caller,
       command: input.command,
@@ -1850,6 +1858,7 @@ function launchPlan(input: LaunchInput): Plan {
       runtime,
       publish: input.publish,
     });
+    return { ...plan, computer };
   }
   const job = newJob({
     context: executionContext(sql, caller, input.origin),
@@ -1881,6 +1890,7 @@ function launchPlan(input: LaunchInput): Plan {
       options.detach === true && !options.stdin && Object.keys(input.spec.env).length === 0
         ? { placeId }
         : null,
+    computer,
     session: null,
     ...(input.command ? { command: input.command } : {}),
     check: () => {
@@ -1925,7 +1935,7 @@ function launchPlan(input: LaunchInput): Plan {
           current.state !== "queued" ||
           current.placeId !== placeId ||
           jobExecution(current).state === "stopping" ||
-          !dispatchAllowed(input, caller, basis, holds)
+          !dispatchAllowed({ ...input, computer }, caller, basis, holds)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);

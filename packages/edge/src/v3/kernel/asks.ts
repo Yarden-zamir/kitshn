@@ -374,6 +374,8 @@ const AskSpec = Schema.Struct({
       preview: Schema.Boolean,
     }),
   ),
+  /** The computer that the machine of a command was when somebody asked (same-computer.ts). */
+  computer: Schema.optionalKey(Schema.Struct({ placeId: Schema.String, client: Schema.String })),
   /** Who answered, and the window of an approval (null for a denial). null while pending. */
   answer: Schema.NullOr(
     Schema.Struct({
