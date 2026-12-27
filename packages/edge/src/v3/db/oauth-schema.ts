@@ -53,9 +53,22 @@ export const OAUTH_TABLES = {
   ) STRICT, WITHOUT ROWID`,
 };
 
-/** Ends the open requests of the app, for the triggers of its connection. An app asks no several people. */
+/** Ends the open requests of the app to one person, for the triggers of its connection. */
 export const appRequestsEnd = (row: "NEW" | "OLD") =>
   `UPDATE asks SET state = 'expired' WHERE caller = ${row}.member_id AND state = 'pending';`;
+
+/** The same for its requests to several people, also approved ones that kitshn has not started yet. */
+const SEVERAL_END = `UPDATE request_parents SET closed='stale',closed_at=CAST(unixepoch('subsec')*1000 AS INTEGER),attempt=NULL
+    WHERE closed IS NULL AND caller=`;
+export const APP_REQUESTS_OF_SEVERAL = [
+  `CREATE TRIGGER IF NOT EXISTS oauth_connection_ends_several AFTER UPDATE OF state ON oauth_connections
+    WHEN OLD.state = 'connected' AND NEW.state != 'connected' AND NEW.ended_reason IS NOT 'signed in again'
+      AND NEW.member_id IS NOT NULL
+    BEGIN ${SEVERAL_END}NEW.member_id; END`,
+  `CREATE TRIGGER IF NOT EXISTS oauth_connection_goes_several AFTER DELETE ON oauth_connections
+    WHEN OLD.state = 'connected' AND OLD.member_id IS NOT NULL
+    BEGIN ${SEVERAL_END}OLD.member_id; END`,
+] as const;
 
 /**
  * The tables of the closed code before, with other columns. They are empty in every kitshn: only `startConsent` of

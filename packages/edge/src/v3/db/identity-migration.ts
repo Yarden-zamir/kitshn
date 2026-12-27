@@ -2,6 +2,7 @@ import { INITIAL_VERIFICATION_AGE_MS } from "@kitshn/core/client";
 import { signedCheckSchema } from "../plugins/signed-check.ts";
 import { graphTriggers } from "./graph-revision.ts";
 import { identitySchema } from "./identity-schema.ts";
+import { APP_REQUESTS_OF_SEVERAL } from "./oauth-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
 
 export const SHARING_SYNC_KEY = "identity-sharing-sync";
@@ -80,6 +81,7 @@ export const identityMigration = [
     END`,
   ...identitySchema,
   ...REQUEST_SCHEMA,
+  ...APP_REQUESTS_OF_SEVERAL,
   `CREATE TABLE request_prompts (
     parent TEXT NOT NULL, row_id TEXT NOT NULL, member TEXT NOT NULL, nonce TEXT NOT NULL,
     pending TEXT NOT NULL CHECK(json_valid(pending)), due INTEGER,

@@ -584,6 +584,14 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
     },
     { extendedWrites: true, supported: () => true, authorize: () => true },
   );
+  store.putWire(sql, {
+    ...grant,
+    id: "twigs",
+    who: "jo",
+    targetId: "corner",
+    asks: null,
+    needsPasskey: false,
+  });
   // As the Worker runs a call without the verified login of a page.
   const plain = { identityRequest: undefined, combined: () => deployRequests(hooks) } as object;
   const call = (op: string, args: unknown, who = "sam", requestId?: string) =>
@@ -633,6 +641,25 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   },
   "change.undo": {},
   "pause.set": { paused: true },
+  "wire.share": {
+    ...samples["wire.share"],
+    targetKind: "card",
+    targetId: "apple",
+    who: [{ memberId: "leavers" }],
+    endsAt: null,
+  },
+  "wire.set": {
+    wireId: null,
+    who: "leavers",
+    targetKind: "card",
+    targetId: "apple",
+    level: "view",
+    ops: null,
+    asks: null,
+    needsPasskey: false,
+    endsAt: null,
+  },
+  "wire.delete": { wireId: "twigs" },
 };
 // `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts), and a Pause
 // stops what this test does next (v3-pause-approved.test.ts).
@@ -662,7 +689,8 @@ for (const [op, named] of mapOperations
     expect(written()).toBe(before + 1);
     // Used up: the same call never runs on these approvals again. Its request ID answers with the same result.
     const again = await send();
-    if (named || op === "organize.createRoomAndMove") expect(again).toEqual(done);
+    // A share that is there already needs nobody.
+    if (named || op === "organize.createRoomAndMove" || op.startsWith("wire.")) expect(again).toEqual(done);
     else expect(again).not.toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
   });

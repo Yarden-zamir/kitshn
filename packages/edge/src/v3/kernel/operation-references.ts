@@ -50,6 +50,8 @@ export type Projection = {
     /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
     generation?: string | null;
   };
+  /** What a share by a call made, as the call answers it. */
+  made?: object;
   /** The Job that the request started. */
   job?: string;
   /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
@@ -83,13 +85,15 @@ export type Projection = {
   /** A computer used the join code that the request gave. */
   codeUsed?: true;
 };
+/** A call that shares, by an agent or a program. Its last approval makes the share. */
+export const isShareCall = (name: string) => ["wire.share", "wire.set", "wire.delete"].includes(name);
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
 export interface RecipePart {
   readonly key: string;
   readonly names: readonly string[];
 }
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-/** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
+/** The editor of the map shares with a review of its own, and changes the verification settings. */
 export const isSharing = (name: string) => ["wire.set", "wire.delete", "identity.trust"].includes(name);
 
 export type Asker = Pick<

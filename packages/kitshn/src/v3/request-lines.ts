@@ -57,6 +57,12 @@ function thingLines({ things = [], shared = {} }: AskDecision): readonly string[
   ];
 }
 
+/** Where the answers of a connected app go, and who connected it. */
+function appLine({ host, by, you }: NonNullable<Read["app"]>): string {
+  const computer = you ? "this computer" : by === null ? "a computer" : `the computer of ${by}`;
+  return `A connected app asks, on ${host ?? computer}, connected by ${you ? "you" : (by ?? "somebody here")}.`;
+}
+
 export function requestLines(view: Read, now = Date.now()): readonly string[] {
   const { command, decision } = view;
   const caller = view.names?.caller ?? view.caller;
@@ -71,6 +77,7 @@ export function requestLines(view: Read, now = Date.now()): readonly string[] {
   return [
     ...(decision?.headline ? [decision.headline] : []),
     first,
+    ...(view.app ? [appLine(view.app)] : []),
     ...(leftOut === null ? [] : [leftOut]),
     // The command below has the rest of the text of a script.
     ...(page ? [] : quoted(rest)),

@@ -11,11 +11,13 @@ import {
   scriptLines,
   wantWords,
   wentAhead,
+  type MemberId,
   type RequestAction,
   type RequestResponse,
   type RequestView,
 } from "@kitshn/core/client";
 import { AccessEnds, Title } from "./AskParts.tsx";
+import { AppOrigin, EndApp } from "./AskingApp.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
@@ -279,6 +281,7 @@ function Review(props: RequestPromptProps) {
             </>
           ),
         }),
+        ...(request.app && { about: <AppOrigin app={request.app} /> }),
       }}
       onClose={text ? undefined : onClose}
       title={
@@ -294,6 +297,7 @@ function Review(props: RequestPromptProps) {
       }
       lead={leadOf(decision)}
       why={request.intent === undefined ? null : plain(request.intent)}
+      whyFrom={request.app ? plain(namesOf(request).caller) : null}
       pills={
         <>
           {!whole && (
@@ -384,7 +388,14 @@ function Review(props: RequestPromptProps) {
         text
           ? {
               key: text,
-              content: <strong>{text}</strong>,
+              content: (
+                <>
+                  <strong>{text}</strong>
+                  {request.state === "denied" && request.app?.ends && (
+                    <EndApp memberId={request.caller as MemberId} name={plain(namesOf(request).caller)} />
+                  )}
+                </>
+              ),
               actions: (
                 <>
                   {request.run && runNeedsYou(request.run) && (

@@ -89,6 +89,10 @@ A command that a machine also starts while it is offline, and an event that star
 
 **When a press itself needs approvals,** the last approval starts it, once, also when the page is closed. A button that the page did not [prepare](site-examples.md#recover-an-edit-upload-queued-call-or-button-press) waits for its page, which sends the call again.
 
+## An agent shares something
+
+`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
+
 ## Machines
 
 **Add machine** and **Connect again** ask once. After the approvals, press the same button again. The code shows once, and lets one computer in within an hour. Taking the request back ends it, and so does asking again for the same machine. The old computer then keeps its access. **Sign out everywhere** ends every unused code.

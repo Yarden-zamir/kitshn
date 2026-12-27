@@ -1230,3 +1230,19 @@ it("shows a line of a kind that it does not know open, also when it names a row"
   render(<RequestPrompt request={changed} onRespond={async () => {}} onClose={() => {}} />);
   expect(screen.getByText("Rents a car").closest("details")).toBeNull();
 });
+
+it("says that a connected app asks, and after a no it offers to disconnect it", () => {
+  const app = { host: "assistant.example.com", by: "Dana", you: false, ends: true };
+  const asked = { ...request, caller: "app1", names: { caller: "Notes assistant", target: "Blog" }, app };
+  const shown = (more: Partial<RequestView>) => (
+    <RequestPrompt request={{ ...asked, intent: "For Kim", ...more }} onRespond={vi.fn()} onClose={vi.fn()} />
+  );
+  const { container, rerender } = render(shown({}));
+  expect(container.textContent).toContain("App on assistant.example.com · connected by Dana");
+  expect(container.textContent).toContain("Notes assistant wrote:");
+  expect(screen.queryByText("Disconnect it")).toBeNull();
+  rerender(shown({ state: "denied" }));
+  expect(screen.getByText("Disconnect it")).toBeTruthy();
+  rerender(shown({ state: "denied", app: { ...app, ends: false } }));
+  expect(screen.queryByText("Disconnect it")).toBeNull();
+});
