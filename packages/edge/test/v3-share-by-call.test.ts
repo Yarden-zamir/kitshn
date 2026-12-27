@@ -42,9 +42,9 @@ const bothSay = async (f: Fixture, id: string) => {
 };
 const changes = (f: Fixture) =>
   f.sql
-    .exec("SELECT summary FROM changes ORDER BY id")
+    .exec<{ summary: string }>("SELECT summary FROM changes ORDER BY id")
     .toArray()
-    .map(({ summary }) => String(summary));
+    .map(({ summary }) => summary);
 const status = async (f: Fixture, askId: string, who = "bot") =>
   (await f.op(who, "ask.read", { askId })).data as { state: string; next: string; used: boolean };
 
