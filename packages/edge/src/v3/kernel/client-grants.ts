@@ -272,8 +272,9 @@ function stateOf(
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
     const ask = store.getAsk(sql, c.askId);
-    // One of combined approvals. Its app waits ten minutes at most, so a request that nobody looked at since ends by that.
-    if (!ask) return closedAs(sql, c.askId) ?? c.state;
+    // One of combined approvals. The next look at it closes one that can connect nothing any more, and the app hears it now.
+    if (!ask)
+      return closedAs(sql, c.askId) ?? (proposalProblem(sql, graph, c, now) === null ? c.state : "expired");
     if (askState(sql, graph, ask, now) === "expired") return "expired";
     if (ask.state !== "pending") return "denied";
   }

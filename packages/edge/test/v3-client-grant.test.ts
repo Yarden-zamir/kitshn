@@ -1,9 +1,10 @@
 // An app on a machine asks for a connection (`client.propose`), and people approve it. T3 Code reads `client.status`
 // (`apps/server/src/fork/kitshn/KitshnMcp.ts`): these words and fields are its contract, and any other word is an error there.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { getCard, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -101,6 +102,31 @@ describe("one approver", () => {
     expect(await app.status()).toMatchObject({ state: "revoked", ...NOTHING });
     expect(app.grants()).toEqual([]);
   });
+  scenario(
+    'the machine gets the grant with the approval, so "approved" never stands without it',
+    async (f) => {
+      const app = await begin(f, requirements);
+      await app.grant();
+      const askId = await app.askId();
+      /** What each push after the approval holds for this machine. */
+      const pushed: unknown[][] = [];
+      vi.spyOn(ConnectBridge.prototype, "pushGrants").mockImplementation(
+        async () => void pushed.push(app.grants()),
+      );
+      await f.approve("owner", askId);
+      const read = async () => [(await app.status()).state, app.grants().length];
+      expect([
+        ["pending", 0],
+        ["approved", 1],
+      ]).toContainEqual(await read());
+      await f.settle();
+      expect(await read()).toEqual(["approved", 1]);
+      expect(pushed.at(-1)).toMatchObject([{ connectionId: app.ref.connectionId, op: MODE.op }]);
+      // A machine that was offline gets its table when it comes back, and the grant is still in it then.
+      f.advance(24 * HOUR);
+      expect(await read()).toEqual(["approved", 1]);
+    },
+  );
   scenario("a no is a no", async (f) => {
     const app = await begin(f, requirements);
     await app.grant();
@@ -134,7 +160,8 @@ describe("one approver", () => {
       f.changed();
       await all(f, askId).catch(() => {});
       expect(app.grants()).toEqual([]);
-      expect(["pending", "expired"]).toContain((await app.status()).state);
+      // At once, not only when its ten minutes are over. A Pause ends the request itself.
+      expect(await app.status()).toMatchObject({ state: "expired", ...NOTHING });
       f.advance(HOUR);
       expect(await app.status()).toMatchObject({ state: "expired", ...NOTHING });
     });
