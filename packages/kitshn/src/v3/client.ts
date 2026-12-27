@@ -78,34 +78,31 @@ export class TransientHttpError extends HttpAnswerError {}
 
 export class DailyLimitError extends HttpAnswerError {}
 
-/** The socket errors of a server that cannot be reached, as Node (undici) and Bun name them. */
-const UNREACHABLE = new Set([
+/** The errors of a connection that was never there, as Node (undici) and Bun name them. So nothing was sent. */
+const NOT_SENT = [
   "ECONNREFUSED",
-  "ECONNRESET",
   "ENOTFOUND",
   "EAI_AGAIN",
-  "ETIMEDOUT",
   "ENETUNREACH",
   "ENETDOWN",
   "EHOSTUNREACH",
   "EHOSTDOWN",
   "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
   "ConnectionRefused",
-  "ConnectionClosed",
   "FailedToOpenSocket",
-]);
+];
+/** And of one that can also end after kitshn got the call. */
+const UNREACHABLE = [...NOT_SENT, "ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET", "ConnectionClosed"];
+
+const hasCode = (error: Error, codes: readonly string[]) =>
+  [error, error.cause, ...(error.cause instanceof AggregateError ? error.cause.errors : [])]
+    .map((each) => (isRecord(each) || each instanceof Error ? (each as { code?: unknown }).code : undefined))
+    .some((code) => typeof code === "string" && codes.includes(code));
 
 /** Whether `error` says that kitshn cannot be reached: no DNS, no route, no connection or a timeout. Never an answer. */
 export function isUnreachable(error: unknown): boolean {
   if (error instanceof CliError || !(error instanceof Error)) return false;
-  if (error.name === "TimeoutError") return true;
-  const codes = [
-    error,
-    error.cause,
-    ...(error.cause instanceof AggregateError ? error.cause.errors : []),
-  ].map((each) => (isRecord(each) || each instanceof Error ? (each as { code?: unknown }).code : undefined));
-  return codes.some((code) => typeof code === "string" && UNREACHABLE.has(code));
+  return error.name === "TimeoutError" || hasCode(error, UNREACHABLE);
 }
 
 /** Access sends a call without a live login to its own page, which no call follows. */
@@ -113,6 +110,21 @@ export const isRedirect = (error: unknown) =>
   error instanceof TypeError &&
   (Reflect.get(error, "code") === "UnexpectedRedirect" ||
     (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
+
+/** kitshn may have done a change that keeps no receipt, so nobody may just send it again. */
+export class LostReplyError extends CliError {}
+
+/** What the broken connection of a call means. A read, and a call that was never sent, can go out again. */
+export function brokenCall(name: string, error: unknown): unknown {
+  if (error instanceof CliError || !(error instanceof Error)) return error;
+  if (isRead(name) || isRedirect(error) || hasCode(error, NOT_SENT)) return error;
+  return new LostReplyError(
+    `The reply to ${name} got lost, so it may have happened. Look at its target before you run it again. (${reasonOf(error)})`,
+    { cause: error },
+  );
+}
+
+const reasonOf = (error: Error) => errorText(error).replace(/^\w*Error: /, "");
 
 /**
  * What a person reads instead of a stack: no connection to `server`, or a file or program that this computer does not
@@ -125,7 +137,7 @@ export function plainError(error: unknown, server?: string): unknown {
     return new CliError(
       `${there} sends this call to a sign-in page. Check the address, or sign in again with kitshn login.`,
     );
-  const reason = errorText(error).replace(/^\w*Error: /, "");
+  const reason = reasonOf(error);
   if (isUnreachable(error) || (error instanceof TypeError && error.message === "fetch failed"))
     return new CliError(
       `${there} does not answer. Check your connection and the address, then run the same command again. (${reason})`,
@@ -304,6 +316,8 @@ export function opClient(
     const json = JSON.stringify(input);
     // kitshn takes these twice without harm, so they keep no receipt.
     const sendsAgain = name === "release.upload" || name === "cf-app.assets_upload";
+    /** A change that leaves nothing to look up after a lost reply. */
+    const keepsNothing = !sendsAgain && !isRead(name) && !hasCommandReceipt(name);
     const init = {
       method: "POST",
       redirect: "error",
@@ -331,7 +345,7 @@ export function opClient(
         const transportFailure = (error: unknown): never => {
           if (sendsAgain && !options.signal?.aborted && error instanceof TypeError)
             throw new TransientHttpError("The upload connection failed.", { cause: error });
-          throw error;
+          throw keepsNothing && !options.signal?.aborted ? brokenCall(name, error) : error;
         };
         const response = await withLimit(limitMs, stopped, (signal) =>
           fetcher(url, { ...init, signal }),
@@ -356,7 +370,11 @@ export function opClient(
           );
         }
         const raw: unknown = await response.json().catch((error: unknown) => {
-          if ((name === "ask.read" || sendsAgain) && response.ok && !(error instanceof SyntaxError))
+          if (
+            (name === "ask.read" || sendsAgain || keepsNothing) &&
+            response.ok &&
+            !(error instanceof SyntaxError)
+          )
             transportFailure(error);
           return null;
         });

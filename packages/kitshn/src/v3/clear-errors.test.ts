@@ -92,6 +92,65 @@ it("does not follow a redirect with the credentials, and says what it means", as
   }
 });
 
+it.each(["with no answer", "in the middle of the answer"])(
+  "says that a change may have happened when kitshn closes the connection %s",
+  async (when) => {
+    const taken: string[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (bytes) => (body += String(bytes)));
+      request.on("end", () => {
+        taken.push(`${request.url} ${body}`);
+        if (when === "with no answer") return void request.socket.destroy();
+        response.writeHead(200, { "content-type": "application/json", "content-length": "500" });
+        response.write('{"ok":', () => request.socket.destroy());
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const lost =
+      /^kitshn: The reply to (\S+) got lost, so it may have happened\. Look at its target before you run it again\. \(.+\)$/;
+    try {
+      for (const name of ["site.rollback", "beam.send", "service.stop", "release.activate"]) {
+        for (const argv of [
+          ["op", name, '{"cardId":"web"}'],
+          ["tool", "call", name, '{"cardId":"web"}'],
+        ]) {
+          [taken.length, err.length] = [0, 0];
+          expect(await cli(origin, argv)).toBe(EXIT.failed);
+          // Once: kitshn took it, and nothing sends it again.
+          expect(taken.filter((call) => call.includes("web"))).toHaveLength(1);
+          expect(err).toEqual([expect.stringMatching(lost)]);
+          expect(lost.exec(err[0]!)![1]).toBe(name);
+        }
+      }
+      // A read can go out again.
+      for (const argv of [
+        ["op", "jobs.list"],
+        ["tool", "call", "jobs.list"],
+      ]) {
+        err.length = 0;
+        expect(await cli(origin, argv)).toBe(EXIT.failed);
+        expect(err.join()).not.toContain("may have happened");
+      }
+    } finally {
+      server.close();
+    }
+  },
+);
+
+it("says to run a change again when it never went out", async () => {
+  const server = await nowhere();
+  for (const argv of [
+    ["op", "site.rollback"],
+    ["tool", "call", "site.rollback"],
+  ]) {
+    err.length = 0;
+    expect(await cli(server, argv)).toBe(EXIT.failed);
+    expect(err).toEqual([expect.stringContaining("then run the same command again.")]);
+  }
+});
+
 it("gives up on a read without an answer, and never on a change or a command", async () => {
   vi.useFakeTimers();
   try {
