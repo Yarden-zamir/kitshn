@@ -79,14 +79,17 @@ describe("a dropped page", () => {
     expect(own.data?.cardId).not.toBe(both[0]!.data.cardId);
   });
   const www = () => drop({ hostname: "www.example.com" });
-  scenario("an address that a request holds: its owner reads which one, and frees it with a no", async (f) => {
-    setUp(f);
-    const { askId } = await create(f, await www());
-    const own = await create(f, await www(), "owner");
-    expect(own.error!.message).toContain("An open request holds it: https://home.example.com/ask/" + askId);
-    await deny(f, "owner", askId!);
-    expect(await create(f, await www(), "owner")).toMatchObject({ ok: true });
-  });
+  scenario(
+    "an address that a request holds: its owner reads which one, and frees it with a no",
+    async (f) => {
+      setUp(f);
+      const { askId } = await create(f, await www());
+      const own = await create(f, await www(), "owner");
+      expect(own.error!.message).toContain("An open request holds it: https://home.example.com/ask/" + askId);
+      await deny(f, "owner", askId!);
+      expect(await create(f, await www(), "owner")).toMatchObject({ ok: true });
+    },
+  );
   for (const [why, end] of [
     ["a no", (f: Fixture, id: string) => deny(f, "owner", id)],
     ["a take-back", (f: Fixture, id: string) => f.op("bot", "ask.cancel", { askId: id })],
