@@ -204,6 +204,42 @@ describe("new requests in one hour", () => {
       expect(await press("shop", "Of another page")).toMatchObject(ASKED);
       expect(await rename(f, "kim", "My own")).toMatchObject(ASKED);
     });
+  for (const [approvers, share] of WAYS)
+    scenario(
+      `${approvers}: a page has 5 open requests at most, and none of its visitor's places`,
+      async (f) => {
+        share(f);
+        const press = (name: string, site = "site", who = "kim") =>
+          f.as(
+            {
+              memberId: who,
+              siteButton: { cardId: "app", grantedBy: "owner" },
+              pressed: { site, button: "Save" },
+            },
+            "card.set_data",
+            { cardId: "app", name },
+          );
+        const [first] = [await press("Name 0")];
+        for (let n = 1; n < 5; n++) expect(await press("Name " + n)).toMatchObject(ASKED);
+        const refused = await cost(f, async () =>
+          expect(await press("One more")).toMatchObject({
+            ok: false,
+            error: { message: expect.stringMatching(/^This page already has 5 open requests as you/) },
+          }),
+        );
+        expect(refused.rowsWritten).toBe(0);
+        // The same press finds its request, and another page or person has places of its own.
+        expect(await press("Name 0")).toMatchObject({ askId: first.askId });
+        expect(await press("Of another page", "shop")).toMatchObject(ASKED);
+        expect(await press("Of somebody else", "site", "bot")).toMatchObject(ASKED);
+        const own = share === setUp ? 32 : 10;
+        for (let n = 0; n < own; n++) expect(await rename(f, "kim", "Name " + n)).toMatchObject(ASKED);
+        expect(await rename(f, "kim", "One more")).toMatchObject({ ok: false, error: { code: "refused" } });
+        // The page still has the places that it had, and one that is taken back is free again.
+        await f.op("kim", "ask.cancel", { askId: first.askId });
+        expect(await press("One more")).toMatchObject(ASKED);
+      },
+    );
   scenario("a refused newer deploy ends the older request: several approvers", async (f) => {
     const old = await f.deploy({ "index.html": "old" });
     expect(old).toMatchObject(ASKED);

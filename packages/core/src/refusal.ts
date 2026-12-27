@@ -58,6 +58,8 @@ const CLOSED: Record<Closed, string> = {
  */
 export const NEW_REQUESTS_AN_HOUR = 60;
 export const NEW_PAUSES_AN_HOUR = 10;
+/** The open requests that one page made for one visitor. They take none of the visitor's own places. */
+export const OPEN_FOR_A_PAGE = 5;
 
 const REASONS = {
   hidden: says("This depends on access that you can't see.", "Ask an owner of this kitshn."),
@@ -119,6 +121,10 @@ const REASONS = {
             next: `Ask again after ${time}. You can still ask for a Pause.`,
           };
     },
+  ),
+  "page-asked-enough": says(
+    `This page already has ${OPEN_FOR_A_PAGE} open requests as you, and kitshn takes no more than that from it.`,
+    "Take one of them back, or wait for an answer. Your own requests do not count here.",
   ),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
   "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),

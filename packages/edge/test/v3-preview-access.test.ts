@@ -490,3 +490,28 @@ describe("the preview of a pull request whose app needs no approval", () => {
     expect(text(await deploy(object, push("2")))).toBe("ran");
   });
 });
+
+it.each([
+  ["open", false],
+  ["approved", true],
+])("an older run at the limit of an hour leaves the newest request alone: %s", async (_, answered) => {
+  const object = await seed();
+  const ask = (run: string) => op(object, push(run), "deploy.preview_ensure", ensure);
+  await ask("8");
+  const newest = await ask("9");
+  expect(text(newest)).toBe("asked");
+  if (answered) await approve(object, newest.askId);
+  await inDb(
+    object,
+    (sql) =>
+      void sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60)
+         INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+         SELECT 'taken-'||i,caller,shape,target,'{}','taken-'||i,approver,'denied',created_at,expires_at FROM asks,n WHERE id=?`,
+        newest.askId!,
+      ),
+  );
+  expect(text(await ask("8"))).toContain("A newer run of this pull request");
+  if (!answered) await approve(object, newest.askId);
+  expect(await ask("9")).toMatchObject({ ok: true });
+});

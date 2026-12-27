@@ -4039,7 +4039,22 @@ export function createAsk(
     };
   }
   const page = pageOf(caller);
-  const often = store.askedTooOften(storage.sql, { caller: caller.memberId, op, page }, now);
+  /** Requests that nobody can approve any more take no place. */
+  const endOver = () => {
+    for (const each of pendingAsks(storage.sql, now))
+      if (each.caller === caller.memberId && askState(storage.sql, graph, each, now) === "expired")
+        storage.sql.exec(
+          "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json(?)) WHERE id=?",
+          String(endOf(storage.sql, graph, each, decodeSpec(each.spec), now) === "changed"),
+          each.id,
+        );
+  };
+  const limit = () => store.askedTooOften(storage.sql, { caller: caller.memberId, op, page }, now);
+  let often = limit();
+  if (often?.reason === "page-asked-enough") {
+    endOver();
+    often = limit();
+  }
   /** Requests of the same call that a new one ends, whatever else their bindings hold. */
   const othersOf = (prior: store.Ask | null) =>
     ask.sameCall
@@ -4051,15 +4066,29 @@ export function createAsk(
               endOf(storage.sql, graph, each, decodeSpec(each.spec), now, true) === "changed"),
         )
       : [];
-  /** What the new request would have ended still ends, or people could approve an older deploy. */
+  const ofNewerRun = ({ spec }: store.Ask) => {
+    const { repoRun } = decodeSpec(spec);
+    return repoRun !== undefined && ask.repoRun !== undefined && newerRun(repoRun, ask.repoRun);
+  };
+  const leaveNewest = (others: readonly store.Ask[]) => {
+    const newer = op === PREVIEW_OP ? others.find(ofNewerRun) : undefined;
+    if (newer && endOf(storage.sql, graph, newer, decodeSpec(newer.spec), now, true) === null)
+      throw new OpFailure(
+        "refused",
+        "A newer run of this pull request asks for its preview already, or got the approval. Nobody was asked about this older one.",
+      );
+  };
+  /** What the new request would have ended still ends, or people could approve an older deploy. A newer one stays. */
   const refuse = (often: Refusal): never => {
     storage.transactionSync(() => {
       const prior = openRequest();
+      const others = othersOf(prior);
+      leaveNewest(others);
       const older = [
         ...(prior ? [prior] : []),
-        ...othersOf(prior),
+        ...others,
         ...(ask.app === undefined ? [] : openRequests(storage.sql, ask.app, now)),
-      ];
+      ].filter((each) => !ofNewerRun(each));
       for (const { id, state } of older)
         storage.sql.exec(
           state === "pending"
@@ -4141,15 +4170,7 @@ export function createAsk(
     // The binding of a release holds the state before it, and of a new page its request ID. The same call finds its
     // ended request by `sameCall` then.
     const others = othersOf(prior);
-    const newer = others.find(({ spec }) => {
-      const { repoRun } = decodeSpec(spec);
-      return op === PREVIEW_OP && repoRun && ask.repoRun && newerRun(repoRun, ask.repoRun);
-    });
-    if (newer && endOf(storage.sql, graph, newer, decodeSpec(newer.spec), now, true) === null)
-      throw new OpFailure(
-        "refused",
-        "A newer run of this pull request asks for its preview already, or got the approval. Nobody was asked about this older one.",
-      );
+    leaveNewest(others);
     const gone = [...(changed ? [prior] : []), ...others];
     for (const each of gone)
       storage.sql.exec(
@@ -4179,15 +4200,8 @@ export function createAsk(
       expiresAt: ask.client?.expiresAt ?? now + ASK_TTL_MS,
     };
     let result = store.createAsk(storage.sql, row, now);
-    // Requests that nobody can approve any more take no place.
     if (result.kind === "capped") {
-      for (const each of pendingAsks(storage.sql, now))
-        if (each.caller === caller.memberId && askState(storage.sql, graph, each, now) === "expired")
-          storage.sql.exec(
-            "UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json(?)) WHERE id=?",
-            String(endOf(storage.sql, graph, each, decodeSpec(each.spec), now) === "changed"),
-            each.id,
-          );
+      endOver();
       result = store.createAsk(storage.sql, row, now);
     }
     // Inside the transaction, so that no older request ends without a newer one.

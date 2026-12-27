@@ -21,6 +21,7 @@ import {
   type ManagedBy,
   NEW_PAUSES_AN_HOUR,
   NEW_REQUESTS_AN_HOUR,
+  OPEN_FOR_A_PAGE,
   type Refusal,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
@@ -1461,13 +1462,31 @@ export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
     .toArray()
     .map(ask);
 
+/** The Site whose page made this request to several people for its visitor. */
+export const PAGE_OF_PARENT =
+  "(SELECT json_extract(projection,'$.page') FROM request_operation_refs WHERE parent=request_parents.id)";
+/** How many requests of this page wait for people now, for this visitor. */
+function openOfPage(sql: SqlStorage, caller: string, page: string, now: number): number {
+  const count = (query: string) => sql.exec<{ n: number }>(query, caller, now, page).one().n;
+  return (
+    count(
+      "SELECT count(*) AS n FROM asks WHERE state='pending' AND caller=? AND expires_at>? AND json_extract(spec,'$.page')=?",
+    ) +
+    (identityEnabled(sql)
+      ? count(
+          `SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND ${PAGE_OF_PARENT}=?`,
+        )
+      : 0)
+  );
+}
+
 const HOUR = 60 * 60 * 1000;
 /** Each request to several people waits this long, so its end says when somebody made it. */
 const WAITS = 24 * HOUR;
 /**
  * Why this caller can make no new request now, or null. It counts the ones of the last hour, of one person and of
  * several, also those that were taken back. The ones for a Pause count apart, and so do the ones that a page made for its
- * visitor (`page`). The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
+ * visitor (`page`), which can also have only a few open at once. The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
  * what everybody asked or ended in that hour.
  */
 export function askedTooOften(
@@ -1475,11 +1494,13 @@ export function askedTooOften(
   { caller, op, page }: { readonly caller: string; readonly op: string; readonly page?: string | undefined },
   now: number,
 ): Refusal | null {
+  if (page !== undefined && openOfPage(sql, caller, page, now) >= OPEN_FOR_A_PAGE)
+    return { reason: "page-asked-enough" };
   const pause = op === "pause.set";
   const same = pause ? "=" : "<>";
   const since = now - HOUR;
   const several = `caller=?2 AND expires_at>?1+?3 AND json_extract(frozen,'$.op')${same}'pause.set'
-    AND (SELECT json_extract(projection,'$.page') FROM request_operation_refs WHERE parent=request_parents.id) IS ?4`;
+    AND ${PAGE_OF_PARENT} IS ?4`;
   const times = [
     ...sql.exec<{ at: number }>(
       `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=? AND shape${same}'pause.set'
@@ -1515,13 +1536,15 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
   if (duplicate !== null) return { kind: "duplicate", ask: duplicate };
   const { pending } = sql
     .exec<{ pending: number }>(
-      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ?",
+      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ? AND json_extract(spec,'$.page') IS NULL",
       value.caller,
     )
     .one();
   // Nobody's other requests keep them from asking for a Pause.
   const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
-  if (pending >= places) return { kind: "capped" };
+  // `askedTooOften` counts the ones of a page.
+  const ofPage = isJsonObject(value.spec) && value.spec["page"] !== undefined;
+  if (!ofPage && pending >= places) return { kind: "capped" };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
