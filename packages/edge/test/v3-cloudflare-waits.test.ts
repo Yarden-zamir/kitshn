@@ -183,6 +183,19 @@ it("asks Cloudflare again at once after a start with another token", async () =>
         repairAlarm(before: number): Promise<void>;
       };
       const { sql } = state.storage;
+      // Not every write: a due alarm gets the time of now, so a later start can store that once more.
+      const rows = () =>
+        sql
+          .exec("SELECT key, value FROM meta WHERE key IN ('alarm_settings','v3_cf_waits') ORDER BY key")
+          .toArray();
+      /** The settings in the first part, without the times behind them. */
+      const kept = () =>
+        JSON.stringify(
+          rows().map(({ key, value }) => [
+            key,
+            key === "alarm_settings" ? String(value).split(":")[0] : value,
+          ]),
+        );
       const writes: boolean[] = [];
       for (const id of ids) {
         vi.spyOn(object, "deployment").mockReturnValue({
@@ -191,13 +204,13 @@ it("asks Cloudflare again at once after a start with another token", async () =>
           host: "kit.example.com",
           zone: null,
         });
-        const before = totalChanges(sql);
-        await object.repairAlarm(before);
-        writes.push(totalChanges(sql) > before);
+        const before = kept();
+        await object.repairAlarm(totalChanges(sql));
+        writes.push(kept() !== before);
       }
       return { writes, alarm: await state.storage.getAlarm(), wait: cfWaits(sql).admin };
     });
-  // The first start of a deployment looks at once, also when it stops before its run. Another start writes nothing more.
+  // The first start of a deployment looks at once, also when it stops before its run. Another start changes neither.
   expect(await starts("a", "a", "a")).toMatchObject({
     writes: [true, false, false],
     alarm: past,
@@ -318,17 +331,25 @@ it("tries at once when the map changes, and when somebody makes the admin applic
   expect([last.result.settled, await inDb(site.object, (sql) => cfWaits(sql))]).toEqual([true, {}]);
 });
 
-it("the Card says that an old application holds it", async () => {
-  const text =
-    "An old Access application still stands at its address, and kitshn could not close it yet. It tries again by itself. An owner finds the reason in Health.";
+it("the Card says that an old application holds it, or that kitshn could not rule that out", async () => {
+  const next = "It tries again by itself. An owner finds the reason in Health.";
+  const holds = `An old Access application still stands at its address, and kitshn could not close it yet. ${next}`;
+  const unsure = `An old Access application may still stand at its address. kitshn could not rule that out yet. ${next}`;
+  const said = (text: string) => `Its new version is live. ${text}`;
   for (const [domain, live, card] of [
-    [HOST + "/path", `Its new version is live. ${text}`, text],
-    ["*.example.com", `Its new version is live. ${text}`, undefined],
+    [HOST + "/path", said(holds), holds],
+    ["*.example.com", said(unsure), undefined],
     ["elsewhere.example.com", undefined, undefined],
+    // Cloudflare does not give the list.
+    [null, said(unsure), undefined],
   ] as const) {
     const site = await routing();
-    await reconcile(site, Date.now(), await withOld(site, [domain]));
-    expect(await waitsOf(site), domain).toEqual({ live, card });
+    const before = await withOld(site, [domain ?? "elsewhere.example.com"]);
+    await reconcile(site, Date.now(), (cf) => {
+      before(cf);
+      if (domain === null) cf.listAccessApps = () => Promise.reject(new CfApiError(503, "down"));
+    });
+    expect(await waitsOf(site), String(domain)).toEqual({ live, card });
   }
 });
 

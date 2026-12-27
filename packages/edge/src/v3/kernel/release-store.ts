@@ -277,7 +277,10 @@ export function asDeployed(sql: SqlStorage, row: Unconfirmed, now: number): Card
 /** What an application from before a copy came back does to a card (`reconcile/leftovers.ts`). */
 export const LEFTOVER_STANDS =
   "An old Access application still stands at its address, and kitshn could not close it yet.";
-export const LEFTOVER_WAITS = `${LEFTOVER_STANDS} It tries again by itself. An owner finds the reason in Health.`;
+const LEFTOVER_NEXT = "It tries again by itself. An owner finds the reason in Health.";
+export const LEFTOVER_WAITS = `${LEFTOVER_STANDS} ${LEFTOVER_NEXT}`;
+/** kitshn could not read the list, or one of them has a `*`. */
+const LEFTOVER_UNSURE = `An old Access application may still stand at its address. kitshn could not rule that out yet. ${LEFTOVER_NEXT}`;
 
 /**
  * Why these live versions are not finished for some minutes, by card. No words of Cloudflare. `old`: the hosts that an
@@ -333,8 +336,8 @@ export function unconfirmedWaits(
       if (paused) return `kitshn ${finish} after Resume.`;
       if (row.data_ready === 0) return "kitshn could not set up its data yet. It tries again by itself.";
       if (plan.hostnames.length === 0) return "kitshn did not finish it yet. It looks again by itself.";
-      if (old === null || plan.hostnames.some((host) => old.includes(host.toLowerCase())))
-        return LEFTOVER_WAITS;
+      if (old === null) return LEFTOVER_UNSURE;
+      if (plan.hostnames.some((host) => old.includes(host.toLowerCase()))) return LEFTOVER_WAITS;
       return refused(card.id, plan)
         ? "Cloudflare does not take all of its address yet. kitshn tries again by itself. An owner finds the reason in Health."
         : "kitshn does not see its address at Cloudflare yet. It looks again by itself.";
