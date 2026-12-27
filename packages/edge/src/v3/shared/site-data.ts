@@ -355,7 +355,7 @@ export class SiteData {
   /** The last attachment answer of each polled upload, keyed by the connection's change count. */
   readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
-  #deep = false;
+  #deep = true;
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
@@ -405,7 +405,6 @@ export class SiteData {
           `CREATE TRIGGER IF NOT EXISTS site_${table}_revision_${event.split(" ")[0]} AFTER ${event} ON ${table} WHEN ${condition} BEGIN UPDATE ${table} SET revision='r'||lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END`,
         );
     }
-    this.flatten();
   }
 
   /**
@@ -439,7 +438,7 @@ export class SiteData {
     // Without progress another part would only fail again. The next start tries once more.
     return (this.#deep = found === FLATTEN_PART && done > 0);
   }
-  /** Whether `flatten` has more to do. */
+  /** Whether `flatten` has more to do, or did not run yet. The owner of the database starts it. */
   get deep(): boolean {
     return this.#deep;
   }
@@ -459,8 +458,9 @@ export class SiteData {
     }
   }
 
-  /** The next use of a field makes its index again, and the next configuration a compound one. */
+  /** An index is made again at its next use, and a compound one at the next configuration. */
   #dropFieldIndexes() {
+    this.#indexed.clear();
     for (const { name } of this.sql.all<{ name: string }>(
       `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='rows'
         AND (name GLOB 'site_compound_*' OR (name GLOB 'idx_rows_*' AND name<>'idx_rows_col_created'))`,
