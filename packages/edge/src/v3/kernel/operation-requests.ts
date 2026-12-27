@@ -128,6 +128,8 @@ export interface OperationHooks {
 export interface OperationRequest extends OperationHooks {
   login: Authenticated["login"];
   parentId?: string;
+  /** A call of the map. Its page confirms a passkey by itself, so only an approval that is missing makes a request. */
+  page?: true;
 }
 
 const MAKES_APP = "deploy.ensure_card";

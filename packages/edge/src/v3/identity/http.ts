@@ -146,6 +146,18 @@ function byHandle(s: Sessions, handle: string) {
   allow(row, { reason: "signed-out" });
   return s.current(row.id);
 }
+/** The login of the browser that sends an ordinary call from the map itself, or null. It must be of this same person. */
+export function pageSession(request: Request, s: Sessions, member: string) {
+  if (request.headers.get("origin") !== s.auth.origin) return null;
+  try {
+    const { handle } = credentials(request, s);
+    const session = handle === undefined ? null : byHandle(s, handle);
+    return session?.member === member ? session : null;
+  } catch (error) {
+    if (error instanceof Refused) return null;
+    throw error;
+  }
+}
 export async function operationSession(request: Request, runtime: Transport, member: string) {
   const { token, handle } = credentials(request, runtime.sessions);
   allow(handle, { reason: "signed-out" });
