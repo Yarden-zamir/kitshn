@@ -178,6 +178,7 @@ const SKILL_GUIDES = [
   "actions",
   "active-sites",
   "app-identity",
+  "approval-details",
   "cards",
   "combined-approvals",
   "connected-apps",
