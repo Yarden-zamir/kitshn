@@ -1,0 +1,259 @@
+// An agent or a program shares by a call, under a share that needs several approvals. The last approval makes the share,
+// exactly as its approvers read it.
+import type { MemberId } from "@kitshn/core";
+import { describe, expect } from "vitest";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { deleteMeta, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
+
+const access = (more: object = {}) => ({
+  targetKind: "card",
+  targetId: "app",
+  level: "view",
+  ops: null,
+  asks: null,
+  needsPasskey: false,
+  endsAt: Date.now() + 2 * HOUR,
+  ...more,
+});
+const SHARE = (who: object = { memberId: "kim" }, more?: object) => ({ ...access(more), who: [who] });
+const SET = (more?: object) => ({ wireId: null, who: "kim", ...access(more) });
+const setUp = (f: Fixture) => {
+  f.grant("garden", "jo");
+  f.shareAll([{ id: "bots", targetId: "garden", targetKind: "room", who: "bot", requirements: TWO }]);
+  f.changed();
+};
+const wiresOf = (f: Fixture, who = "kim") =>
+  f.sql
+    .exec(
+      "SELECT target_id, level, ops, asks, needs_passkey, ends_at FROM wires WHERE who=? ORDER BY id",
+      who,
+    )
+    .toArray();
+const asked = (answer: Answer) => {
+  expect(answer, JSON.stringify(answer)).toMatchObject({ identityRequest: true, startsItself: true });
+  return answer.askId!;
+};
+const bothSay = async (f: Fixture, id: string) => {
+  for (const who of ["jo", "owner"]) expect(await f.approve(who, id)).toEqual({ accepted: true });
+  await f.settle();
+};
+const changes = (f: Fixture) =>
+  f.sql
+    .exec("SELECT summary FROM changes ORDER BY id")
+    .toArray()
+    .map(({ summary }) => String(summary));
+const status = async (f: Fixture, askId: string, who = "bot") =>
+  (await f.op(who, "ask.read", { askId })).data as { state: string; next: string; used: boolean };
+
+describe("a share by a call", () => {
+  for (const [op, input] of [
+    ["wire.share", SHARE],
+    ["wire.set", SET],
+  ] as const)
+    scenario(`${op}: the last approval makes it, once, and the same call reads what it made`, async (f) => {
+      setUp(f);
+      const call = input();
+      const id = asked(await f.op("bot", op, call));
+      expect(asked(await f.op("bot", op, call))).toBe(id);
+      await f.approve("jo", id);
+      await f.settle();
+      expect(wiresOf(f)).toEqual([]);
+      await f.approve("owner", id);
+      await f.settle();
+      // Nobody sent the call again.
+      const made = {
+        target_id: "app",
+        level: "view",
+        ops: null,
+        asks: null,
+        needs_passkey: 0,
+        ends_at: call.endsAt,
+      };
+      expect(wiresOf(f)).toEqual([made]);
+      expect(await status(f, id)).toMatchObject({ state: "approved", used: true });
+      const again = await f.op("bot", op, call);
+      expect(again).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+      expect(await f.op("bot", op, call)).toEqual(again);
+      expect(wiresOf(f)).toEqual([made]);
+      expect(changes(f).filter((each) => each.startsWith(op))).toHaveLength(1);
+      // Another caller, and another share, learn nothing of it.
+      expect((await f.op("bot", op, { ...call, level: "use" })).askId).not.toBe(id);
+      // An owner takes it back like any other.
+      const undone = await f.op("owner", "change.undo", { changeId: again.data.changeId });
+      expect(undone, JSON.stringify(undone)).toMatchObject({ ok: true });
+      expect(wiresOf(f)).toEqual([]);
+      // Then the same call is a new question.
+      expect(asked(await f.op("bot", op, call))).not.toBe(id);
+    });
+
+  scenario("wire.delete: the last approval takes the share away", async (f) => {
+    setUp(f);
+    f.shareWith("kim", { id: "kims", targetId: "app" });
+    f.changed();
+    const id = asked(await f.op("bot", "wire.delete", { wireId: "kims" }));
+    await bothSay(f, id);
+    expect(wiresOf(f)).toEqual([]);
+    expect(changes(f).at(-1)).toContain("wire.delete kims");
+    const again = await f.op("bot", "wire.delete", { wireId: "kims" });
+    expect(again).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+    // An owner gives it back, so to take it away again is a new question.
+    await f.op("owner", "change.undo", { changeId: again.data.changeId });
+    expect(wiresOf(f)).toHaveLength(1);
+    expect(asked(await f.op("bot", "wire.delete", { wireId: "kims" }))).not.toBe(id);
+  });
+
+  scenario("one denial ends it, and nothing is made", async (f) => {
+    setUp(f);
+    const id = asked(await f.op("bot", "wire.share", SHARE()));
+    await f.approve("jo", id);
+    const row = (await f.view("owner", id))!.rows.find(({ actions }) => actions.includes("deny"))!;
+    await f.identity("owner", "respond", {
+      response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "deny" },
+    });
+    await f.settle();
+    expect(wiresOf(f)).toEqual([]);
+    expect(await status(f, id)).toMatchObject({ state: "denied" });
+  });
+});
+
+describe("a share by a call that something changed", () => {
+  scenario("never lasts longer because the approval came late", async (f) => {
+    setUp(f);
+    const call = SHARE();
+    const id = asked(await f.op("bot", "wire.share", call));
+    await f.approve("jo", id);
+    f.advance(HOUR);
+    f.newLogin("owner");
+    await f.approve("owner", id);
+    await f.settle();
+    expect(wiresOf(f)).toMatchObject([{ ends_at: call.endsAt }]);
+    const other = SHARE({ memberId: "kim" }, { level: "use" });
+    const late = asked(await f.op("bot", "wire.share", other));
+    f.newLogin("jo");
+    await f.approve("jo", late);
+    f.advance(2 * HOUR);
+    f.newLogin("owner");
+    expect(await f.approve("owner", late).catch(() => null)).not.toEqual({ accepted: true });
+    await f.settle();
+    expect(wiresOf(f).filter(({ level }) => level === "use")).toEqual([]);
+  });
+
+  const BETWEEN: Record<string, (f: Fixture) => unknown> = {
+    "the caller lost the share that let it ask": (f) => f.sql.exec("DELETE FROM wires WHERE id='bots'"),
+    "an approver lost what they give": (f) => f.sql.exec("DELETE FROM wires WHERE who='jo'"),
+    "an approver may only view now": (f) => f.sql.exec("UPDATE wires SET level='view' WHERE who='jo'"),
+    "the person who gets it is gone": (f) => f.sql.exec("DELETE FROM members WHERE id='kim'"),
+    "the app is gone": (f) => f.sql.exec("DELETE FROM cards WHERE id='app'"),
+  };
+  for (const [name, change] of Object.entries(BETWEEN))
+    scenario(`makes nothing when ${name}, before the last approval or right after it`, async (f) => {
+      setUp(f);
+      const id = asked(await f.op("bot", "wire.share", SHARE()));
+      await f.approve("jo", id);
+      change(f);
+      f.changed();
+      await f.approve("owner", id).catch(() => null);
+      await f.settle();
+      expect(wiresOf(f)).toEqual([]);
+      expect(changes(f).filter((each) => each.startsWith("wire."))).toEqual([]);
+    });
+
+  scenario("makes nothing during a Pause, and what was approved ends with it", async (f) => {
+    setUp(f);
+    const id = asked(await f.op("bot", "wire.share", SHARE()));
+    await f.approve("jo", id);
+    putMeta(f.sql, PAUSE_MODE_KEY, "pause");
+    await f.approve("owner", id).catch(() => null);
+    await f.settle();
+    expect(wiresOf(f)).toEqual([]);
+    deleteMeta(f.sql, PAUSE_MODE_KEY);
+  });
+
+  scenario("a share that somebody changed meanwhile is not taken away", async (f) => {
+    setUp(f);
+    f.shareWith("kim", { id: "kims", targetId: "app" });
+    f.changed();
+    const id = asked(await f.op("bot", "wire.delete", { wireId: "kims" }));
+    await f.approve("jo", id);
+    f.sql.exec("UPDATE wires SET level='control' WHERE id='kims'");
+    f.changed();
+    await f.approve("owner", id).catch(() => null);
+    await f.settle();
+    expect(wiresOf(f)).toMatchObject([{ level: "control" }]);
+    expect(await status(f, id)).toMatchObject({ state: "expired" });
+  });
+});
+
+describe("who may give it", () => {
+  scenario("asks nobody when an approver has less than the share gives", async (f) => {
+    f.shareAll([{ id: "bots", targetId: "garden", targetKind: "room", who: "bot", requirements: TWO }]);
+    // jo may share here, and may not run commands.
+    f.shareWith("jo", {
+      // In place of their full control.
+      id: "jo",
+      targetKind: "room",
+      targetId: "garden",
+      level: "control",
+      ops: ["wire.*", "card.*"],
+    });
+    f.changed();
+    for (const [op, input] of [
+      ["wire.share", SHARE({ memberId: "kim" }, { level: "control" })],
+      ["wire.set", SET({ level: "control" })],
+    ] as const) {
+      const refused = await f.op("bot", op, input);
+      expect(refused.askId, JSON.stringify(refused)).toBeUndefined();
+      expect(refused.error!.message).toContain("do not have all of the access that you want to give");
+    }
+    // What jo has too can be given.
+    const less = SHARE({ memberId: "kim" }, { level: "control", ops: ["card.set_data"] });
+    await bothSay(f, asked(await f.op("bot", "wire.share", less)));
+    expect(wiresOf(f)).toMatchObject([{ ops: '["card.set_data"]' }]);
+  });
+
+  scenario("a new address needs an owner among the approvers", async (f) => {
+    setUp(f);
+    const NEW = { create: { verifier: "person", externalId: "new@example.com" } };
+    const id = asked(await f.op("bot", "wire.share", SHARE(NEW)));
+    expect((await f.view("jo", id))!.rows.map(({ label }) => label).sort()).toEqual(["jo", "owner"]);
+    await bothSay(f, id);
+    const [guest] = f.sql
+      .exec<{ id: string }>("SELECT id FROM members WHERE external_id='new@example.com'")
+      .toArray();
+    expect(wiresOf(f, guest!.id)).toHaveLength(1);
+
+    putMember(f.sql, {
+      id: "lee",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "lee@example.com",
+      body: {},
+    } as never);
+    f.grant("garden", "lee");
+    f.shareAll([
+      {
+        id: "bots",
+        targetId: "garden",
+        targetKind: "room",
+        who: "bot",
+        requirements: [approval("jo"), approval("lee" as MemberId)],
+      },
+    ]);
+    f.changed();
+    const other = { create: { verifier: "person", externalId: "other@example.com" } };
+    const refused = await f.op("bot", "wire.share", SHARE(other));
+    expect(refused.askId, JSON.stringify(refused)).toBeUndefined();
+    expect(f.sql.exec("SELECT 1 FROM members WHERE external_id='other@example.com'").toArray()).toEqual([]);
+  });
+
+  scenario("a person asks with their login, as an agent does", async (f) => {
+    setUp(f);
+    f.shareAll([{ id: "kims", targetId: "garden", targetKind: "room", who: "kim", requirements: TWO }]);
+    putWire(f.sql, { ...access(), id: "x", who: "bot", targetId: "api" } as never);
+    f.changed();
+    const id = asked(await f.op("kim", "wire.share", SHARE({ memberId: "bot" })));
+    await bothSay(f, id);
+    expect(wiresOf(f, "bot").filter(({ target_id }) => target_id === "app")).toHaveLength(1);
+  });
+});

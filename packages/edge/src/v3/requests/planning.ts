@@ -59,7 +59,9 @@ export type Operation = {
   spec: AskSpec & Classified;
   target: string;
   completion: FrozenAsk["completion"];
-  requestedWire?: PolicyGrant;
+  requestedWire?: PolicyGrant | undefined;
+  /** `PolicyCall.approversGive` */
+  approversGive?: true;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
   /**
@@ -185,12 +187,12 @@ export function index(source: Source, trustVersion: string) {
     const caller = origin.caller as MemberId;
     if (!revision || op !== spec.op || actor(caller)?.principal !== origin.principal) return null;
     const requestedWire = operation.requestedWire ?? spec.requestedWire;
-    if (op === "wire.set" && !requestedWire) return null;
+    if (op === "wire.set" && !requestedWire && !operation.approversGive) return null;
     const base = {
       caller,
       requirements: spec.requirements,
       gains: spec.gains as readonly MemberId[] | undefined,
-      ...(requestedWire ? { requestedWire } : {}),
+      ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
       verified: () => false,
       answerVerified: () => false,
       signedCheck: (row: SignedCheckRow) =>
@@ -322,8 +324,10 @@ export function index(source: Source, trustVersion: string) {
     requirements: readonly PolicyRequirement[],
     now: number,
     gains?: readonly MemberId[],
+    /** The share that they would make. */
+    gives?: PolicyGrant,
   ) {
-    const decision = probed(caller, requirements, now, gains);
+    const decision = probed(caller, requirements, now, gains, gives);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -337,6 +341,7 @@ export function index(source: Source, trustVersion: string) {
     requirements: readonly PolicyRequirement[],
     now: number,
     gains?: readonly MemberId[],
+    gives?: PolicyGrant,
   ) {
     const probe: Locator = {
       id: "",
@@ -355,6 +360,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements,
       gains,
+      ...(gives ? { requestedWire: gives, approversGive: true } : {}),
       verified: no,
       answerVerified: no,
       // A request has its own say (`plan`). Without any provider there is nobody to wait for.

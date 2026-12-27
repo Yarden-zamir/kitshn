@@ -241,6 +241,10 @@ const REASONS = {
     "You can't give more access than you have.",
     "Lower the level, or keep the conditions of your own share.",
   ),
+  "approvers-hold-less": says(
+    "The people who approve this do not have all of the access that you want to give, so nobody was asked.",
+    "Ask for less, or ask an owner to share this.",
+  ),
   "cannot-verify-here": says(
     "Your own share here asks you to verify, and this call can't do that.",
     "Ask an owner for a share that needs only approvals.",

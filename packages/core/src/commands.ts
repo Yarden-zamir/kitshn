@@ -28,6 +28,9 @@ export const mapOperations = [
   "organize.createRoomAndMove",
   "change.undo",
   "pause.set",
+  "wire.share",
+  "wire.set",
+  "wire.delete",
 ] as const satisfies readonly OpName[];
 
 /** The deploys, whose approvals name the exact files, and the first step of a new app, which only makes it. */

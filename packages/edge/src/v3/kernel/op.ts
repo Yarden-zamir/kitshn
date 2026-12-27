@@ -13,6 +13,7 @@ import {
   isDeploy,
   isLocalCall,
   isMapOperation,
+  isShareCall,
   operationReference,
   type LocalCall,
 } from "./operation-references.ts";
@@ -1360,6 +1361,19 @@ export function machineMember(
   return member;
 }
 
+/** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
+function madeBefore(graph: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
+  if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
+  if (notInPerson(caller)) return null;
+  const { op } = call;
+  if (op !== "wire.delete")
+    return plugins.combined?.()?.made(caller, { op, hash, requirements: kernelRequirements(graph, call) });
+  // An Undo can bring a share back that this call took away. Then it asks again.
+  return graph.wires.has(call.input.wireId)
+    ? null
+    : plugins.combined?.()?.made(caller, { op, hash, requirements: [] });
+}
+
 async function run(
   storage: Storage,
   caller: Caller,
@@ -1481,6 +1495,11 @@ async function run(
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const sql = storage.sql;
+  const made = madeBefore(loadGraph(sql), caller, call, hash, plugins);
+  if (made) {
+    plugins.command?.confirm(made);
+    return { result: { ok: true, data: made }, events: [] } satisfies OpOutcome;
+  }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
   if (route && route.revision !== store.getMeta(sql, "graph_revision"))
@@ -1890,6 +1909,7 @@ async function run(
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
     // so publish unknown impact to push the new bindings.
     const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    if (request && isShareCall(call.op)) plugins.combined!("any")!.keepMade(request, data);
     const events: Broadcast[] =
       changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
     // Approval consumption changes the Inbox even when the requested configuration already holds.
@@ -1923,6 +1943,7 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const asked = {
     ...request,
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
     ...(undoes ? { undoes } : {}),
     ...(people.length > 0 && attempt
       ? {
@@ -2555,6 +2576,8 @@ export function gate(
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
+    /** The call that several people start with their last approval. */
+    sends?: SeveralCall["starts"];
     command?: Describing["command"];
     found?: Found | undefined;
   },
@@ -2661,6 +2684,7 @@ export function gate(
             ...call,
             personPasskey: false,
             gaining: gains,
+            ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           rule,
         );

@@ -6,7 +6,7 @@ import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
 import { encodePatch, sharingPatch } from "../kernel/changes.ts";
-import { isSharing } from "../kernel/operation-references.ts";
+import { isSharing, operationReference } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
@@ -197,11 +197,13 @@ export function runtimeRequests(
   const kernelOf = (s: Sessions): Kernel => {
     const local = operationKernel(operations(s, policy));
     const edits = sharingKernel(s, sharing);
-    const owner = (op: string) => (isSharing(op) ? edits : local);
+    /** The editor of the map shares with a login of its own. A call that shares is an operation like any other. */
+    const owner = ({ op, id }: { readonly op: string; readonly id: string }) =>
+      isSharing(op) && operationReference(s.sql, id) === null ? edits : local;
     return {
       ...local,
-      identity: (ref) => owner(ref.op).identity(ref),
-      operation: (ref) => owner(ref.op).operation(ref),
+      identity: (ref) => owner(ref).identity(ref),
+      operation: (ref) => owner(ref).operation(ref),
       reserve: () => {
         throw new Error("Only dispatch may reserve a request");
       },
