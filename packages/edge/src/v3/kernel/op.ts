@@ -7,12 +7,12 @@ import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
+import { switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
   isDeploy,
   isLocalCall,
-  isMapOperation,
   isShareCall,
   operationReference,
   type LocalCall,
@@ -221,7 +221,6 @@ import {
   mayApprove,
   normalizeWireRequirements,
   notAsked,
-  INITIAL_VERIFICATION_AGE_MS,
   principalOf,
   refusalSentence,
   type Refusal,
@@ -317,7 +316,6 @@ import {
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
-import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import {
   readsAddresses,
@@ -371,7 +369,6 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
-  hasCombinedWires,
   reviewGraph,
   loadGraph,
   madeByInvite,
@@ -824,8 +821,8 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for a call without a login. null while they are off, or no share needs them (`any`: also then). */
-  readonly combined?: (any?: "any") => DeployRequests | null;
+  /** Combined approvals for a call without a login. null while they are off. */
+  readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1076,7 +1073,7 @@ const mayLook = (graph: Graph, id: MemberId) => {
   );
 };
 
-/** Whether only several people can give this caller what `need` asks for. */
+/** Whether somebody has to approve before this caller gets what `need` asks for. */
 function onlyApproved(
   graph: Graph,
   caller: Caller,
@@ -1086,18 +1083,17 @@ function onlyApproved(
 ) {
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: [need] }, now);
   return (
-    rule.verdict === "refuse" &&
-    rule.reason === "missing" &&
+    (rule.verdict === "ask" || (rule.verdict === "refuse" && rule.reason === "missing")) &&
     combined.readers(caller.memberId, [need]) !== null
   );
 }
-/** The highest level above `view` at which this caller sees the data of a Site only with several approvals. */
+/** The highest level above `view` at which this caller sees the data of a Site only with an approval. */
 const dataLevel = (graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) =>
   (["control", "use"] as const).find((level) =>
     onlyApproved(graph, caller, { ...cardTarget(card.id), level, op: null }, now, combined),
   );
 
-/** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
+/** What this caller reads only with an approval, and no open look covers. Anything else keeps its own way. */
 function lookNeeds(
   graph: Graph,
   caller: Caller,
@@ -1144,7 +1140,7 @@ function checkLook(
 }
 
 /**
- * Whoever may read the logs, Jobs or status of a Card only with several approvals asks once for all of it, for an hour
+ * Whoever may read the logs, Jobs or status of a Card only with an approval asks once for all of it, for an hour
  * (`card.look`). null: this call needs no look, or nobody could approve one.
  */
 async function lookFirst(
@@ -1160,24 +1156,43 @@ async function lookFirst(
   if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
   const combined = plugins.combined?.();
   if (!combined) return null;
+  // One that is not there answers like one that the caller does not see, and the rule would name it.
+  const before = loadGraph(storage.sql);
+  if (!before.cards.has(cardId as CardId)) return null;
+  const reads = (graph: Graph, passkey = true) => {
+    const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
+    return evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now).verdict;
+  };
+  // Most reads need nobody, and the rest of this costs rows.
+  if (reads(before) === "run") return null;
   // Until this ran, a share that needs a verification counts as not there.
   await combined.prepare();
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
+  // Only a login can verify in a request, so without one this read keeps the request of its own.
+  if (!plugins.identityRequest && reads(graph) === "ask" && reads(graph, false) !== "ask") return null;
+  // Somebody asked for this read alone before kitshn asked for looks.
+  if (reads(graph) === "ask" && ordinaryWaits(storage.sql, caller, { op: name })) return null;
   // Whoever started a Job follows it without any share.
   const { jobId } = rawInput as { readonly jobId?: unknown };
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const data = looksIntoData(name);
-  if (data) {
-    // An ordinary share reads the data as its rules allow, and asks nobody for that.
-    const requirements = [{ ...cardTarget(card.id), level: lookLevel(name), op: name }];
-    const asker = { caller: caller.memberId, passkey: true, requirements };
-    if (evaluateRule(graph, asker, now).verdict !== "refuse") return null;
-  }
   const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
-  const ops = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
-  if (!ops.includes(name)) return null;
+  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  if (!all.includes(name)) return null;
+  // One person who can approve this read is enough: what would ask somebody else too gets a request of its own.
+  const asked = (...ops: readonly LookOp[]) =>
+    canonicalJson(
+      combined
+        .readers(
+          caller.memberId,
+          ops.map((op) => ({ ...cardTarget(card.id), level: lookLevel(op), op })),
+        )
+        ?.toSorted() ?? null,
+    );
+  const own = reads(graph) === "ask" ? asked(name) : null;
+  const ops = own === null ? all : all.filter((op) => op === name || asked(name, op) === own);
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
@@ -1667,10 +1682,16 @@ async function run(
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
   }
-  if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
+  if (call.op === "ask.answer") {
+    const { askId } = call.input;
+    const request = store.getAsk(sql, askId) ? null : await plugins.requestStatus?.(caller.memberId, askId);
+    // Whoever approves proves who they are on that page. Somebody who may not see the request hears that there is none.
+    if (request) throw new OpFailure("refused", `Answer this request on its page: ${request.askUrl}`);
+    return await answer(storage, graph, caller, call.input, now, plugins);
+  }
   if (call.op === "ask.cancel") {
     const { askId } = call.input;
-    const several = store.getAsk(sql, askId) === null ? plugins.combined?.("any") : null;
+    const several = store.getAsk(sql, askId) === null ? plugins.combined?.() : null;
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
@@ -1976,7 +1997,7 @@ async function run(
     if (call.op === "card.look") {
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
-      const endsAt = plugins.combined!("any")!.openLook(request);
+      const endsAt = plugins.combined!()!.openLook(request);
       const summary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
@@ -2000,7 +2021,7 @@ async function run(
     // so publish unknown impact to push the new bindings.
     const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
     // An ordinary approval has an ID too, and keeps nothing.
-    if (request && !used && isShareCall(call.op)) plugins.combined!("any")!.keepMade(request, data);
+    if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
       changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
     // Approval consumption changes the Inbox even when the requested configuration already holds.
@@ -2413,21 +2434,57 @@ const allowed = (
   again,
 });
 
-/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. */
-function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCall): boolean {
-  return (
-    sql
-      .exec(
-        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=? AND expires_at>? AND (state='pending' OR
-          state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
-        caller.memberId,
-        op,
-        hash,
-        Date.now(),
-      )
-      .toArray().length > 0
+/** Whether an ordinary request for this app is open, or approved and not used yet. It came before kitshn asked here. */
+export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardId: CardId): boolean =>
+  waitsFor(
+    sql,
+    "expires_at>? AND +caller=? AND +shape=? AND target=? AND +created_at<?",
+    caller,
+    op,
+    targetKey(cardTarget(cardId)),
+    switchedOnAt(sql),
   );
-}
+
+/** The same for the first deploy of an app by its repository, which has no card yet. */
+export const waitsForApp = (sql: SqlStorage, caller: MemberId, op: string, app: string): boolean =>
+  waitsFor(
+    sql,
+    "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=? AND +created_at<?",
+    caller,
+    op,
+    app,
+    switchedOnAt(sql),
+  );
+
+/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
+export const ordinaryWaits = (
+  sql: SqlStorage,
+  { memberId }: Pick<Caller, "memberId">,
+  { op, hash }: { readonly op: string; readonly hash?: string },
+): boolean =>
+  hash === undefined
+    ? waitsFor(
+        sql,
+        "expires_at>? AND +caller=? AND +shape=? AND +created_at<?",
+        memberId,
+        op,
+        switchedOnAt(sql),
+      )
+    : waitsFor(sql, "+expires_at>? AND caller=? AND shape=? AND args_hash=?", memberId, op, hash);
+
+/** "+" keeps SQLite from the wrong index: of all that did not expire, or of each old Ask of the caller. */
+const waitsFor = (sql: SqlStorage, which: string, ...of: (string | number)[]): boolean =>
+  sql
+    .exec(
+      `SELECT 1 FROM asks WHERE state='pending' AND ${which}
+        UNION ALL SELECT 1 FROM asks WHERE state='approved' AND json_extract(spec,'$.usedAt') IS NULL
+          AND ${which} LIMIT 1`,
+      Date.now(),
+      ...of,
+      Date.now(),
+      ...of,
+    )
+    .toArray().length > 0;
 
 /** Something that acts for a member, such as a button or an event. Approvals that the member opened are not for it. */
 const notInPerson = (caller: Caller) =>
@@ -2480,7 +2537,7 @@ export function needText(
   const seen = combined?.sees(caller.memberId, card.id) === true;
   return `${op} on ${seen ? `the machine ${card.id}` : "a machine that you do not see"}`;
 }
-/** Whoever may ask one person keeps the ordinary request, with its own lines. */
+/** What a request needs and says besides the call. A request from before kitshn asked here keeps its own lines. */
 export const withPage = (
   several: Several | null,
   page: Page | null | undefined,
@@ -2490,9 +2547,9 @@ export const withPage = (
 ): Several | null =>
   several &&
   ((call, rule) => {
-    if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    if (rule.verdict === "run" || !page) return several(call, rule);
     /** Whether the people whom the caller can ask can give all of this. */
-    const give = (all: readonly Requirement[]) => combined?.("any")?.readers(caller.memberId, all) != null;
+    const give = (all: readonly Requirement[]) => combined?.()?.readers(caller.memberId, all) != null;
     const { check, needs, adds, ...own } = page;
     const said = call.inputs;
     const shown = adds
@@ -2516,7 +2573,7 @@ export const withPage = (
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.("any"))}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.())}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {
@@ -2537,45 +2594,36 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "refuse" ? combined?.()?.look(caller, call.requirements) : null;
+      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
   if (asksNobody(op, caller)) return null;
-  const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
-  // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
-  // exists, and a passkey that only a login of the page could renew.
   const asker = { ...caller, ...asItself(caller) };
-  const oneAsks = (call: SeveralCall, rule: Rule) => {
-    if (rule.verdict !== "ask" || !call.command || ordinaryWaits(sql, caller, call)) return null;
+  /** An approval is missing, of one person or of several. A request from before kitshn asked here is answered there. */
+  const asks = (call: SeveralCall, rule: Rule) => {
+    if (rule.verdict === "refuse")
+      return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
+    // One person who approves a share is found by a rule of its own (`shareVerdict`), and asked in the old way.
+    if (rule.verdict !== "ask" || isShareCall(op) || !(login || combined?.())) return false;
+    if (ordinaryWaits(sql, caller, call)) return false;
+    // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
-    return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.("any") : null;
+    return !!login || evaluateRule(graph, alone, Date.now()).verdict === "ask";
   };
   // The page of a login verifies people in place, also whoever gives the only approval.
-  if (login) {
-    const verifies = () =>
-      hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
-    // A request that exists is answered where it was made. Only a new one chooses.
-    const keeps = (call: SeveralCall, rule: Rule) => {
-      if (isMissing(rule) || command?.asked || oneAsks(call, rule)) return true;
-      // One person who approves a share is found by a rule of its own (`shareVerdict`).
-      if (isMapOperation(op) && !isShareCall(op) && verifies()) return !ordinaryWaits(sql, caller, call);
-      return severalWaits(login, caller, call);
-    };
+  if (login)
     return (call: SeveralCall, rule: Rule) =>
-      keeps(call, rule) ? gateSeveral(login, asker, call, command) : null;
-  }
+      asks(call, rule) || command?.asked || severalWaits(login, caller, call)
+        ? gateSeveral(login, asker, call, command)
+        : null;
   if (caller.plugin !== null || caller.preview || caller.cause) return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  if (caller.siteButton)
-    return (call: SeveralCall, rule: Rule) =>
-      isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-        ? pressed(caller, () => combined?.()?.gate(caller, call, command) ?? null)
-        : null;
-  return (call: SeveralCall, rule: Rule) =>
-    isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-      ? (combined?.()?.gate(asker, call, command) ?? null)
-      : (oneAsks(call, rule)?.gate(asker, call, command) ?? null);
+  const gate = (call: SeveralCall, rule: Rule) =>
+    asks(call, rule) ? (combined?.()?.gate(asker, call, command) ?? null) : null;
+  return caller.siteButton
+    ? (call: SeveralCall, rule: Rule) => pressed(caller, () => gate(call, rule))
+    : gate;
 }
 
 /** Tells a prepared button about the request to several people that its press made, or runs on. */
@@ -3179,7 +3227,7 @@ async function runPrepared(
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
-    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+    plugins.combined?.()?.readers(caller.memberId, requirements) != null;
   /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
   const asksSeveral = () => {
     // Such as the own clipboard of the caller, which needs no share.
@@ -3188,10 +3236,10 @@ async function runPrepared(
     if (!severalOf(storage.sql, name, graph, caller, plugins)) return false;
     const { memberId, passkey } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
-    // A query shows the same page to one approver as to several.
+    // One approver reads the same page as several.
     return rule.verdict === "refuse"
       ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
-      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.("any") != null;
+      : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
   const hash = await askBinding(
@@ -3323,7 +3371,7 @@ async function runPrepared(
   if (copy) {
     if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
     const [need] = call.requirements;
-    if (!copied || !need || !plugins.combined?.("any")?.copied(caller, copied, copy.op, need))
+    if (!copied || !need || !plugins.combined?.()?.copied(caller, copied, copy.op, need))
       throw new OpFailure("refused", NOT_OF_COPY);
   }
   const covered =
@@ -4101,7 +4149,10 @@ export function describeAsk(
           base,
           now,
           ask.wireChange,
-          next && (plain ? namedGraph(next, plain, graph) : shownGraph(next, readers, now)),
+          next &&
+            (plain
+              ? namedGraph(shownGraph(next, readers, now), plain, graph)
+              : shownGraph(next, readers, now)),
           allSee(graph, readers, now),
           approver === null,
           next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,

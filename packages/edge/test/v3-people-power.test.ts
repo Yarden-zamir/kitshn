@@ -457,8 +457,10 @@ describe("a login that leaves its account", () => {
       max(f);
       expect((await page(f, op, input)).text).toMatch(/approve requests/);
     });
+    // An agent approves only where combined approvals are off.
     scenario(`${what}: who may approve then`, async (f) => {
       max(f);
+      f.flags.enabled = false;
       const before = await rename(f, "Orchard");
       expect(before.askId, JSON.stringify(before)).toBeDefined();
       const early = await agentSays(f, before.askId);
@@ -826,11 +828,11 @@ describe("an Undo", () => {
       const done = await f.op("jo", "room.rename", { roomId: "yard", name: "Lawn" });
       const call = { changeId: done.data.changeId };
       expect((await page(f, "change.undo", call)).lines[0]).toBe('Undo: "Renamed Lawn"');
-      f.sql.exec("DELETE FROM asks");
+      f.sql.exec("DELETE FROM request_parents");
       f.sql.exec("DELETE FROM wires WHERE id='bots'");
       f.grant("yard", "bot", { id: "bots", asks: "kim" });
       f.changed();
-      const { lines } = await page(f, "change.undo", call);
+      const { lines } = await page(f, "change.undo", call, "bot", "kim");
       expect(lines.join("\n")).not.toMatch(/Undo: |made this change/);
     },
   );

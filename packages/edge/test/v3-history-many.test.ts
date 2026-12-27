@@ -223,7 +223,10 @@ scenario("Expired is only for time that ran out", async (f) => {
 scenario("an ordinary request says Changed when another one or the app itself took its place", async (f) => {
   putWire(f.sql, { ...owner, id: "sams", who: "sam", targetId: "garden", asks: "owner" });
   const sam = await f.login("sam", true);
-  expect((await sam.op("room.rename", input)).ok).toBe(true);
+  // It is from before combined approvals were on.
+  f.flags.enabled = false;
+  expect((await sam.legacy("/op/room.rename", input)).ok).toBe(true);
+  f.flags.enabled = true;
   const row = async () => rows(await f.admin.history())[0];
   expect(await row()).toMatchObject({ state: "pending" });
   const [{ id }] = f.sql.exec<{ id: string }>("SELECT id FROM asks").toArray() as [{ id: string }];

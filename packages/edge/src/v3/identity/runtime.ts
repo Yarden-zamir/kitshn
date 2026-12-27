@@ -1,7 +1,7 @@
 import { dailyLimit } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
-import { EVERYONE_MEMBER_ID, INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { identitySnapshot, trustSettings } from "../db/identity-store.ts";
@@ -58,14 +58,6 @@ function whoAsks(sql: SqlStorage, reader: MemberId, now: number) {
     const app = askingApp(sql, graph, view.caller as MemberId, reader, now);
     return { names: names(view), ...(app && { app }) };
   };
-}
-
-export function requiresPolicyReader(sql: SqlStorage) {
-  return (
-    identityEnabled(sql) &&
-    (sql.exec("SELECT 1 FROM wire_requirements LIMIT 1").toArray().length !== 0 ||
-      trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS)
-  );
 }
 
 function authenticated(s: Sessions, actor: Session): Authenticated {
@@ -310,7 +302,7 @@ export function runtimeRequests(
                   ...view,
                   ...names(view),
                   ...requestRun(s.sql, view),
-                  ...requestCommand(s.sql, id),
+                  ...requestCommand(s.sql, id, view.state),
                   ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
                   ...(view.login
                     ? {
@@ -364,7 +356,7 @@ export function runtimeRequests(
         if (!view) return null;
         return named({
           ...view,
-          ...requestCommand(still.sql, id),
+          ...requestCommand(still.sql, id, view.state),
           ...takenBack(still.sql, memberId, id, s.now()),
         });
       };

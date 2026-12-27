@@ -881,7 +881,7 @@ async function deployService(
     const shown = [...settings.command, ...settings.hostnames, settings.recipeKey, settings.environment];
     if (holdsSecret(shown, env, secretKeys))
       return fail(
-        "Pass the secrets of a service only through env. Its command and settings would show one to others.",
+        "Pass the secrets of a service only through env. Its command and settings would show one to others. Let the program read the variable, or a file in the folder of the service.",
       );
     await withBundle("service", dir, undefined, async (bundle) => {
       const sessionKey = await newSessionKey();

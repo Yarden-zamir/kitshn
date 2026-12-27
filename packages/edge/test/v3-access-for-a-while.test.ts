@@ -59,9 +59,8 @@ describe("the offer", () => {
     };
     // Only the owner is asked now, as for a share with one approver.
     const { askId: next } = await rename(f, "four");
-    expect(getAsk(f.sql, next as never)).toMatchObject({ approver: "owner", state: "pending" });
-    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", { askId: next, ...yes })).toMatchObject({ ok: true });
+    expect(await asksWhom({ askId: next, ok: false } as never)).toEqual(["owner"]);
+    await f.everybody(next);
     expect(await rename(f, "four")).toMatchObject({ ok: true });
     // Another operation, and another card, ask both as before.
     expect(await asksWhom(await f.op("bot", "card.set_tags", { cardId: "app", tags: ["archived"] }))).toEqual(
@@ -69,7 +68,7 @@ describe("the offer", () => {
     );
     expect(await asksWhom(await rename(f, "one", "api"))).toEqual(["jo", "owner"]);
   });
-  scenario("does not come for another card, another operation, another caller or after a day", async (f) => {
+  scenario("does not come for another card, another operation, another caller or after a week", async (f) => {
     setUp(f);
     f.shareAll([{ id: "kims", targetKind: "room", targetId: "garden", who: "kim", requirements: TWO }]);
     f.changed();
@@ -80,8 +79,12 @@ describe("the offer", () => {
     await none(await rename(f, "three", "api"));
     await none(await f.op("bot", "card.set_tags", { cardId: "app", tags: ["archived"] }));
     await none(await f.op("kim", "card.set_data", { cardId: "app", name: "x" }));
-    f.advance(25 * HOUR);
-    await none(await rename(f, "three"));
+    f.advance(6 * 24 * HOUR);
+    await f.done();
+    const late = await rename(f, "three");
+    expect((await offerOf(f, "jo", late.askId)).offer).toMatchObject({ count: 3 });
+    f.advance(24 * HOUR);
+    await none(await rename(f, "four"));
   });
   scenario("does not come for a denied request, nor for somebody whom nobody asks", async (f) => {
     setUp(f);

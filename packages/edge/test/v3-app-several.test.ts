@@ -3,7 +3,7 @@ import { describe, expect, vi } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putMember, putMeta } from "../src/v3/db/store.ts";
 import { endAllConnections, sweepConnections } from "../src/v3/oauth/connections.ts";
-import { type Fixture, HOUR, TWO, scenario } from "./two-approvals.ts";
+import { type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
 
 const APP = { memberId: "app1", verifier: "oauth", externalId: "client-1" };
 const share = (who = "kim") => ({
@@ -16,7 +16,7 @@ const share = (who = "kim") => ({
   endsAt: null,
   who: [{ memberId: who }],
 });
-const setUp = (f: Fixture) => {
+const setUp = (f: Fixture, requirements: readonly ReturnType<typeof approval>[] = TWO) => {
   f.unshare();
   f.grant("garden", "jo", { id: "jo" });
   // dana connected it.
@@ -31,7 +31,7 @@ const setUp = (f: Fixture) => {
     "b".repeat(64),
     Date.now() + 6 * HOUR,
   );
-  f.shareAll([{ id: "apps", targetId: "garden", targetKind: "room", who: "app1", requirements: TWO }]);
+  f.shareAll([{ id: "apps", targetId: "garden", targetKind: "room", who: "app1", requirements }]);
   f.changed();
 };
 const revoke = (f: Fixture, reason: string) =>
@@ -39,19 +39,28 @@ const revoke = (f: Fixture, reason: string) =>
     "UPDATE oauth_connections SET state='revoked', refresh_hash=NULL, ended_at=1, ended_reason=? WHERE id='c1'",
     reason,
   );
+const yes = (f: Fixture, askId: string | undefined) =>
+  f.op("owner", "ask.answer", {
+    askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  });
 const kims = (f: Fixture) => f.sql.exec("SELECT 1 FROM wires WHERE who='kim'").toArray().length;
 
+const ENDS: Record<string, (f: Fixture) => unknown> = {
+  "its time was over": (f) => {
+    f.sql.exec("UPDATE oauth_connections SET expires_at=?", Date.now() - 1);
+    sweepConnections(f.sql, Date.now());
+  },
+  "one of its tokens came twice": (f) => revoke(f, "renewal twice"),
+  "an owner turned apps off": (f) => endAllConnections(f.sql, "turned off", Date.now()),
+  "somebody disconnected it": (f) => f.op("owner", "oauth.disconnect", { memberId: "app1" }),
+  "the person who connected it was deleted": (f) => f.op("owner", "member.delete", { memberId: "dana" }),
+};
+
 describe("nothing is made for an app whose connection is over", () => {
-  const ENDS: Record<string, (f: Fixture) => unknown> = {
-    "its time was over": (f) => {
-      f.sql.exec("UPDATE oauth_connections SET expires_at=?", Date.now() - 1);
-      sweepConnections(f.sql, Date.now());
-    },
-    "one of its tokens came twice": (f) => revoke(f, "renewal twice"),
-    "an owner turned apps off": (f) => endAllConnections(f.sql, "turned off", Date.now()),
-    "somebody disconnected it": (f) => f.op("owner", "oauth.disconnect", { memberId: "app1" }),
-    "the person who connected it was deleted": (f) => f.op("owner", "member.delete", { memberId: "dana" }),
-  };
   for (const [name, end] of Object.entries(ENDS))
     for (const at of [0, 1, 2])
       scenario(`${name}, after ${at} of 2 approvals`, async (f) => {
@@ -88,6 +97,32 @@ describe("nothing is made for an app whose connection is over", () => {
         expect(f.requests()).toEqual(["consumed"]);
       },
     );
+});
+
+describe("and the same where the share asks one person", () => {
+  const ONE = [approval("owner")];
+  for (const [name, end] of Object.entries(ENDS))
+    for (const at of ["before", "after"])
+      scenario(`${name}, ${at} the approval`, async (f) => {
+        setUp(f, ONE);
+        const { askId } = await f.as(APP, "wire.share", share());
+        expect(askId).toBeTruthy();
+        if (at === "before") await end(f);
+        await yes(f, askId).catch(() => null);
+        if (at === "after") await end(f);
+        f.changed();
+        await f.settle();
+        // The one approval makes the share, and then it is no share of the app any more.
+        expect(kims(f)).toBe(at === "before" ? 0 : 1);
+      });
+  scenario("its request goes on when the same app signs in again", async (f) => {
+    setUp(f, ONE);
+    const { askId } = await f.as(APP, "wire.share", share());
+    revoke(f, "signed in again");
+    await yes(f, askId);
+    await f.settle();
+    expect(kims(f)).toBe(1);
+  });
 });
 
 scenario("a kitshn that has combined approvals already learns it with its update", async (f) => {

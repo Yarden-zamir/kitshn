@@ -19,7 +19,7 @@ import { isMembers, liveAudience } from "./live-audience.ts";
 import { pushGraph, unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { backoffMs, CALLS_PER_RUN } from "../reconcile/engine.ts";
-import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
+import { operations, operationRequest, runtimeRequests } from "../identity/runtime.ts";
 import {
   currentProjection,
   expiredForReconcile,
@@ -958,15 +958,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Made with the plugins, before any machine connects. */
   private release: ReturnType<typeof releasePlugin> | undefined;
 
-  /** null while combined approvals are off, or no share needs them (`any`: also then). */
-  private combined(any?: "any") {
-    const runtime = any || requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
+  /** null while combined approvals are off. */
+  private combined() {
+    // Where they never ran, nothing else is read.
+    const runtime = store.identityEnabled(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private deployRequests(any?: "any", login?: OperationRequest["login"]): DeployRequests | null {
-    const combined = this.combined(any);
+  private deployRequests(login?: OperationRequest["login"]): DeployRequests | null {
+    const combined = this.combined();
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks, login);
@@ -989,7 +990,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * comes before the map is read, because it can wait for the login settings.
    */
   private async requestPages() {
-    const combined = this.combined("any");
+    const combined = this.combined();
     if (!combined || !this.ctx.storage.sql.exec("SELECT 1 FROM request_history LIMIT 1").toArray().length)
       return null;
     await inTime(combined.runtime.requests?.prepare?.());
@@ -2132,7 +2133,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected brought(caller: MemberId, events: RecipeEvents, verifies?: false) {
     const { sql } = this.ctx.storage;
     const engine = this.events();
-    const combined = this.deployRequests("any");
+    const combined = this.deployRequests();
     return broughtEvents(sql, loadGraph(sql), engine, caller, events, combined, Date.now(), verifies);
   }
 
@@ -2236,7 +2237,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
   private async requestHolds(waits = true) {
-    const requests = this.deployRequests("any");
+    const requests = this.deployRequests();
     if (waits) await inTime(requests?.prepare());
     return (on: RunsOn, at: number) => requests?.holds(on, at) === true;
   }
@@ -2251,14 +2252,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Each entry of a request can fail for itself, so a healthy one renews nothing for another one.
     const id = JSON.stringify([on.request, on.part]);
     try {
-      const holds = this.deployRequests("any")?.holds(on, at) === true;
+      const holds = this.deployRequests()?.holds(on, at) === true;
       this.holdsFailed.delete(id);
       return holds;
     } catch (error) {
       console.error("v3 request of a Session not checked", error);
       if (!this.holdsFailed.has(id)) {
         this.holdsFailed.set(id, "prepares");
-        const prepared = this.deployRequests("any")?.prepare() ?? Promise.resolve();
+        const prepared = this.deployRequests()?.prepare() ?? Promise.resolve();
         this.ctx.waitUntil(
           Promise.race([prepared, new Promise((resolve) => setTimeout(resolve, 30_000))])
             .catch(() => undefined)
@@ -3507,7 +3508,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private commandRun({ op, input, caller, provenBy: asked }: CommandCall, request: string): WorkflowRun {
     const start = async () => {
-      const combined = this.combined("any");
+      const combined = this.combined();
       if (!combined) throw new NotStarted("Combined approvals are off.");
       const { sessions, bindings } = combined.runtime;
       await sessions.preparePlanning();
@@ -3534,7 +3535,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return !isPerson(graph, caller.memberId) || !signedOutSince(sessions.sql, sentAt);
       };
       const end = (why: string) => {
-        this.deployRequests("any")?.end(request);
+        this.deployRequests()?.end(request);
         return new NotStarted(why, true);
       };
       if (!proven()) throw end("The login that asked has ended. Somebody has to ask again.");
@@ -3591,7 +3592,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const waits = this.approvalWaits(request);
     if (!waits) return false;
-    if (store.getAsk(sql, request) === null) this.deployRequests("any")?.end(request);
+    if (store.getAsk(sql, request) === null) this.deployRequests()?.end(request);
     else if (waits.lasting || !needed) markUsed(sql, request as AskId, Date.now());
     // As a request whose call would do something else now: the next press asks anew.
     else
@@ -3643,7 +3644,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.requestChanged(request);
         return new NotStarted(why, true);
       };
-      await this.combined("any")?.runtime.sessions.preparePlanning();
+      await this.combined()?.runtime.sessions.preparePlanning();
       const refused = refusal();
       if (refused !== null) throw over(refused);
       const caller = { leafId: person, passkey: false };
@@ -4133,7 +4134,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   ),
                 holds: (on, at) => this.sessionHolds(on, at),
                 opens: (id, from) => {
-                  const until = this.deployRequests("any")!.openLook(id, from);
+                  const until = this.deployRequests()!.openLook(id, from);
                   this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
                   return until;
                 },
@@ -6448,13 +6449,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !passive &&
       parentId === undefined &&
       ![ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h)) &&
-      requiresPolicyReader(sql) &&
+      store.identityEnabled(sql) &&
       this.identityRuntime()?.bindings.runtime?.enabled() === true;
     const automated =
       forwarded.value.verifier !== "person" &&
       postOp &&
       (publicOp ? isMapOperation(opName) : parentId !== undefined || opName === "command.status") &&
-      requiresPolicyReader(sql)
+      store.identityEnabled(sql)
         ? this.identityRuntime()
         : null;
     // Read the body before taking the authority snapshot. Map checks never enroll a caller or create an Ask.
@@ -7058,15 +7059,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now: Date.now(),
       account: this.accountApi(),
       prepare: async () => {
-        if (codeRequests(this.ctx.storage.sql).length > 0)
-          await inTime(this.deployRequests("any")?.prepare());
+        if (codeRequests(this.ctx.storage.sql).length > 0) await inTime(this.deployRequests()?.prepare());
       },
       holds: (request, at) =>
         codeHolds(
           this.ctx.storage.sql,
           request,
           at,
-          (id) => this.deployRequests("any")?.holds(allOf(id), at) === true,
+          (id) => this.deployRequests()?.holds(allOf(id), at) === true,
         ),
     };
     if (path === JOIN_EXCHANGE_PATH) {
@@ -7612,7 +7612,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry,
       off: this.offOnce,
       turns: this.turns,
-      combined: (any) => this.deployRequests(any, identityRequest?.login),
+      combined: () => this.deployRequests(identityRequest?.login),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
@@ -7855,7 +7855,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const now = Date.now();
     // With combined approvals off nothing holds.
-    const on = this.deployRequests("any") !== null;
+    const on = this.deployRequests() !== null;
     const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(allOf(id), now));
     for (const { id } of over) lookEnds(sql, id, now);
     // A code that lost an approval never works again, also when somebody gives it back.
@@ -7872,7 +7872,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const stopped = endLostStanding(sql, now, {
       parts: (id) => {
         try {
-          return this.deployRequests("any")?.parts(id, now) ?? null;
+          return this.deployRequests()?.parts(id, now) ?? null;
         } catch (error) {
           // An error is no answer, so it ends nothing. This prepares what is missing, and then looks again.
           this.sessionHolds(allOf(id), now);

@@ -103,7 +103,15 @@ import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
-import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGrants } from "./op.ts";
+import {
+  askableVerdict,
+  commit,
+  ordinaryWaits,
+  pickApprover,
+  waitsForApp,
+  spendApproval,
+  recordApprovalGrants,
+} from "./op.ts";
 import {
   checkRecipeSize,
   recipeByCard,
@@ -1185,9 +1193,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else if (
               // The deploy asks for its files, and nothing changes here, so one approval covers both.
-              runs(graph, caller, need, now).verdict === "refuse"
+              // With a passkey alone it goes on, so whoever calls verifies here.
+              refused(need)
                 ? !several?.readers(caller.memberId, [need])
-                : input.driver === "service"
+                : runs(graph, caller, need, now).verdict === "refuse" ||
+                  (input.driver === "service" && !several)
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {
@@ -1406,9 +1416,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(askedPlace === null ? [] : [placeNeed(askedPlace.id)]),
           ];
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
+          const ruleWith = (passkey: boolean) =>
+            askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
           const oneIsEnough = () => {
             const { memberId, passkey = false } = caller;
-            const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, zoneNeeds, now);
+            const rule = ruleWith(passkey);
             if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
             if (rule.verdict === "run") return true;
             const approverId = pickApprover(rule.pending);
@@ -1425,8 +1437,40 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               )
             );
           };
-          const combined = oneIsEnough()
-            ? null
+          /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
+          const asksOne = async () =>
+            ruleWith(caller.passkey ?? false).verdict !== "run" &&
+            ruleWith(false).verdict === "ask" &&
+            // Another push of the app names another recipe, and its older request would stay open beside this one.
+            // Only the request of a repository names its app. Anybody else finds it by the exact call.
+            !(app
+              ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
+              : ordinaryWaits(sql, caller, {
+                  op: ENSURE_OP,
+                  hash: await askBinding(await config.askKey(), text, bind),
+                }));
+          /** The people whom the rest asks, if it is one person or a group of whom each can give the zones and a machine. */
+          const giver = () => {
+            const asked = requirements.filter(
+              (need) => runs(graph, { memberId: caller.memberId }, need, now).verdict === "ask",
+            );
+            const readers = asked.length > 0 ? several?.readers(caller.memberId, asked) : null;
+            if (!readers || new Set(readers).size !== 1) return null;
+            const may = lender(graph, caller.memberId, readers);
+            const has = (need: Requirement) =>
+              asked.includes(need) ||
+              runs(graph, { memberId: caller.memberId }, need, now).verdict === "run" ||
+              lends(may, graph, need, now);
+            const place = onEdge || direct !== null || askedPlace !== null || machines.some(has);
+            return zoneNeeds.every(has) && place ? may : null;
+          };
+          const enough = oneIsEnough();
+          const gives = enough && several && (await asksOne()) ? giver() : null;
+          const one = gives !== null;
+          const combined = enough
+            ? one
+              ? several
+              : null
             : severalFor([...requirements, ...(direct === null ? machines : [])]);
           const noMachine = () =>
             new PluginError(
@@ -1548,7 +1592,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
              * counts only when nobody can lend it.
              */
             const covered = (need: Requirement) => {
-              if (runs(graph, { memberId: caller.memberId }, need, now).verdict === "run") return true;
+              const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
+              // The one approver lends the rest, so nobody of another share is asked.
+              if (verdict === "run") return true;
+              if (gives)
+                return (
+                  verdict === "ask" &&
+                  // One person whom the shares ask for both comes before one who lends it.
+                  (new Set(combined.readers(caller.memberId, [roomNeed, need])).size === 1 ||
+                    !lends(gives, graph, need, now))
+                );
               const readers = combined.readers(caller.memberId, [need]);
               return !!readers?.length && !readers.includes(caller.memberId);
             };

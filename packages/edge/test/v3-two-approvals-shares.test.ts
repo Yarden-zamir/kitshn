@@ -265,7 +265,7 @@ scenario("whoever may only delete Members reads no address where an account ends
   f.grant("kitshn", "bot", { id: "bots", ops: ["member.delete"], asks: "kim" });
   const asked = await f.op("bot", "member.delete", { memberId: "both" });
   expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-  const page = await (await f.page("kim", asked.askId!)).text();
+  const page = JSON.stringify(await f.view("kim", asked.askId!));
   expect(page).toContain("then count as two people");
   expect(page).not.toContain("@");
 });

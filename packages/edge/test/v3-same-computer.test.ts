@@ -315,8 +315,5 @@ for (const several of [true, false])
     await f.settle();
     expect(sent).not.toHaveBeenCalled();
     const why = "box was connected again since. Press the button again.";
-    const page = several
-      ? await f.view("jo", progress.askId)
-      : await (await f.page("jo", progress.askId)).json();
-    expect(page).toMatchObject({ why });
+    expect(await f.view("jo", progress.askId)).toMatchObject({ why });
   });

@@ -248,12 +248,12 @@ export async function runEventOp(
   const { engine } = runtime;
   const needsPeople =
     (sets &&
-      plugins.combined?.("any") != null &&
+      plugins.combined?.() != null &&
       needsApprovals(sql, engine, caller, input as Parameters<typeof changesOf>[2], now)) ||
     rests ||
     (name === "deliveries.credentials" &&
       engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId));
-  const combined = needsPeople ? plugins.combined?.("any") : null;
+  const combined = needsPeople ? plugins.combined?.() : null;
   // Until this ran, a share that needs a verification counts as not there. An ordinary run never waits for it.
   if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
@@ -304,8 +304,7 @@ export async function runEventOp(
         severalPeople(storage, graph, engine, caller, name, changes, gone, key, hash, now, plugins);
       if (gated && "outcome" in gated) return gated.outcome;
       approved = gated;
-      if (key !== undefined && approved === null)
-        older = () => plugins.combined?.("any")?.endRecipe(caller, key);
+      if (key !== undefined && approved === null) older = () => plugins.combined?.()?.endRecipe(caller, key);
     }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
     const askMore =
@@ -509,7 +508,7 @@ function severalPeople(
   // `run` refuses these in its own words.
   if (changes.some(({ spec }) => specProblem(spec) !== null)) return null;
   const several = severalOf(sql, name, graph, caller, plugins);
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   if (!several || !combined) return null;
   const replaces = name === "subscriptions.replace";
   const asked = entriesOf(sql, graph, caller.memberId, changes, replaces, combined, now);
@@ -659,7 +658,7 @@ async function asksToRead(
   now: number,
   plugins: EventPlugins,
 ): Promise<Gated | null> {
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   await combined?.prepare();
   const several = severalOf(sql, op, graph, caller, plugins);
   const requirements = [need];
@@ -706,7 +705,7 @@ async function stopsOther(
         !["pending", "leased"].includes(engine.delivery(input.deliveryId!)!.row.state) &&
         "This run is over already.";
   if (own && op === "subscriptions.end") return null;
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   await combined?.prepare();
   const several = severalOf(sql, op, graph, caller, plugins);
   if (!several || !combined) return null;

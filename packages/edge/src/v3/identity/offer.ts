@@ -9,7 +9,7 @@ import type { RequestTransport } from "./transport.ts";
 
 type Snapshot = ReturnType<ReturnType<typeof sharingAdapter>["snapshot"]>;
 const DAY = 24 * 3600_000;
-/** So often somebody approved the same before, within a day, until the request offers a share. */
+/** So often somebody approved the same before, within a week, until the request offers a share. */
 const ASKED_BEFORE = 2;
 
 /**
@@ -49,7 +49,7 @@ function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snaps
         WHERE p.closed='consumed' AND p.closed_at>? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
           AND json_extract(p.frozen,'$.target')=? AND json_extract(p.frozen,'$.origin.principal')=?
           AND json_extract(a.decision,'$.leaf')=? AND json_extract(a.decision,'$.action')='approve'`,
-      now - DAY,
+      now - 7 * DAY,
       origin.caller,
       op,
       target,

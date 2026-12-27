@@ -44,7 +44,7 @@ To start while machines are offline, name each one: `"acceptOffline":["<machine 
 
 ## Shares that ask one person
 
-A share with one approval, a passkey check of ten minutes or longer, or both has none of the limits below. An approval that you give for a longer time does not depend on your passkey login afterwards.
+A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start. A request from before keeps its page. Sharing by a call still asks one person as before. So does what [the next section](combined-approvals.md#what-a-share-can-do-then) lists as refused, or as something for an owner.
 
 <!-- The move ends here. -->
 
@@ -93,7 +93,7 @@ In a terminal, `kitshn requests read` prints all of it, and [an approval covers 
 
 If you cannot approve a request, you get no message about it. You can still open it and deny it, and the page says why.
 
-**The same request again and again.** When somebody asks for the same operation on the same card for the third time within a day, and you approved it before, the request offers **Give access for a while…**. It opens a small share for this caller, this card and this operation, for 15 minutes, an hour or a day. Read first how far it goes: one for commands covers any command there. You can end it in the access list of the card. Whoever else has to approve is still asked.
+**The same request again and again.** When somebody asks for the same operation on the same card for the third time within a week, and you approved it before, the request offers **Give access for a while…**. It opens a small share for this caller, this card and this operation, for 15 minutes, an hour or a day. Read first how far it goes: one for commands covers any command there. You can end it in the access list of the card. Whoever else has to approve is still asked.
 
 If a share asks for a recent passkey, an approval waits no longer than the passkey login of whoever asked or approved counts: ten minutes. Send the request again to renew it.
 

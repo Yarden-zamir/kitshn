@@ -41,7 +41,7 @@ export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
 const Stored = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({ state: Schema.Literal("starting"), by: Schema.String, readyAt: Schema.Int }),
-    Schema.Struct({ state: Schema.Literals(["on", "off"]) }),
+    Schema.Struct({ state: Schema.Literals(["on", "off"]), since: Schema.optionalKey(Schema.Int) }),
   ]),
 );
 type Stored = typeof Stored.Type;
@@ -59,6 +59,12 @@ function stored(sql: SqlStorage): Stored {
 const store = (sql: SqlStorage, value: Stored) => putMeta(sql, IDENTITY_SWITCH_KEY, encode(value));
 
 export const identitySwitchedOn = (sql: SqlStorage) => identityEnabled(sql) && stored(sql).state === "on";
+
+/** An ordinary request from after this time never keeps another one with the ordinary requests. */
+export function switchedOnAt(sql: SqlStorage): number {
+  const now = stored(sql);
+  return (now.state === "on" && now.since) || Number.MAX_SAFE_INTEGER;
+}
 
 /** When a started activation can complete, for the alarm. */
 export function identitySwitchDue(sql: SqlStorage): number | null {
@@ -198,7 +204,7 @@ async function start(
     // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
     const readyAt = beginProjectionDrain(sql, now, true);
     if (identityEnabled(sql) && projectionReady(sql, now)) {
-      store(sql, { state: "on" });
+      store(sql, { state: "on", since: now });
       record(sql, member, "Turned on combined approvals and trusted devices", now);
     } else {
       store(sql, { state: "starting", by: member, readyAt });
@@ -316,7 +322,7 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {
-      store(sql, { state: "on" });
+      store(sql, { state: "on", since: now });
       record(sql, by, "Turned on combined approvals and trusted devices", now);
     });
   }

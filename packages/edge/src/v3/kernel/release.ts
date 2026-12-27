@@ -98,6 +98,7 @@ import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
+import { type DeployRequests, lender, lends } from "./operation-requests.ts";
 import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
@@ -116,6 +117,7 @@ import {
   askableVerdict,
   cardLabel,
   commit,
+  askedBefore,
   gateDeployEnsure,
   refusal,
   PAUSED_MESSAGE,
@@ -219,6 +221,8 @@ interface Plan {
   /** Set when it went live: it has an address to verify, and its caller may remove what an older move left. */
   finishes?: boolean;
   requirements: Requirement[];
+  /** What of it the approver of a page lends: its new address. The first requirement is the page itself. */
+  lent?: Requirement[];
   /** What it started on: an ordinary approval, or a request through combined approvals. The start used it up. */
   approvalId: AskId | null;
   combinedId?: string;
@@ -226,6 +230,24 @@ interface Plan {
   events?: readonly BroughtEvent[];
   preview: boolean;
   repoId: string | null;
+}
+/** The zones that nobody but the approver of this page has to give. `[]`: somebody else decides about them. */
+function lentBy(
+  graph: Graph,
+  caller: MemberId,
+  several: DeployRequests,
+  page: Requirement,
+  zones: readonly Requirement[],
+): Requirement[] {
+  const readers = several.readers(caller, [page]) ?? [];
+  if (new Set(readers).size !== 1) return [];
+  const now = Date.now();
+  const may = lender(graph, caller, readers);
+  return zones.filter(
+    (need) =>
+      evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict !== "run" &&
+      lends(may, graph, need, now),
+  );
 }
 interface ReleaseConfig extends DeployPluginConfig {
   readonly landEvents?: (
@@ -750,7 +772,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
     const covered = () =>
       askableVerdict(graph, asker, plan.requirements, plan.askable ?? [], now).verdict !== "refuse" ||
-      !!config.combined?.()?.readers(caller.memberId, plan.requirements);
+      // Its address is there now, and nobody has to lend it again.
+      !!config
+        .combined?.()
+        ?.readers(caller.memberId, plan.lent ? plan.requirements.slice(0, 1) : plan.requirements);
     if (!(row.current ? covered() : holds(plan.combinedId!))) changed();
     return false;
   }
@@ -1102,13 +1127,38 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
-    const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
-    const rule = askableVerdict(graph, asker, requirements, page ? askable : [], Date.now());
+    const ruleWith = (passkey: boolean) =>
+      askableVerdict(
+        graph,
+        { caller: caller.memberId, passkey },
+        requirements,
+        page ? askable : [],
+        Date.now(),
+      );
+    const rule = ruleWith(caller.passkey ?? false);
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
-    const combined =
-      rests.size > 0 || (rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps)
-        ? several
-        : null;
+    const missing = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
+    // The approval of a new page also covers its first files, and one for a day its next versions.
+    const covers = () =>
+      page &&
+      id !== undefined &&
+      pageConsent(
+        sql,
+        graph,
+        { memberId: caller.memberId, passkey: caller.passkey ?? false },
+        { cardId, requestId: id, addresses: pageAddresses(hostnames, library), requirements, askable },
+        Date.now(),
+      ) !== null;
+    // This request knows no login, so a share that also needs a passkey keeps the request from before.
+    const asks =
+      rule.verdict !== "run" &&
+      ruleWith(false).verdict === "ask" &&
+      !askedBefore(sql, caller.memberId, OP, cardId) &&
+      !covers();
+    const combined = rests.size > 0 || missing || asks ? several : null;
+    // One approver of a page who can give its new address too is enough, so nobody of another share is asked.
+    const lent = page && asks && several ? lentBy(graph, caller.memberId, several, need, askable) : [];
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =
       // The request of a release knows no login, so nobody can verify in it.
@@ -1120,15 +1170,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         requirements.push(each);
       }
     brought?.check();
-    if (combined && !combined.readers(caller.memberId, requirements)) {
-      const missing = requirements
+    const asked = requirements.filter((each) => !lent.includes(each));
+    if (combined && !combined.readers(caller.memberId, asked)) {
+      const missing = asked
         .filter((each) => !combined.readers(caller.memberId, [each]))
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
       throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
     }
-    const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
     if (library && manifest.files.length > 1)
       throw new PluginError(
         "invalid",
@@ -1179,6 +1229,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       artifactDigest,
       roomId: card.roomId,
       requirements,
+      ...(lent.length > 0 ? { lent } : {}),
       approvalId: null,
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
@@ -1380,8 +1431,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const gated = combined.gate(caller, {
         op: OP,
         hash,
-        requirements,
-        deploys: { cardId },
+        requirements: asked,
+        deploys: { cardId, lent },
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
         ...(brought?.count ? { found: RUNS_STAY } : {}),

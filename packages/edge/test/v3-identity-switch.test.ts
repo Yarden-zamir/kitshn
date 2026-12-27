@@ -7,7 +7,9 @@ import {
   dropManifest,
   line,
   type AskDecision,
+  type AskId,
   type MemberId,
+  type RequestView,
   type SiteDrop,
 } from "@kitshn/core";
 import { canonicalJson } from "@kitshn/core/client";
@@ -20,6 +22,7 @@ import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3
 import {
   addMemberEdge,
   deleteWire,
+  getAsk,
   getMeta,
   identityEnabled,
   leafIdOf,
@@ -142,7 +145,8 @@ async function fixture(object: object, state: DurableObjectState) {
     const passkey = path.startsWith("/op/passkey/");
     const token = await accessToken(passkey ? "step" : "admin", claims, {
       issuedAt: Math.floor(Date.now() / 1000) - age,
-      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      // An approval never outlives the login that gave it.
+      expiresAt: Math.floor(Date.now() / 1000) + (passkey ? 600 : 3600),
     });
     return worker.fetch(
       new Request(origin + path, {
@@ -156,7 +160,55 @@ async function fixture(object: object, state: DurableObjectState) {
       bindings,
     );
   };
-  const op = async (name: string, input: unknown, { passkey = true, person = "owner", age = 0 } = {}) =>
+  const cookies = new Map<string, string>();
+  /** The page of a request in the new system, with a login of its own. */
+  const identity = async (person: string, path: string, body: object) => {
+    const post = (to: string, content: object, cookie?: string) =>
+      fetchAs(person, to, {
+        method: "POST",
+        body: JSON.stringify(content),
+        headers: { origin, ...(cookie && { cookie }) },
+      });
+    if (!cookies.has(person)) {
+      const login = await post("/api/identity/capabilities", { version: 1 });
+      cookies.set(person, login.headers.get("set-cookie")!.split(";")[0]!);
+    }
+    return post(path, body, cookies.get(person)!);
+  };
+  const view = async (person: string, id: string) =>
+    (
+      await (
+        await identity(person, "/api/identity/inbox", { opened: id })
+      ).json<{ requests?: RequestView[] }>()
+    ).requests?.find((each) => each.id === id);
+  /** Says yes to a request in the new system, and verifies where it has to. null: it is an ordinary request. */
+  const answersNew = async (person: string, passkey: boolean, askId: string): Promise<Answer | null> => {
+    if (getAsk(sql, askId as AskId)) return null;
+    const refused = { ok: false, error: { code: "refused", message: "Not for them." } } as const;
+    const row = (await view(person, askId))?.rows.find(({ actions }) => actions.includes("approve"));
+    if (!row) return refused;
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const { requirements = [] } = await (
+      await identity(person, "/api/identity/requirements", { response })
+    ).json<{ requirements?: { id: string }[] }>();
+    let said = await identity(person, "/api/identity/respond", { response });
+    if (said.status === 409 && requirements[0] && passkey) {
+      const challenge = { response, requirement: requirements[0].id, purpose: "access" };
+      const { nonce } = await (
+        await identity(person, "/api/identity/challenge", challenge)
+      ).json<{ nonce: string }>();
+      await identity(person, "/op/passkey/identity/respond", { ...challenge, nonce });
+      // The page then sends its answer again.
+      said = await identity(person, "/api/identity/respond", { response });
+    }
+    return said.ok ? { ok: true, data: {} as IdentityStatus } : refused;
+  };
+  const op = async (
+    name: string,
+    input: unknown,
+    { passkey = true, person = "owner", age = 0 } = {},
+  ): Promise<Answer> =>
+    (name === "ask.answer" ? await answersNew(person, passkey, (input as { askId: string }).askId) : null) ??
     (
       await fetchAs(
         person,
@@ -195,6 +247,7 @@ async function fixture(object: object, state: DurableObjectState) {
     storage: state.storage,
     op,
     status,
+    view,
     fetchAs,
     advance: (ms: number) => {
       offset += ms;
@@ -621,10 +674,11 @@ scenario("an approver's passkey counts for ten minutes on a combined Wire", asyn
   // The old answer runs nothing, and the bot asks again.
   expect(await approvedAfter("Shed", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 
-  // An older Wire asks for the passkey once, at the answer.
+  // An older Wire that needs a passkey counts for ten minutes as well.
   f.share({ id: "sam", delete: true });
   putWire(f.sql, { ...admin, ...wire, id: "sam", needsPasskey: true });
-  expect(await approvedAfter("Path", 11 * MINUTE)).toMatchObject({ ok: true });
+  expect(await approvedAfter("Path", 9 * MINUTE)).toMatchObject({ ok: true });
+  expect(await approvedAfter("Hut", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
 scenario("a caller's passkey counts for ten minutes, and a later one renews it", async (f) => {
@@ -826,7 +880,7 @@ scenario("Undo brings back the last recipient, also one that never got every app
   expect(f.shares()).toHaveLength(1);
 });
 
-scenario("a first deploy keeps what a lasting approval chose after its login is old", async (f) => {
+scenario("a first deploy asks again once the passkey of its approver is old", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
@@ -843,19 +897,15 @@ scenario("a first deploy keeps what a lasting approval chose after its login is 
       },
       { person: "bot", passkey: false },
     );
-  const answer = {
-    ...approve(await deploy()),
-    duration: "forever",
-    targetScope: "room",
-    opScope: "level",
-    wires: [],
-  };
-  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  const first = approve(await deploy());
+  expect(await f.op("ask.answer", first, { person: "sam" })).toMatchObject({ ok: true });
   f.advance(11 * MINUTE);
+  expect((await deploy()).ok).toBe(false);
+  const again = await deploy();
+  expect(again, JSON.stringify(again)).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(approve(again).askId).not.toBe(first.askId);
+  expect(await f.op("ask.answer", approve(again), { person: "sam" })).toMatchObject({ ok: true });
   expect(await deploy()).toMatchObject({ ok: true, data: { created: true } });
-  expect(f.sql.exec("SELECT who FROM wires WHERE target_id='app-x' AND who='everyone'").toArray()).toEqual(
-    [],
-  );
 });
 
 scenario(
@@ -891,7 +941,7 @@ scenario(
     expect(await next(unused.askId)).toMatchObject({ kind: "retryExact" });
     f.advance(11 * MINUTE);
     expect(await states("staged")).toEqual(["staging"]);
-    expect(await next(unused.askId)).toEqual({ kind: "stop", reason: "expired" });
+    expect(await next(unused.askId)).toEqual({ kind: "resubmit", reason: "changed" });
     // Retrying makes a new Ask instead of running on the old approval.
     expect(approve(await start("unused")).askId).not.toBe(unused.askId);
   },
@@ -1101,20 +1151,20 @@ scenario("an approver reads what a change does to combined access, and approves 
   const asked = [];
   for (const [name, input, effect] of cases) {
     const answer = approve(await f.op(name, input, { person: "sam", passkey: false }));
-    const { effects } = await (
-      await f.fetchAs("owner", `/api/asks/${answer.askId}`)
-    ).json<{ effects: string[] }>();
-    expect(effects, name).toContain(effect);
+    expect((await f.view("owner", answer.askId))!.effects, name).toContain(effect);
     asked.push(answer);
   }
   // The same access now needs another login, so no approver saw these terms.
   f.advance(1);
   share(5);
-  for (const answer of asked)
-    expect(await f.op("ask.answer", answer)).toMatchObject({
-      ok: false,
-      error: { message: expect.stringMatching(/decides on changed/) },
-    });
+  for (const [at, answer] of asked.entries()) {
+    await f.op("ask.answer", answer);
+    const [name, input] = cases[at]!;
+    const again = await f.op(name, input, { person: "sam", passkey: false });
+    // It runs nothing on that yes, and asks again with the new terms.
+    expect.soft(approve(again).askId, name).not.toBe(answer.askId);
+    expect.soft((await f.view("owner", approve(again).askId))?.effects.join(), name).toContain("last 5 min");
+  }
 });
 
 scenario("an approver reads how long combined access lasts, and all of what Undo gives back", async (f) => {
@@ -1136,8 +1186,12 @@ scenario("an approver reads how long combined access lasts, and all of what Undo
   );
   const decisionOf = async (name: string, input: object) => {
     const { askId } = approve(await f.op(name, input, { person: "sam", passkey: false }));
-    const view = await f.fetchAs("owner", `/api/asks/${askId}`);
-    return (await view.json<{ decision: AskDecision }>()).decision;
+    const seen = await f.view("owner", askId);
+    // An Undo that gives a share back still asks one person in the old way.
+    if (!seen)
+      return (await (await f.fetchAs("owner", `/api/asks/${askId}`)).json<{ decision: AskDecision }>())
+        .decision;
+    return seen.decision as AskDecision;
   };
   // Both shares name the owner first. The one of the garden still asks for less than the one that Bob holds.
   expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "garden" })).toMatchObject({

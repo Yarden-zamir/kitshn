@@ -3429,7 +3429,7 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     expect(await f.as({ memberId: "everyone" }, "site.approvals", { cardId })).toMatchObject({ ok: false });
   });
 
-  scenario("one approver on an ordinary share opens no webhook, as on main", async (f) => {
+  scenario("one approver on an ordinary share opens a webhook, as several do", async (f) => {
     await ready(f);
     f.unshare();
     f.grant("garden", "bot", { asks: "jo" });
@@ -3438,8 +3438,8 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
     expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
     expect(await set(f, only)).toMatchObject({ ok: true });
-    expect(stored(f).inbound.ci).not.toHaveProperty("approval");
-    expect(await calls(f)).toBe(false);
+    expect(stored(f).inbound.ci).toMatchObject({ approval: askId });
+    expect(await calls(f)).toBe(true);
   });
 
   const release = async (f: Fixture, config: object, who = "bot") => {
@@ -4561,7 +4561,7 @@ describe("what the buttons of a Site keep to", () => {
       );
     const send = () => as("release.deploy", { cardId, manifest });
     let answer = await send();
-    if (answer.askId && !answer.identityRequest) {
+    if (answer.askId) {
       const yes = {
         askId: answer.askId,
         answer: "approve",
@@ -6762,9 +6762,7 @@ describe("what the page of a request shows without a tap", () => {
     f.shareWith("bot", { id: "bot-box", targetId: "box", level: "control" });
     f.shareWith("bot", { id: "bot-vault", targetId: "vault", level: "control" });
     const asked = await f.op("bot", "actions.configure", { cardId: "nas", actions: { every, hand } });
-    expect(without((await f.op("owner", "ask.read", { askId: asked.askId })).data.decision)).toMatch(
-      /every key of vault/,
-    );
+    expect(without((await f.view("owner", asked.askId!))!.decision)).toMatch(/every key of vault/);
   });
   scenario("the page says somewhere who can start an Action that also runs by itself", async (f) => {
     nas(f);
