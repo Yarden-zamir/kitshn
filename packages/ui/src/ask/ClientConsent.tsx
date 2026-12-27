@@ -228,7 +228,12 @@ function Request({
               }
             />
           ))}
-          {!review.targets.length && <p>No app Cards are available.</p>}
+          {!review.targets.length && (
+            <p>
+              No app Cards are available. If your share needs several approvals, an owner can connect the app,
+              or somebody whose share asks one person at most.
+            </p>
+          )}
         </div>
       </section>
       <Choice
