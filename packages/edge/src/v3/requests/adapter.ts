@@ -10,8 +10,8 @@ import type { Refusal } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
-import { type Ending, randomId, type Sessions, allow, Refused, steady } from "../identity/session.ts";
-import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
+import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
+import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
   Actor,
@@ -481,25 +481,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   }
   /** For many requests in one look: what the page says of each login that sent some of them. */
   const logins = new Map<string, NonNullable<RequestView["login"]>>();
-  function bound(call: Call, continuation?: string) {
-    if (identity.memberId !== EVERYONE_MEMBER_ID) {
-      steady(!continuation);
-      return call;
-    }
-    steady(continuation && !call.command);
-    return { ...call, argsHash: fingerprint(call.argsHash, continuation) };
-  }
-  const originOf = (call: Call) =>
-    authority.source().origin(identity, s.auth.installation, bound(call, call.continuation));
+  const originOf = (call: Call) => authority.source().origin(identity, s.auth.installation, call);
   /** `repeats`: only for a request that is there already. */
   function start(call: Call, id?: string, repeats = false) {
     return s.store.transactionSync(() => {
       const { source, actor } = context();
       const now = s.now();
-      const anonymous = identity.memberId === EVERYONE_MEMBER_ID;
-      const continuation =
-        anonymous && !id && call.continuation === undefined ? randomId() : call.continuation;
-      let origin = source.origin(identity, s.auth.installation, bound(call, continuation));
+      let origin = source.origin(identity, s.auth.installation, call);
       const ref = origin.reference;
       if (ref.kind === "command") {
         const link = s.sql
@@ -515,7 +503,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       const open = requests.pending(call.op, origin, now);
       if (open && (id === undefined || id === open.id)) ({ id, origin } = open);
       if (id === undefined) {
-        steady(call.continuation === undefined);
         id = crypto.randomUUID();
         const locator = { id, op: call.op, origin };
         const operation = kernel.operation({ ...locator, scope: source.scope });
@@ -580,7 +567,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         ...result,
         /** Whether the request ID of this command finds the request. */
         named: ref.kind === "command" && canonicalJson(origin.reference) === canonicalJson(ref),
-        ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
   }

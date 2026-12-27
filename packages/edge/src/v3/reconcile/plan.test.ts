@@ -733,6 +733,8 @@ describe("the /public/op path of the admin host", () => {
     expect(admin([wire("a", { room: "work" }, "alice", { level: "control", asks: "bob" })])).toEqual([]);
     expect(admin([wire("e", { card: "site" }, "everyone")])).toEqual([]);
     expect(admin([wire("a", { card: "site" }, "ci", { level: "use", asks: "everyone" })])).toEqual([]);
+    // Whoever asks has to sign in, so this share needs no open address.
+    expect(admin([wire("e", { card: "site" }, "everyone", { level: "use", asks: "bob" })])).toEqual([]);
     expect(admin([wire("e", { card: "site" }, "everyone", { level: "use", needsPasskey: true })])).toEqual(
       [],
     );

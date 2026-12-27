@@ -557,7 +557,8 @@ export function freshPasskeyPolicy(
 /**
  * Whether the graph opens `/public/op` to a visitor with no login: an active `everyone` Wire above `view` or with an
  * `ops` list. A full-level `view` Wire needs no op: it opens the hostname of its card through `compileAccess`. A
- * passkey Wire of `everyone` opens nothing, because only a person proves a passkey. `lockdown` opens nothing.
+ * passkey Wire of `everyone` opens nothing, because only a person proves a passkey. Nor does one with an approval:
+ * whoever asks has to sign in. `lockdown` opens nothing.
  */
 export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode): boolean {
   if (pauseMode === "lockdown") return false;
@@ -566,6 +567,7 @@ export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode):
       isActive(wire, now) &&
       leavesOf(graph, wire.who).has(EVERYONE_MEMBER_ID) &&
       !wire.needsPasskey &&
+      wire.asks === null &&
       (atLeast(wire.level, "use") || wire.ops !== null),
   );
 }

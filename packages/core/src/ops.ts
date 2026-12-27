@@ -1113,7 +1113,6 @@ export type OpResult<K extends OpName> =
   | {
       readonly ok: false;
       readonly askId: AskIdType;
-      readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
   | { readonly ok: false; readonly error: OpError };
