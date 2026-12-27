@@ -531,7 +531,10 @@ export function gateSeveral(
   // Also where the caller holds it: the approvers give it.
   if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
-  const people = peopleFor(maintenance.readers, graph, caller.memberId, { ...call, gives }, s.now());
+  /** A call without a login cannot verify, so it looks first at the shares that need no passkey. */
+  const ask: typeof maintenance.readers = (who, needs, at, gains, given, owner) =>
+    maintenance.readers(who, needs, at, gains, given, owner, !hooks.login);
+  const people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   let { readers } = people;
   let instead: MemberId | undefined;
   // One owner is enough, where no single person of the shares can give it.
@@ -539,9 +542,7 @@ export function gateSeveral(
     instead = maintenance
       .owners(s.now())
       .find(
-        (owner) =>
-          maintenance.readers(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)
-            ?.length === 1,
+        (owner) => ask(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)?.length === 1,
       );
     readers = instead ? [instead] : [];
   } else if (people.lent.length > 0)
