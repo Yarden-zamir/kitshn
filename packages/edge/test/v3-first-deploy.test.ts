@@ -157,6 +157,29 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     expect(await appOf(object)).toEqual(CLOSED);
   });
 
+  it("ends the older request also where the limit of an hour refuses the newer one", async () => {
+    const object = await seed();
+    const first = await asked(object);
+    await inDb(
+      object,
+      (sql) =>
+        void sql.exec(
+          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60)
+           INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+           SELECT 'taken-'||i,caller,shape,target,'{}','taken-'||i,approver,'denied',created_at,expires_at FROM asks,n WHERE id=?`,
+          first,
+        ),
+    );
+    // The same request again is no new one.
+    expect(await asked(object)).toBe(first);
+    expect(await deploy(object, { hostnames: ["new.example.com"] })).toMatchObject({
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining("60 new requests in the last hour") },
+    });
+    expect(await respond(object, first)).toMatchObject({ ok: false });
+    expect(await appOf(object)).toBeNull();
+  });
+
   it("deploys at once with lasting access and no earlier answer, and redeploys the app at once", async () => {
     const object = await seed();
     await allowRepo(object);

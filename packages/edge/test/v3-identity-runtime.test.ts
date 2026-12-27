@@ -249,6 +249,19 @@ scenario("a share with two approvals shares and removes a share, as its review s
     const review = await (await sam.post("sharing/review", proposal)).json();
     const commit = async () =>
       (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
+    // The limit of an hour holds for a share as well, and the same review goes on after it.
+    f.sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60)
+       INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+       SELECT 'often-'||i,'sam','room.rename','room:garden','{}','often-'||i,'owner','denied',?,? FROM n`,
+      Date.now(),
+      Date.now(),
+    );
+    expect(await commit()).toMatchObject({
+      state: "stale",
+      error: { message: expect.stringContaining("60 new requests in the last hour") },
+    });
+    f.sql.exec("DELETE FROM asks WHERE id LIKE 'often-%'");
     const { state, parent } = await commit();
     expect(state).toBe("pending");
     for (const person of [f.admin, jo]) {
