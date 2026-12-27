@@ -1,5 +1,5 @@
 import { dailyLimit } from "../plan-limit.ts";
-import { temporary } from "./temporary.ts";
+import { offer } from "./offer.ts";
 import { IDENTITY_PREFIX, PROOF_PREFIX } from "../kernel/router.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
@@ -400,11 +400,9 @@ export async function identityHttp(
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
     await requests?.prepare?.();
     actor = s.current(actor.id);
-    if (!passkey && path === "temporary") {
+    if (!passkey && path === "offer") {
       allow(requests, { reason: "switched-off" });
-      const result = await temporary(s, actor, requests, body);
-      if (body.action === "commit") changed();
-      return json(result);
+      return json(await offer(s, actor, requests, body));
     }
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });

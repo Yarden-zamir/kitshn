@@ -7,15 +7,15 @@ import {
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity, Refusal, SignedOut } from "../ask/identity.ts";
+import { check, type Identity, Refusal, SignedOut } from "./identity.ts";
 import {
   matchesSource,
   type IdentityReview,
   type IdentitySharing,
   type Proposal,
 } from "./identity-sharing.ts";
-import type { RoomsSnapshot } from "./source.ts";
-import type { ReadAccess } from "./sharing.ts";
+import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { ReadAccess } from "../rooms/sharing.ts";
 
 type Snapshot = Pick<
   IdentitySharing,
@@ -176,7 +176,10 @@ export class SharingClient {
     };
   }
 
-  editor(snapshot: Snapshot, signal: AbortSignal): IdentitySharing {
+  editor<S extends Pick<Snapshot, "viewer" | "revision" | "extendedWrites" | "manageTrust">>(
+    snapshot: S,
+    signal: AbortSignal,
+  ): S & Pick<IdentitySharing, "review" | "commit" | "status"> {
     const allowed = (p: Proposal) =>
       check(
         snapshot.extendedWrites &&

@@ -32,6 +32,8 @@ export interface Described {
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {
   identity: Identity;
+  /** The Member itself asked. Missing: something that may do less asked for it, or kitshn does not know. */
+  asItself?: true;
   review: Described;
   run?: Omit<Run, "attempt">;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */

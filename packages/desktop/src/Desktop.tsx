@@ -1,5 +1,4 @@
 import { plain, RequestText } from "../../ui/src/ask/RequestText.tsx";
-import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -273,12 +272,6 @@ function Connection({
             <br />
             {account.origin}
           </p>
-          <TemporaryAccess
-            account={account}
-            snapshot={snapshot}
-            changed={() => void run({ type: "refresh" })}
-            send={(body) => invoke("temporary", { id: account.id, version: account.version, body })}
-          />
           <details>
             <summary>
               <Icon name="key" /> Verify on this device

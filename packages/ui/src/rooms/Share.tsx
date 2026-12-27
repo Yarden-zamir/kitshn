@@ -43,7 +43,7 @@ import {
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
-import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 

@@ -12,7 +12,7 @@ import {
   type CheckProvider,
   type IdentitySharing,
   type Trust,
-} from "./identity-sharing.ts";
+} from "../ask/identity-sharing.ts";
 import "./share.css";
 import { useDraftHold } from "../lib/reload.ts";
 
