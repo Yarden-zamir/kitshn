@@ -403,8 +403,15 @@ inside("each request that the login of a person starts names that login", async 
   const { login, plugins } = await signedIn(storage);
   const registry = plainRegistry(storage);
   const started = new Map<string, unknown>();
+  // The samples of these end in the past, or name nobody of this map.
+  const access = { targetKind: "card", targetId: "c1", level: "view", ops: null, endsAt: null } as const;
+  const conditions = { asks: null, needsPasskey: false };
+  const live: Record<string, object> = {
+    "wire.share": { ...access, ...conditions, who: [{ memberId: "alice" }] },
+    "wire.set": { ...access, ...conditions, wireId: null, who: "alice" },
+  };
   for (const name of Object.keys(contracts(storage).all)) {
-    const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
+    const input = live[name] ?? inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
     await call(storage, name, input, "sam", NO_ASK_HINT, { ...plugins, login, registry });
     const rows = sql
       .exec<{ op: string; by: string | null }>(
@@ -723,6 +730,18 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
         asks: "owner",
         needsPasskey: false,
       });
+      // The one of the sample keeps the owner in, so kitshn asks nobody about it.
+      putWire(sql, {
+        id: "spare",
+        who: "alice",
+        targetKind: "room",
+        targetId: "r1",
+        level: "view",
+        ops: null,
+        endsAt: null,
+        asks: null,
+        needsPasskey: false,
+      });
       const more: Record<string, object> = {
         ...inputs,
         "change.undo": { changeId: (result.data as { changeId: string }).changeId },
@@ -741,7 +760,7 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
           endsAt: null,
         },
         "wire.share": { ...samples["wire.share"], endsAt: null },
-        "wire.delete": { wireId: "admin" },
+        "wire.delete": { wireId: "spare" },
       };
       const { login, plugins } = await signedIn(storage);
       const registry = plainRegistry(storage);

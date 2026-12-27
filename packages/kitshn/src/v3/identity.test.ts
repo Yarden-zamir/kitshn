@@ -561,6 +561,12 @@ it("reads a request with all that its page shows", async () => {
   });
   expect(service).toContain('  The command:\n    | sh -c "serve --all"\n  How it runs:\n    Port · 8080');
 
+  const app = { host: "assistant.example.com", by: "Dana", you: false, ends: true };
+  expect(await read({ app })).toContain("A connected app asks, on assistant.example.com, connected by Dana.");
+  expect(await read({ app: { ...app, host: null, you: true } })).toContain(
+    "A connected app asks, on this computer, connected by you.",
+  );
+
   const deploy = await read({
     op: "deploy.start",
     text: "deploy the app",

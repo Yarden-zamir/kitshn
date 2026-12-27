@@ -45,7 +45,13 @@ import {
   REQUEST_HISTORY_REPAIR,
 } from "./request-schema.ts";
 import { storageKey } from "./cost.ts";
-import { appRequestsEnd, OAUTH_ADDITIONS, OAUTH_TABLES, OLD_OAUTH_TABLES } from "./oauth-schema.ts";
+import {
+  APP_REQUESTS_OF_SEVERAL,
+  appRequestsEnd,
+  OAUTH_ADDITIONS,
+  OAUTH_TABLES,
+  OLD_OAUTH_TABLES,
+} from "./oauth-schema.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -798,6 +804,8 @@ function checkIdentitySchema(sql: SqlStorage) {
       "request_history_close",
       "request_history_delete",
       "past_request_delete",
+      "oauth_connection_ends_several",
+      "oauth_connection_goes_several",
     ])
       // Drain the cursor before workerd commits its transaction.
       sql.exec("EXPLAIN DROP TRIGGER " + trigger).toArray();
@@ -1132,6 +1140,10 @@ export const ADDITIONS: readonly Addition[] = [
   LOGIN_NAME,
   REQUEST_HISTORY_ADDITION,
   PAST_REQUESTS_ADDITION,
+  {
+    when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_parents'",
+    run: APP_REQUESTS_OF_SEVERAL,
+  },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.

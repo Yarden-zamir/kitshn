@@ -127,6 +127,15 @@ export const RequestView = Schema.Struct({
   target: Schema.String,
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** A connected app asks (`AskingApp`). */
+  app: Schema.optionalKey(
+    Schema.Struct({
+      host: Schema.NullOr(Schema.String),
+      by: Schema.NullOr(Schema.String),
+      you: Schema.Boolean,
+      ends: Schema.Boolean,
+    }),
+  ),
   /** The person whose name it has said that they did not send it. */
   disowned: Schema.optionalKey(Schema.Literal(true)),
   /** A Pause ended it before it ran. Its state is `stale`, which an older reader knows. */

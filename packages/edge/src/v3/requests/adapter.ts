@@ -702,9 +702,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
     /** The request on which exactly this call ran within a day, if its people could still approve it. */
     ran(call: Call) {
-      const id = requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000);
+      const id = this.used(call);
       return id !== null && requests.holds(id, s.now()) ? id : null;
     },
+    /** The same, whoever could approve it now. A share changes who can. */
+    used: (call: Call) => requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000),
     issueProof,
     take: (id: string) => requests.take(id, s.now()),
     submitProof,

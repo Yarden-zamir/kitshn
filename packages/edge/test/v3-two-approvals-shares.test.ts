@@ -56,9 +56,8 @@ scenario("what a share by several people needs", async (f) => {
     share: await f.op("bot", "wire.share", share),
     set: await f.op("bot", "wire.set", { ...wire, wireId: null, who: "kim" }),
   };
-  for (const { ok, askId } of Object.values(answers)) expect([ok, askId]).toEqual([false, undefined]);
-  expect(answers.share.error?.message).toContain("Ask an owner to share this.");
-  expect(answers.set.error?.message).toContain("Make this change in the map.");
+  for (const { ok, askId, identityRequest } of Object.values(answers))
+    expect([ok, askId, identityRequest]).toEqual([false, expect.any(String), true]);
   // One approver, with combined approvals on, works as without them.
   putWire(f.sql, {
     id: "one",
@@ -129,8 +128,14 @@ scenario("decides at the approval whether it makes the share, and says it when i
   ).toMatchObject({ ok: true });
 });
 
-scenario("an app reaches no request of several people, whatever share it holds", async (f) => {
+scenario("a request of an app says who asks, and ends with its connection", async (f) => {
   putMember(f.sql, { kind: "leaf", id: "client", verifier: "oauth", externalId: "client", body: {} });
+  f.sql.exec(
+    `INSERT INTO oauth_connections (id, client_id, client_name, redirect_host, member_id, granted_by, state, generation, refresh_hash, renewed_at, created_at, expires_at)
+     VALUES ('connection', 'client', 'App', 'app.example', 'client', 'owner', 'connected', 1, ?, 1, 1, ?)`,
+    "b".repeat(64),
+    Date.now() + 86_400_000,
+  );
   f.share([...TWO], { who: "client" });
   const wire = {
     targetKind: "card",
@@ -153,11 +158,32 @@ scenario("an app reaches no request of several people, whatever share it holds",
       { ...wire, wireId: null, who: "client", level: "control" },
     ],
   };
-  // One more call of an app needs a look here: such a request also has to end with the connection and say who asks.
+  // One more call of an app needs a look here: its request has to do both too.
   expect(Object.keys(calls).sort()).toEqual([...APP_OPS].sort());
   for (const [op, inputs] of Object.entries(calls))
     for (const input of inputs) await f.as({ memberId: "client" }, op, input);
-  expect(f.sql.exec("SELECT id FROM request_parents").toArray()).toEqual([]);
+  const asked = () =>
+    f.sql
+      .exec<{ id: string }>("SELECT id FROM request_parents ORDER BY id")
+      .toArray()
+      .map(({ id }) => id);
+  const open = asked();
+  expect(open).toHaveLength(4);
+  for (const id of open) {
+    const app = { host: "app.example", by: "owner", you: true, ends: true };
+    expect((await f.view("owner", id))?.app).toEqual(app);
+    // jo may not end it.
+    expect((await f.view("jo", id))?.app).toMatchObject({ host: "app.example", you: false, ends: false });
+    await f.approve("owner", id);
+  }
+  expect(await f.op("owner", "oauth.disconnect", { memberId: "client" })).toMatchObject({ ok: true });
+  const shares = f.sql.exec("SELECT id FROM wires ORDER BY id").toArray();
+  for (const id of open) {
+    expect((await f.view("jo", id))?.state ?? "stale").toBe("stale");
+    await f.approve("jo", id).catch(() => {});
+  }
+  await f.settle();
+  expect(f.sql.exec("SELECT id FROM wires ORDER BY id").toArray()).toEqual(shares);
 });
 
 scenario("every page of several people hides the address in the name of the caller", async (f) => {
@@ -239,7 +265,7 @@ scenario("whoever may only delete Members reads no address where an account ends
   f.grant("kitshn", "bot", { id: "bots", ops: ["member.delete"], asks: "kim" });
   const asked = await f.op("bot", "member.delete", { memberId: "both" });
   expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-  const page = await (await f.page("kim", asked.askId!)).text();
+  const page = JSON.stringify(await f.view("kim", asked.askId!));
   expect(page).toContain("then count as two people");
   expect(page).not.toContain("@");
 });

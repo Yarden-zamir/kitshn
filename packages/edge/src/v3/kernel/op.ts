@@ -10,7 +10,13 @@ import { askPerson, isPerson } from "./person-gate.ts";
 import { switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
-import { isDeploy, isLocalCall, operationReference, type LocalCall } from "./operation-references.ts";
+import {
+  isDeploy,
+  isLocalCall,
+  isShareCall,
+  operationReference,
+  type LocalCall,
+} from "./operation-references.ts";
 import {
   OtherMap,
   gateSeveral,
@@ -140,6 +146,7 @@ import {
   childrenOf,
   kernelOps,
   kernelAskContext,
+  getWire,
   kernelRequirements,
   lookOps,
   lookLevel,
@@ -387,7 +394,7 @@ import {
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
 import { computerForAnHour, connectedAgain, keepAskReasons } from "./same-computer.ts";
 import { actionRunNeeds } from "./action-needs.ts";
-import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { ANOTHER_SHARE, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
@@ -1389,6 +1396,50 @@ export function machineMember(
   return member;
 }
 
+/** Whether the caller sees this share, or could take it away. */
+function mayKnow(
+  sql: SqlStorage,
+  graph: Graph,
+  { memberId, passkey }: Caller,
+  wireId: WireId,
+  op: "wire.set" | "wire.delete",
+  now: number,
+): boolean {
+  const requirements = [{ ...asTarget(getWire(graph, wireId)), level: "control", op } as const];
+  if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
+  if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
+  // Their own share covers it, and needs several approvals.
+  if (limitedShare(sql, graph, memberId, requirements, now, op) !== null) return true;
+  return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
+}
+
+/** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
+function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
+  if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
+  const requests = notInPerson(caller) ? null : plugins.combined?.();
+  if (!requests) return null;
+  const graph = reviewGraph(ordinary);
+  // An Undo can bring a share back that this call took away. Then it asks again.
+  if (call.op === "wire.delete")
+    return graph.wires.has(call.input.wireId)
+      ? null
+      : requests.made(caller, { op: call.op, hash, requirements: [] });
+  // Somebody can have changed it since, and then this answer would be wrong. A Wire that is not here says so later.
+  if (call.op === "wire.share" && sharedAlready(graph, call.input) === null) return null;
+  if (call.op === "wire.set" && call.input.wireId !== null && !graph.wires.has(call.input.wireId))
+    return null;
+  const made = requests.made(caller, { op: call.op, hash, requirements: kernelRequirements(ordinary, call) });
+  if (call.op !== "wire.set" || made === null) return made;
+  const { wireId: _, ...asked } = call.input;
+  const wire = graph.wires.get((made as { wireId: WireId }).wireId);
+  return wire &&
+    Object.entries(asked).every(
+      ([key, value]) => canonicalJson(wire[key as "level"]) === canonicalJson(value as never),
+    )
+    ? made
+    : null;
+}
+
 /**
  * The call for its trial. Whoever may not read addresses would learn from it that somebody has one, so a free address
  * stands in its place, and every other fault still shows. The approver reads that the address is taken.
@@ -1520,6 +1571,11 @@ async function run(
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const sql = storage.sql;
+  const made = madeBefore(loadGraph(sql), caller, call, hash, plugins);
+  if (made) {
+    plugins.command?.confirm(made);
+    return { result: { ok: true, data: made }, events: [] } satisfies OpOutcome;
+  }
   if ((call.op === "wire.share" || call.op === "wire.set") && !caller.siteButton && !caller.plugin) {
     const key = { caller: caller.memberId, op: call.op, argsHash: hash };
     const graph = loadGraph(sql);
@@ -1964,6 +2020,8 @@ async function run(
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
     // so publish unknown impact to push the new bindings.
     const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    // An ordinary approval has an ID too, and keeps nothing.
+    if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
       changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
     // Approval consumption changes the Inbox even when the requested configuration already holds.
@@ -1997,6 +2055,7 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const asked = {
     ...request,
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
     ...(undoes ? { undoes } : {}),
     ...(people.length > 0 && attempt
       ? {
@@ -2014,6 +2073,12 @@ async function run(
         }
       : {}),
   };
+  // The refusal names the target. A share that the caller does not see answers like one that is not there.
+  if (call.op === "wire.delete" || call.op === "wire.set") {
+    const { wireId } = call.input;
+    if (wireId !== null && !mayKnow(sql, graph, caller, wireId, call.op, now))
+      throw new OpFailure("not-found", `No wire ${wireId}`);
+  }
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -2554,7 +2619,9 @@ export function severalOf(
   const asks = (call: SeveralCall, rule: Rule) => {
     if (rule.verdict === "refuse")
       return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
-    if (rule.verdict !== "ask" || !(login || combined?.()) || ordinaryWaits(sql, caller, call)) return false;
+    // One person who approves a share is found by a rule of its own (`shareVerdict`), and asked in the old way.
+    if (rule.verdict !== "ask" || isShareCall(op) || !(login || combined?.())) return false;
+    if (ordinaryWaits(sql, caller, call)) return false;
     // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
     return !!login || evaluateRule(graph, alone, Date.now()).verdict === "ask";
@@ -2619,7 +2686,15 @@ const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller,
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
-export function gate(
+export function gate(...call: Parameters<typeof decideCall>): Gated {
+  const [, , { onlyOn }] = call;
+  const gated = decideCall(...call);
+  // kitshn sends a stored call for exactly its approvals. On another share by now, its caller has to send it again.
+  if (onlyOn !== undefined && gated.kind === "run" && gated.id !== onlyOn)
+    throw new OpFailure("refused", ANOTHER_SHARE);
+  return gated;
+}
+function decideCall(
   storage: Storage,
   graph: Graph,
   caller: Caller,
@@ -2669,6 +2744,8 @@ export function gate(
     typed?: unknown;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
+    /** The call that several people start with their last approval. */
+    sends?: SeveralCall["starts"];
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;
@@ -2779,6 +2856,7 @@ export function gate(
             ...call,
             personPasskey: false,
             gaining: gains,
+            ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           rule,
         );
@@ -2944,14 +3022,7 @@ function askOne(
       {
         ...call,
         ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
-        ...(call.share
-          ? {
-              subjects: [
-                ...call.share.who.flatMap((who) => ("memberId" in who ? [who.memberId] : [])),
-                ...(call.share.asks ? [call.share.asks] : []),
-              ],
-            }
-          : {}),
+        ...(call.share ? { subjects: peopleOf(call.share) } : {}),
         ...(review ? { oneUse: true, review } : {}),
         ...(call.joins ? { subjects: call.joins() } : {}),
         ...(call.gains ? { gaining: call.gains() } : {}),
@@ -3952,6 +4023,12 @@ const askerOf = (ask: store.Ask, spec: AskSpec): Caller => ({
   plugin: null,
 });
 
+/** Whom a share names. A request ends when one of them is another person, also where its page hides the address. */
+export const peopleOf = ({ who, asks }: Pick<Share, "who" | "asks">): MemberId[] => [
+  ...who.flatMap((each) => ("memberId" in each ? [each.memberId] : [])),
+  ...(asks ? [asks] : []),
+];
+
 /**
  * Whether the approval of a share can make it (`approval/takes-effect`). The call of a button or of a pull request has a
  * limit that its Member does not show. A right that takes a passkey login of the last minutes can be gone by the time of
@@ -3991,8 +4068,11 @@ export function describeAsk(
 ): AskSpec & Classified {
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
+  // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.
   const plain =
-    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
+    approver === null && readers.length > 0 && !isShareCall(call.op)
+      ? askNames(sql, graph, readers, now, caller.memberId)
+      : null;
   const shown = shownGraph(graph, readers, now);
   const known = plain ? namedGraph(shown, plain) : shown;
   const ask = call.page ? { ...call, ...call.page(graph, known) } : call;
@@ -4038,7 +4118,9 @@ export function describeAsk(
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
     ...(ask.share ? { share: ask.share } : {}),
-    ...(approver !== null && (ask.share || ask.requestedWire) && approvalMakesIt(sql, graph, caller, ask, now)
+    // The last approval of several people always makes it (`starts`).
+    ...((ask.share || ask.requestedWire) &&
+    (approver === null || approvalMakesIt(sql, graph, caller, ask, now))
       ? { applies: true }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),

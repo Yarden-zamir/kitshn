@@ -43,6 +43,8 @@ export interface PolicyCall {
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
   readonly requestedWire?: PolicyGrant;
+  /** The approvers give `requestedWire`, so each of them holds all of it. Else the caller gives it, and holds it too. */
+  readonly approversGive?: boolean | undefined;
   /** The caller goes on alone, with a passkey of the last ten minutes. A share that this does not open does not count. */
   readonly alone?: boolean | undefined;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
@@ -285,7 +287,7 @@ export function buildWirePolicy(
       if (!decision || decision === true) continue;
       const selectedKeys = new Set(decision.rows.map(requirementKey));
       const covered: PolicyCall["verified"] = (_, row) => selectedKeys.has(requirementKey(row));
-      if (canGrant(caller, covered)) {
+      if (call.approversGive || canGrant(caller, covered)) {
         // One person who can give everything is enough, also where the first shares would ask two.
         if (!best || decision.rows.length < best.rows.length) best = decision;
         if (best.rows.length <= fewest) return best;
