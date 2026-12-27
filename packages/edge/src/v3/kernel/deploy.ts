@@ -1558,11 +1558,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // Together the needs can be more than their approver holds.
               const [who = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
+              together ||= names([...app, ...there]).length > 0;
               if (from.length === 0 || others.length > 0) return [];
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
-              together ||= names([...app, ...there]).length > 0;
               if (who !== null && names(theirs).join() !== who) return [];
               const gaps = app.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
               return [{ placeId, needs: [...app, ...there], who, gaps }];
@@ -1728,7 +1728,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 needs.push(placeNeed(placeId));
               }
               const may = mayGive(needs);
-              const lent = needs.filter((need) => !covered(need) && lends(may, graph, need, now));
+              // Nobody lends the Room, as with one approver: whoever may not ask for it there asks nobody.
+              const lent = needs.filter(
+                (need) => need !== roomNeed && !covered(need) && lends(may, graph, need, now),
+              );
               const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
