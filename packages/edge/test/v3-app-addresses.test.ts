@@ -5,8 +5,10 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
 import { putMember, putWire } from "../src/v3/db/store.ts";
-import { BLOCKED_RETRY_MS, LOOK_AGAIN_MS } from "../src/v3/oauth/addresses.ts";
+import { distrustCloudflare } from "../src/v3/kernel/return.ts";
+import { LOOK_AGAIN_MS } from "../src/v3/oauth/addresses.ts";
 import { forgetAppsState } from "../src/v3/oauth/http.ts";
 import { MCP_ACCESS_PATHS } from "../src/v3/shared/mcp-paths.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -40,7 +42,13 @@ function account() {
   };
   /** Each write, such as `POST apps kitshn mcp oauth`. */
   const writes: string[] = [];
-  const at = { answer: null as null | ((write: string) => Response | null) };
+  /** `lists`: what a list answers, in place of it. */
+  const at = {
+    answer: null as null | ((write: string) => Response | null),
+    lists: null as null | ((search: string) => Response | null),
+  };
+  /** Each call of the API. */
+  const calls: string[] = [];
   let next = 0;
   const ok = (result: unknown, more = {}) => Response.json({ success: true, result, ...more });
   const page = (list: readonly unknown[], per_page: number) => {
@@ -54,9 +62,12 @@ function account() {
     if (url.hostname !== "api.cloudflare.com") return certs(input as RequestInfo, init as RequestInit);
     const [, kind, id] = /\/access\/(apps|policies)(?:\/([^/]+))?$/.exec(url.pathname) ?? [];
     const { method } = request;
+    calls.push(`${method} ${kind ?? url.pathname}${url.search}`);
     if (url.pathname.endsWith("/identity_providers")) return page([{ id: "pin", type: "onetimepin" }], 50);
     if (kind === undefined) return page([], 50);
     const list = rows[kind as "apps" | "policies"];
+    const listed = method === "GET" && !id ? (at.lists?.(url.search) ?? null) : null;
+    if (listed) return listed;
     if (method === "GET") return id ? ok(list.find((row) => row.id === id)) : page(list, 1000);
     const body: Partial<Row> = method === "DELETE" ? {} : await request.json<Row>();
     const write = `${method} ${kind} ${list.find((row) => row.id === id)?.name ?? body.name}`;
@@ -80,20 +91,22 @@ function account() {
   return {
     rows,
     at,
+    calls,
     /** What changed at the objects of the addresses for apps since the last look. */
     take: () => writes.splice(0).filter(ours),
     names: () => [...rows.apps, ...rows.policies].map(({ name }) => name).filter(ours),
   };
 }
 
-async function fixture(state: DurableObjectState) {
+const wire = { targetKind: "room", ops: null, needsPasskey: false, asks: null, endsAt: null } as const;
+async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   stubAccessCerts();
   const cloudflare = account();
   let offset = 0;
   const clock = Date.now.bind(Date);
   vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
   const { sql } = state.storage;
-  const map = new ProductionKitshnV3(state, settings);
+  const map = new ProductionKitshnV3(state, { ...settings, ...more });
   for (const id of ["owner", "dana"])
     putMember(sql, {
       kind: "leaf",
@@ -102,9 +115,8 @@ async function fixture(state: DurableObjectState) {
       externalId: id + "@example.com",
       body: { name: id },
     });
-  const wire = { targetKind: "room", ops: null, needsPasskey: false, asks: null, endsAt: null } as const;
   putWire(sql, { ...wire, id: "w", targetId: KITSHN_ROOM_ID, who: "owner", level: "control" });
-  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  const bindings = { ...settings, ...more, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const op = async (name: string, input: unknown = {}, who = "owner") => {
     const issuedAt = Math.floor(Date.now() / 1000);
     const times = { issuedAt, expiresAt: issuedAt + 300 };
@@ -149,25 +161,28 @@ async function fixture(state: DurableObjectState) {
     advance: (ms: number) => void (offset += ms),
   };
 }
-const scenario = (name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
+const scenario = (
+  name: string,
+  run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+  more?: Partial<V3Env>,
+) =>
   it(name, () =>
     runInDurableObject(
       (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
       async (object, state) => {
         Object.assign(object, { alarm: async () => {} });
-        await run(await fixture(state));
+        await run(await fixture(state, more));
       },
     ),
   );
+const HOUR = 60 * 60_000;
 const both = ["kitshn mcp oauth", "kitshn mcp oauth bypass"];
 
 beforeEach(forgetAppsState);
 afterEach(() => vi.restoreAllMocks());
 
-scenario("touches nothing until an owner turns it on, and then opens exactly six addresses", async (f) => {
+scenario("opens exactly six addresses by itself, and looks at them once a day", async (f) => {
   await f.settle();
-  expect(f.take()).toEqual([]);
-  await f.set(true);
   expect(f.take()).toEqual(["POST policies kitshn mcp oauth bypass", "POST apps kitshn mcp oauth"]);
   const app = f.rows.apps.find(({ name }) => name === "kitshn mcp oauth")!;
   expect(app.destinations).toEqual(MCP_ACCESS_PATHS.map((path) => ({ type: "public", uri: host + path })));
@@ -177,11 +192,208 @@ scenario("touches nothing until an owner turns it on, and then opens exactly six
   expect(f.take()).toEqual([]);
 });
 
+/** What the addresses cost: the same time with them and without them. */
+const costs = async (f: Awaited<ReturnType<typeof fixture>>, work: () => Promise<void>) => {
+  const scope: SqlScope = { cursors: [] };
+  const before = f.calls.length;
+  await sqlScope.run(scope, work);
+  const sum = (of: (cursor: (typeof scope.cursors)[number]) => number) =>
+    scope.cursors.reduce((all, cursor) => all + of(cursor), 0);
+  return {
+    calls: f.calls.length - before,
+    read: sum((cursor) => cursor.rowsRead),
+    written: sum((cursor) => cursor.rowsWritten),
+  };
+};
+it("costs little at the first start, and two calls on a quiet day", async () => {
+  const measured = { on: {}, off: {} } as Record<"on" | "off", Record<"start" | "day", Cost>>;
+  type Cost = Awaited<ReturnType<typeof costs>>;
+  for (const way of ["on", "off"] as const)
+    await runInDurableObject(
+      (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
+      async (object, state) => {
+        Object.assign(object, { alarm: async () => {} });
+        const f = await fixture(state);
+        if (way === "off") await f.op("oauth.set", { enabled: false });
+        const start = await costs(f, f.settle);
+        const day = await costs(f, async () => {
+          for (let hour = 0; hour < 25; hour++) {
+            f.advance(HOUR);
+            await f.settle();
+          }
+        });
+        measured[way] = { start, day };
+        vi.restoreAllMocks();
+      },
+    );
+  const more = (when: "start" | "day") => ({
+    calls: measured.on[when].calls - measured.off[when].calls,
+    read: measured.on[when].read - measured.off[when].read,
+    written: measured.on[when].written - measured.off[when].written,
+  });
+  const [start, day] = [more("start"), more("day")];
+  expect(start.calls).toBeLessThanOrEqual(7);
+  expect(start.read).toBeLessThan(200);
+  expect(start.written).toBeLessThan(40);
+  expect(day.calls).toBe(2);
+  expect(day.read).toBeLessThan(300);
+  expect(day.written).toBeLessThan(10);
+});
+
+/** Only this check asks page by page. */
+const isLook = (call: string) => call.startsWith("GET policies?page=");
+scenario("lets every other change of Access go first, but not for ever", async (f) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const share = { ...wire, id: "w2", targetId: KITSHN_ROOM_ID, who: "dana", level: "control" } as const;
+  putWire(f.state.storage.sql, { ...share, endsAt: Date.now() + HOUR });
+  await f.set(false);
+  f.take();
+  // Without the list of Cloudflare, the reconciler cannot end the share, so each wake has work for it.
+  const down = Response.json({ success: false, errors: [] }, { status: 503 });
+  f.at.lists = (search) => (search.startsWith("?page=") ? null : down.clone());
+  f.advance(HOUR + 1);
+  await f.op("oauth.set", { enabled: true });
+  const wake = async () => {
+    const before = f.calls.length;
+    await f.state.storage.deleteAlarm();
+    await f.alarm();
+    const calls = f.calls.slice(before);
+    return { reconciler: calls.includes("GET policies?per_page=1000"), apps: calls.some(isLook) };
+  };
+  expect(await wake()).toEqual({ reconciler: true, apps: false });
+  // It comes back at once for the addresses, and then never sooner than for any other retry.
+  expect(await f.state.storage.getAlarm()).toBeLessThanOrEqual(Date.now());
+  expect(await wake()).toEqual({ reconciler: true, apps: false });
+  expect(await f.state.storage.getAlarm()).toBeGreaterThan(Date.now() + 1000);
+  f.advance(61_000);
+  expect(await wake()).toEqual({ reconciler: false, apps: true });
+  for (let minute = 0; minute < 5; minute++) {
+    f.advance(61_000);
+    await wake();
+  }
+  expect(f.names()).toEqual(both);
+});
+
+scenario("opens none after an update in a lockdown, if an owner turns it off before Resume", async (f) => {
+  await f.op("pause.set", { paused: true, lockdown: true });
+  await f.settle();
+  await f.set(false);
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+  await f.settle();
+  expect(f.take()).toEqual([]);
+  expect(f.names()).toEqual([]);
+});
+
+scenario("opens them in a Pause, and in a lockdown only after Resume", async (f) => {
+  await f.op("pause.set", { paused: true, lockdown: true });
+  await f.settle();
+  expect(f.take()).toEqual([]);
+  await f.op("pause.set", { paused: true, lockdown: false });
+  await f.settle();
+  expect(f.names()).toEqual(both);
+});
+
+/** Health says nothing, because nobody asked for these addresses. */
+const quiet = async (f: Awaited<ReturnType<typeof fixture>>) => {
+  const { problems } = (await f.op("diagnostics.read")).data.cloudflare;
+  expect(problems.filter(({ key }: { key: string }) => key.startsWith(":mcp-oauth"))).toEqual([]);
+};
+for (const [what, stop, says] of [
+  [
+    "a token without the right",
+    (f) =>
+      void (f.at.lists = () =>
+        Response.json(
+          { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
+          { status: 403 },
+        )),
+    "could not read the Access applications",
+  ],
+  [
+    "a full account",
+    (f) =>
+      void (f.at.answer = (write) =>
+        write.includes("apps kitshn mcp")
+          ? Response.json(
+              { success: false, errors: [{ code: 12130, message: "too many applications" }] },
+              { status: 400 },
+            )
+          : null),
+    "too many applications",
+  ],
+  [
+    "another application",
+    (f) =>
+      void f.rows.apps.push({
+        id: "theirs",
+        name: "API",
+        type: "self_hosted",
+        aud: "t",
+        policies: [],
+        domain: `${host}/oauth`,
+      }),
+    "Another Access application",
+  ],
+] as const satisfies readonly (readonly [string, (f: Awaited<ReturnType<typeof fixture>>) => void, string])[])
+  scenario(`stays quiet with ${what}, and tries less and less often`, async (f) => {
+    for (const method of ["error", "warn"] as const) vi.spyOn(console, method).mockImplementation(() => {});
+    await f.set(false);
+    stop(f);
+    await f.set(true);
+    expect(await f.waits()).toContain(says);
+    expect((await f.op("oauth.list", {}, "dana")).data).toMatchObject({ address: null, waits: null });
+    await quiet(f);
+    const tries: number[] = [];
+    for (let day = 0; day < 3; day++) {
+      const before = f.calls.filter(isLook).length;
+      for (let hour = 0; hour < 24; hour++) {
+        f.advance(HOUR);
+        await f.settle();
+      }
+      tries.push(f.calls.filter(isLook).length - before);
+    }
+    expect(tries[0]).toBeLessThan(12);
+    expect(tries[2]).toBeLessThanOrEqual(1);
+    await quiet(f);
+  });
+
+scenario(
+  "opens nothing without the key that seals a token, and says so to an owner",
+  async (f) => {
+    await f.settle();
+    expect(f.take()).toEqual([]);
+    expect(await f.waits()).toContain("KITSHN_STORES_KEY");
+    expect((await f.op("oauth.list", {}, "dana")).data).toMatchObject({ address: null, waits: null });
+  },
+  { KITSHN_STORES_KEY: "" },
+);
+
+scenario("a list that Cloudflare does not give closes nothing", async (f) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await f.settle();
+  f.at.lists = () => new Response("", { status: 500 });
+  f.advance(LOOK_AGAIN_MS);
+  await f.settle();
+  expect([f.names(), await f.waits()]).toEqual([both, null]);
+});
+
+scenario("knows its two objects again after a copy came back into an empty kitshn", async (f) => {
+  await f.settle();
+  f.take();
+  distrustCloudflare(f.state.storage.sql, Date.now());
+  f.state.storage.sql.exec("DELETE FROM meta WHERE key='v3_cf_apps'");
+  await f.op("pause.set", { paused: true, lockdown: true });
+  await f.settle();
+  expect(f.names()).toEqual([]);
+  await f.op("pause.set", { paused: false });
+  await f.settle();
+  expect([f.names(), await f.waits()]).toEqual([both, null]);
+});
+
 scenario("waits for its own login application, and never takes it for one of somebody else", async (f) => {
-  // A new kitshn: the switch comes before the first run of the alarm, which looks for that application.
+  // The first run of the alarm looks for that application.
   const admin = f.rows.apps.filter(({ name }) => name === "kitshn admin");
   f.rows.apps = f.rows.apps.filter((app) => !admin.includes(app));
-  expect(await f.op("oauth.set", { enabled: true })).toMatchObject({ ok: true });
   const wake = async () => {
     await f.state.storage.deleteAlarm();
     await f.alarm();
@@ -193,15 +405,16 @@ scenario("waits for its own login application, and never takes it for one of som
   await wake();
   expect(f.take()).toEqual([]);
   expect(await f.waits()).toContain("has not found its own login application");
-  // kitshn looks at Cloudflare again within the hour.
+  // kitshn looks at Cloudflare again within the hour, and tries this again within the next one.
   f.rows.apps.push(...admin);
-  f.advance(60 * 60_000);
-  await f.settle();
+  for (let i = 0; i < 2; i++) {
+    f.advance(HOUR);
+    await f.settle();
+  }
   expect(f.names()).toEqual(both);
 });
 
 scenario("opens the addresses of a new kitshn with the second run of the alarm", async (f) => {
-  expect(await f.op("oauth.set", { enabled: true })).toMatchObject({ ok: true });
   for (let runs = 0; runs < 2; runs++) {
     await f.state.storage.deleteAlarm();
     await f.alarm();
@@ -215,7 +428,6 @@ scenario("opens the addresses of a new kitshn with the second run of the alarm",
 
 scenario("makes them again within a day when somebody deleted them in Cloudflare", async (f) => {
   await f.settle();
-  await f.set(true);
   f.rows.apps = f.rows.apps.filter(({ name }) => !both.includes(name));
   f.rows.policies = f.rows.policies.filter(({ name }) => !both.includes(name));
   expect(f.names()).toEqual([]);
@@ -227,7 +439,7 @@ scenario("makes them again within a day when somebody deleted them in Cloudflare
 
 scenario("turning it off, and a lockdown, take exactly those two away again", async (f) => {
   const before = structuredClone(f.rows);
-  await f.set(true);
+  await f.settle();
   await f.op("pause.set", { paused: true, lockdown: true });
   await f.settle();
   expect(f.names()).toEqual([]);
@@ -261,7 +473,7 @@ scenario("leaves the application of somebody else alone, says so, and goes on on
     expect((await f.op("oauth.list", {}, "dana")).data.waits).toBeNull();
     expect(f.rows.apps.at(-1)).toBe(stranger);
     f.rows.apps.pop();
-    f.advance(BLOCKED_RETRY_MS);
+    f.advance(HOUR);
     await f.settle();
     expect(f.names()).toEqual(both);
     expect(await f.waits()).toBeNull();
@@ -283,11 +495,11 @@ scenario("comes back after a refusal and after an answer that never came", async
     if (write.startsWith("POST policies kitshn mcp")) throw new TypeError("connection lost");
     return null;
   };
-  f.advance(BLOCKED_RETRY_MS * 6);
+  f.advance(HOUR);
   await f.settle();
   expect(f.names()).toEqual([]);
   f.at.answer = null;
-  f.advance(BLOCKED_RETRY_MS * 6);
+  f.advance(HOUR);
   await f.settle();
   expect(f.names()).toEqual(both);
   expect(await f.waits()).toBeNull();
@@ -298,7 +510,6 @@ const steps = {
   on: ["POST policies kitshn mcp oauth bypass", "POST apps kitshn mcp oauth"],
   off: ["DELETE apps kitshn mcp oauth", "DELETE policies kitshn mcp oauth bypass"],
 } as const;
-const HOUR = 60 * 60_000;
 for (const way of ["on", "off"] as const)
   for (const step of steps[way])
     for (const mode of ["refused", "broken", "lost before", "lost after"] as const)
@@ -307,7 +518,7 @@ for (const way of ["on", "off"] as const)
           vi.spyOn(console, "error").mockImplementation(() => {});
           vi.spyOn(console, "warn").mockImplementation(() => {});
           await f.settle();
-          if (way === "off") await f.set(true);
+          if (way === "on") await f.set(false);
           const foreign = structuredClone(f.rows.apps.filter(({ name }) => name === "Wiki"));
           let failed = 0;
           f.at.answer = (write) => {

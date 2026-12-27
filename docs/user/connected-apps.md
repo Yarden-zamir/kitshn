@@ -2,21 +2,17 @@
 
 An app that speaks MCP and OAuth can connect to kitshn by itself, for example ChatGPT, Claude or an editor. You give it one address, it sends you to a page of kitshn, and there you choose what it gets. The app needs no service token and no command line.
 
-A connected app is an ordinary Member. It gets only the Wires that you choose, everybody who may see it finds it in **Who**, and it asks for the rest like any agent. This is off until an owner turns it on.
+A connected app is an ordinary Member. It gets only the Wires that you choose, everybody who may see it finds it in **Who**, and it asks for the rest like any agent.
 
-## Turn it on
+## The address
 
-You need full control of the top Room, and your passkey.
+Open **Settings → Connected apps** and copy the address, for example `https://kitshn.example.com/oauth/mcp`. It works from the start. Each person can connect apps, and gives them only what they may share themselves.
 
-1. Open **Settings → Connected apps → Turn on…**. The page says what this opens.
-2. Confirm it. kitshn then lets six addresses through Cloudflare Access. That takes a minute or two, and until then Settings says so.
-3. Copy the address, for example `https://kitshn.example.com/oauth/mcp`.
+For this, six addresses of kitshn answer everybody on the internet, without a login. They show nothing about your kitshn, and a call without a valid token does not wake its database. But each such call counts as a request of your [Cloudflare plan](local-cli.md#check-the-free-plan). If strangers send many, turn connected apps off, or add a rate limit for `/oauth/` in Cloudflare.
 
-Six addresses then answer everybody on the internet, without a login. They show nothing about your kitshn, and a call without a valid token does not wake its database. But each such call counts as a request of your [Cloudflare plan](local-cli.md#check-the-free-plan). If strangers send many, turn connected apps off, or add a rate limit for `/oauth/` in Cloudflare.
+## Turn it off
 
-If Settings names another Access application, kitshn leaves that one alone. Change it in Cloudflare. kitshn looks again every ten minutes.
-
-If Cloudflare made the application and its answer got lost, kitshn does not know that it is its own, and Settings asks you to delete it. Do that in Cloudflare under **Access → Applications**, also if you turned connected apps off again meanwhile. kitshn then makes a new one if they are on. Until then, nothing is open: kitshn itself answers 404 at these addresses while connected apps are off.
+With full control of the top Room, open **Settings → Connected apps → Turn off…** and confirm. Every app stops at once, and the addresses close. From a terminal: `kitshn op oauth.set '{"enabled":false}'`. **Turn on** brings the addresses back, with your passkey. The apps then have to connect again.
 
 ## Connect an app
 
@@ -57,7 +53,7 @@ A request that an app sends has no "This wasn't me". Deny it, and disconnect the
 
 ## What the addresses answer
 
-| Address | On | Pause | Lockdown | Off |
+| Address | Always | Pause | Lockdown | Turned off |
 | --- | --- | --- | --- | --- |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server` | How to connect | The same | 503 | 404 |
 | `/oauth/register` | An ID for the app. kitshn stores nothing. | The same | 503 | 404 |
@@ -65,11 +61,15 @@ A request that an app sends has no "This wasn't me". Deny it, and disconnect the
 | `/oauth/revoke` | Ends the connection | The same | 503 | 404 |
 | `/oauth/mcp` | Calls | Reads. Refuses shares. | 503 | 404 |
 
-In a lockdown and when it is off, kitshn also takes its application in Cloudflare Access away. The addresses then show the login of Access. A lockdown ends no connection: the apps go on after **Resume**.
+In a lockdown and when it is turned off, kitshn also takes its application in Cloudflare Access away. The addresses then show the login of Access. A lockdown ends no connection: the apps go on after **Resume**.
 
 ## If it does not work
 
-- **The app shows a login page, or says that it found no MCP server.** Access still protects the address. Look at **Settings → Connected apps**.
+If kitshn cannot open the addresses, Settings shows an owner the reason in their place, and nobody else sees anything. kitshn tries again by itself: after a minute at first, then less and less often, and at last once a day. To try at once, turn it off and on again.
+
+- **Settings names another Access application.** kitshn leaves that one alone. Change it in Cloudflare.
+- **Settings names an application that kitshn does not know.** Cloudflare made it and its answer got lost, or another kitshn in the same account made it. If no other kitshn uses it, delete it in Cloudflare under **Access → Applications**. kitshn then makes a new one.
+- **The app shows a login page, or says that it found no MCP server.** Access still protects the address. An owner sees why in **Settings → Connected apps**.
 - **"This kitshn has no KITSHN_STORES_KEY".** Run the installer again. It makes that key.
 - **The app has to connect again too soon.** Settings says why under **Details**. Two copies of one app that share their tokens end their own connection.
 - **It worked, and then the app sees no card.** Its Wires ended, or somebody removed them. Share a card with it, or connect it again.

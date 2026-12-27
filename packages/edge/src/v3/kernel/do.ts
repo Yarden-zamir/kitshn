@@ -344,7 +344,6 @@ import {
 import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
-  adminAppId,
   needsAccessRevocation,
   addressWaits,
   reconcileCloudflare,
@@ -482,6 +481,7 @@ import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
 import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
+import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
 import { AppConnections, appsOn, nextConnectionEnd, sweepConnections } from "../oauth/connections.ts";
 import type { TokenAnswer } from "../oauth/connections.ts";
 import type { AppReply, AppsKernel, AppsState } from "../oauth/http.ts";
@@ -1186,7 +1186,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected namedOwners(): readonly string[] {
     return [];
   }
-  private cloudflareOnce: CloudflareConfig | null | undefined;
+  protected cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
   private backupsOnce: Backups | null | undefined;
   private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
@@ -3472,7 +3472,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now - this.reconciled.at >= RECONCILE_AGAIN_MS ||
       this.mapState() !== this.reconciled.revision ||
       sql
-        .exec("SELECT 1 FROM cf_objects WHERE retry_at>? AND retry_at<=? LIMIT 1", this.reconciled.at, now)
+        .exec(
+          `SELECT 1 FROM cf_objects WHERE retry_at>? AND retry_at<=? AND ${NOT_FOR_APPS} LIMIT 1`,
+          this.reconciled.at,
+          now,
+        )
         .toArray().length > 0
     );
   }
@@ -3934,12 +3938,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const oauth = oauthPlugin({
       storage: this.ctx.storage,
       connections: this.apps,
-      problem: () =>
-        this.masterKey() === null
-          ? "This kitshn has no KITSHN_STORES_KEY, so it cannot seal a token for an app. Run the installer again."
-          : this.deployment()?.host
-            ? null
-            : "This kitshn does not know its own address.",
       several: (person, now) => {
         if (!identitySwitchedOn(sql)) return () => false;
         const map = policyMap(identitySnapshot(sql), person, now);
@@ -5818,6 +5816,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly appAddresses = new AppAddresses({
     sql: this.ctx.storage.sql,
     config: () => this.cloudflare(),
+    address: () => this.apps.address(),
+    problem: () =>
+      this.masterKey() === null
+        ? "This kitshn has no KITSHN_STORES_KEY, so it cannot seal a token for an app. Run the installer again."
+        : this.deployment()?.host
+          ? null
+          : "This kitshn does not know its own address.",
     inventory: (budget) => this.accessInventory(budget),
   });
   private appsChanged(changeId: ChangeId | null): void {
@@ -5846,7 +5851,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const refuse = (status: number, message: string) => ({ ok: false, status, message }) as const;
     const state = this.appsNow();
-    if (state === "off") return refuse(404, "No app can connect to this kitshn. An owner can turn it on.");
+    if (state === "off") return refuse(404, "No app can connect to this kitshn now.");
     if (state === "lockdown") return refuse(503, "kitshn is in lockdown, so no app connects now.");
     const admitted = this.admit(sql, forwarded);
     if (!admitted.ok) return refuse(admitted.status, admitted.message);
@@ -8142,7 +8147,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (config) {
       const retry = sql
         .exec<{ retry_at: number }>(
-          "SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL ORDER BY retry_at LIMIT 1",
+          `SELECT retry_at FROM cf_objects WHERE retry_at IS NOT NULL AND ${NOT_FOR_APPS} ORDER BY retry_at LIMIT 1`,
         )
         .toArray()[0];
       if (retry) repairBy = Math.min(repairBy, retry.retry_at);
@@ -8506,6 +8511,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** Since when the addresses for apps wait for a wake without the reconciler. */
+  private appsWaitSince: number | null = null;
+  /**
+   * Nobody waits for the addresses, and somebody can wait for a change of the reconciler, so that goes first. After a
+   * minute of this they get a wake of their own, because both need most of the 50 calls of one. true: this is that wake.
+   */
+  private async syncApps(now: number, reconciles: boolean): Promise<boolean> {
+    try {
+      if ((this.appAddresses.due() ?? Infinity) > now) this.appsWaitSince = null;
+      else if (reconciles && now - (this.appsWaitSince ??= now) < ALARM_RETRY_MS) return false;
+      else {
+        this.appsWaitSince = null;
+        await this.appAddresses.sync(now);
+        return reconciles;
+      }
+    } catch (error) {
+      // At the daily limit, a share that ended still has to end in this wake.
+      console.error("v3 addresses of connected apps will retry", error);
+    }
+    return false;
+  }
+
   private async serveAlarm(owed: number | null | "unknown"): Promise<void> {
     // This run serves every retry that was owed; `scheduleAlarm` records the next ones.
     this.alarmOwed = null;
@@ -8518,17 +8545,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
         if (await this.wakeAgain(owed, now)) return;
-      }
-      // A new kitshn first looks for its own login application, which the reconciler does.
-      const isNew = owed === "unknown" && adminAppId(this.ctx.storage.sql) === null;
-      if (!isNew && (this.appAddresses.due() ?? Infinity) <= now) {
-        try {
-          await this.appAddresses.sync(now);
-          if (await this.wakeAgain(owed, now)) return;
-        } catch (error) {
-          // At the daily limit, a share that ended still has to end in this wake.
-          console.error("v3 addresses of connected apps will retry", error);
-        }
       }
       if (
         (this.checkDue() ?? Infinity) <= now &&
@@ -8623,6 +8639,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         sharingSync !== null ||
         live.some(({ itself }) => itself) ||
         this.reconcilerDue(now, owed);
+      if (await this.syncApps(now, reconciles)) if (await this.wakeAgain(owed, now)) return;
       let due = typeof owed === "number" ? owed : null;
       const { revision } = this.reconciled;
       if (reconciles) {
@@ -8734,11 +8751,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.serving = false;
       await this.scheduleAlarm(
         this.tokenRetryAt === null ? due : Math.min(due ?? this.tokenRetryAt, this.tokenRetryAt),
-        { completed: true },
+        // The first wake after the reconciler comes at once for the apps. Any other waits as usual, so it cannot spin.
+        { completed: true, repairBy: this.appsWaitSince === now ? now : Infinity },
       );
-      // It knows its login application from now on, so this cannot come twice.
-      if (isNew && adminAppId(this.ctx.storage.sql) !== null && this.appAddresses.due() !== null)
-        await this.scheduleAlarm(null, { repairBy: now });
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
       this.alarmOwed = "unknown";

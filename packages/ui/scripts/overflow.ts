@@ -1156,13 +1156,21 @@ const CHECKS: readonly Check[] = [
     await apps.getByText("Details").last().click();
     await apps.evaluate((region) => region.scrollIntoView({ block: "start" }));
   }),
-  map("settings-apps-off", async (page) => {
-    const apps = (await openPanel(page, "Settings")).getByRole("region", { name: "Connected apps" });
-    await apps.getByRole("button", { name: "Turn off…" }).click();
-    await apps.getByRole("button", { name: "Yes, turn off" }).click();
-    await apps.getByRole("button", { name: "Turn on…" }).click();
-    await apps.evaluate((region) => region.scrollIntoView({ block: "start" }));
-  }),
+  ...(["question", "off"] as const).map((name) =>
+    map(`settings-apps-${name}`, async (page) => {
+      const apps = (await openPanel(page, "Settings")).getByRole("region", { name: "Connected apps" });
+      await apps.getByRole("button", { name: "Turn off…" }).click();
+      const yes = apps.getByRole("button", { name: "Yes, turn off" });
+      await yes.waitFor();
+      if (name === "off") {
+        await yes.click();
+        await apps.getByText("Off. No app can connect.").waitFor();
+        await apps.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+      }
+      // The switch stands at the end of the section.
+      await apps.evaluate((region) => region.scrollIntoView({ block: "end" }));
+    }),
+  ),
   {
     name: "ask-move-details",
     path: "ask/ask-move-to-site?demo=1",

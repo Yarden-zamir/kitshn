@@ -95,9 +95,7 @@ const App = Schema.Struct({
 export interface OAuthSource {
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   readonly connections: AppConnections;
-  /** Why apps cannot connect to this kitshn at all, or null. */
-  problem(): string | null;
-  /** What an owner reads while Cloudflare is not as they want it. null: it is. */
+  /** Why no app can connect now, for an owner. null: apps can, or an owner turned it off. */
   waits(): string | null;
   /** Whether several people together decide about a share of this card (combined approvals). */
   several(person: MemberId, now: number): (cardId: CardId) => boolean;
@@ -302,12 +300,13 @@ export function oauthPlugin(source: OAuthSource): Plugin {
           const all = holdsTopRoom(graph, caller.memberId, "member.delete", now);
           const enabled = appsOn(sql);
           const canSwitch = holdsTopRoom(graph, caller.memberId, "oauth.set", now);
+          const waits = source.waits();
           return {
             enabled,
             canSwitch,
-            address: enabled ? source.connections.address() : null,
+            address: enabled && waits === null ? source.connections.address() : null,
             // It can name other applications of the account.
-            waits: canSwitch ? source.waits() : null,
+            waits: canSwitch ? waits : null,
             apps: live()
               .filter((row) => all || row.granted_by === caller.memberId)
               .map((row) => ({
@@ -348,7 +347,7 @@ export function oauthPlugin(source: OAuthSource): Plugin {
       }),
       set: callOp({
         description:
-          "Let apps connect to this kitshn with OAuth, or turn that off. Turning it on opens six addresses to the internet without a login. Turning it off ends the connection of every app.",
+          "Turn off that apps connect to this kitshn with OAuth, or turn it on again. Off ends the connection of every app and closes the six addresses that answer the internet without a login.",
         input: Schema.Struct({ enabled: Schema.Boolean }),
         output: Schema.Struct({ enabled: Schema.Boolean }),
         level: "control",
@@ -373,10 +372,6 @@ export function oauthPlugin(source: OAuthSource): Plugin {
             : [line.final("Every connected app stops now.")],
         // Whoever opens an address to the internet is a person who is there.
         personPasskey: ({ enabled }) => enabled,
-        beforeAsk({ enabled }) {
-          const problem = enabled ? source.problem() : null;
-          if (problem !== null) throw new PluginError("refused", problem);
-        },
         async run({ caller, now }, { enabled }) {
           if (enabled && paused()) throw new PluginError("paused", "Resume kitshn first.");
           const by = caller.memberId;
@@ -390,9 +385,9 @@ export function oauthPlugin(source: OAuthSource): Plugin {
                 undoes: null,
                 undoBlocked: "Change it in Settings, under Connected apps.",
               });
-            if (enabled) store.putMeta(sql, APPS_KEY, "on");
+            if (enabled) store.deleteMeta(sql, APPS_KEY);
             else {
-              sql.exec("DELETE FROM meta WHERE key = ?", APPS_KEY);
+              store.putMeta(sql, APPS_KEY, "off");
               endAllConnections(sql, "turned off", now);
             }
           });

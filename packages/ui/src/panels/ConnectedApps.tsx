@@ -1,4 +1,4 @@
-// The apps that connected themselves with OAuth, in Settings: each person ends their own, and an owner turns it on or
+// The apps that connected themselves with OAuth, in Settings: each person ends their own, and an owner can turn all of it
 // off (`oauth.list`, `oauth.disconnect`, `oauth.set`).
 import type { ConnectedApp, ConnectedApps as Apps, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
@@ -8,8 +8,8 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import type { PanelsSource } from "./source.ts";
 
-/** What a person has to confirm first: the switch, or the end of one app. */
-type Asked = "switch" | MemberId | null;
+/** What a person has to confirm first: the end of all apps, or of one. */
+type Asked = "off" | MemberId | null;
 const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 export function ConnectedApps(props: {
@@ -37,36 +37,15 @@ export function ConnectedApps(props: {
   };
   const { state } = read;
   const known = state.status === "ready" ? state.data : null;
-  // Whoever has no app and cannot turn it on has nothing to see here.
-  if (known && !known.enabled && !known.canSwitch && known.apps.length === 0) return null;
+  // Without an address, whoever has no app and is no owner has nothing to see here.
+  if (known && known.address === null && !known.canSwitch && known.apps.length === 0) return null;
 
   return (
     <section className="ops-group connected-apps" aria-label="Connected apps">
-      <div className="settings-row">
-        <h3>Connected apps{known && ` · ${known.enabled ? "On" : "Off"}`}</h3>
-        {known?.canSwitch && asked !== "switch" && (
-          <Button size="sm" disabled={busy} onClick={() => setAsked("switch")}>
-            {known.enabled ? "Turn off…" : "Turn on…"}
-          </Button>
-        )}
-      </div>
+      <h3>Connected apps</h3>
       <Loaded state={state} what="the connected apps" onRetry={read.reload}>
-        {({ enabled, address, waits, apps }: Apps) => (
+        {({ enabled, canSwitch, address, waits, apps }: Apps) => (
           <>
-            {asked === "switch" && (
-              <Sure
-                text={
-                  enabled
-                    ? "Every app stops now and has to connect again later. Its own access stays on the map until its end, and nobody can use it until then. Shares that were approved for others stay."
-                    : "Opens six addresses of this kitshn to the internet, so that apps can connect. They show nothing about your kitshn without a connection. People can give an app only what they may share themselves."
-                }
-                yes={enabled ? "Yes, turn off" : "Yes, turn on"}
-                danger={enabled}
-                busy={busy}
-                onYes={() => void run(() => source.set(!enabled))}
-                onNo={() => setAsked(null)}
-              />
-            )}
             {address !== null && (
               <>
                 <p className="muted">
@@ -99,7 +78,27 @@ export function ConnectedApps(props: {
                 ))}
               </ul>
             )}
-            {enabled && apps.length === 0 && <p className="muted">No app is connected.</p>}
+            {canSwitch && asked !== "off" && (
+              <div className="settings-row">
+                <span className="muted">{enabled ? "On" : "Off. No app can connect."}</span>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => (enabled ? setAsked("off") : void run(() => source.set(true)))}
+                >
+                  {enabled ? "Turn off…" : "Turn on"}
+                </Button>
+              </div>
+            )}
+            {asked === "off" && (
+              <Sure
+                text="Every app stops now and has to connect again later. Shares that were approved for others stay."
+                yes="Yes, turn off"
+                busy={busy}
+                onYes={() => void run(() => source.set(false))}
+                onNo={() => setAsked(null)}
+              />
+            )}
           </>
         )}
       </Loaded>
@@ -115,17 +114,16 @@ export function ConnectedApps(props: {
 function Sure(props: {
   readonly text: string;
   readonly yes: string;
-  readonly danger: boolean;
   readonly busy: boolean;
   readonly onYes: () => void;
   readonly onNo: () => void;
 }) {
-  const { text, yes, danger, busy, onYes, onNo } = props;
+  const { text, yes, busy, onYes, onNo } = props;
   return (
     <>
       <p>{text}</p>
       <div className="ops-row">
-        <Button size="sm" variant={danger ? "danger" : "primary"} disabled={busy} onClick={onYes}>
+        <Button size="sm" variant="danger" disabled={busy} onClick={onYes}>
           {yes}
         </Button>
         <Button size="sm" disabled={busy} onClick={onNo}>
@@ -175,7 +173,6 @@ function AppRow(props: {
               : "Its own access goes. Shares that were approved for others stay."
           }
           yes={`Yes, ${verb.toLowerCase()}`}
-          danger
           busy={busy}
           onYes={onDisconnect}
           onNo={() => onAsk(null)}

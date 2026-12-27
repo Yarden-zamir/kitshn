@@ -552,9 +552,25 @@ export class TestKitshnV3 extends KitshnV3 {
     ];
   }
 
-  offlineZones = false;
+  /** kitshn reads its settings of Cloudflare once, while it starts. A test changes these two later. */
+  private readonly zoneSettings = { offline: false, tunnel: null as string | null };
+  private setZones(change: Partial<TestKitshnV3["zoneSettings"]>) {
+    Object.assign(this.zoneSettings, change);
+    this.cloudflareOnce = undefined;
+  }
+  get offlineZones() {
+    return this.zoneSettings.offline;
+  }
+  set offlineZones(offline: boolean) {
+    this.setZones({ offline });
+  }
   /** The DNS zone of machines. null: only a daemon exposure gives a machine an address. */
-  tunnelZone: string | null = null;
+  get tunnelZone() {
+    return this.zoneSettings.tunnel;
+  }
+  set tunnelZone(tunnel: string | null) {
+    this.setZones({ tunnel });
+  }
   protected override createConnect() {
     return this.offlineZones
       ? {

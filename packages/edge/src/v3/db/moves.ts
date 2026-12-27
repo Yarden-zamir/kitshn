@@ -104,8 +104,8 @@ export const META_FATES = {
   "notify_mutes:*": "moves",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
-  // It opens addresses to the internet, so an owner decides again.
-  oauth_apps: "never",
+  /** Only an "off": an owner wants no app here. */
+  oauth_apps: "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets

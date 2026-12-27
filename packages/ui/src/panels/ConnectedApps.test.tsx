@@ -51,18 +51,17 @@ it("asks before it disconnects one app, and only that one goes", async () => {
   expect(screen.queryByRole("button", { name: /Turn/ })).toBeNull();
 });
 
-it("says what an owner opens before it turns on, and what ends before it turns off", async () => {
-  const { source } = open({ enabled: false, canSwitch: true, address: null, waits: null, apps: [] });
-  await press("Turn on…");
-  expect(screen.getByText(/Opens six addresses of this kitshn to the internet/)).toBeTruthy();
-  expect(source.set).not.toHaveBeenCalled();
-  await press("Yes, turn on");
-  expect(await screen.findByText(address)).toBeTruthy();
+it("says what ends before an owner turns it off, and turns it on again with one press", async () => {
+  const { source } = open({ enabled: true, canSwitch: true, address, waits: null, apps: [app] });
   await press("Turn off…");
-  expect(screen.getByText(/Its own access stays on the map until its end/)).toBeTruthy();
+  expect(screen.getByText(/Every app stops now/)).toBeTruthy();
+  expect(source.set).not.toHaveBeenCalled();
   await press("Yes, turn off");
-  expect(await screen.findByRole("heading", { name: "Connected apps · Off" })).toBeTruthy();
-  expect(source.set.mock.calls).toEqual([[true], [false]]);
+  expect(await screen.findByText("Off. No app can connect.")).toBeTruthy();
+  expect(screen.queryByText(address)).toBeNull();
+  await press("Turn on");
+  expect(await screen.findByText(address)).toBeTruthy();
+  expect(source.set.mock.calls).toEqual([[false], [true]]);
 });
 
 it("keeps the app and says why when kitshn refuses", async () => {
@@ -95,19 +94,28 @@ it("names this computer, and opens the Member in Who only where the viewer sees 
   expect(screen.getAllByRole("button", { name: "See in Who what it may do" })).toHaveLength(1);
 });
 
-it("says why the address does not open yet", async () => {
-  open({ enabled: true, canSwitch: true, address, waits: "Another application covers it.", apps: [] });
+it("says to an owner why no app can connect, in place of the address", async () => {
+  open({
+    enabled: true,
+    canSwitch: true,
+    address: null,
+    waits: "Another application covers it.",
+    apps: [],
+  });
   expect((await screen.findByRole("status")).textContent).toBe("Another application covers it.");
 });
 
-it("shows nothing to a person with no app while it is off", async () => {
-  const { container, source } = open({
-    enabled: false,
-    canSwitch: false,
-    address: null,
-    waits: null,
-    apps: [],
-  });
-  await waitFor(() => expect(source.list).toHaveBeenCalled());
-  await waitFor(() => expect(container.innerHTML).toBe(""));
-});
+it.each([true, false])(
+  "shows nothing to a person with no app while none can connect (on: %s)",
+  async (enabled) => {
+    const { container, source } = open({
+      enabled,
+      canSwitch: false,
+      address: null,
+      waits: null,
+      apps: [],
+    });
+    await waitFor(() => expect(source.list).toHaveBeenCalled());
+    await waitFor(() => expect(container.innerHTML).toBe(""));
+  },
+);

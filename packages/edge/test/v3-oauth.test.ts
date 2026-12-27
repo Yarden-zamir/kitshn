@@ -205,8 +205,6 @@ async function fixture(state: DurableObjectState) {
   };
   const status = async (token: string) =>
     (await call(token, { jsonrpc: "2.0", id: 1, method: "ping" })).status;
-  expect(await op("owner", "oauth.set", { enabled: true }, true)).toMatchObject({ ok: true });
-  forgetAppsState();
   return {
     sql,
     state,
@@ -273,7 +271,7 @@ const PATHS = [
   "/oauth/mcp",
 ];
 
-scenario("stays closed until an owner with a passkey opens it, and off ends every connection", async (f) => {
+scenario("answers from the start, and an owner ends every connection and closes it", async (f) => {
   const { tokens } = await f.connect();
   expect(await f.op("dana", "oauth.set", { enabled: false })).toMatchObject({ ok: false });
   expect(await f.op("owner", "oauth.set", { enabled: false })).toMatchObject({ ok: true });
@@ -901,7 +899,9 @@ scenario("keeps the newest requests of a person, and lists apps only to who may 
   expect(await list("dana")).toMatchObject({
     enabled: true,
     canSwitch: false,
-    address: origin + "/oauth/mcp",
+    // This kitshn does not change Cloudflare, so only an owner reads what is left to do.
+    address: null,
+    waits: null,
     apps: [
       {
         memberId,
@@ -914,7 +914,11 @@ scenario("keeps the newest requests of a person, and lists apps only to who may 
       },
     ],
   });
-  expect(await list("owner")).toMatchObject({ canSwitch: true, apps: [{ memberId }] });
+  expect(await list("owner")).toMatchObject({
+    canSwitch: true,
+    waits: expect.stringContaining(origin + "/oauth/mcp"),
+    apps: [{ memberId }],
+  });
   expect(await list("kim")).toMatchObject({ canSwitch: false, apps: [] });
   // Whoever may disconnect every app still reads no address of somebody else.
   const [dana] = f.sql
@@ -1289,15 +1293,16 @@ scenario("writes down the switch and the end of an app, and offers no Undo for t
   await f.op("dana", "oauth.disconnect", { memberId });
   await f.op("owner", "oauth.set", { enabled: false });
   await f.op("owner", "oauth.set", { enabled: false });
+  await f.op("owner", "oauth.set", { enabled: true }, true);
   const changes = f.sql
     .exec<{ summary: string; undo_blocked: string | null }>("SELECT * FROM changes ORDER BY at, rowid")
     .toArray()
     .filter(({ summary }) => summary.startsWith("oauth."));
   expect(changes.map(({ summary }) => summary.replace(memberId, "ID"))).toEqual([
-    "oauth.set on",
     "oauth.connect ID 1 Lunch helper",
     "oauth.disconnect ID Lunch helper",
     "oauth.set off",
+    "oauth.set on",
   ]);
   // Undo would take the cards and leave the app connected, so it names the other way.
   const again = f.sql

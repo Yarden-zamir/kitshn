@@ -237,6 +237,13 @@ export function planMcpOAuth(input: Simulation): Plan {
   };
 }
 
+/** Nobody asked for these two rows, so Health does not name them, and the general reconciler leaves their retries alone. */
+export const MCP_ROWS = [
+  ["access_app", MCP_OAUTH_KEY],
+  ["access_policy", policyKey],
+] as const;
+export const NOT_FOR_APPS = `key NOT IN ('${MCP_OAUTH_KEY}', '${policyKey}')`;
+
 const scopedKey = (kind: string) =>
   kind === "access_app" ? MCP_OAUTH_KEY : kind === "access_policy" ? policyKey : null;
 

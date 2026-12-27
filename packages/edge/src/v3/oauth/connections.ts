@@ -35,8 +35,8 @@ const DAY_MS = 86_400_000;
 const NAME_MS = 120 * DAY_MS;
 
 export const APPS_KEY = "oauth_apps";
-/** Whether an owner let apps connect. */
-export const appsOn = (sql: SqlStorage) => store.getMeta(sql, APPS_KEY) === "on";
+/** Apps can connect until an owner turns that off, and only the "off" is stored. */
+export const appsOn = (sql: SqlStorage) => store.getMeta(sql, APPS_KEY) !== "off";
 
 export type RequestRow = {
   id: string;

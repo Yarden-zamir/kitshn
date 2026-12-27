@@ -35,7 +35,7 @@ it.each(["kit.example.com", "kitshn.sample-team.workers.dev"])(
       "/.well-known/OAUTH-authorization-server/child",
     ];
     for (const path of closed) expect(mcpRoute(path), path).toBe("reserved");
-    for (const path of [...exact, ...closed]) {
+    for (const path of closed) {
       for (const method of ["GET", "POST", "OPTIONS"]) {
         const response = await worker.fetch(
           new Request(`https://${host}${path}?resource=test`, { method }),

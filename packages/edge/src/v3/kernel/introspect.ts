@@ -92,6 +92,7 @@ import type { CloudflarePlan } from "@kitshn/core/usage";
 import { setPlan } from "./cloudflare-plan.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
+import { MCP_ROWS } from "../reconcile/mcp-oauth.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
@@ -841,6 +842,7 @@ function diagnoseCard(
 
 const DAY = 24 * 60 * 60 * 1000;
 
+const APP_KEYS: ReadonlySet<string> = new Set(MCP_ROWS.map(([, key]) => key));
 /**
  * How many objects of each kind there are, and the failed or waiting ones, worst first, so the cap never drops the worst.
  * `more`: how many it dropped. One scan answers both, because a scan of this table reads several hundred rows.
@@ -860,7 +862,7 @@ function cfObjects(sql: SqlStorage, limit: number) {
     `SELECT kind, key, ${rank} AS rank FROM cf_objects ORDER BY kind, key`,
   )) {
     counts[kind] = (counts[kind] ?? 0) + 1;
-    if (found !== null) problems.push({ kind, key, rank: found });
+    if (found !== null && !APP_KEYS.has(key)) problems.push({ kind, key, rank: found });
   }
   // The sort is stable, so equal ones keep their order by kind and key.
   const shown = problems.sort((a, b) => a.rank - b.rank).slice(0, limit);
