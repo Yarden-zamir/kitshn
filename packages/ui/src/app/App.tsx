@@ -551,7 +551,7 @@ export function App({
       if (isSessionExpired(error)) {
         if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
         // Whoever kitshn does not know has no Inbox, and the map says so.
-      } else if (!(error instanceof KernelReadError && error.status === 403))
+      } else if (!(error instanceof KernelReadError && error.noMember))
         store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }

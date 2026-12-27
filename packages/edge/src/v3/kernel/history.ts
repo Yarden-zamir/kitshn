@@ -383,21 +383,24 @@ export function goneNames(
   now: number,
   includeChanges: boolean,
 ): (id: string) => string {
-  let names: Map<string, string> | undefined;
+  const names = new Map<string, string>();
+  /** Newest first, and only as far as somebody looked for a name. */
+  let rows: Iterator<{ patch: string }> | undefined;
   return (id) => {
     if (!includeChanges) return GONE;
     const app = goneApp(sql, graph, id);
     if (app !== null) return app;
-    if (names === undefined) {
-      names = new Map();
-      for (const { patch } of sql.exec<{ patch: string }>(
-        `SELECT patch FROM changes WHERE ${CHANGES_MEMBERS} ORDER BY id DESC`,
-      ))
-        for (const entry of safely(() => decodePatch(patch), [], "a change of Members"))
-          if (entry.table === "members" && entry.before !== null && !names.has(entry.id)) {
-            const member = toMember(entry.before.member as store.Member, entry.before.memberIds);
-            names.set(entry.id, shownMembers(graph, [member], viewer, now)[0]!.name);
-          }
+    while (!names.has(id)) {
+      rows ??= sql
+        .exec<{ patch: string }>(`SELECT patch FROM changes WHERE ${CHANGES_MEMBERS} ORDER BY id DESC`)
+        [Symbol.iterator]();
+      const row = rows.next();
+      if (row.done) break;
+      for (const entry of safely(() => decodePatch(row.value.patch), [], "a change of Members"))
+        if (entry.table === "members" && entry.before !== null && !names.has(entry.id)) {
+          const member = toMember(entry.before.member as store.Member, entry.before.memberIds);
+          names.set(entry.id, shownMembers(graph, [member], viewer, now)[0]!.name);
+        }
     }
     return names.get(id) ?? GONE;
   };

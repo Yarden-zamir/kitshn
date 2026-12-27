@@ -375,7 +375,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
    * a new share loads the map again.
    */
   const lostAccess = (error: unknown) => {
-    if (!(error instanceof KernelReadError) || error.status !== 403) return false;
+    if (!(error instanceof KernelReadError) || !error.noMember) return false;
     latestSnapshot.current = null;
     if (mounted.current) {
       setSnapshot(null);

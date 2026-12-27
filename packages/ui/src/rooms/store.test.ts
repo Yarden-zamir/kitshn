@@ -144,7 +144,9 @@ describe("useRooms", () => {
 
   it("clears the map once nothing is shared any more, and shows it again with the next load that works", async () => {
     const { source, hook } = await mountDemo();
-    const load = vi.spyOn(source, "load").mockRejectedValueOnce(new KernelReadError("/api/state", 403));
+    const load = vi
+      .spyOn(source, "load")
+      .mockRejectedValueOnce(new KernelReadError("/api/state", 403, null, true));
     await act(async () => hook.result.current.reload());
     expect(hook.result.current).toMatchObject({ snapshot: null, load: { status: "nothing" }, notice: null });
     // Another failure keeps the last map, as before.
