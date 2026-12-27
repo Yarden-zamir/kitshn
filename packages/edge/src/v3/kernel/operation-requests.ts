@@ -62,6 +62,7 @@ import { recipeLine } from "./run-approvals.ts";
 import { readsOf, reviewedFor } from "./member-page.ts";
 import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
+import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -258,6 +259,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     stage(change) {
+      if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
@@ -279,6 +281,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
         !sameProof(loadGraph(s.sql), projection) ||
+        (!started && connectedAgain(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
         (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
@@ -557,7 +560,8 @@ export function gateSeveral(
       mayGoOn(s, id, hooks.login) &&
       !open.ended &&
       open.until !== undefined &&
-      open.until > s.now()
+      open.until > s.now() &&
+      connectedAgain(graph, open.review.spec) === null
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
@@ -731,6 +735,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    // People approved the hour of a terminal or a port on the computer of then.
+    if (used.until !== undefined && connectedAgain(loadGraph(sessions.sql), used.review.spec) !== null)
+      return false;
     // Its Actions go on, whatever became of the service that they came with.
     if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
@@ -1092,18 +1099,19 @@ export function requestCommand(
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
   const press = stored && !cancelled() ? pressed(sql, id) : null;
+  const why = restart?.why ?? press?.why ?? stored?.why;
   const ran = stored?.job
     ? howItRan(sql, stored.job)
     : restart
       ? restart.due
         ? "starts"
         : "refused"
-      : (press?.ran ?? null);
+      : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
-    ...(restart?.why ? { why: restart.why } : press?.why ? { why: press.why } : {}),
+    ...(why ? { why } : {}),
     ...(GIVES_CODE.has(stored?.review.spec.op ?? "") && consumed(sql, id) ? { code: codeOf(sql, id) } : {}),
   };
 }
@@ -1131,7 +1139,7 @@ export async function requestStatus(
   const graph = loadGraph(sessions.sql);
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
-  const { code } = requestCommand(sessions.sql, id);
+  const { code, why } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
     // After its hour, only the caller can still start it.
@@ -1164,9 +1172,11 @@ export async function requestStatus(
                   "The person whose name this request has did not send it, so nothing ran.",
                   STATUS.cancelled[2],
                 ]
-              : code
-                ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                : STATUS[view.state];
+              : view.state === "stale" && why
+                ? [STATUS.stale[0], why, STATUS.stale[2]]
+                : code
+                  ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                  : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");
