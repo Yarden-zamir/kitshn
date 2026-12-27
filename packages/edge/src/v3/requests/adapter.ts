@@ -11,6 +11,7 @@ import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
 import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
+import { askedTooOften } from "../db/store.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
@@ -517,6 +518,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
+        const often = askedTooOften(s.sql, { caller: origin.caller, op: call.op, page: call.page }, now);
+        if (often) {
+          // The older deploy ends all the same, or people could approve it later.
+          if (operation.replaces) requests.replace(operation.replaces, operation.target, actor.leaf, now);
+          return { state: "often", refusal: often } as const;
+        }
         if (ref.kind === "command")
           s.sql.exec(
             "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,?,?,?,'unknown',NULL)",
@@ -535,7 +542,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         steady(asked?.decision);
         const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
         requests.create(
-          { ...asked.ask, ...(startedBy ? { startedBy } : {}), expiresAt: now + ASK_TTL_MS },
+          {
+            ...asked.ask,
+            ...(startedBy ? { startedBy } : {}),
+            ...(call.page === undefined ? {} : { page: call.page }),
+            expiresAt: now + ASK_TTL_MS,
+          },
           asked.requirements,
           login,
           now,
