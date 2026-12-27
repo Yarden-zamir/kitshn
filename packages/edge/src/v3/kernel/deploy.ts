@@ -1493,17 +1493,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           };
           /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
-          const asksOne = async () =>
-            ruleWith(caller.passkey ?? false).verdict !== "run" &&
-            ruleWith(false).verdict === "ask" &&
-            // Another push of the app names another recipe, and its older request would stay open beside this one.
-            // Only the request of a repository names its app. Anybody else finds it by the exact call.
-            !(app
-              ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
-              : ordinaryWaits(sql, caller, {
-                  op: ENSURE_OP,
-                  hash: await askBinding(await config.askKey(), text, bind),
-                }));
+          const asksOne = async () => {
+            const alone = ruleWith(false);
+            return (
+              ruleWith(caller.passkey ?? false).verdict !== "run" &&
+              alone.verdict === "ask" &&
+              // Two shares that ask two different people for the app itself: no new right to ask somebody for both.
+              pickApprover(alone.pending) !== null &&
+              // Another push of the app names another recipe, and its older request would stay open beside this one.
+              // Only the request of a repository names its app. Anybody else finds it by the exact call.
+              !(app
+                ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
+                : ordinaryWaits(sql, caller, {
+                    op: ENSURE_OP,
+                    hash: await askBinding(await config.askKey(), text, bind),
+                  }))
+            );
+          };
           /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
           const runsThere = (id: CardId): readonly Requirement[] =>
             input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];

@@ -27,6 +27,8 @@ import {
   type RequestView,
   type Refusal,
   type Target,
+  DEPLOY_SET_ID,
+  PLACE_EDGE_ID,
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
@@ -81,6 +83,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { clientStands } from "./client-grants.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
+import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { standingRequests } from "./standing.ts";
@@ -328,6 +331,12 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // The page names the machine, and new apps may not go there any more.
+      const { place = PLACE_EDGE_ID } = projection.review;
+      if (!started && place !== PLACE_EDGE_ID) {
+        const machines = resolveRunOn(graph, undefined, DEPLOY_SET_ID);
+        if (!("places" in machines && machines.places.includes(place))) return null;
+      }
       // The app that asks does not wait any more, or what it would get changed.
       if (!started && spec.client && !clientStands(s.sql, graph, spec.client.id, s.now())) return null;
       // It deletes files, and another version is live now.

@@ -183,6 +183,119 @@ describe("whom it asks", () => {
   });
 });
 
+describe("nobody gets a new right to ask", () => {
+  scenario("two shares that ask two people for the Room and the address: refused as before", async (f) => {
+    setUp(f);
+    f.grant(ZONE, "bot", { id: "asks2", asks: "jo", ...CARD });
+    const answers = [];
+    for (const on of [false, true]) {
+      f.flags.enabled = on;
+      f.changed();
+      answers.push(await app(f));
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(answers[1]).toEqual(answers[0]);
+    expect(f.requests()).toEqual([]);
+  });
+  const SHARES: Record<string, (f: Fixture) => void> = {
+    "a machine only": (f) => f.grant("attic", "bot", { id: "asks", asks: "kim", ...CARD }),
+    "an address only": (f) => f.grant(ZONE, "bot", { id: "asks", asks: "kim", ...CARD }),
+    "both, and no Room": (f) => {
+      f.grant("attic", "bot", { id: "asks", asks: "kim", ...CARD });
+      f.grant(ZONE, "bot", { id: "asks2", asks: "kim", ...CARD });
+    },
+  };
+  for (const [what, share] of Object.entries(SHARES))
+    for (const driver of ["site", "compose", "service"])
+      scenario(`a share of ${what}: a new ${driver} is refused as before`, async (f) => {
+        setUp(f);
+        machines(f, "attic");
+        for (const on of ["attic", ZONE]) f.grant(on, "kim", { id: "kim-" + on, ...CARD });
+        f.sql.exec("DELETE FROM wires WHERE id='asks'");
+        share(f);
+        const more = { driver, ...(driver === "service" ? { hostnames: [] } : {}) };
+        const answers = [];
+        for (const on of [false, true])
+          for (const room of ["Garden", "No such Room"]) {
+            f.flags.enabled = on;
+            f.changed();
+            const answer = await app(f, { ...more, suggest: { room } });
+            expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
+            answers.push([room, answer.error]);
+          }
+        expect(answers.slice(2)).toEqual(answers.slice(0, 2));
+        expect(f.requests()).toEqual([]);
+        expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+      });
+});
+
+describe("the shares of the recipe, with an owner in place", () => {
+  const wires = [{ who: { kind: "email", email: "new@else.example" }, level: "view" }];
+  const more = { suggest: { room: "Garden", wires } };
+  const added = (f: Fixture) =>
+    f.sql.exec("SELECT 1 FROM members WHERE external_id='new@else.example'").toArray().length;
+  scenario("a new address: the owner may add people, so it gets the share", async (f) => {
+    setUp(f);
+    const first = await app(f, more);
+    expect(await asked(f, first)).toEqual(["maxine"]);
+    expect(added(f)).toBe(0);
+    expect(await f.approve("maxine", first.askId)).toEqual({ accepted: true });
+    expect(await app(f, more)).toMatchObject({ ok: true, data: { created: true, skipped: [] } });
+    expect(added(f)).toBe(1);
+  });
+  scenario("an owner whose own share needs a passkey: the page says that the share stays out", async (f) => {
+    setUp(f);
+    putWire(f.sql, { ...top, id: "aa-first", who: "maxine", needsPasskey: true } as never);
+    f.changed();
+    const first = await app(f, more);
+    expect(await asked(f, first)).toEqual(["maxine"]);
+    const page = (await f.view("maxine", first.askId!))!;
+    expect(page.effects.join("\n")).toContain("a new Member needs control on kitshn");
+    // Their yes needs the passkey too, so one without it makes nothing.
+    expect(await f.approve("maxine", first.askId).catch(() => null)).not.toEqual({ accepted: true });
+    expect((await app(f, more)).askId).toBe(first.askId);
+    expect(added(f)).toBe(0);
+  });
+});
+
+describe("an open request keeps its machine, and ends with it", () => {
+  const compose = { driver: "compose", hostnames: ["web.example.com"] };
+  const CHANGES: Record<string, (f: Fixture) => unknown> = {
+    "it is gone": (f) => f.sql.exec("DELETE FROM cards WHERE id='attic'"),
+    "it is no machine for deploys any more": (f) =>
+      f.sql.exec("DELETE FROM member_edges WHERE member_id='m-attic'"),
+    "somebody else controls it now": (f) => {
+      f.sql.exec("DELETE FROM wires WHERE id='on-attic'");
+      f.grant("attic", "jo", { id: "jos", ...CARD });
+    },
+  };
+  for (const [why, change] of Object.entries(CHANGES))
+    scenario(`when ${why}`, async (f) => {
+      setUp(f);
+      machines(f, "attic", "zoo");
+      f.grant(ZONE, "kim", { id: "zone", ...CARD });
+      f.grant("attic", "kim", { id: "on-attic", ...CARD });
+      f.changed();
+      const first = await app(f, compose);
+      expect(await asked(f, first)).toEqual(["kim"]);
+      f.grant("zoo", "kim", { id: "on-zoo", ...CARD });
+      f.changed();
+      expect((await app(f, compose)).askId).toBe(first.askId);
+      expect((await f.view("kim", first.askId!))!.effects.join()).toContain("attic");
+      await change(f);
+      f.changed();
+      expect((await f.op("bot", "ask.read", { askId: first.askId })).data).toMatchObject({
+        state: "expired",
+      });
+      expect(await f.approve("kim", first.askId).catch(() => null)).not.toEqual({ accepted: true });
+      const next = await app(f, compose);
+      expect(next.askId).not.toBe(first.askId);
+      expect(await asked(f, next)).toEqual(["kim"]);
+      expect(await f.approve("kim", next.askId)).toEqual({ accepted: true });
+      expect(await app(f, compose)).toMatchObject({ ok: true, data: { placeId: "zoo" } });
+    });
+});
+
 scenario("the caller can do nothing more while it is open, and after it", async (f) => {
   setUp(f);
   const OTHERS: Record<string, readonly [string, object]> = {

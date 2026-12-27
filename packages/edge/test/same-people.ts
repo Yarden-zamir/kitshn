@@ -34,7 +34,11 @@ const world = (seed: number): World => {
     zone: r() < 0.6,
     places: r() < 0.5 ? ["box"] : ["box", "attic"],
     bot: [
-      { on: pick(["garden", "garden", "kitshn"]), asks: pick(["owner", "jo", "kim", "team"]) },
+      // From 1001 on, the caller often has no share of the Room.
+      {
+        on: pick(seed > 1000 ? PLACES : ["garden", "garden", "kitshn"]),
+        asks: pick(["owner", "jo", "kim", "team"]),
+      },
       ...Array.from({ length: Math.floor(r() * 3) }, () => ({
         on: pick(PLACES),
         asks: pick(["owner", "jo", "kim", "team", null]),
@@ -230,7 +234,7 @@ const look = async (w: World, on: boolean): Promise<Seen> => {
     });
   return seen;
 };
-export const sameForDeploys = (seeds: readonly number[]) =>
+export const sameForDeploys = (seeds: readonly number[], least = seeds.length / 4) =>
   it(`deploys under the random shares ${seeds.join()}`, { timeout: 120_000 }, async () => {
     const bad: string[] = [];
     let answered = 0;
@@ -245,10 +249,12 @@ export const sameForDeploys = (seeds: readonly number[]) =>
         // What was so before is no change.
         ...(off.part.length > 0 ? [] : on.part),
         ...on.page,
+        // Nobody who was refused may ask now.
+        ...(off.asked.startsWith("refused") && !on.asked.startsWith("refused") ? ["may ask now"] : []),
       ];
       if (problems.length) bad.push(`#${seed} ${JSON.stringify({ w, off, on })}: ${problems.join("; ")}`);
     }
     expect(bad).toEqual([]);
     // Else it would compare nothing.
-    expect(answered).toBeGreaterThanOrEqual(seeds.length / 4);
+    expect(answered).toBeGreaterThanOrEqual(least);
   });
