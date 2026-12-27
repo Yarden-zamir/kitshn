@@ -25,7 +25,10 @@ export interface PastPage extends Pick<
 > {
   readonly caller: string;
   readonly state: RequestState;
-  readonly rows: readonly Pick<RequestView["rows"][number], "id" | "kind" | "label" | "answered">[];
+  readonly rows: readonly Pick<
+    RequestView["rows"][number],
+    "id" | "kind" | "label" | "answered" | "without"
+  >[];
   readonly startedBy?: StartedBy;
   /** Whether the caller also decided something, so that they read all of the page. */
   readonly callerDecides: boolean;

@@ -994,6 +994,183 @@ describe("a new app under a share that needs two approvals", () => {
     expect(f.sql.exec("SELECT 1 FROM wires WHERE target_id='blog'").toArray()).toHaveLength(2);
   });
 
+  /** Approves as the page does, and gives the row and the answer of kitshn. */
+  const approveWithout = async (f: Fixture, who: string, id: string, action = "approve") => {
+    const row = (await f.view(who, id))!.rows.find(({ actions }) => actions.includes(action as "approve"))!;
+    const response = { requestId: id, rowId: row.id, nonce: row.nonce, action, without: "shares" };
+    return f.identity<{ accepted?: boolean }>(who, "respond", { response });
+  };
+  const everyone = { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] };
+  for (const [which, first] of [
+    ["first", true],
+    ["last", false],
+  ] as const)
+    scenario(
+      `makes a new app without its shares when the ${which} of two approvers leaves them out`,
+      async (f) => {
+        const input = { suggest: everyone };
+        const { askId } = await ensure(f, "site", input);
+        const bare = () => f.view("owner", askId!).then((seen) => seen!.rows.map(({ without }) => without));
+        if (first) {
+          expect(await approveWithout(f, "jo", askId!)).toMatchObject({ accepted: true });
+          // The other one reads it before the own answer, and cannot put the shares back.
+          expect((await bare()).filter(Boolean)).toEqual(["shares"]);
+          await f.approve("owner", askId);
+        } else {
+          await f.approve("jo", askId);
+          expect((await bare()).filter(Boolean)).toEqual([]);
+          expect(await approveWithout(f, "owner", askId!)).toMatchObject({ accepted: true });
+        }
+        expect(wires(f)).toEqual([]);
+        expect(await ensure(f, "site", input)).toMatchObject({
+          ok: true,
+          data: { created: true, skipped: ["the shares: an approver left them out"] },
+        });
+        expect(wires(f)).toEqual([]);
+        expect(outcomes(f)).toEqual(["confirmed"]);
+        // The next deploy finds its app, and brings no share either.
+        expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: false } });
+        expect(wires(f)).toEqual([]);
+      },
+    );
+  scenario("leaves shares out only with a yes, and only where a new app brings some", async (f) => {
+    const { askId } = await ensure(f, "site", { suggest: everyone });
+    expect((await approveWithout(f, "jo", askId!, "deny")).accepted).toBeUndefined();
+    const none = await ensure(f, "site", { cardId: "blog", suggest: { room: "Garden" } });
+    expect((await approveWithout(f, "jo", none.askId!)).accepted).toBeUndefined();
+    const other = await f.op("bot", "card.set_data", { cardId: "app", name: "New" });
+    expect((await approveWithout(f, "jo", other.askId!)).accepted).toBeUndefined();
+    for (const id of [askId, none.askId, other.askId])
+      expect((await f.view("jo", id!))!.rows.every(({ answered }) => !answered)).toBe(true);
+  });
+
+  // What leaving out the shares of a new app does to each kind of share, and to answers that come together.
+  const members = (f: Fixture) =>
+    f.sql
+      .exec("SELECT id FROM members ORDER BY id")
+      .toArray()
+      .map(({ id }) => id as string);
+  const ALL = {
+    room: "Garden",
+    wires: [
+      { who: { kind: "everyone" }, level: "view" },
+      { who: { kind: "email", email: "new@example.com" }, level: "use" },
+      { who: { kind: "member", name: "Team" }, level: "use" },
+      { who: { kind: "member", name: "acme/shop" }, level: "control" },
+      { who: { kind: "member", name: "attic" }, level: "use" },
+    ],
+  };
+  for (const without of [false, true])
+    scenario(`every kind of share, ${without ? "left out" : "given"}`, async (f) => {
+      machines(f, "attic");
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+      addMemberEdge(f.sql, "team", "kim");
+      f.changed();
+      const before = members(f);
+      const input = { suggest: ALL };
+      const { askId, error } = await ensure(f, "site", input);
+      expect(error).toBeUndefined();
+      if (without) expect(await approveWithout(f, "jo", askId!)).toMatchObject({ accepted: true });
+      else await f.approve("jo", askId);
+      await f.approve("owner", askId);
+      const { data } = await ensure(f, "site", input);
+      const added = members(f).filter((id) => !before.includes(id));
+      if (without) {
+        expect(wires(f)).toEqual([]);
+        expect(added).toEqual([]);
+      } else {
+        expect(wires(f)).toHaveLength(5);
+        expect(added).toHaveLength(1);
+      }
+      expect(data.skipped).toEqual(without ? ["the shares: an approver left them out"] : []);
+    });
+  scenario("a new app: two last answers at once, a second answer and a retry", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const answers = await Promise.all([approveWithout(f, "jo", askId!), f.approve("owner", askId)]);
+    expect(answers).toEqual([{ accepted: true }, { accepted: true }]);
+    const row = (await f.view("jo", askId!))!.rows.find(({ without }) => without)!;
+    for (const more of [{}, { without: "shares" }]) {
+      const response = { requestId: askId, rowId: row.id, nonce: "x", action: "approve", ...more };
+      expect(await f.identity("jo", "respond", { response })).toMatchObject({
+        error: { reason: "already-answered" },
+      });
+    }
+    // Two calls of the deployer at once make it once.
+    const made = await Promise.all([ensure(f, "site", input), ensure(f, "site", input)]);
+    expect(made.filter(({ data }) => data?.created === true)).toHaveLength(1);
+    expect(wires(f)).toEqual([]);
+  });
+  scenario("a new app: both leave them out, each on a page from before the other answer", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const [a, b] = await Promise.all([approveWithout(f, "jo", askId!), approveWithout(f, "owner", askId!)]);
+    expect([a, b]).toEqual([{ accepted: true }, { accepted: true }]);
+    expect(await ensure(f, "site", input)).toMatchObject({ ok: true });
+    expect(wires(f)).toEqual([]);
+  });
+  scenario("a new app: a push with another recipe after one left the shares out", async (f) => {
+    const { askId } = await ensure(f, "site", { suggest: everyone });
+    await approveWithout(f, "jo", askId!);
+    const next = await ensure(f, "site", {
+      suggest: everyone,
+      envSummary: [{ key: "T", kind: "secret", optional: false }],
+    });
+    const seen = (await f.view("owner", next.askId!))!;
+    // Everybody reads and answers the new one from the start, also jo.
+    expect(next.askId).not.toBe(askId);
+    expect(seen.rows.map(({ answered }) => answered)).toEqual([false, false]);
+  });
+  scenario(
+    "a new app: one of them approves again what the other one left out, by a removed share",
+    async (f) => {
+      const input = { suggest: everyone };
+      const { askId } = await ensure(f, "site", input);
+      await approveWithout(f, "jo", askId!);
+      // jo loses the right for a moment, so their answer counts no more, and they answer again.
+      f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      f.changed();
+      const less = await f.view("owner", askId!);
+      f.grant("garden", "jo", { id: "jo" });
+      f.changed();
+      const back = await f.view("owner", askId!);
+      expect([less?.state, back?.state]).toEqual([undefined, "stale"]);
+      const retry = await ensure(f, "site", input);
+      expect(retry.askId).not.toBe(askId);
+      expect((await f.view("owner", retry.askId!))!.rows.every(({ answered }) => !answered)).toBe(true);
+    },
+  );
+
+  scenario("a new app: its page still says after a week that the shares were left out", async (f) => {
+    const input = { suggest: everyone };
+    const { askId } = await ensure(f, "site", input);
+    const told = async () =>
+      ((await f.op("owner", "ask.read", { askId })).data as { effects: string[] }).effects[0];
+    expect(await told()).not.toContain("left out");
+    await approveWithout(f, "jo", askId!);
+    // Also for whoever reads and approves it without the page.
+    expect(await told()).toBe("jo left out the shares, so nobody gets one of those below.");
+    // The caller reads no effects, so nothing points at them.
+    expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ effects: [] });
+    await f.approve("owner", askId);
+    expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: true } });
+    const page = async () => {
+      f.newLogin("owner");
+      const seen = (await f.view("owner", askId!))!;
+      return {
+        state: seen.state,
+        access: seen.decision?.access,
+        bare: seen.rows.some(({ without }) => without),
+      };
+    };
+    const before = await page();
+    expect(before).toEqual({ state: "consumed", access: "forever", bare: true });
+    f.advance(8 * 24 * HOUR);
+    await f.settle();
+    expect(f.sql.exec("SELECT 1 FROM past_requests WHERE id=?", askId!).toArray()).toHaveLength(1);
+    expect(await page()).toEqual(before);
+  });
+
   const computer = (f: Fixture, key: string) =>
     putCard(
       f.sql,

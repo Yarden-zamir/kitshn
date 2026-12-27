@@ -818,6 +818,14 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(
         ({ id }) => id === cardId,
       ),
+    /** Whether one of the people who approved this new app left out its shares. */
+    leftShares: (id: string | null) =>
+      sessions.sql
+        .exec(
+          "SELECT 1 FROM request_answers WHERE parent=? AND json_extract(decision,'$.without')='shares'",
+          id,
+        )
+        .toArray().length > 0,
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
@@ -1167,6 +1175,8 @@ export async function requestStatus(
                 ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
                 : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
+  // The caller reads no effects, and hears it from the call itself.
+  const bare = view.rows.find(({ without }) => without === "shares");
   return {
     askId: id as AskId,
     state,
@@ -1180,7 +1190,10 @@ export async function requestStatus(
     createdAt: expiresAt - ASK_TTL_MS,
     expiresAt,
     answer: state === "approved" ? { byName, duration: "once" } : null,
-    effects,
+    effects:
+      bare && effects.length
+        ? [`${bare.label} left out the shares, so nobody gets one of those below.`, ...effects]
+        : effects,
     review: null,
     grants: null,
     job: job ?? null,

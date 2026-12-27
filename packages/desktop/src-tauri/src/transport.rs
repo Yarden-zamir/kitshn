@@ -205,6 +205,8 @@ pub struct Row {
     valid_until: Option<u64>,
     pub actions: Vec<String>,
     pub nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    without: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

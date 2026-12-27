@@ -9,6 +9,8 @@ export const RequestResponse = Schema.Struct({
   rowId: Schema.String,
   nonce: Schema.String,
   action: RequestAction,
+  /** Only with an approval of a new app: kitshn makes it without the shares that its recipe suggests. */
+  without: Schema.optionalKey(Schema.Literal("shares")),
 });
 export type RequestResponse = typeof RequestResponse.Type;
 
@@ -176,6 +178,8 @@ export const RequestView = Schema.Struct({
       validUntil: Schema.NullOr(Schema.Number),
       actions: Schema.Array(RequestAction),
       nonce: Schema.NullOr(Schema.String),
+      /** This approval leaves out the shares, so the new app gets none, whatever the others chose. */
+      without: Schema.optionalKey(Schema.Literal("shares")),
     }),
   ),
 });

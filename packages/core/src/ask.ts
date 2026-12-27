@@ -484,3 +484,9 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     ? "retryExact"
     : "verify";
 }
+
+/** Whether an approver can leave out the shares: of a new app that brings some. */
+export const canLeaveShares = (request: {
+  readonly op: string;
+  readonly decision?: { readonly access: unknown } | undefined;
+}): boolean => request.op === "deploy.ensure_card" && request.decision?.access === "forever";

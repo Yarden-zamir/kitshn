@@ -502,6 +502,80 @@ it("counts the approvals of a shared request, also after your own one", () => {
   expect(bar()).not.toContain("of 1 approved");
 });
 
+const newApp = (row: object = {}, access: "forever" | "none" = "forever"): RequestView => ({
+  ...request,
+  op: "deploy.ensure_card",
+  decision: { headline: 'Create site "web" in the Room Garden', lines: [], undo: "call", access },
+  rows: [
+    {
+      id: "me",
+      kind: "approval",
+      label: "You",
+      answered: false,
+      validUntil: null,
+      actions: ["approve", "deny"],
+      nonce: "n",
+    },
+    {
+      id: "kim",
+      kind: "approval",
+      label: "Kim",
+      answered: false,
+      validUntil: null,
+      actions: [],
+      nonce: null,
+      ...row,
+    },
+  ],
+});
+it("makes a new app without its shares when the approver leaves them out", async () => {
+  const answered = vi.fn(async () => {});
+  render(<RequestPrompt request={newApp()} onClose={() => {}} onRespond={answered} />);
+  await waitFor(
+    () =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Make it, without the shares" }).disabled,
+      ).toBe(false),
+    { timeout: 3000 },
+  );
+  click("Make it, without the shares");
+  expect(answered.mock.calls).toEqual([
+    [{ requestId: request.id, rowId: "me", nonce: "n", action: "approve", without: "shares" }],
+  ]);
+});
+it("offers that choice only for shares that are still there, and says who left them out", () => {
+  const only = (view: RequestView) => {
+    const { unmount } = render(
+      <RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />,
+    );
+    const found = [
+      screen.queryByRole("button", { name: /without the shares/ }),
+      screen.queryByRole("region", { name: "Without the shares" }),
+    ];
+    unmount();
+    return found.map((each) => each !== null);
+  };
+  expect(only(newApp({}, "none"))).toEqual([false, false]);
+  expect(only({ ...newApp(), op: "card.move" })).toEqual([false, false]);
+  expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true]);
+});
+it.each([
+  ["pending", /^Without the sharesKim leaves out the shares, so the app comes without them/],
+  ["consumed", /^Without the sharesKim left out the shares\. The app came without them/],
+  ["expired", /^Without the sharesKim left out the shares\.$/],
+] as const)(
+  "says first that somebody left out the shares, above what they would open: %s",
+  (state, words) => {
+    const made = newApp({ answered: true, without: "shares" });
+    const lines = [{ text: "Anyone, also without a login, may open it.", kind: "public" as const }];
+    const view = { ...made, state, decision: { ...made.decision!, lines } };
+    render(<RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />);
+    const boxes = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
+    expect(boxes.indexOf("Without the shares")).toBeLessThan(boxes.indexOf("Open to the internet"));
+    expect(screen.getByRole("region", { name: "Without the shares" }).textContent).toMatch(words);
+    expect(screen.queryByText("Access forever")).toBeNull();
+  },
+);
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt

@@ -577,6 +577,49 @@ scenario(
 );
 
 scenario(
+  "an approver who has to verify first can leave out the shares of a new app",
+  async ({ login, grant, sql }) => {
+    const [sam, jo, browser] = [await login("sam"), await login("jo", true), await login("owner", true)];
+    putWire(sql, { ...owner, id: "jos", who: "jo", targetId: "garden" });
+    await grant([second, approval]);
+    putWire(sql, { ...owner, needsPasskey: true });
+    const app = {
+      cardId: "web",
+      key: "web",
+      driver: "site",
+      hostnames: [],
+      suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+    };
+    const asked = await (await sam.op("deploy.ensure_card", app)).json<{ askId: string }>();
+    expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String) });
+    const { askId } = asked;
+    const response = { ...(await browser.action(askId, "approve")), without: "shares" };
+    const { requirements } = await (
+      await browser.post("requirements", { response })
+    ).json<{ requirements: { id: string }[] }>();
+    expect(requirements).toHaveLength(1);
+    expect((await browser.post("respond", { response })).status).toBe(409);
+    const challenge = { response, requirement: requirements[0]!.id, purpose: "access" };
+    const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+    const proved = await browser.post("/op/passkey/identity/respond", { ...challenge, nonce });
+    expect(await proved.json()).toEqual({ accepted: true });
+    // The verification alone approves nothing. The answer comes after it, and still says what it leaves out.
+    const rows = async () => (await jo.inbox(askId)).find(({ id }) => id === askId)!.rows;
+    expect((await rows()).filter(({ answered }) => answered)).toEqual([]);
+    expect(await (await browser.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await rows()).filter(({ without }) => without === "shares")).toHaveLength(1);
+    const last = await jo.post("respond", { response: await jo.action(askId, "approve") });
+    expect(await last.json()).toEqual({ accepted: true });
+    const made = await (await sam.op("deploy.ensure_card", app, undefined, "again")).json();
+    expect(made, JSON.stringify(made)).toMatchObject({
+      ok: true,
+      data: { created: true, skipped: ["the shares: an approver left them out"] },
+    });
+    expect(sql.exec("SELECT 1 FROM wires WHERE target_id='web'").toArray()).toEqual([]);
+  },
+);
+
+scenario(
   "expiry closes the parent, erases expired sharing receipts and stages dismissal",
   async ({ login, grant, sql, map, room }) => {
     const sam = await login("sam");

@@ -412,6 +412,7 @@ class Authority implements RequestAuthority {
           kind,
           label,
           answered: answer !== null,
+          ...(answer?.without && { without: answer.without }),
         })),
         ...beside,
       },

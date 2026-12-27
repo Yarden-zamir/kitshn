@@ -192,7 +192,8 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       attempted = true;
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
-      if (result === "verified") setNotice("Verified. Look at the request once more, and then answer.");
+      if (result === "verified")
+        setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
       else
         setDid(
           { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[

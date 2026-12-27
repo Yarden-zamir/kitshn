@@ -1660,7 +1660,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
-              return create(graph, made, Date.now());
+              const bare = combined.leftShares(gated.id);
+              if (bare) skipped.push("the shares: an approver left them out");
+              return create(graph, bare ? { ...made, wires: [] } : made, Date.now());
             });
             return await done(placed, placeId, skipped);
           }
