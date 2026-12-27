@@ -1061,7 +1061,7 @@ async function upload(
   if (lengthText === null || !Number.isSafeInteger(length) || length < 0)
     return fail(411, "invalid", "An upload sends a Content-Length.");
   if (length > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
-  if (request.body === null || length === 0) return fail(400, "invalid", "An upload has a body.");
+  if (request.body === null || length === 0) return fail(400, "invalid", "This file is empty.");
   const name = uploadName(request, url);
   const contentType = safeContentType(request.headers.get("content-type"));
   const id = crypto.randomUUID();

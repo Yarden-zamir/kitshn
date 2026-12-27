@@ -2362,6 +2362,11 @@ describe("Active Site uploads", () => {
       body: chunked,
     });
     expect(noLength.status).toBe(411);
+    const empty = await send(host, emails.ana, bytesOf(""));
+    expect(await json(empty)).toEqual({
+      status: 400,
+      body: { error: { code: "invalid", message: "This file is empty." } },
+    });
     await setPause("pause");
     try {
       expect((await send(host, emails.ana, bytesOf("x"))).status).toBe(503);

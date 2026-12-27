@@ -280,6 +280,12 @@ interface ReleaseConfig extends DeployPluginConfig {
 function changed(): never {
   throw new PluginError("refused", RELEASE_CHANGED);
 }
+/** The same words for a Card that this caller does not see. */
+const noCard = (cardId: string) =>
+  new PluginError(
+    "refused",
+    `There is no Card ${cardId} that you can deploy to. Name the ID of an existing Card, ask its owner to share it with you with control, or leave out card in the recipe to get a new one.`,
+  );
 const tooLarge = (cardId: string, bytes: number) =>
   `${cardId} cannot move, so nothing changed. Its rows and keys have ${storageText(bytes)}, and a move takes at most ${storageText(MAX_EXPORT_BYTES)}. Delete what it no longer needs and deploy again, or remove runsOn from its recipe.`;
 /** The files can take as long as they need, and the last rows only until the Site takes changes again. */
@@ -662,12 +668,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if (!row) throw new PluginError("not-found", "Unknown Site release.");
     return row;
   };
-  function getCard(caller: PluginCaller, id: CardId) {
+  function getCard(caller: PluginCaller, id: CardId, missing: () => never = changed) {
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
     const graph = loadGraph(sql);
     const card = graph.cards.get(id);
+    if (!card) return missing();
     if (
-      !card ||
       caller.memberId === EVERYONE_MEMBER_ID ||
       (caller.preview && (!caller.oidcPr || previewLink(card)?.config["pr"] !== caller.oidcPr))
     )
@@ -995,7 +1001,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       }
       return report(caller, prior);
     }
-    const { graph, card } = getCard(caller, cardId);
+    const { graph, card } = getCard(caller, cardId, () => {
+      throw noCard(cardId);
+    });
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
     const control = evaluateRule(
       graph,
@@ -1009,7 +1017,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const several = (!caller.cause && !caller.preview && !drop && config.combined?.()) || null;
     await several?.prepare();
     // A Card that no share of the caller covers reads like one that does not exist.
-    if (control.verdict === "refuse" && !several?.readers(caller.memberId, [need])) changed();
+    if (control.verdict === "refuse" && !several?.readers(caller.memberId, [need])) throw noCard(cardId);
     if (drop) {
       if (
         card.placeId !== PLACE_EDGE_ID ||
