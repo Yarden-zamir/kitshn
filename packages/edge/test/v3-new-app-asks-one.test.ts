@@ -3,7 +3,7 @@
 import { describe, expect } from "vitest";
 import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, type Fixture, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, TWO, scenario } from "./two-approvals.ts";
 
 const top = {
   targetKind: "room",
@@ -344,6 +344,13 @@ describe("it ends", () => {
     "the share asks somebody else who holds enough": [
       (f) => f.grant("garden", "bot", { id: "asks", asks: "owner" }),
       ["owner"],
+    ],
+    "its shares ask people who can give all of it together": [
+      (f) => {
+        f.shareWith("jo", { targetId: ZONE });
+        f.share(TWO, { targetId: ZONE, level: "use", ...CARD });
+      },
+      ["owner", "jo", "kim"],
     ],
     "the caller has no share any more": [(f) => f.sql.exec("DELETE FROM wires WHERE id='asks'"), null],
   };

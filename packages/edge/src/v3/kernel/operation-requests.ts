@@ -347,10 +347,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
-        // The shares ask somebody else now, or whom they ask can give all of it.
+        // The shares ask somebody else now, or those whom they ask can give all of it.
         if (!asked || [...new Set(asked)].join() !== (who ?? "")) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
+        if (instead.passes && scope.readers(caller, spec.requirements, s.now())?.length) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
@@ -969,10 +970,10 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       requests().readers(caller, requirements, sessions.now()),
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
-     * theirs can give all of it. Else the first owner who can. `leaves`: the logins that can say yes. The first option
+     * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option
      * wins. null: nobody can.
      */
-    asksOne<Option extends Wanted>(caller: MemberId, options: readonly Option[]) {
+    asksOne<Option extends Wanted>(caller: MemberId, options: readonly Option[], orOwner: boolean) {
       const now = sessions.now();
       const { givers, owners } = requests();
       const able = (option: Option, instead: Instead) => {
@@ -984,7 +985,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         const found = who && able(option, { who, needs });
         if (found) return found;
       }
-      for (const owner of options.length > 0 ? owners(now) : [])
+      for (const owner of options.length > 0 && orOwner ? owners(now) : [])
         for (const option of options) {
           const found = able(option, { who: owner, passes: { who: option.who, needs: option.gaps } });
           if (found) return found;

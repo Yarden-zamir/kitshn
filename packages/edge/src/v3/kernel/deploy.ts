@@ -1523,11 +1523,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             } as const;
             return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
           };
-          let two = false;
-          /**
-           * Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. `two`:
-           * one person decides about the app, and another about running things on its machine, which nobody can lend.
-           */
+          /** The shares ask several people, who can give all of it only together. */
+          let together = false;
+          /** Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. */
           const sole = (requests: DeployRequests) => {
             const verdict = (need: Requirement) =>
               runs(graph, { memberId: caller.memberId }, need, now).verdict;
@@ -1544,35 +1542,33 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const usable = places.filter((id) => runsThere(id).every((need) => verdict(need) !== "refuse"));
             if (places.length > 0 && usable.length === 0) throw lacks(runsThere(places[0]!));
             const options = usable.flatMap((placeId) => {
-              const app = [roomNeed, ...zoneNeeds];
-              const all = [...app, ...(onEdge ? [] : [placeNeed(placeId)])];
+              const own = [roomNeed, ...zoneNeeds];
+              const app = [...own, ...(onEdge ? [] : [placeNeed(placeId)])];
               const there = runsThere(placeId);
-              const asks = all.filter((need) => verdict(need) === "ask");
-              const first = asks.filter((need) => app.includes(need));
+              const asks = app.filter((need) => verdict(need) === "ask");
+              const first = asks.filter((need) => own.includes(need));
               const from = first.length > 0 ? first : asks;
               const theirs = there.filter((need) => verdict(need) === "ask");
               // One person whom the shares ask for everything comes before one who would lend a part.
               const whole = names([...asks, ...theirs]);
-              const together = whole.length === 1 ? whole : names(from);
+              const all = whole.length === 1 ? whole : names(from);
               // Together the needs can be more than their approver holds.
               const [who = null, ...others] =
-                together.length > 0 ? together : new Set(from.flatMap((need) => names([need])));
+                all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
               if (from.length === 0 || others.length > 0) return [];
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
-              if (who !== null && names(theirs).join() !== who) {
-                two ||= names(theirs).length > 0;
-                return [];
-              }
-              const gaps = all.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
-              return [{ placeId, needs: [...all, ...there], who, gaps }];
+              together ||= names([...app, ...there]).length > 0;
+              if (who !== null && names(theirs).join() !== who) return [];
+              const gaps = app.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
+              return [{ placeId, needs: [...app, ...there], who, gaps }];
             });
-            return requests.asksOne(caller.memberId, options);
+            return requests.asksOne(caller.memberId, options, !together);
           };
           const one = several && (await asksOne()) ? sole(several) : null;
           const combined =
-            one || two
+            one || together
               ? several
               : oneIsEnough()
                 ? null
