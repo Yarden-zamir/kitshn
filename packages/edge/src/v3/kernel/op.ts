@@ -143,6 +143,7 @@ import {
   childrenOf,
   kernelOps,
   kernelAskContext,
+  getWire,
   kernelRequirements,
   lookOps,
   lookLevel,
@@ -1350,12 +1351,14 @@ function mayKnow(
   graph: Graph,
   { memberId, passkey }: Caller,
   wireId: WireId,
-  requirements: readonly Requirement[],
+  op: "wire.set" | "wire.delete",
   now: number,
 ): boolean {
+  const requirements = [{ ...asTarget(getWire(graph, wireId)), level: "control", op } as const];
+  if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
   if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
   // Their own share covers it, and needs several approvals.
-  if (limitedShare(sql, graph, memberId, requirements, now, "wire.delete") !== null) return true;
+  if (limitedShare(sql, graph, memberId, requirements, now, op) !== null) return true;
   return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
 }
 
@@ -1975,8 +1978,11 @@ async function run(
       : {}),
   };
   // The refusal names the target. A share that the caller does not see answers like one that is not there.
-  if (call.op === "wire.delete" && !mayKnow(sql, graph, caller, call.input.wireId, requirements, now))
-    throw new OpFailure("not-found", `No wire ${call.input.wireId}`);
+  if (call.op === "wire.delete" || call.op === "wire.set") {
+    const { wireId } = call.input;
+    if (wireId !== null && !mayKnow(sql, graph, caller, wireId, call.op, now))
+      throw new OpFailure("not-found", `No wire ${wireId}`);
+  }
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
