@@ -379,6 +379,35 @@ describe("Inbox", () => {
     expect(await screen.findByRole("button", { name: "Deny" })).toBeTruthy();
   });
 
+  it("lists what this person asked apart from what they answer, with whom it waits for", async () => {
+    const source = { ...fakeSource([]).source, requests: demoRequests() };
+    render(
+      <InboxPanel
+        asks={[]}
+        source={source}
+        graph={EMPTY_GRAPH}
+        complete
+        graphInput={EMPTY_INPUT}
+        onClose={() => {}}
+      />,
+    );
+    const mine = within(await screen.findByRole("region", { name: "You asked" }));
+    expect(mine.getAllByRole("button").map((each) => each.textContent)).toEqual([
+      expect.stringMatching(/Recipes.*Waiting for Robin\.$/),
+      expect.stringMatching(/Trek planning.*Everybody approved\. Do the same again on the map\.$/),
+    ]);
+    // Their own passkey is still missing for this one, so it stands with those that wait for them.
+    expect(mine.queryByRole("button", { name: /you@example\.com asks/ })).toBeNull();
+    await userEvent.click(mine.getByRole("button", { name: /Recipes/ }));
+    // Dana approved already, so it asks once more.
+    await userEvent.click(await screen.findByRole("button", { name: "Take back" }));
+    await userEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    await userEvent.click(screen.getByRole("button", { name: "Take back" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, take it back" }));
+    expect(await screen.findByText("It was taken back, so nothing happened.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
+  });
+
   it("says when no Ask waits", () => {
     render(
       <InboxPanel
@@ -390,7 +419,7 @@ describe("Inbox", () => {
         onClose={() => {}}
       />,
     );
-    expect(screen.getByText("Nothing waits for you.")).toBeTruthy();
+    expect(screen.getByText("Nothing waits for your answer.")).toBeTruthy();
   });
 
   it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {

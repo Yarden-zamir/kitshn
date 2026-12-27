@@ -79,7 +79,7 @@ Do it as usual, on the map or in the terminal. If it can work, kitshn asks each 
 
 If something that the request shows changes in the meantime, nothing runs, and the same call asks again.
 
-**Take a request back** with `kitshn asks cancel <link>`, until it runs. An owner who controls that Card or Room alone can do it too. Every approval given so far ends with it.
+**Take a request back** with **Take back** on its page or `kitshn asks cancel <link>`, until it runs. An owner who controls that Card or Room alone can do it too. Every approval given so far ends with it.
 
 **Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for 90 days after its end, or longer while something still runs on its approvals.
 

@@ -1,6 +1,7 @@
 // The six addresses that apps use without a login, in the Worker. Everybody on the internet can call them, so each check
 // that needs no stored row comes here: path, method, size, how often, and the seal of a token. Only what passes them
 // all wakes the Durable Object.
+import { MAX_INPUT_DEPTH, nestsDeeper } from "@kitshn/core/active-site";
 import { ipBucket } from "@kitshn/core/active-site";
 import { isRecord } from "@kitshn/core";
 import { APP_HEADERS, MCP_ACCESS_PATHS, MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
@@ -110,7 +111,8 @@ async function bodyOf(request: Request, max: number): Promise<string | Response>
 }
 const parsed = (text: string): { readonly value: unknown } | null => {
   try {
-    return { value: JSON.parse(text) as unknown };
+    const value = JSON.parse(text) as unknown;
+    return nestsDeeper(value, MAX_INPUT_DEPTH) ? null : { value };
   } catch {
     return null;
   }
