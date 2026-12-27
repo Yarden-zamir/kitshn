@@ -123,7 +123,7 @@ for (const block of [1, 2, 3, 4])
           return (
             "asks " +
             f.sql
-              .exec(
+              .exec<{ l: string }>(
                 "SELECT json_extract(requirement,'$.label') AS l FROM request_rows WHERE parent=? ORDER BY 1",
                 a.askId,
               )

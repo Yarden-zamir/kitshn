@@ -70,7 +70,9 @@ describe("several shares for each part of a call", () => {
   const whom = (...wires: PolicyWire[]) => {
     const decision = policy(...holders, ...wires).evaluate(both, 0);
     return "rows" in decision
-      ? decision.rows.map((row) => "memberId" in row && row.memberId).sort()
+      ? decision.rows
+          .map((row) => ("memberId" in row ? row.memberId : ""))
+          .toSorted((a, b) => (a < b ? -1 : 1))
       : decision;
   };
   it("asks the one person who can say yes to all parts, whatever the shares are called", () => {

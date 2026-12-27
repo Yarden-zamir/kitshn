@@ -43,8 +43,6 @@ const sees = async (f: Fixture, id: string | undefined) => {
     if ((await f.view(who, id!))?.rows.some(({ actions }) => actions.includes("approve"))) all.push(who);
   return all;
 };
-const short = (answer: Answer) =>
-  answer.ok ? "ok" : (answer.error?.message ?? (answer.identityRequest ? "asks new" : "asks old"));
 const ZONE = { hostnames: ["web.example.com"] };
 
 describe("who can give a new app", () => {
@@ -78,7 +76,6 @@ describe("who can give a new app", () => {
           f.grant("garden", "bot", { id: "b", asks: second });
           turn(f, on);
           const asked = await ensure(f, "site", ZONE);
-          const who = on && asked.askId ? await sees(f, asked.askId) : "";
           const kim = await yes(f, "kim", asked.askId);
           const after = kim.ok ? await ensure(f, "site", ZONE) : null;
           // Kim cannot give the zone, so the yes of kim alone makes no app there.
@@ -98,6 +95,7 @@ describe("who can give a new app", () => {
         turn(f, on);
         const asked = await ensure(f, "compose");
         const said = await yes(f, "owner", asked.askId, on ? {} : { placeId: "box" });
+        expect(said).toMatchObject({ ok: true });
         const made = await ensure(f, "compose");
         expect(made).toMatchObject({ ok: true, data: { created: true } });
       },

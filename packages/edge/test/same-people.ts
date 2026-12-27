@@ -226,7 +226,7 @@ const look = async (w: World, on: boolean): Promise<Seen> => {
         ).verdict === "run";
       for (const need of needsOf(w, (made.data.placeId as string | null) ?? null))
         if (!runs("bot", need) && !said.some((who) => runs(who, need)))
-          seen.part.push(`nobody of ${said} holds ${need.targetId}`);
+          seen.part.push(`nobody of ${said.join()} holds ${String(need.targetId)}`);
     });
   return seen;
 };
@@ -241,7 +241,7 @@ export const sameForDeploys = (seeds: readonly number[]) =>
       if (off.alone.length > 0) answered++;
       const lost = off.alone.filter((who) => !on.alone.includes(who));
       const problems = [
-        ...(lost.length ? [`not enough any more: ${lost}`] : []),
+        ...(lost.length ? [`not enough any more: ${lost.join()}`] : []),
         // What was so before is no change.
         ...(off.part.length > 0 ? [] : on.part),
         ...on.page,
