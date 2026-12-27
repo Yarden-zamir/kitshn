@@ -6,7 +6,7 @@ import {
   type MemberId,
   type RoomId,
   type Wire,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";

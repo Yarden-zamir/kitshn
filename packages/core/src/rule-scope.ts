@@ -10,15 +10,15 @@ import {
   opPatternCovers,
   targetKey,
   type Graph,
-  type LeafMember,
   type Level,
-  type Member,
+  type UnnamedLeaf,
+  type UnnamedMember,
   type MemberId,
   principalOf,
 } from "./model.ts";
 import type { CallRequest, Requirement } from "./rule.ts";
 
-const isLeaf = (member: Member): member is LeafMember => member.kind === "leaf";
+const isLeaf = (member: UnnamedMember): member is UnnamedLeaf => member.kind === "leaf";
 
 /** `op: null` is the full level, which only an `ops: null` Wire covers: `ops: ["*"]` covers every op, not the level. */
 const opsCover = (ops: readonly string[] | null, op: string | null) =>

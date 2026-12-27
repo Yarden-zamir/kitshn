@@ -1,6 +1,7 @@
 // What a request says about the inputs of its call (`shows` of the op). The places live in the contract; this file adds
 // what only the Worker knows: names, who may open an app, and which release or backup the call means.
 import {
+  type MapFor,
   CardDeployStateSchema,
   HIDDEN_RUN,
   capabilityConfig,
@@ -295,7 +296,7 @@ function plainNames(
     return same > 1 ? said`${name} (${id})` : said`${name}`;
   };
   /** A name can hold an address, which not everybody who reads this may know. */
-  let told: Graph["members"] | undefined;
+  let told: MapFor["members"] | undefined;
   const people = () => (told ??= shownGraph(graph, readers, now).members);
   const members = new Map<MemberId, ReadonlySet<string>>();
   const seesMember = (id: string) =>

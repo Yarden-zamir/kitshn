@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EVERYONE_MEMBER_ID, KERNEL_SETS, type CardId, type Graph } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, KERNEL_SETS, type CardId, type Graph } from "@kitshn/core";
 import {
   ACCESS_NAME_PREFIX,
   PUBLIC_OP_KEY,

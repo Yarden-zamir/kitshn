@@ -13,6 +13,9 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type MapFor,
+  type UnnamedMember,
+  wholeMap,
   type Member,
   type MemberId,
   type Room,
@@ -77,7 +80,7 @@ export const memberName = (body: store.Json, id: string): string => {
 };
 
 /** The name of a Member in the graph, or its id when it is gone. */
-export const nameOf = (graph: Graph, id: string): string => graph.members.get(id as MemberId)?.name ?? id;
+export const nameOf = (map: MapFor, id: string): string => map.members.get(id as MemberId)?.name ?? id;
 
 /** The title that a card shows: its name, else its id. */
 export const cardTitle = (card: { readonly id: string; readonly name: string }): string =>
@@ -125,15 +128,16 @@ function displayName(row: store.Member, machines?: ReadonlyMap<string, string>):
 
 // Approval fingerprints bind the original generated name, including for Asks made before
 // display titles existed. Explicitly named Members still bind their complete current row.
-const originalNames = new WeakMap<Member, string>();
-export function reviewMember(member: Member | undefined) {
+const originalNames = new WeakMap<UnnamedMember, string>();
+export function reviewMember(member: UnnamedMember | undefined) {
   const name = member && originalNames.get(member);
   return name && member ? { ...member, name } : member;
 }
 
 /** The GitHub number of a repository, by its Member. It stays out of the Member, because requests are bound to that. */
-const repoNumbers = new WeakMap<Member, string>();
-export const repoNumberOf = (member: Member | undefined) => (member && repoNumbers.get(member)) ?? null;
+const repoNumbers = new WeakMap<UnnamedMember, string>();
+export const repoNumberOf = (member: UnnamedMember | undefined) =>
+  (member && repoNumbers.get(member)) ?? null;
 
 export const toMember = (
   row: store.Member,
@@ -211,30 +215,35 @@ export const combinedRequirements = (graph: Graph, wireId: string) =>
 /** Whether any Wire carries requirements that combined approvals check. */
 export const hasCombinedWires = (graph: Graph) => (recordings.get(graph)?.requirements.size ?? 0) > 0;
 
+/** The same map with other Wires. Its Members stay as they are, with their names or without. */
+export const withWires = <G extends Graph>(graph: G, wires: readonly Wire[]): G =>
+  buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...wholeMap(graph).members.values()],
+    wires,
+  }) satisfies MapFor as Graph as G;
+
 const reviews = new WeakMap<Graph, Graph>();
 /**
  * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and
  * `needsPasskey` only describe a combined Wire here, so a rule on this graph could grant what the Wire does not.
  */
-export function reviewGraph(graph: Graph): Graph {
+export function reviewGraph<G extends Graph>(graph: G): G {
   const recorded = recordings.get(graph);
   if (!recorded || recorded.wires.length === graph.wires.size) return graph;
   const known = reviews.get(graph);
-  if (known) return known;
-  const review = buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: recorded.wires.map(toWire),
-  });
+  if (known) return known as G;
+  const review = withWires(graph, recorded.wires.map(toWire));
   recordings.set(review, recorded);
   reviews.set(graph, review);
   return review;
 }
 
 /** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
-export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {
-  const members = new Map([...graph.members].map(([id, member]) => [id, shown(member)]));
+export function withMembers(graph: Graph, shown: (member: Member) => Member): MapFor {
+  // `shown` says what of each name its reader gets.
+  const members = new Map([...wholeMap(graph).members].map(([id, member]) => [id, shown(member)]));
   const copy = { ...graph, members };
   const recorded = recordings.get(graph);
   if (recorded) recordings.set(copy, recorded);
@@ -252,8 +261,9 @@ export function namedGraph(
   graph: Graph,
   seen: Pick<AskNames, "card" | "room" | "member">,
   before: Graph = graph,
-): Graph {
-  const review = reviewGraph(graph);
+): MapFor {
+  // `seen` says which names these people may read.
+  const review = wholeMap(reviewGraph(graph));
   const name = <K extends string, T extends { readonly name: string }>(
     all: ReadonlyMap<K, T>,
     is: keyof typeof seen,
@@ -288,12 +298,10 @@ export function graphForProof(graph: Graph, provedAt: number, now: number): Grap
     combinedRequirements(graph, wire.id)?.some((row) => row.kind === "verification") === true;
   const wires = [...graph.wires.values()];
   if (!wires.some(verifies)) return graph;
-  return buildGraph({
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
-    members: [...graph.members.values()],
-    wires: wires.filter((wire) => !verifies(wire)),
-  });
+  return withWires(
+    graph,
+    wires.filter((wire) => !verifies(wire)),
+  );
 }
 
 /** The graph that decides. After a copy came back, it holds only the named owners until Resume (closed.ts). */

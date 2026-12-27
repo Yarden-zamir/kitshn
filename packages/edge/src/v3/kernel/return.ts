@@ -3,6 +3,7 @@
 // failed, an empty kitshn is no new one: it answers only `GET /join/import-status`. Afterwards kitshn is closed until
 // Resume (closed.ts). `copies.returned` says what an owner checks before that, and what is left to do after it.
 import {
+  wholeMap,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
@@ -795,7 +796,8 @@ export function reviewReturn(source: ReviewSource): ReturnedCopy | null {
     const mine = top.filter(({ leafId }) => leaves.has(leafId));
     return mine.length === 0 ? "no" : mine.some(({ asks }) => asks === null) ? "yes" : "asks";
   };
-  const members = [...graph.members.values()].flatMap((member): ReturnedCopy["members"] => {
+  // Only a named owner reads this, to decide who comes back.
+  const members = [...wholeMap(graph).members.values()].flatMap((member): ReturnedCopy["members"] => {
     if (member.kind !== "leaf" || !Object.hasOwn(KINDS, member.verifier)) return [];
     const kind = KINDS[member.verifier as keyof typeof KINDS];
     const machine = kind === "agent" && graph.cards.has(member.externalId as CardId);

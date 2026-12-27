@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  wholeMap,
   DEFAULT_HANDLER_TIMEOUT_MS,
   KITSHN_ROOM_ID,
   type EventOpName,
@@ -1691,7 +1692,7 @@ describe("a command as a Job", () => {
       const id = `${run.row.id}_1`;
       const job = { id, card_id: "app", place_id: MAC };
       expect(jobs(world)).toEqual([{ ...job, state: "running", exit_code: null, summary: "notify" }]);
-      expect(jobView(loadGraph(world.sql), store.getJob(world.sql, id)!)).toMatchObject({
+      expect(jobView(wholeMap(loadGraph(world.sql)), store.getJob(world.sql, id)!)).toMatchObject({
         kind: "exec.run",
         caller: ANA,
         execution: { origin: "event", state: "running", log: "jobs.output" },

@@ -1,6 +1,7 @@
 // `wire.share`: one change that shares a Room or card with people, and creates a guest for each address that has no
 // Member (docs/internals/access.md, `access/guest`). It writes with the recipient code of a first deploy (suggest.ts).
 import {
+  type MapFor,
   addressNotes,
   addressesOf,
   asTarget,
@@ -157,7 +158,7 @@ const addressesHidden = (graph: Graph) =>
   );
 
 /** Who gets the share, for an approver or the holder of the whole map. */
-export const recipientViews = (graph: Graph, share: Share): RecipientView[] => {
+export const recipientViews = (graph: MapFor, share: Share): RecipientView[] => {
   const hidden = addressesHidden(graph);
   return share.who.map((who) => {
     const id = holderOf(graph, who);
@@ -190,7 +191,7 @@ export const STARTS_WITH_CALL =
  * What the approver reads. The addresses stand whole, and the warnings come from the full map. `applies`: the approval
  * makes the Wires itself.
  */
-export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: boolean) {
+export function shareEffects(graph: MapFor, share: Share, sees: Sees, applies: boolean) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
   const headline = `${labels.join(", ")} ${canText(graph, shareGrant(share))}.`;

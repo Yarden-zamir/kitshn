@@ -2,6 +2,7 @@
 // its files and who can open it. The approver can also allow new versions for a day. That consent stays on the Ask, so
 // it adds no Wire: it ends with Revoke, with Lockdown, or once somebody can open the page who could not at approval.
 import {
+  type MapFor,
   EVERYONE_MEMBER_ID,
   canonicalJson,
   cardTarget,
@@ -63,7 +64,7 @@ const listed = (items: readonly string[], limit: number) =>
   items.length > limit
     ? items.slice(0, limit).join(", ") + ` and ${items.length - limit} more`
     : items.join(", ");
-const namesOf = (graph: Graph, leaves: Iterable<MemberId>) =>
+const namesOf = (graph: MapFor, leaves: Iterable<MemberId>) =>
   listed(
     membersOf(graph, leaves)
       .map((id) => showValue(nameOf(graph, id)))
@@ -121,7 +122,7 @@ export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[
  */
 export function pageAsk(
   graph: Graph,
-  shown: Graph,
+  shown: MapFor,
   caller: MemberId,
   page: PageRequest,
   now: number,

@@ -1,5 +1,5 @@
 // How `runOn` names machines: for the kernel that picks one, and for the map that shows it.
-import { isMachineCard, type Card, type CardId, type Graph, type MemberId } from "./model.ts";
+import { isMachineCard, wholeMap, type Card, type CardId, type Graph, type MemberId } from "./model.ts";
 
 /** The leaf of a machine: the `place` leaf that names its place card. null for `place-edge` and for a non-place. */
 export function machineLeaf(graph: Graph, card: Card): MemberId | null {
@@ -23,7 +23,8 @@ export function resolveRunOnRef(
   const leaf = card === undefined ? null : machineLeaf(graph, card);
   if (leaf !== null) return { member: leaf };
   const wanted = ref.trim().toLowerCase();
-  const named = [...graph.members.values()].filter(
+  // Whoever wrote the name of a machine has it already. The answer names Members only by their IDs.
+  const named = [...wholeMap(graph).members.values()].filter(
     (member) => member.kind !== "identity" && member.name.toLowerCase() === wanted,
   );
   if (named.length === 1) return { member: named[0]!.id };

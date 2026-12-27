@@ -19,7 +19,10 @@ import {
   type Grant,
   type Graph,
   type JsonObject,
-  type LeafMember,
+  type MapFor,
+  wholeMap,
+  type UnnamedLeaf,
+  type UnnamedMember,
   type Member,
   type MemberId,
   type OpInput,
@@ -40,7 +43,8 @@ import { shownGraph } from "./shown-members.ts";
 import { holdsTopRoom } from "./top-room.ts";
 import type { Reviewed } from "../plugins/contract.ts";
 
-type Members = ReadonlyMap<MemberId, Member>;
+type Members = Graph["members"];
+type NamedMembers = MapFor["members"];
 export type MemberChange = OpInput<"member.set"> | OpInput<"member.delete">;
 /** Stands for a Member that has no ID yet. */
 const NEW = "(new)" as MemberId;
@@ -82,7 +86,7 @@ export type Sees = (target: Target) => boolean;
 /** What everybody who reads a page may know: which places, and the map with the names and addresses that they see. */
 export interface Reads {
   readonly sees: Sees;
-  readonly shown: (graph: Graph) => Graph;
+  readonly shown: (graph: Graph) => MapFor;
 }
 export function readsOf(
   sql: SqlStorage,
@@ -100,7 +104,9 @@ export function readsOf(
   return {
     sees: allSee(graph, readers, now),
     shown: (map) =>
-      manages ? map : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
+      manages
+        ? wholeMap(map)
+        : namedGraph(shownGraph(map, readers, now), askNames(sql, graph, readers, now, caller)),
   };
 }
 const targetOf = (graph: Graph, id: string): Target =>
@@ -130,7 +136,7 @@ export const reviewedFor = (review: Reviewed | undefined, reads: () => Reads): r
   typeof review === "function" ? review(reads()) : (review ?? []);
 
 /** The exact terms of each share, for the details. */
-const termsOf = (graph: Graph, wires: Iterable<Wire>, sees: Sees): readonly AskLine[] =>
+const termsOf = (graph: MapFor, wires: Iterable<Wire>, sees: Sees): readonly AskLine[] =>
   [...wires]
     .filter((wire) => sees(targetOf(graph, wire.targetId)))
     .map((wire) =>
@@ -164,10 +170,11 @@ interface Move {
     | { readonly login: Said; readonly instead: Said }
   );
 }
-interface Plan {
-  readonly graph: Graph;
-  readonly before: Members;
-  readonly after: Members;
+/** On the map of a reader it can name everybody, and on the one of kitshn itself it decides. */
+interface Plan<G extends Graph = Graph> {
+  readonly graph: G;
+  readonly before: G["members"];
+  readonly after: G["members"];
   readonly joins: Move | null;
   readonly leaves: readonly MemberId[];
   readonly deletes: MemberId | null;
@@ -176,6 +183,7 @@ interface Plan {
   readonly full: MemberId | null;
 }
 
+function planOf<G extends Graph>(sql: SqlStorage, ordinary: G, input: MemberChange): Plan<G>;
 function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
   const graph = reviewGraph(ordinary);
   const before = graph.members;
@@ -191,12 +199,11 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
   const added = children.filter((child) => !previous.includes(child));
   const leaves = previous.filter((child) => !children.includes(child));
   if (input.kind !== "leaf") {
-    after.set(
-      id,
+    const next: Member =
       input.kind === "set"
         ? { kind: "set", id, name: input.name, memberIds: children }
-        : { kind: "identity", id, name: input.name, leafIds: children },
-    );
+        : { kind: "identity", id, name: input.name, leafIds: children };
+    after.set(id, next);
     const acts = input.kind === "identity" ? { acts: { as: id } } : {};
     return {
       graph,
@@ -213,14 +220,15 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
   const externalId = input.externalId ?? (old?.kind === "leaf" ? old.externalId : "");
   const guest = old?.kind === "leaf" && old.guest === true;
   const stays = guest && input.guest !== false;
-  after.set(id, {
+  const next: Member = {
     kind: "leaf",
     id,
     name: input.name,
     verifier: input.verifier,
     externalId,
     ...(stays ? { guest: true } : {}),
-  });
+  };
+  after.set(id, next);
   const auto = new Set(automaticMemberships(sql, input.verifier, externalId, stays));
   for (const group of before.values())
     if (group.kind === "set" && group.managedBy?.plugin === "kernel")
@@ -267,7 +275,10 @@ const loginText = ({
 };
 
 /** These Members in place of the ones with their IDs. */
-export const withMembers = (members: Members, changed: readonly Member[]): Members =>
+export const withMembers = <M extends UnnamedMember>(
+  members: ReadonlyMap<MemberId, M>,
+  changed: readonly M[],
+): ReadonlyMap<MemberId, M> =>
   new Map([...members, ...changed.map((member) => [member.id, member] as const)]);
 
 const EVERYTHING = Object.keys(LEADS_TO_EVERYTHING).filter((op) => LEADS_TO_EVERYTHING[op]);
@@ -390,7 +401,7 @@ function pairsOf({ graph, before, after, leaves, deletes, changed }: Plan, now: 
 }
 
 /** Two of one name, or a name that reads like another person, says nothing about who it is. */
-function isUnclear(graph: Graph, id: string, name: string): boolean {
+function isUnclear(graph: MapFor, id: string, name: string): boolean {
   // An account has the name of its person, and so does a login in it.
   const person = (each: string) => graph.identityOf.get(each as MemberId) ?? each;
   return (
@@ -404,7 +415,7 @@ function isUnclear(graph: Graph, id: string, name: string): boolean {
  * name that is not clear alone has the address of a person with it, or how a new one signs in, or an ID.
  */
 export const nameIn =
-  (graph: Graph, members: Members) =>
+  (graph: MapFor, members: NamedMembers) =>
   (id: string): Said => {
     const member = members.get(id as MemberId);
     const known = graph.members.has(id as MemberId);
@@ -432,7 +443,7 @@ const kindOf = (verifier: Verifier): Said | null => {
 const oneOf = (words: string): Said => Said.of([words], []);
 /** Who somebody is, for a page that gives them power: the address of a person, and what any other login is. */
 const whoIs =
-  (graph: Graph, members: Members) =>
+  (graph: MapFor, members: NamedMembers) =>
   (id: string): Said => {
     const member = members.get(id as MemberId);
     const name = nameIn(graph, members)(id);
@@ -452,14 +463,14 @@ const eachOf = (ids: readonly MemberId[], most: number, name: (id: string) => Sa
   ids.length > most ? ids.map((id) => line.detail(said`Joins: ${name(id)}`.text)) : [];
 /** `Crew (3 people)`, so that nobody takes a group for one of them. */
 const sized =
-  (graph: Graph, members: Members) =>
+  (graph: MapFor, members: NamedMembers) =>
   (id: string): Said => {
     const name = nameIn(graph, members)(id);
     if (members.get(id as MemberId)?.kind !== "set") return name;
     return said`${name} (${many(loginsOf(members, id as MemberId).length, "person", "people")})`;
   };
 /** Who gets the power, for each group that gets it too. Nobody approves it for somebody whom the page only counts. */
-function insideOf({ graph, after }: Pick<Plan, "graph" | "after">, ids: readonly MemberId[]) {
+function insideOf({ graph, after }: Pick<Plan<MapFor>, "graph" | "after">, ids: readonly MemberId[]) {
   const who = whoIs(graph, after);
   return ids.flatMap((id) => {
     if (after.get(id)?.kind === "leaf") return [];
@@ -483,7 +494,7 @@ function insideOf({ graph, after }: Pick<Plan, "graph" | "after">, ids: readonly
 
 /** The rows of somebody who joins: the ones that always show first, then what they get. */
 export function joinRows(
-  plan: Pick<Plan, "graph" | "before" | "after">,
+  plan: Pick<Plan<MapFor>, "graph" | "before" | "after">,
   joins: Move,
   caller: MemberId,
   sees: Sees,
@@ -578,7 +589,7 @@ const placesOf = (graph: Graph, duties: readonly Wire[], sees: Sees) =>
     undefined,
     NAMED,
   );
-const dutyLines = (graph: Graph, duties: readonly Wire[], sees: Sees): readonly AskLine[] =>
+const dutyLines = (graph: MapFor, duties: readonly Wire[], sees: Sees): readonly AskLine[] =>
   duties
     .filter((wire) => sees(targetOf(graph, wire.targetId)))
     .map((wire) =>
@@ -594,7 +605,7 @@ const dutyLines = (graph: Graph, duties: readonly Wire[], sees: Sees): readonly 
  */
 function broughtLines(
   sql: SqlStorage,
-  { graph, before }: Plan,
+  { graph, before }: Plan<MapFor>,
   who: readonly MemberId[],
   caller: MemberId,
 ): readonly AskLine[] {
@@ -659,7 +670,11 @@ function newToken(sql: SqlStorage, input: MemberChange): string | null {
     ? null
     : input.serviceTokenId;
 }
-function leafHeadline(sql: SqlStorage, plan: Plan, input: Extract<MemberChange, { kind: "leaf" }>): string {
+function leafHeadline(
+  sql: SqlStorage,
+  plan: Plan<MapFor>,
+  input: Extract<MemberChange, { kind: "leaf" }>,
+): string {
   const id = plan.changed;
   const who = nameIn(plan.graph, plan.before)(id);
   if (plan.joins !== null) return said`Change the sign-in of ${who}`.text;
@@ -670,7 +685,7 @@ function leafHeadline(sql: SqlStorage, plan: Plan, input: Extract<MemberChange, 
 }
 
 /** The title of the request: all that the caller chose. */
-export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChange): string {
+export function memberHeadline(sql: SqlStorage, graph: MapFor, input: MemberChange): string {
   const plan = planOf(sql, graph, input);
   const name = nameIn(plan.graph, plan.before);
   // The lines name each one. A title with some of them would hide the others.
@@ -695,7 +710,7 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
     : said`Rename ${what} to ${input.name}`.text;
 }
 
-function apartLines(plan: Plan, sees: Sees, now: number): readonly AskLine[] {
+function apartLines(plan: Plan<MapFor>, sees: Sees, now: number): readonly AskLine[] {
   const name = nameIn(plan.graph, plan.before);
   const full = whoIs(plan.graph, plan.before);
   const pairs = pairsOf(plan, now).flatMap(({ one, other, duties }) => [
@@ -716,13 +731,13 @@ function apartLines(plan: Plan, sees: Sees, now: number): readonly AskLine[] {
 }
 
 /** What an Undo does to people, read from the map before and after it. */
-const undone = (map: Graph, finished: Graph) => {
+const undone = <G extends Graph>(map: G, finished: G): Undone<G> => {
   const graph = reviewGraph(finished);
   return { graph, before: reviewGraph(map).members, after: graph.members };
 };
-type Undone = ReturnType<typeof undone>;
+type Undone<G extends Graph = Graph> = Pick<Plan<G>, "graph" | "before" | "after">;
 /** The accounts that lose a login which stays, each as a change of its own. */
-const splitsOf = ({ graph, before, after }: Undone): readonly Plan[] =>
+const splitsOf = <G extends Graph>({ graph, before, after }: Undone<G>): readonly Plan<G>[] =>
   [...before.values()].flatMap((account) => {
     if (account.kind !== "identity") return [];
     const now = after.get(account.id);
@@ -733,7 +748,7 @@ const splitsOf = ({ graph, before, after }: Undone): readonly Plan[] =>
       : [{ graph, before, after, joins: null, leaves, deletes, changed: account.id, full: null }];
   });
 /** How a login comes to count as somebody by the Undo, or undefined. */
-function actsAgain({ before, after }: Undone, login: LeafMember): Move["acts"] {
+function actsAgain({ before, after }: Undone, login: UnnamedLeaf): Move["acts"] {
   const was = before.get(login.id);
   if (was?.kind === "leaf" && (was.externalId !== login.externalId || was.verifier !== login.verifier))
     return signsIn(login.id, was, login);
@@ -744,7 +759,7 @@ function actsAgain({ before, after }: Undone, login: LeafMember): Move["acts"] {
 }
 const loginsIn = (members: Members) =>
   [...members.values()].filter(
-    (each): each is LeafMember => each.kind === "leaf" && each.id !== EVERYONE_MEMBER_ID,
+    (each): each is UnnamedLeaf => each.kind === "leaf" && each.id !== EVERYONE_MEMBER_ID,
   );
 /** The people who get more by an Undo. As for the change itself, they do not approve it. */
 export function undoGains(map: Graph, finished: Graph, now: number): MemberId[] {
@@ -759,7 +774,7 @@ export function undoGains(map: Graph, finished: Graph, now: number): MemberId[] 
   ];
 }
 /** The people of kitshn itself keep their groups, and a guest comes and goes with a share, which says so itself. */
-const isOwn = (member: Member) =>
+const isOwn = (member: UnnamedMember) =>
   !(member.kind === "set" && member.managedBy !== undefined) && !(member.kind === "leaf" && member.guest);
 interface Difference {
   readonly member: Member;
@@ -769,7 +784,7 @@ interface Difference {
   readonly leaves: readonly MemberId[];
 }
 /** What is different about people between two maps. */
-const differences = (before: Members, after: Members): readonly Difference[] =>
+const differences = (before: NamedMembers, after: NamedMembers): readonly Difference[] =>
   [...after.values()].filter(isOwn).flatMap((member) => {
     const was = before.get(member.id);
     const inside = childrenOf(member);
@@ -808,7 +823,7 @@ export function undoLines(
   }
   for (const split of splitsOf(plan)) lines.push(...apartLines(split, sees, now));
   const add = (text: Said) => lines.push(line.change(text.text));
-  for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(map), before)(id)}`);
+  for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(shown(map)), before)(id)}`);
   for (const { member, was, joins, leaves } of differences(before, after)) {
     if (was === undefined) add(said`Bring back ${name(member.id)}`);
     else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);
@@ -836,7 +851,7 @@ const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
 
 const TIMES = { full: utcTime, clock: utcTime };
 /** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
-export function changeWords(map: Graph, finished: Graph, summary: string): Said {
+export function changeWords(map: MapFor, finished: MapFor, summary: string): Said {
   // Before the Undo is after the change.
   const { graph: old, before: after, after: before } = undone(map, finished);
   const graph = reviewGraph(map);
@@ -862,7 +877,7 @@ export function changeWords(map: Graph, finished: Graph, summary: string): Said 
 }
 
 /** The Access tokens that an Undo gives back to logins. */
-export function tokensBack(sql: SqlStorage, graph: Graph, patch: readonly RowPatch[]): readonly AskLine[] {
+export function tokensBack(sql: SqlStorage, graph: MapFor, patch: readonly RowPatch[]): readonly AskLine[] {
   return patch.flatMap((entry) => {
     if (entry.table !== "members" || entry.before === null) return [];
     const { id, body } = entry.before.member;

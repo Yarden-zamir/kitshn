@@ -2,6 +2,8 @@
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
 import {
+  wholeMap,
+  type MapFor,
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
   KITSHN_ROOM_ID,
@@ -191,7 +193,7 @@ function changes(request: Request, context: ParityContext): Response {
  */
 export function changeRows(
   sql: SqlStorage,
-  graph: Graph,
+  graph: MapFor,
   filter: {
     readonly before: number | null;
     readonly after?: number;
@@ -377,7 +379,7 @@ function askTargetName(graph: Graph, ask: store.Ask, viewer: MemberId, now: numb
  * What a request wants, in words: `agent-7 wants to deploy shop`. `name` is null for an approver who does not see the
  * card or Room that they answer for.
  */
-function askTitle(graph: Graph, ask: store.Ask, name: string | null): string {
+function askTitle(graph: MapFor, ask: store.Ask, name: string | null): string {
   const spec = decodeSpec(ask.spec);
   const target = askTarget(spec);
   const kind = target?.targetKind ?? "card";
@@ -1085,7 +1087,8 @@ export function ownersPush(
     message: {
       id,
       tag: id,
-      title: clip(`${nameOf(graph, memberId)} ${did}`, PUSH_TITLE_MAX),
+      // Only owners get it, and they read every address.
+      title: clip(`${nameOf(wholeMap(graph), memberId)} ${did}`, PUSH_TITLE_MAX),
       body: "If none of you did this, choose Sign out everywhere in Settings.",
       path: "/",
     },
@@ -1244,10 +1247,11 @@ export async function signOutAll(
 
 function machines(context: ParityContext): Response {
   const places = [...context.graph.cards.values()].filter((card) => isMachineCard(card));
+  const map = shownGraph(context.graph, context.viewer, context.now);
   return Response.json({
     machines: places.map((card) => {
       const status = context.machineStatus(card.id);
-      const described = describePlace(context.graph, card, status);
+      const described = describePlace(map, card, status);
       return {
         id: card.id,
         name: cardTitle(card),

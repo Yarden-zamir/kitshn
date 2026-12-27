@@ -3,7 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { openerOf } from "./openers.ts";
-import { lastsAnHour } from "@kitshn/core";
+import { wholeMap, type UnnamedMember, type MapFor, lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
@@ -1802,7 +1802,7 @@ async function run(
           askable,
           onAsk: (id: string) => save(null, id),
           sameCall: sameDrop(plugins.askKey, { ...draft, siteDrop: draft.siteDrop }),
-          page: (full: Graph, shown: Graph) =>
+          page: (full: Graph, shown: MapFor) =>
             pageAsk(
               full,
               shown,
@@ -1985,7 +1985,7 @@ async function run(
     ...(people.length > 0 && attempt
       ? {
           subjects: people.map(({ id }) => id),
-          lines: tokensBack(sql, graph, people),
+          oneTimeReview: () => (({ shown }) => tokensBack(sql, shown(graph), people)) satisfies Reviewed,
           gains: () => {
             try {
               return undoGains(graph, attempt(), now);
@@ -3825,7 +3825,7 @@ function whichPasskey(...asked: Parameters<typeof asksThrough>): readonly WireRe
 
 /** What makes up a request, whoever approves it. */
 /** `shown`: the map in the names that the readers may see. */
-type Headline = (names: AskNames, shown: (graph: Graph) => Graph) => string;
+type Headline = (names: AskNames, shown: (graph: Graph) => MapFor) => string;
 export interface Describing {
   client?: AskSpec["client"];
   op: string;
@@ -3850,7 +3850,7 @@ export interface Describing {
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
   /** A release of a page: what the request binds, and what it says in the names that its readers see (page.ts). */
-  page?: ((graph: Graph, shown: Graph) => ReturnType<typeof pageAsk>) | undefined;
+  page?: ((graph: Graph, shown: MapFor) => ReturnType<typeof pageAsk>) | undefined;
   oneUse?: boolean;
   lasting?: true;
   personPasskey?: boolean;
@@ -5249,7 +5249,9 @@ async function answer(
           "passkey",
           "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
         );
-      const share = "memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId;
+      // Every refusal hides addresses itself (`shownRefusal`).
+      const share =
+        "memberId" in wire.who ? nameOf(wholeMap(graph), wire.who.memberId) : wire.who.create.externalId;
       throw refused({ reason: "grant-above-approver", share });
     }
   }
@@ -6106,7 +6108,7 @@ function approvedCreatorWire(sql: SqlStorage, approvalId: AskId): ReturnType<typ
 
 /** What the approver of a `room.create` reads about the access of its creator to the new Room. */
 function creatorEffects(
-  graph: Graph,
+  graph: MapFor,
   caller: Caller,
   extra: ReturnType<typeof creatorWire>,
   now: number,
@@ -6610,7 +6612,7 @@ function execute(
 /** Left out, the login stays: whoever may rename a person need not see their address (`state/addresses`). */
 function loginGiven(
   { externalId, verifier }: Extract<OpInput<"member.set">, { readonly kind: "leaf" }>,
-  existing: Member | undefined,
+  existing: UnnamedMember | undefined,
 ): string {
   if (externalId !== undefined) return externalId;
   if (existing?.kind === "leaf" && existing.verifier === verifier) return existing.externalId;
@@ -6634,7 +6636,8 @@ function memberSet(
   const existing = graph.members.get(memberId);
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
-  if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
+  if (existing?.kind === "set" && existing.managedBy !== undefined)
+    throw managedSetRefusal(existing, publicName(graph, existing.id));
   if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
     throw new OpFailure(
       "refused",
@@ -6674,11 +6677,12 @@ function memberSet(
         ? `Another member already holds ${input.verifier} ${input.externalId}.`
         : "This change cannot be made. Ask somebody who manages the Members of this kitshn why.",
     );
+  // It says only which rule breaks.
   const issues = validateGraph({
     rooms: [...graph.rooms.values()],
     cards: [...graph.cards.values()],
     wires: [...graph.wires.values()],
-    members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
+    members: [...[...wholeMap(graph).members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
   const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
@@ -6722,13 +6726,13 @@ function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | nu
 }
 
 /** An automated set takes no edit: its keeper (the kernel or a plugin) holds its members, name and life. */
-const managedSetRefusal = (set: SetMember) =>
+const managedSetRefusal = (set: Omit<SetMember, "name">, name: string) =>
   invalid(
     isSelfReportedSet(set)
-      ? `${set.name} (${set.id}) is an automated set that the ${set.managedBy?.plugin} plugin keeps. Use it in runOn or runsOn; it cannot hold Wires or sit in another set.`
+      ? `${name} (${set.id}) is an automated set that the ${set.managedBy?.plugin} plugin keeps. Use it in runOn or runsOn; it cannot hold Wires or sit in another set.`
       : set.id === KERNEL_SETS.signedIn.id
-        ? `${set.name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
-        : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
+        ? `${name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
+        : `${name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
 /**
@@ -6747,7 +6751,8 @@ export function deleteMemberRows(
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
-  if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
+  if (member.kind === "set" && member.managedBy !== undefined)
+    throw managedSetRefusal(member, publicName(graph, member.id));
   if (memberId === DEPLOY_SET_ID)
     throw invalid(
       `${publicName(graph, memberId)} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,
@@ -6788,7 +6793,9 @@ export function deleteMemberRows(
       `Without ${publicName(graph, memberId)}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
     );
   const app = member.kind === "leaf" && member.verifier === "oauth";
-  return { changeId: done(`${app ? "oauth.disconnect" : "member.delete"} ${memberId} ${member.name}`) };
+  // History hides an address from whoever may not read it (`shownText`).
+  const name = nameOf(wholeMap(graph), memberId);
+  return { changeId: done(`${app ? "oauth.disconnect" : "member.delete"} ${memberId} ${name}`) };
 }
 
 /**
@@ -6798,7 +6805,7 @@ export function deleteMemberRows(
  */
 function tokenBody(
   sql: SqlStorage,
-  existing: Member | undefined,
+  existing: UnnamedMember | undefined,
   input: OpInput<"member.set">,
 ): { serviceTokenId?: string; device?: true } {
   if (input.kind !== "leaf") return {};

@@ -4,6 +4,8 @@ export * from "./commands.ts";
 export * from "./discovery.ts";
 export * from "./do-draft.ts";
 export * from "./model.ts";
+/** kitshn made the map of a browser for its reader, so its Members have their names. */
+export type { MapFor as Graph } from "./model.ts";
 export * from "./card.ts";
 export * from "./look.ts";
 export * from "./card-look.ts";

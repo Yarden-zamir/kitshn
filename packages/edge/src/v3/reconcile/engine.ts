@@ -9,7 +9,7 @@ import {
   type Graph,
   type PauseMode,
   type ProblemEffect,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";

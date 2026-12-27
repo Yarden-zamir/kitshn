@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { UNSEEN_RECIPIENT, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { wholeMap, UNSEEN_RECIPIENT, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -5545,7 +5545,7 @@ describe("parity routes", () => {
           now: Date.now(),
           includeChanges: true,
           reader: { viewer: "ana" as MemberId, cards: null },
-          shown: graph,
+          shown: wholeMap(graph),
         });
         expect(await response.json(), query).toEqual({
           items: [],

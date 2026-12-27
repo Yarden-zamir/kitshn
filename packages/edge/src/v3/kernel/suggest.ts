@@ -4,6 +4,7 @@
 import { readsAddresses, shownGraph } from "./shown-members.ts";
 import { createHmac } from "node:crypto";
 import {
+  wholeMap,
   canonicalJson,
   cardTarget,
   EVERYONE_MEMBER_ID,
@@ -82,7 +83,8 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
   const wanted = name.toLowerCase();
   if (wanted === "everyone") return EVERYONE_MEMBER_ID;
   for (const member of graph.members.values())
-    if (nameOf(graph, member.id).toLowerCase() === wanted) return member.id;
+    // Whoever wrote the name has it already.
+    if (nameOf(wholeMap(graph), member.id).toLowerCase() === wanted) return member.id;
   return null;
 };
 
@@ -234,7 +236,8 @@ export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | 
   if ("memberId" in who && !graph.members.has(who.memberId)) return noMember(who.memberId);
   for (const memberId of ["memberId" in who ? who.memberId : null, asks]) {
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
-      return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
+      // A machine names such a group, never a person.
+      return `${nameOf(wholeMap(graph), memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
   }
   if ("create" in who) {
     const { verifier, externalId } = who.create;

@@ -1,16 +1,19 @@
 // `state/addresses`: whoever manages all Members reads their email addresses. Everybody else reads only their own.
 import {
+  type UnnamedMember,
   ANY_LOGIN,
   EMAIL_FORM,
   domainOf,
   leavesOf,
+  wholeMap,
   withoutAddress,
   type Graph,
+  type MapFor,
   type Member,
   type MemberId,
   type RequestView,
 } from "@kitshn/core";
-import { nameOf, withMembers } from "./graph.ts";
+import { withMembers } from "./graph.ts";
 import { holdsTopRoom } from "./top-room.ts";
 
 export const readsAddresses = (graph: Graph, viewer: MemberId, now: number) =>
@@ -52,8 +55,8 @@ const shownName = (member: Member) =>
   withoutAddress(member.name, member.kind === "identity" || isPerson(member));
 /** The name where kitshn does not know who will read it, such as on a clipboard or in the page of a request. */
 export const publicName = (graph: Graph, id: string) => {
-  const member = graph.members.get(id as MemberId);
-  return member ? shownName(member) : nameOf(graph, id);
+  const member = wholeMap(graph).members.get(id as MemberId);
+  return member ? shownName(member) : id;
 };
 
 /** A Member as the others see it. The login of a repository or a machine is no address. */
@@ -106,25 +109,28 @@ export function shownRequest(graph: Graph, viewer: MemberId, now: number) {
 /** These Members as `viewer` sees them. */
 export const shownMembers = (
   graph: Graph,
-  members: readonly Member[],
+  members: readonly UnnamedMember[],
   viewer: MemberId,
   now: number,
 ): Member[] => {
   const all = readsAddresses(graph, viewer, now);
-  return members.map((member) => (all || member.id === viewer ? member : withoutLogin(member)));
+  // Only their type says that they have no names. This is the place that decides what of them shows.
+  return (members as readonly Member[]).map((member) =>
+    all || member.id === viewer ? member : withoutLogin(member),
+  );
 };
 
 /**
  * The map for lines that `readers` read. Only for names: what an approval is bound to and who a login belongs to come
  * from the graph itself. A group stands for everybody in it.
  */
-export function shownGraph(graph: Graph, readers: MemberId | readonly MemberId[], now: number): Graph {
+export function shownGraph(graph: Graph, readers: MemberId | readonly MemberId[], now: number): MapFor {
   const leaves = leavesIn(graph, readers);
-  if (allRead(graph, leaves, now)) return graph;
+  if (allRead(graph, leaves, now)) return wholeMap(graph);
   const shown = (member: Member) =>
     leaves.size === 1 && leaves.has(member.id) ? member : withoutLogin(member);
   const names = new Map<string, number>();
-  for (const member of graph.members.values()) {
+  for (const member of wholeMap(graph).members.values()) {
     const { name } = shown(member);
     names.set(name, (names.get(name) ?? 0) + 1);
   }

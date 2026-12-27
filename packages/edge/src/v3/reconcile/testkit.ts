@@ -14,7 +14,7 @@ import {
   type RoomId,
   type Wire,
   type WireId,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import { card, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import type { CfObject, Json } from "../db/store.ts";

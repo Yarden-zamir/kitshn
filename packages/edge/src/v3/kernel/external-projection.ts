@@ -9,7 +9,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
 import { PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";

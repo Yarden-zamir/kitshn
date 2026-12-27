@@ -1,4 +1,5 @@
 // A Pause that somebody asks for: what the page says, that nobody is asked to resume, and what it ends.
+import { wholeMap } from "@kitshn/core";
 import { changeText } from "@kitshn/core/change-text";
 import { describe, expect } from "vitest";
 import { getMeta } from "../src/v3/db/store.ts";
@@ -118,7 +119,7 @@ describe("History of a Pause", () => {
   const words = (f: Fixture) =>
     entries(f).map(
       ({ member, summary }) =>
-        `${member}: ${changeText(summary, loadGraph(f.sql), { full: String, clock: String })}`,
+        `${member}: ${changeText(summary, wholeMap(loadGraph(f.sql)), { full: String, clock: String })}`,
     );
   scenario("says who paused, locked down and resumed, also while kitshn is paused", async (f) => {
     setUp(f, false);

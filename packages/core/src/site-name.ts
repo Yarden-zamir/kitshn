@@ -8,6 +8,7 @@ import {
   effectiveWires,
   leavesOf,
   principalOf,
+  wholeMap,
   type CardId,
   type Graph,
   type MemberId,
@@ -27,9 +28,9 @@ export const withoutAddress = (name: string, isPerson = false): string =>
   name.replace(isPerson ? ANY_LOGIN : EMAIL_FORM, "$1");
 
 function publicName(graph: Graph, leafId: MemberId): string {
-  const { id, name } = principalOf(graph, leafId);
-  const principal = graph.members.get(id)!;
-  return withoutAddress(name, principal.kind !== "leaf" || principal.verifier === "person");
+  // It takes the address off itself.
+  const principal = wholeMap(graph).members.get(principalOf(graph, leafId).id)!;
+  return withoutAddress(principal.name, principal.kind !== "leaf" || principal.verifier === "person");
 }
 
 const folded = (name: string) => name.trim().toLowerCase();

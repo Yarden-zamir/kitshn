@@ -10,6 +10,7 @@ import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import type { BroughtEvent } from "./brought-events.ts";
 import { onApprovals } from "./things.ts";
 import {
+  type MapFor,
   fresh,
   askBinding,
   askText,
@@ -1216,7 +1217,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     /** What its request says, for one person and for several. */
     const pageSays = page && {
       askable,
-      page: (full: Graph, shown: Graph) => {
+      page: (full: Graph, shown: MapFor) => {
         const { name } = full.cards.get(cardId)!;
         const asked = {
           name,

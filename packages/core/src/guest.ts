@@ -1,10 +1,10 @@
 // Guests (docs/internals/access.md `access/guest`): people whom sharing creates. A guest holds only the Wires that name
 // it, and leaves with the last one. Pure and free of `effect`: the UI, the CLI and the kernel show the same words.
 import { isStandardVerifier } from "./levels.ts";
-import { EMAIL_PATTERN, type Member, type LeafMember, type MemberId } from "./model.ts";
+import { EMAIL_PATTERN, type MemberId, type UnnamedLeaf, type UnnamedMember } from "./model.ts";
 
-export type Guest = LeafMember & { readonly guest: true };
-export const isGuest = (member: Member | undefined): member is Guest =>
+export type Guest = UnnamedLeaf & { readonly guest: true };
+export const isGuest = (member: UnnamedMember | undefined): member is Guest =>
   member?.kind === "leaf" && member.guest === true;
 
 /**
@@ -12,7 +12,7 @@ export const isGuest = (member: Member | undefined): member is Guest =>
  * holds what somebody shared with them and no duty, whatever level that is. Neither does an app, which ends with its
  * connection. A set can, through its members.
  */
-export const mayHoldDuty = (member: Member | undefined) =>
+export const mayHoldDuty = (member: UnnamedMember | undefined) =>
   !isGuest(member) && !(member?.kind === "leaf" && !isStandardVerifier(member.verifier));
 
 /** The full Member that a guest becomes: nothing but its mark goes. */
@@ -20,7 +20,7 @@ export const GUEST_MESSAGE =
   "is a guest, who holds only what somebody shared with them. Make them a full Member first";
 
 /** Why this Member cannot be the approver of a Wire. It names nobody, because the caller may not see them. */
-export const approverProblem = (member: Member | undefined): string | null =>
+export const approverProblem = (member: UnnamedMember | undefined): string | null =>
   mayHoldDuty(member)
     ? null
     : isGuest(member)
@@ -99,13 +99,13 @@ export const addressNoteText = (address: string, note: AddressNote): string => {
 };
 
 /** The addresses of the people in a set of Members, for `addressNotes`. */
-export const addressesOf = (members: Iterable<Member>): string[] =>
+export const addressesOf = (members: Iterable<UnnamedMember>): string[] =>
   [...members].flatMap((member) =>
     member.kind === "leaf" && member.verifier === "person" ? [member.externalId] : [],
   );
 
 /** Finds the person of an address among Members. */
-export const personAt = (members: Iterable<Member>, address: string): MemberId | null => {
+export const personAt = (members: Iterable<UnnamedMember>, address: string): MemberId | null => {
   for (const member of members)
     if (member.kind === "leaf" && member.verifier === "person" && member.externalId === address)
       return member.id;
