@@ -7,7 +7,7 @@ import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
 import { answerMove, connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
-import { flightMoves, ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
+import { flightMoves, ghostCounts, moveInput, pendingMoves, requestedMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
@@ -154,7 +154,7 @@ describe("placeMoves", () => {
 describe("answerMove", () => {
   const [move] = pendingMoves(graph, [docs], [], NOW);
   if (!move) throw new Error("no pending move");
-  const keyed = { ...move, ask: { ...move.ask, needsPasskey: true } };
+  const keyed = { ...move, view: { ...docs, needsPasskey: true } };
   const approve = {
     askId: move.ask.id,
     answer: "approve",
@@ -196,5 +196,36 @@ describe("answerMove", () => {
       { askId: move.ask.id, answer: "deny" },
       { passkey: false, keepalive: false },
     );
+  });
+});
+
+describe("requestedMoves", () => {
+  const row = { kind: "approval", label: "Dana", answered: false };
+  const request = (id: string, more: object) =>
+    ({ id, caller: "claude", names: { caller: "claude-laptop" }, rows: [row], ...more }) as never;
+  const card = request("r1", { target: "card:docs", movesTo: "home-lab" });
+
+  it("draws the move of a card and of a Folder, once each, and has no answer of its own", () => {
+    const folder = request("r2", {
+      target: "room:media",
+      movesTo: "sites",
+      rows: [row, { ...row, label: "Sam" }],
+    });
+    const moves = requestedMoves(graph, [card, folder], [card]);
+    expect(moves.map(({ ask, view, mine, from, to }) => [ask.id, view, mine, from.id, to.id])).toEqual([
+      ["r1", null, true, "sites", "home-lab"],
+      ["r2", null, false, expect.any(String), "sites"],
+    ]);
+    expect(moves[1]!.ask).toMatchObject({ approver: "Dana and Sam", caller: { name: "claude-laptop" } });
+  });
+
+  it("draws nothing for another request, or for a card or Room that this map does not have", () => {
+    const others = [
+      request("r3", { target: "card:docs" }),
+      request("r4", { target: "card:nope", movesTo: "home-lab" }),
+      request("r5", { target: "card:docs", movesTo: "nope" }),
+      request("r6", { target: "card:docs", movesTo: "sites" }),
+    ];
+    expect(requestedMoves(graph, others, [])).toEqual([]);
   });
 });

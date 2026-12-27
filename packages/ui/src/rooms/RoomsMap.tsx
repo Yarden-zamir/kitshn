@@ -6,12 +6,14 @@ import {
   cardTarget,
   roomTarget,
   targetKey,
+  type AskId,
   type Card,
   type CardId,
   type Graph,
   type KernelCall,
   type Level,
   type MemberId,
+  type RequestView,
   type Room,
   type RoomId,
   type Target,
@@ -200,6 +202,7 @@ import {
   subjectName,
   type FlightMove,
   type PendingMove,
+  requestedMoves,
 } from "./pending-moves.ts";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import { alertsOf, healthOf } from "./health.ts";
@@ -387,6 +390,7 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
+const NO_REQUESTS: readonly RequestView[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -611,6 +615,14 @@ export interface RoomsMapProps {
   readonly asksToAnswer?: readonly AskView[];
   /** The pending Asks that the viewer made: a move among them draws on the map, and the viewer can cancel it. */
   readonly myAsks?: readonly AskView[];
+  /** The same moves among the requests of combined approvals. A tap opens one in the Inbox. */
+  readonly requested?:
+    | {
+        readonly mine: readonly RequestView[];
+        readonly toAnswer: readonly RequestView[];
+        readonly open: (id: AskId) => void;
+      }
+    | undefined;
   /** Answers an Ask from the map. Without it, the move dialog offers no Approve or Deny. */
   readonly askSource?: AskSource;
   /** An Ask was answered or cancelled from the map: re-read the Asks. */
@@ -688,6 +700,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onDrop,
     asksToAnswer: asksGiven,
     myAsks: myAsksGiven,
+    requested,
     askSource,
     onAsksChanged,
     onNewRoom,
@@ -919,8 +932,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
   const everyPending = useMemo(
-    () => pendingMoves(graph, asksToAnswer, myAsks, now),
-    [graph, asksToAnswer, myAsks, now],
+    () => [
+      ...pendingMoves(graph, asksToAnswer, myAsks, now),
+      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS),
+    ],
+    [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );
   const moves = pendingOnMap ? everyPending : NO_MOVES;
   const actions = actionsGiven ?? NO_ACTIONS;
@@ -991,6 +1007,8 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [allMoves]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
+  const showMove = (id: AskView["id"]) =>
+    moves.some((move) => move.ask.id === id && move.view === null) ? requested?.open(id) : setOpenMoveId(id);
   const openMove = moves.find((move) => move.ask.id === openMoveId);
   /** The accent of each Room (model.ts). Private takes none: its lit cards bloom in the app accent. */
   const accents = roomColors(graph);
@@ -2903,7 +2921,7 @@ export function RoomsMap(props: RoomsMapProps) {
           open={openFolder === item.room.id}
           pendingMove={pendingFrom.get(item.rect.id)}
           pendingMark={marks.get(item.rect.id)}
-          onOpenMove={setOpenMoveId}
+          onOpenMove={showMove}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
           liftedCard={
@@ -2938,7 +2956,7 @@ export function RoomsMap(props: RoomsMapProps) {
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
         pendingMark={marks.get(item.rect.id)}
-        onOpenMove={setOpenMoveId}
+        onOpenMove={showMove}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&
@@ -3835,7 +3853,7 @@ export function RoomsMap(props: RoomsMapProps) {
             );
           })}
 
-          <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
+          <PendingMoveLayer places={pendingPlan.asks} onOpen={showMove} />
           <FlightMoveLayer places={pendingPlan.flights} />
           <PendingActionLayer
             arrivals={pendingPlan.arrivals}

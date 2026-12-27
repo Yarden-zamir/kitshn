@@ -373,7 +373,7 @@ export function PendingMoveDiff({
 export function PendingMoveDialog(props: PendingMoveDialogProps) {
   const { move, graph, complete, now, onClose } = props;
   const [busy, setBusy] = useState(false);
-  const { ask } = move;
+  const ask = move.view;
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -383,6 +383,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       setBusy(false);
     }
   };
+  if (ask === null) return null;
   const diff = <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />;
   return (
     <Dialog
@@ -447,7 +448,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
  */
 export async function answerMove(source: AskSource, move: PendingMove, input: AskAnswer): Promise<string> {
   const approve = input.answer === "approve";
-  const passkey = approve && move.ask.needsPasskey;
+  const passkey = approve && move.view?.needsPasskey === true;
   // Before the first `await`: the browser blocks a popup that opens later.
   const login = passkey ? (source.preparePasskey?.() ?? null) : null;
   try {

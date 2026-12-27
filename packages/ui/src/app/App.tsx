@@ -1489,6 +1489,15 @@ export function App({
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}
                 myAsks={myAsks}
+                requested={
+                  identity
+                    ? {
+                        mine: identity.mine,
+                        toAnswer: identity.requests,
+                        open: (id) => openAsk(id, true),
+                      }
+                    : undefined
+                }
                 askSource={source.asks}
                 onAsksChanged={() => void loadInbox(null)}
                 onNewRoom={() => setNewRoom(true)}

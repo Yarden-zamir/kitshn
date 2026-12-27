@@ -1179,8 +1179,11 @@ export function requestCommand(
   id: string,
   /** How it stands for its reader. One that ended starts nothing any more, also if its next try is still noted. */
   state?: RequestView["state"],
-): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> & Pick<Hides, "typed"> {
+): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code" | "movesTo"> & Pick<Hides, "typed"> {
   const stored = operationReference(sql, id);
+  const { op, spec } = stored?.review ?? {};
+  // What moves comes first, and then where it goes.
+  const to = op === "card.move" || op === "room.move" ? spec?.requirements[1] : undefined;
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
   const typed = stored?.review.spec.typed ?? [];
   // One that somebody took back, or that its person did not send, never tried to start.
@@ -1207,6 +1210,7 @@ export function requestCommand(
   return {
     ...("argv" in command ? { command } : {}),
     ...(typed.length > 0 ? { typed } : {}),
+    ...(to?.targetKind === "room" ? { movesTo: to.targetId } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
     ...(why ? { why } : {}),

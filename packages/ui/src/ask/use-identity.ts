@@ -59,8 +59,11 @@ export function useIdentity(
 
   const current =
     state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
-  const [badge, setBadge] = useState<{ client: Identity; live: RequestView[] } | null>(null);
+  const [badge, setBadge] = useState<{ client: Identity; live: RequestView[]; mine: RequestView[] } | null>(
+    null,
+  );
   const requests = badge?.client === current ? badge.live : NONE;
+  const mine = badge?.client === current ? badge.mine : NONE;
   const pending = requests.map((item) => item.id);
   const [dismissed, dismiss] = useState<string[]>([]);
   useEffect(() => {
@@ -79,14 +82,10 @@ export function useIdentity(
         if (token !== version) return;
         operations.update(requests);
         const now = Date.now();
-        const live = requests.filter(
-          (item) =>
-            item.state === "pending" &&
-            item.expiresAt > now &&
-            item.rows.some((row) => row.actions.length && !row.answered),
-        );
+        const open = requests.filter((item) => item.state === "pending" && item.expiresAt > now);
+        const live = open.filter((item) => item.rows.some((row) => row.actions.length && !row.answered));
         const ids = live.map((item) => item.id);
-        setBadge({ client: current, live });
+        setBadge({ client: current, live, mine: open.filter((item) => item.caller === viewer) });
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
@@ -128,6 +127,8 @@ export function useIdentity(
     state: current,
     /** Those that this person can answer now. */
     requests,
+    /** Those that this person made. */
+    mine,
     pending,
     count: current instanceof Identity ? pending.length : 0,
     announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),

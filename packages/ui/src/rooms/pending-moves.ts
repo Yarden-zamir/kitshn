@@ -1,7 +1,16 @@
 // The moves that wait: pending `card.move` and `room.move` Asks, read from the exact Ask text (`<op> <canonical JSON
 // input>`, askText in packages/edge/src/v3/kernel/asks.ts), and the card and Folder moves of this tab that wait for the
 // Worker (pending-actions.ts). The map draws each one as a ghost at the destination with a connector from the origin.
-import { type Card, type CardId, type Graph, type Room, type RoomId, isRecord } from "@kitshn/core/client";
+import {
+  type AskId,
+  type Card,
+  type CardId,
+  type Graph,
+  type RequestView,
+  type Room,
+  type RoomId,
+  isRecord,
+} from "@kitshn/core/client";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
 import type { GhostNeed } from "./model.ts";
@@ -18,7 +27,9 @@ export interface MovePath {
 }
 
 export interface PendingMove extends MovePath {
-  readonly ask: AskView;
+  readonly ask: Pick<AskView, "id" | "approver"> & { readonly caller: Pick<AskView["caller"], "name"> };
+  /** The ordinary request, which the map can answer. null: combined approvals keep it, so its own page does. */
+  readonly view: AskView | null;
   /** The viewer made the Ask, so they can cancel it. Else the viewer answers it. */
   readonly mine: boolean;
 }
@@ -97,7 +108,34 @@ export function moveInput(ask: Pick<AskView, "op" | "command">): MoveInput | nul
 
 /** The move that `ask` asks for, on the map as it is. null: no move, or its card, Folder or Room is not on this map. */
 export function moveOfAsk(graph: Graph, ask: AskView, mine: boolean): PendingMove | null {
-  const input = moveInput(ask);
+  const path = pathOf(graph, moveInput(ask));
+  return path && { ask, view: ask, mine, ...path };
+}
+
+/** The moves among the open requests of combined approvals. Who made one and can also answer it sees it once, as theirs. */
+export function requestedMoves(
+  graph: Graph,
+  toAnswer: readonly RequestView[],
+  mine: readonly RequestView[],
+): PendingMove[] {
+  const own = new Set(mine.map(({ id }) => id));
+  const all = [...mine, ...toAnswer.filter(({ id }) => !own.has(id))];
+  return all.flatMap(({ id, target, movesTo, names, caller, rows }): PendingMove[] => {
+    const [kind, ...rest] = target.split(":");
+    const [what, to] = [rest.join(":"), movesTo as RoomId | undefined];
+    if (to === undefined) return [];
+    const path = pathOf(
+      graph,
+      kind === "card" ? { kind, id: what as CardId, to } : { kind: "folder", id: what as RoomId, to },
+    );
+    const waits = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
+    const approver = new Intl.ListFormat("en", { type: "conjunction" }).format(waits);
+    const ask = { id: id as AskId, approver, caller: { name: names?.caller ?? caller } };
+    return path ? [{ ask, view: null, mine: own.has(id), ...path }] : [];
+  });
+}
+
+function pathOf(graph: Graph, input: MoveInput | null): MovePath | null {
   if (input === null) return null;
   const to = graph.rooms.get(input.to);
   if (to === undefined) return null;
@@ -105,12 +143,12 @@ export function moveOfAsk(graph: Graph, ask: AskView, mine: boolean): PendingMov
     const card = graph.cards.get(input.id);
     const from = card && graph.rooms.get(card.roomId);
     if (!card || !from || card.roomId === to.id) return null;
-    return { ask, mine, subject: { kind: "card", card }, from, to };
+    return { subject: { kind: "card", card }, from, to };
   }
   const room = graph.rooms.get(input.id);
   const from = room?.parentRoomId == null ? undefined : graph.rooms.get(room.parentRoomId);
   if (!room || !from || from.id === to.id) return null;
-  return { ask, mine, subject: { kind: "folder", room }, from, to };
+  return { subject: { kind: "folder", room }, from, to };
 }
 
 /**

@@ -2,7 +2,7 @@
 // copies of programs that exist, each with the place that it is from.
 import { Schema } from "effect";
 import { describe, expect } from "vitest";
-import { putMember } from "../src/v3/db/store.ts";
+import { putMember, putRoom } from "../src/v3/db/store.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { type Fixture, approval, scenario, TWO } from "./two-approvals.ts";
 
@@ -194,4 +194,24 @@ scenario("100 open requests cost state.read no more than they have to", async (f
   // The first look after a change reads each of them once.
   expect(first.read - now[0]!.inbox - none[0]!.rows).toBeLessThan(100 * 10);
   expect(first.written).toBe(0);
+});
+
+scenario("a request to move a card or a Folder says where it goes, for the map", async (f) => {
+  putRoom(f.sql, { id: "bed", name: "Bed", parentRoomId: "garden" });
+  f.unshare();
+  f.shareAll([
+    { id: "g", who: "bot", targetId: "garden", requirements: TWO },
+    { id: "s", who: "bot", targetId: "shed", requirements: TWO },
+  ]);
+  f.grant("shed", "jo");
+  f.changed();
+  for (const [op, input, target] of [
+    ["card.move", { cardId: "app", toRoomId: "shed" }, "card:app"],
+    ["room.move", { roomId: "bed", toParentRoomId: "shed" }, "room:bed"],
+  ] as const) {
+    const { askId } = await f.op("bot", op, input);
+    expect(await f.view("owner", askId!)).toMatchObject({ target, movesTo: "shed" });
+  }
+  const { askId } = await rename(f, "Orchard");
+  expect(await f.view("owner", askId!)).not.toHaveProperty("movesTo");
 });
