@@ -2,13 +2,7 @@ import type { JsonObject, MemberId, PauseMode } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { PluginError, type VerifiedIdentity } from "../plugins/contract.ts";
-import {
-  ProxyConfigSchema,
-  proxyPlugin,
-  proxySlug,
-  normalizeBaseUrl,
-  type ProxyConfig,
-} from "../plugins/proxy.ts";
+import { ProxyConfigSchema, proxyPlugin, normalizeBaseUrl, type ProxyConfig } from "../plugins/proxy.ts";
 import { callPlugin, cardsOf } from "../plugins/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
@@ -79,13 +73,7 @@ describe("a proxy config", () => {
     expect(valid({ baseUrl: "https://api.example.com", ...more })).toBe(false);
   });
 
-  it("names a unique mesh slug after the card name and short card id", () => {
-    expect(proxySlug("card-7f3a1b", "Anthropic API")).toBe("anthropic-api-7f3a1b");
-    expect(proxySlug("ep1", "  ¡Open--AI!  ")).toBe("open-ai-ep1");
-    expect(proxySlug("ep1", "!!!")).toBeNull();
-    expect(proxySlug("card-7f3a1b", "x".repeat(80))).toHaveLength(63);
-    expect(proxySlug("card-7f3a1b", "x".repeat(80))?.endsWith("-7f3a1b")).toBe(true);
-    // An op button never configures a proxy or reads a secret: their capabilities refuse site buttons.
+  it("gives no op button that configures a proxy or reads a secret", () => {
     expect(opButtonOpProblem("proxy.configure")).not.toBeNull();
     expect(opButtonOpProblem("secrets.read")).not.toBeNull();
   });

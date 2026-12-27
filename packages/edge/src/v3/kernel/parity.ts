@@ -29,6 +29,8 @@ import {
   isMachineCard,
   targetKey,
   wantWords,
+  base64url,
+  unbase64url,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -37,6 +39,7 @@ import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { answerableAsks } from "./ask-state.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
@@ -530,9 +533,6 @@ export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly 
 
 export const hex = (bytes: Uint8Array) =>
   [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-export const sha256Hex = async (text: string) =>
-  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
-
 const VapidJwk = Schema.Struct({
   kty: Schema.Literal("EC"),
   crv: Schema.Literal("P-256"),
@@ -548,13 +548,7 @@ const VapidJwk = Schema.Struct({
 function vapidPublicKey(jwkText: string | null): string | null {
   if (jwkText === null) return null;
   const { x, y } = Schema.decodeUnknownSync(Schema.fromJsonString(VapidJwk))(jwkText);
-  const bytes = (text: string) =>
-    Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-  const point = new Uint8Array([4, ...bytes(x), ...bytes(y)]);
-  return btoa(String.fromCharCode(...point))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+  return base64url(new Uint8Array([4, ...unbase64url(x), ...unbase64url(y)]));
 }
 
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });

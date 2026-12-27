@@ -7,7 +7,7 @@ import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import type { CardId, MemberId, PauseMode } from "@kitshn/core/client";
+import { type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -61,12 +61,9 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
   // `public/sw.js` shows the pushes and opens the `/ask/<askId>` of a new Ask on a tap.
   const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
-  const key = Uint8Array.from(atob(vapidPublicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
-    c.charCodeAt(0),
-  );
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
-    applicationServerKey: key,
+    applicationServerKey: unbase64url(vapidPublicKey),
   });
   const { endpoint, keys } = subscription.toJSON();
   if (endpoint === undefined || keys?.p256dh === undefined || keys.auth === undefined)

@@ -1,20 +1,13 @@
-import type { RequestResponse } from "@kitshn/core/client";
+import { base64url, type RequestResponse, unbase64url } from "@kitshn/core/client";
 import { check, type Identity, passkeyLogin } from "./identity.ts";
 
-function bytes(value: string) {
-  return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-}
 async function digest(value: string[]) {
   return new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))),
   );
 }
 async function keyId(credential: Credential) {
-  const hash = await digest(["browser", credential.id]);
-  return btoa(String.fromCharCode(...hash))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
+  return base64url(await digest(["browser", credential.id]));
 }
 
 export function supportsBrowserKey() {
@@ -35,7 +28,7 @@ export async function enroll(client: Identity, signal: AbortSignal) {
   const credential = await navigator.credentials.create({
     signal,
     publicKey: {
-      challenge: bytes(nonce),
+      challenge: unbase64url(nonce),
       rp: { id: location.hostname, name: "Kitshn" },
       user: { id: await digest([installation, member]), name: email, displayName: email },
       pubKeyCredParams: [
@@ -69,7 +62,7 @@ export async function prove(
   const credential = await navigator.credentials.get({
     signal,
     publicKey: {
-      challenge: bytes(nonce),
+      challenge: unbase64url(nonce),
       rpId: location.hostname,
       userVerification: "required",
       timeout: expires - Date.now(),

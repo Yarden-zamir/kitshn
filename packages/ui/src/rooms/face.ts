@@ -7,6 +7,7 @@ import {
   PLACE_EDGE_ID,
   unseenPlace,
   addressCapabilities,
+  configAddress,
   siteFile,
   workloadDriver,
   cardLook,
@@ -84,23 +85,10 @@ export function lookName(look: string): string {
 }
 
 const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
-/** The first entry of a list, or the value itself, as trimmed text. */
-const firstText = (value: unknown): string | null => {
-  const first = Array.isArray(value) ? value[0] : value;
-  return typeof first === "string" && first.trim() !== "" ? first.trim() : null;
-};
-
-/**
- * The web address of a card body, in the order of `cardAddress` in packages/edge/src/v3/kernel/site-meta.ts:
- * `address`, `url`, `hostname`, then `hostnames[0]`.
- */
-const addressOf = (body: Record<string, unknown>) =>
-  firstText(body.address) ?? firstText(body.url) ?? firstText(body.hostname) ?? firstText(body.hostnames);
-
 /** The same first address as the Worker, with the capability that supplied it. */
 export function cardWebsite(card: Card) {
   for (const { key, config } of addressCapabilities(card)) {
-    const address = addressOf(config);
+    const address = configAddress(config);
     if (address)
       return {
         address,

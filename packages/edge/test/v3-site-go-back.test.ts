@@ -17,11 +17,13 @@ import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { dev, kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";
 
+const { retryMs } = SiteGoBacks;
 beforeEach(() => {
   stubAccessCerts();
   usePointInTime();
   // Only one test is about the last calls that the kernel let in.
   SiteGoBacks.admissionMs = 0;
+  SiteGoBacks.retryMs = retryMs;
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -911,6 +913,8 @@ describe("an app goes back in time", () => {
    * data that nobody checked: it still has a webhook due that went out long ago.
    */
   it("opens only data that settled, also when the Undo of data that does not open fails", async () => {
+    // Five tries without the 23 seconds between them. The last pause leaves the next try to the alarm, as always.
+    SiteGoBacks.retryMs = [10, 20, 50, 100, 60_000];
     const seen = upstream(() => new Response("ok"));
     await dev("/api/state");
     const { mail: hook } = await mailHook();
@@ -941,10 +945,9 @@ describe("an app goes back in time", () => {
     const asked = await undo(cardId);
     expect(asked.ok).toBe(true);
     failing = false;
-    // Up to 23 seconds pass between the five tries.
     await vi.waitFor(async () => expect((await time(cardId)).last?.endedAt).toEqual(expect.any(Number)), {
-      timeout: 40_000,
-      interval: 100,
+      timeout: 15_000,
+      interval: 50,
     });
     expect((await time(cardId)).last).toMatchObject({
       kind: "back",

@@ -173,8 +173,9 @@ export function lastChange(
 }
 
 export class SiteGoBacks {
-  /** Tests that are about other steps shorten it. */
+  /** Tests that are about something else shorten both. */
   static admissionMs = ADMISSION_MS;
+  static retryMs: readonly number[] = RETRY_MS;
   readonly #deps: GoBackDeps;
   /** The apps with an unfinished change, read once per life of the object, so the hot paths cost no row. */
   #busy: Map<string, GoBackRecord> | null = null;
@@ -371,7 +372,7 @@ export class SiteGoBacks {
         console.warn(`v3 site ${cardId}: no answer while ${record.state}`, String(error));
     }
     if (this.#unfinished().get(cardId) !== sent) return;
-    const next = after(sent, reply, now(), SiteGoBacks.admissionMs);
+    const next = after(sent, reply, now(), SiteGoBacks.admissionMs, SiteGoBacks.retryMs);
     this.#deps.transaction(() => {
       store.putPluginKv(this.#deps.sql, KIND, cardId, encode(next));
       if (CLOSED.has(record.state) && !CLOSED.has(next.state)) this.#deps.ended(cardId, next);
@@ -424,6 +425,7 @@ export function after(
   reply: GoBackReply | null,
   now: number,
   admissionMs = ADMISSION_MS,
+  retryMs: readonly number[] = RETRY_MS,
 ): GoBackRecord {
   const move = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackRecord => ({
     ...record,
@@ -434,7 +436,7 @@ export function after(
   });
   const again: GoBackRecord = {
     ...record,
-    retryAt: now + RETRY_MS[Math.min(record.tries, RETRY_MS.length) - 1]!,
+    retryAt: now + retryMs[Math.min(record.tries, retryMs.length) - 1]!,
   };
   switch (record.state) {
     case "closing":

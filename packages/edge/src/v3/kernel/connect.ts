@@ -96,6 +96,7 @@ import {
   afterOf,
   isRecord,
   withHostnames,
+  proxySlug,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -225,7 +226,7 @@ import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
 import type { EventEngine } from "./pubsub.ts";
-import { PROXY_CALL_OP, proxyConfigOf, proxyPath, proxySlug } from "../plugins/proxy.ts";
+import { PROXY_CALL_OP, proxyConfigOf, proxyPath } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
