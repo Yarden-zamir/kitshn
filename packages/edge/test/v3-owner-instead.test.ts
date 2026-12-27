@@ -2,7 +2,7 @@
 // owner for exactly this call. The caller has no share that names them, and learns nothing about them.
 import { describe, expect } from "vitest";
 import { addMemberEdge, getWire, putMember, putWire } from "../src/v3/db/store.ts";
-import { type Answer, type Fixture, HOUR, TWO, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
 
 const top = {
   targetKind: "room",
@@ -152,6 +152,46 @@ describe("whom it asks", () => {
       f.changed();
       expect(await asks(f, await share(f))).toEqual(["owner"]);
     });
+  scenario("somebody who can answer, where the first owner is an agent", async (f) => {
+    setUp(f);
+    putMember(f.sql, {
+      id: "robot",
+      kind: "leaf",
+      verifier: "token",
+      externalId: "robot-client",
+      body: {},
+    } as never);
+    putWire(f.sql, { ...top, id: "a-agent", who: "robot" } as never);
+    f.changed();
+    expect(await asks(f, await share(f))).toEqual(["maxine"]);
+  });
+  scenario("no owner, where another share asks two people who can give it together", async (f) => {
+    setUp(f);
+    putMember(f.sql, {
+      id: "ann",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "ann@example.com",
+      body: { name: "Ann" },
+    } as never);
+    for (const who of ["ann", "kim"]) f.grant("garden", who, { id: "holds-" + who });
+    const first = await share(f);
+    expect(await asks(f, first)).toEqual(["maxine"]);
+    const requirements = [approval("ann"), approval("kim")];
+    f.shareAll([{ id: "two", who: "bot", targetId: "garden", targetKind: "room", requirements }]);
+    f.changed();
+    // The open one ends, and the next call asks the two.
+    expect((await f.op("bot", "ask.read", { askId: first.askId })).data).toMatchObject({ state: "expired" });
+    const next = await share(f);
+    expect(await asks(f, next)).toEqual(["kim"]);
+    await f.approve("maxine", next.askId).catch(() => null);
+    await f.approve("kim", next.askId);
+    await f.settle();
+    expect(made(f)).toBe(0);
+    await f.approve("ann", next.askId);
+    await f.settle();
+    expect(made(f)).toBe(1);
+  });
   scenario("nobody, where no owner can give it", async (f) => {
     setUp(f);
     // Both need an approval themselves now.

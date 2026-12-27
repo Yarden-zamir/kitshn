@@ -504,7 +504,7 @@ function peopleFor(
     readers,
     lent,
     holdLess: !readers?.length && !!people(requirements, undefined)?.length,
-    asks: mayAsk && new Set(readers).size !== 1 ? ("an owner" as const) : ("them" as const),
+    asks: mayAsk && !readers?.length ? ("an owner" as const) : ("them" as const),
   };
 }
 
