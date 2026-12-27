@@ -1680,8 +1680,11 @@ async function run(
   ) {
     if (call.op === "client.grant") await plugins.combined?.()?.prepare();
     return storage.transactionSync(() => {
-      // The wait can be long, so what counts is the map after it.
-      const outcome = clientOperation(storage, loadGraph(sql), caller, call, plugins, now, paused, hash);
+      // The wait can be long, so what counts is the map, the time and a Pause after it.
+      const at = call.op === "client.grant" ? Date.now() : now;
+      const pauses = isPaused(sql);
+      if (pauses && !paused && call.op === "client.grant") throw new OpFailure("paused", PAUSED_MESSAGE);
+      const outcome = clientOperation(storage, loadGraph(sql), caller, call, plugins, at, pauses, hash);
       if (outcome.result.ok && kernelOps[call.op].read === undefined)
         plugins.command?.confirm(outcome.result.data);
       return outcome;

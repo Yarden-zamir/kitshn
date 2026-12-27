@@ -490,7 +490,7 @@ function decide(
       "Choose an available mode and destination. A share that needs several approvals connects no app. An owner can connect it, or somebody whose share asks one person at most.",
     );
   const window = lifetime[input.duration];
-  const endsAt = window === null ? null : now + window;
+  let endsAt = window === null ? null : now + window;
   const requirements = kernelRequirements(graph, {
     op: "client.grant",
     input: { ...input, review: "" },
@@ -511,6 +511,7 @@ function decide(
   if (goesOn && chosen) {
     if (chosen.labels !== c.selection.labels) throw refused("This connection no longer matches the request.");
     c.selection = chosen;
+    endsAt = chosen.endsAt;
   }
   const proposed = wires(c);
   const check = (passkey: boolean) => {

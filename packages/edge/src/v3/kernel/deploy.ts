@@ -1163,10 +1163,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         ownScreen: "The first deploy of an app has a screen of its own.",
         requires: () => [],
         async run(context, input) {
-          const { caller, now } = context;
+          const { caller } = context;
           const several = caller.cause || caller.preview ? null : config.combined?.();
           // Until this ran, a share that needs a verification counts as not there.
           await several?.prepare();
+          // The wait can be long, and a Pause or the end of a share can come in it.
+          if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
+          const now = Date.now();
           const graph = loadGraph(sql);
           const revision = store.getMeta(sql, "graph_revision");
           const repo = callerRepo(graph, caller.memberId);

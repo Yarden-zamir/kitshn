@@ -660,6 +660,9 @@ async function asksToRead(
 ): Promise<Gated | null> {
   const combined = plugins.combined?.();
   await combined?.prepare();
+  // The wait can be long, so the map and the time after it count.
+  graph = loadGraph(sql);
+  now = Date.now();
   const several = severalOf(sql, op, graph, caller, plugins);
   const requirements = [need];
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
@@ -707,6 +710,9 @@ async function stopsOther(
   if (own && op === "subscriptions.end") return null;
   const combined = plugins.combined?.();
   await combined?.prepare();
+  // The wait can be long, so the map and the time after it count.
+  graph = loadGraph(sql);
+  now = Date.now();
   const several = severalOf(sql, op, graph, caller, plugins);
   if (!several || !combined) return null;
   const requirements = [{ ...subjectTarget(sub.spec), level: "control", op } as const];

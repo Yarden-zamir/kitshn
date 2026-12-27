@@ -73,6 +73,8 @@ const NOTHING = { memberId: null, op: null, endsAt: null, cardIds: [] };
 describe("one approver", () => {
   const requirements = [approval("owner")];
   const all = async (f: Fixture, askId: string) => {
+    // Nobody says yes in the millisecond of the request.
+    f.advance(90_000);
     for (const { memberId } of requirements) await f.approve(memberId, askId);
     await f.settle();
   };
