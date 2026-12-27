@@ -195,3 +195,27 @@ scenario("a page that was asked for before combined approvals were on goes on in
   expect(await files(f, page, cardId)).toMatchObject({ ok: true });
   expect(f.requests()).toEqual([]);
 });
+
+scenario(
+  "whoever may see the request that holds an address reads where to deny it, and nobody else",
+  async (f) => {
+    f.share(TWO);
+    for (const targetId of ["garden", "zone-example_com"]) {
+      const on = { targetId, targetKind: targetId === "garden" ? "room" : "card" };
+      f.grant(targetId, "kim", { ...on, id: "kim-" + targetId });
+    }
+    f.changed();
+    const www = () => drop(undefined, "www.example.com");
+    const { askId } = await create(f, await www());
+    expect(askId).toBeDefined();
+    const plain = "This Site address is already in use.";
+    // Kim has the Room and the domain, and is no part of that request.
+    expect((await create(f, await www(), "kim")).error).toEqual({ code: "refused", message: plain });
+    const own = (await create(f, await www(), "owner")).error!;
+    expect(own.message).toBe(`${plain} An open request holds it: https://home.example.com/ask/${askId}`);
+    const row = (await f.view("owner", askId!))!.rows.find(({ actions }) => actions.includes("deny"))!;
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "deny" };
+    await f.identity("owner", "respond", { response });
+    expect(await create(f, await www(), "owner")).toMatchObject({ ok: true });
+  },
+);
