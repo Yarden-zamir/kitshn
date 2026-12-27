@@ -367,7 +367,29 @@ export async function fixture(state: DurableObjectState) {
     const headers = { "cf-access-jwt-assertion": login };
     return worker.fetch(new Request(`${origin}/api/asks/${id}`, { headers }), bindings);
   };
-  const op = async (who: string, name: string, input: unknown, body?: string) =>
+  const op = async (who: string, name: string, input: unknown, body?: string): Promise<Answer> => {
+    const answered = name === "ask.answer" ? await answersNew(who, input as OldAnswer) : null;
+    return answered ?? send(who, name, input, body);
+  };
+  /**
+   * A test about one approver says yes as the old page did. Where combined approvals are on, the request is a new one,
+   * and the page of a login answers it. null: it is an old one, from before they were on.
+   */
+  type OldAnswer = { readonly askId: string; readonly answer: string };
+  const answersNew = async (who: string, { askId, answer }: OldAnswer): Promise<Answer | null> => {
+    const isNew = sql.exec("SELECT 1 FROM request_parents WHERE id=?", askId).toArray().length > 0;
+    if (!isNew || !["approve", "deny"].includes(answer)) return null;
+    const row = (await view(who, askId))?.rows.find(({ actions }) => actions.includes(answer as never));
+    if (!row) return { ok: false, error: { code: "refused", message: "Not for them." } };
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: answer };
+    const said = await identity<{ accepted?: true; error?: { reason: string } }>(who, "respond", {
+      response,
+    });
+    return said.accepted
+      ? { ok: true, data: {} }
+      : { ok: false, error: { code: "refused", message: said.error?.reason ?? "" } };
+  };
+  const send = async (who: string, name: string, input: unknown, body?: string) =>
     (
       await post(
         who,

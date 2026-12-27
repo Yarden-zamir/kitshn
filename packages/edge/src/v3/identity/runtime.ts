@@ -47,14 +47,6 @@ export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" 
   sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
 }
 
-export function requiresPolicyReader(sql: SqlStorage) {
-  return (
-    identityEnabled(sql) &&
-    (sql.exec("SELECT 1 FROM wire_requirements LIMIT 1").toArray().length !== 0 ||
-      trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS)
-  );
-}
-
 function authenticated(s: Sessions, actor: Session): Authenticated {
   const current = s.current(actor.id);
   steady(current.member === actor.member);

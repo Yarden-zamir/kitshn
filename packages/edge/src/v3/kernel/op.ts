@@ -807,8 +807,8 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for a call without a login. null while they are off, or no share needs them (`any`: also then). */
-  readonly combined?: (any?: "any") => DeployRequests | null;
+  /** Combined approvals for a call without a login. null while they are off. */
+  readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1095,7 +1095,7 @@ function checkLook(
   if (!data && level !== undefined) throw invalid("Only a look into the data of a Site has a level.");
   const none = ops.find((op) => !lookOps(card, data).includes(op));
   if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   if (!combined || !mayLook(graph, caller.memberId))
     throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
   // An open look never lengthens itself.
@@ -1120,13 +1120,15 @@ async function lookFirst(
   const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
   if (!isLook(name) || typeof cardId !== "string") return null;
   if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
+  // One that is not there answers like one that the caller does not see, and the rule would name it.
+  if (!loadGraph(storage.sql).cards.has(cardId as CardId)) return null;
   const reads = (graph: Graph) => {
     const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
     return evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now).verdict;
   };
   // Most reads need nobody, and the rest of this costs rows.
   if (reads(loadGraph(storage.sql)) === "run") return null;
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   if (!combined) return null;
   // Until this ran, a share that needs a verification counts as not there.
   await combined.prepare();
@@ -1554,7 +1556,7 @@ async function run(
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") {
     const { askId } = call.input;
-    const several = store.getAsk(sql, askId) === null ? plugins.combined?.("any") : null;
+    const several = store.getAsk(sql, askId) === null ? plugins.combined?.() : null;
     await several?.prepare();
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
@@ -1851,7 +1853,7 @@ async function run(
     if (call.op === "card.look") {
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
-      const endsAt = plugins.combined!("any")!.openLook(request);
+      const endsAt = plugins.combined!()!.openLook(request);
       const summary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
@@ -2362,7 +2364,7 @@ export const withPage = (
   ((call, rule) => {
     if (rule.verdict !== "refuse" || !page) return several(call, rule);
     /** Whether the people whom the caller can ask can give all of this. */
-    const give = (all: readonly Requirement[]) => combined?.("any")?.readers(caller.memberId, all) != null;
+    const give = (all: readonly Requirement[]) => combined?.()?.readers(caller.memberId, all) != null;
     const { check, needs, adds, ...own } = page;
     const said = call.inputs;
     const shown = adds
@@ -2386,7 +2388,7 @@ export const withPage = (
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.("any"))}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.())}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {
@@ -2407,7 +2409,7 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "run" ? null : combined?.("any")?.look(caller, call.requirements);
+      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -2419,7 +2421,7 @@ export function severalOf(
   const oneAsks = (call: SeveralCall, rule: Rule) => {
     if (rule.verdict !== "ask" || ordinaryWaits(sql, caller, call)) return null;
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
-    return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.("any") : null;
+    return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.() : null;
   };
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login) {
@@ -3040,7 +3042,7 @@ async function runPrepared(
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
-    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+    plugins.combined?.()?.readers(caller.memberId, requirements) != null;
   /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
   const asksSeveral = () => {
     // Such as the own clipboard of the caller, which needs no share.
@@ -3052,7 +3054,7 @@ async function runPrepared(
     // A query shows the same page to one approver as to several.
     return rule.verdict === "refuse"
       ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
-      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.("any") != null;
+      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
   const hash = await askBinding(
@@ -3184,7 +3186,7 @@ async function runPrepared(
   if (copy) {
     if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
     const [need] = call.requirements;
-    if (!copied || !need || !plugins.combined?.("any")?.copied(caller, copied, copy.op, need))
+    if (!copied || !need || !plugins.combined?.()?.copied(caller, copied, copy.op, need))
       throw new OpFailure("refused", NOT_OF_COPY);
   }
   const covered =
