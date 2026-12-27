@@ -734,6 +734,49 @@ describe("moveCards", () => {
     expect(hook.result.current.flights).toEqual([]);
   });
 
+  it("hears once that a move landed when a newer load overtakes the one of the move", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(hook.result.current.snapshot!.graph);
+    const load = source.load.bind(source);
+    const [slow, fast] = [held<void>(), held<void>()];
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(() => slow.promise.then(load))
+      .mockImplementationOnce(() => fast.promise.then(load));
+    /** The Room of the card on the screen when the drop saves its slot. */
+    const landed = vi.fn();
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(
+        hook.result.current,
+        graph,
+        [graph.cards.get("docs" as CardId)!],
+        "machines" as RoomId,
+        {
+          onLanded: landed,
+        },
+      );
+    });
+    await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
+    let newer: Promise<void> = Promise.resolve();
+    act(() => {
+      newer = hook.result.current.reload();
+    });
+    // The load of the move ends first, but a newer one is on its way.
+    slow.release();
+    await act(async () => {
+      await done;
+    });
+    expect(landed).not.toHaveBeenCalled();
+    fast.release();
+    await act(async () => {
+      await newer;
+    });
+    expect(landed).toHaveBeenCalledOnce();
+    expect(hook.result.current.snapshot?.graph.cards.find(({ id }) => id === "docs")?.roomId).toBe(
+      "machines",
+    );
+  });
+
   it("clears a landed batch's flight and updates the snapshot while another batch stays in flight", async () => {
     const { source, hook } = await mountDemo();
     const graph = buildGraph(

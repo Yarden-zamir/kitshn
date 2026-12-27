@@ -128,6 +128,17 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
           if (ready) void create();
         }}
       >
+        {/* First, because a dialog puts the cursor into its first field. */}
+        <Field
+          label="Name"
+          value={name}
+          disabled={reading}
+          maxLength={CARD_NAME_MAX}
+          onChange={(event) => setName(event.target.value)}
+          error={
+            badFileName ? "File names cannot start or end with /, use \\, or contain . or .. segments." : null
+          }
+        />
         <div className="new-card-section">
           <Button disabled={!canPick} onClick={() => picker.current?.click()}>
             <Icon name="file" />
@@ -179,17 +190,6 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
             ))}
           </div>
         </div>
-        <Field
-          label="Name"
-          value={name}
-          disabled={reading}
-          maxLength={CARD_NAME_MAX}
-          autoFocus
-          onChange={(event) => setName(event.target.value)}
-          error={
-            badFileName ? "File names cannot start or end with /, use \\, or contain . or .. segments." : null
-          }
-        />
         <div className="new-card-section">
           <span className="label">Room</span>
           <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={reading} />

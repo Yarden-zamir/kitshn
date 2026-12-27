@@ -50,6 +50,7 @@ import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
+import type { LibraryItem } from "../shared/reads.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
@@ -1276,7 +1277,7 @@ const LibraryBody = Schema.Struct({
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
     .filter((card) => workloadDriver(card) === "site")
-    .map((card) => {
+    .map((card): LibraryItem => {
       const body = Option.getOrElse(
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),

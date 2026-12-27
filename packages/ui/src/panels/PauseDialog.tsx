@@ -59,11 +59,14 @@ export function PageStop({
       let result = await setPause(input, false);
       if (!result.ok && "error" in result && result.error.code === "passkey")
         result = await setPause(input, true);
-      if (!result.ok)
-        setSent({
-          status: "failed",
-          message: "error" in result ? result.error.message : "Waiting for approval.",
-        });
+      setSent(
+        result.ok
+          ? { status: "idle" }
+          : {
+              status: "failed",
+              message: "error" in result ? result.error.message : "Waiting for approval.",
+            },
+      );
     } catch (error) {
       setSent({ status: "failed", message: messageOf(error) });
     }

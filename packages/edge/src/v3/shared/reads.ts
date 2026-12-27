@@ -11,7 +11,10 @@ import {
   PROBLEM_EFFECTS,
   UPDATE_WAITS,
   VERIFIERS,
+  type CardId,
+  type CardLook,
   type CopiesProblem,
+  type RoomId,
 } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
@@ -549,4 +552,16 @@ export interface Infrastructure {
   affected: string[];
   bindingVersion: string | null;
   zoneCheck?: { id: string; problem: ProviderProblem | null };
+}
+
+/** One entry of `GET /api/library`: a `site` card that the viewer reaches. */
+export interface LibraryItem {
+  readonly id: CardId;
+  readonly look: CardLook;
+  readonly name: string;
+  readonly roomId: RoomId;
+  readonly public: boolean;
+  /** null: the card has no hostname. */
+  readonly url: string | null;
+  readonly size: number | null;
 }

@@ -10,7 +10,7 @@ import {
   type HistoryResponse,
 } from "@kitshn/core/history";
 import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
-import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
+import type { Diagnostics, InstallationRead, LibraryItem, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
@@ -59,20 +59,10 @@ export interface Machine {
   readonly sets: readonly string[];
 }
 
-export type { InstallationRead, PluginsList };
+export type { InstallationRead, LibraryItem, PluginsList };
 export type EdgePluginInfo = PluginsList["edgePlugins"][number];
 export type MachinePluginsInfo = PluginsList["machines"][number];
 export type RuntimeInfo = PluginsList["runtime"];
-
-export interface LibraryItem {
-  readonly id: CardId;
-  readonly kind: string;
-  readonly name: string;
-  readonly public: boolean;
-  /** null: the card has no hostname. */
-  readonly url: string | null;
-  readonly size: number | null;
-}
 
 export const NOTIFICATION_KINDS = ["ask", "job", "machine"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -282,11 +272,18 @@ const orMissing =
     value === undefined || check(value);
 
 /** A list under `key` of `path`'s body whose entries hold each field of `shape`. Other fields pass as they are. */
-function listOf<T>(body: unknown, key: string, path: string, shape: Readonly<Record<string, Check>>): T[] {
+function listOf<T>(
+  body: unknown,
+  key: string,
+  path: string,
+  shape: { readonly [K in keyof T & string]?: Check },
+): T[] {
   const list = isRecord(body) ? body[key] : undefined;
   if (!Array.isArray(list)) throw new Error(`${path}: no ${key} list`);
   for (const entry of list) {
-    const bad = isRecord(entry) ? Object.keys(shape).find((field) => !shape[field]?.(entry[field])) : "entry";
+    const bad = isRecord(entry)
+      ? Object.entries<Check | undefined>(shape).find(([field, check]) => !check?.(entry[field]))?.[0]
+      : "entry";
     if (bad !== undefined) throw new Error(`${path}: a ${key} entry has a bad ${bad}`);
   }
   return list as T[];
@@ -588,7 +585,7 @@ export const httpPanelsSource: PanelsSource = {
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,
-      kind: str,
+      look: str,
       name: str,
       public: bool,
       url: orNull(str),
