@@ -246,18 +246,22 @@ async function answer(
   path: string,
   passkey: boolean,
   token: string,
-  /** A command line from before it printed whole commands, or a program that does not say what it is. */
-  old: boolean,
+  /** A program from before the command line printed whole commands. `unnamed`: it does not say what it is. */
+  old: { readonly unnamed: boolean } | null,
 ) {
   const { requests, sessions: s } = runtime;
   wellFormed(requests);
   const response = decoded(() => decodeResponse(body.response));
-  if (old && response.action === "approve")
-    allow(!requestCommand(s.sql, response.requestId).command, {
+  const actions = requests.actions(actor);
+  if (old && response.action === "approve" && requestCommand(s.sql, response.requestId).command) {
+    // Whoever may not approve it hears the same as for any other request.
+    actions.answerRequirements(response);
+    throw new Refused({
       reason: "old-program",
+      ...old,
       link: `${s.auth.origin}/ask/${encodeURIComponent(response.requestId)}?request=1`,
     });
-  const actions = requests.actions(actor);
+  }
   const challenge = path === "challenge";
   if (path === "requirements") {
     wellFormed(!passkey && (response.action === "approve" || response.action === "deny"));
@@ -472,7 +476,9 @@ export async function identityHttp(
         path,
         passkey,
         token,
-        client.native && olderProgram(request.headers.get(CLIENT_HEADER)) === "cli",
+        client.native && olderProgram(request.headers.get(CLIENT_HEADER)) === "cli"
+          ? { unnamed: !request.headers.has(CLIENT_HEADER) }
+          : null,
       );
     else if (passkey && path === "enroll")
       reply = json({

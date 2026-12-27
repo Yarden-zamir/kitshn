@@ -626,6 +626,13 @@ it("approves only what it printed as a whole", async () => {
   expect(f.err.join()).toContain("Nothing approved yet.");
   expect(f.calls).toHaveLength(1);
 
+  // Somebody else read it, or the same person before they signed in anew.
+  const colleague = fixture(() => inbox(script));
+  colleague.save({ ...tokens, identity: { ...identity, handle: "b".repeat(43) } });
+  expect(await colleague.run(await approval(script))).toBe(1);
+  expect(colleague.err.join()).toContain("The --confirm value is of another login");
+  expect(colleague.calls).toHaveLength(1);
+
   // The script is another one now.
   const other = fixture(() =>
     inbox({ ...script, command: { ...script.command, argv: ["/bin/sh", "make clean\n"] } }),

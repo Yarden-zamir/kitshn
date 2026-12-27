@@ -1,6 +1,6 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { CLIENT_HEADER, CLIENT_VERSION, REQUEST_ID, commandLines, refusalIn } from "@kitshn/core/client";
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { hostname } from "node:os";
 import { Option, Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -135,9 +135,12 @@ const Inbox = Schema.Struct({
 });
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
 
-/** Stands for all that `read` printed of one row, so an approval covers what somebody could read, and nothing else. */
-const digestOf = (view: RequestView, row: string) =>
-  createHash("sha256")
+/**
+ * Stands for all that `read` printed of one row to this login, so an approval covers what this person could read, and
+ * nothing else. The key is the login itself, so nobody can prepare the value for somebody else.
+ */
+const digestOf = (handle: string, view: RequestView, row: string) =>
+  createHmac("sha256", handle)
     .update(JSON.stringify([view.id, row, headOf(view), requestLines(view)]))
     .digest("hex")
     .slice(0, 16);
@@ -252,6 +255,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     const raw = (data as { readonly requests: readonly unknown[] }).requests;
     return {
       person,
+      handle: session.login.handle,
       requests: requests.map((view, at): Shown => ({
         ...view,
         whole: Option.getOrNull(wholeRequest(raw[at])),
@@ -259,10 +263,10 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     };
   }
   async function read(id: string, signal?: AbortSignal) {
-    const { person, requests } = await inbox(id, signal);
+    const { person, handle, requests } = await inbox(id, signal);
     const view =
       requests.find((r) => r.id === id) ?? fail("Request unavailable. Check your account and request ID.");
-    return { person, view };
+    return { person, handle, view };
   }
 
   async function sharing(route: "snapshot" | "review" | "commit" | "status", body: unknown) {
@@ -353,9 +357,9 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       );
       return;
     }
-    const { person, view } = await read(id);
+    const { person, handle, view } = await read(id);
     if (verb === "read") {
-      show(person, [view], json, true);
+      show(person, [view], json, handle);
       return;
     }
     if (action !== "approve" && action !== "deny")
@@ -371,12 +375,12 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (action === "approve") {
       if (view.whole === null)
         return fail(`${NOT_ALL} It approves nothing that it cannot show. ${inBrowser(id)}`);
-      if (confirm !== digestOf(view.whole, row.id)) {
-        if (!json) show(person, [view], false, true);
+      if (confirm !== digestOf(handle, view.whole, row.id)) {
+        if (!json) show(person, [view], false, handle);
         return fail(
           confirm === undefined
             ? "Nothing approved yet. Read all of the request first. Then approve it with the --confirm value that stands below it. kitshn requests read prints it too."
-            : "Nothing approved. The --confirm value belongs to another row, or the request changed since. Read it again.",
+            : "Nothing approved. The --confirm value is of another login or another row, or the request changed since. Read it again.",
         );
       }
     }
@@ -401,11 +405,16 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
 
   const inBrowser = (id: string) =>
     `Read it in your browser at ${requestLink(origin, id)}, or update kitshn.`;
-  /** `all`: each part that the page in the browser shows. The list has only the first line of a text. */
-  function show(person: typeof Person.Type, requests: readonly Shown[], json: boolean, all = false) {
+  /**
+   * `reader`: the login that reads each part that the page in the browser shows. Without it, this is the list, which has
+   * only the first line of a text.
+   */
+  function show(person: typeof Person.Type, requests: readonly Shown[], json: boolean, reader?: string) {
     /** Only where all of it shows. */
     const confirms = (whole: RequestView | null, row: (typeof requests)[number]["rows"][number]) =>
-      all && whole?.state === "pending" && row.actions.includes("approve") ? digestOf(whole, row.id) : null;
+      reader !== undefined && whole?.state === "pending" && row.actions.includes("approve")
+        ? digestOf(reader, whole, row.id)
+        : null;
     const visible = requests.map(({ whole, decision: _decision, command: _command, ...view }) => ({
       ...view,
       ...(whole
@@ -428,7 +437,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     for (const [at, view] of visible.entries()) {
       io.out(safeText(headOf(view)));
       const { whole, command: _command, decision: _decision, ...known } = requests[at]!;
-      if (!all) for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
+      if (reader === undefined)
+        for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
       else {
         for (const text of requestLines(whole ?? known)) io.out("  " + safeText(text));
         if (whole === null) io.out(safeText(`  ${NOT_ALL} ${inBrowser(view.id)}`));
@@ -446,7 +456,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
               `  To approve all of this as ${label}: ${commandLines(["kitshn", "requests", "answer", view.id, id, "approve", "--confirm", confirm]).join(" ")}`,
             ),
           );
-      if (!all) io.out(safeText(`  This is only its start. Read all of it: kitshn requests read ${view.id}`));
+      if (reader === undefined)
+        io.out(safeText(`  This is only its start. Read all of it: kitshn requests read ${view.id}`));
       io.out(requestLink(origin, view.id));
     }
   }

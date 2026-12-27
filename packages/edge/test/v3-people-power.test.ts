@@ -131,6 +131,11 @@ describe("who can still approve", () => {
     expect(left.lines).toContain("power: In Judges, these can still approve them: owner");
     const weak = await page(f, "member.set", set("judges", "Judges", ["weak"]));
     expect(weak.lines).toContain("power: Nobody else in Judges can approve them.");
+    // Weak holds a part of what Kim can ask for.
+    f.grant("yard", "weak", { id: "weaks", ops: ["room.rename"] });
+    f.changed();
+    const some = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(some.lines).toContain("power: Nobody else in Judges can approve all of them.");
   });
   scenario("not the one who asks, where nobody approves for themselves", async (f) => {
     duty(f, { ...approval("judges"), self: false }, approval("jo"));

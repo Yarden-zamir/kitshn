@@ -8,6 +8,7 @@ import {
   buildGraph,
   canUsePasskey,
   coversGrant,
+  effectiveWires,
   isApprover,
   cardTarget,
   roomTarget,
@@ -302,31 +303,38 @@ function newFor(plan: Pick<Plan, "graph" | "before" | "after">, who: MemberId, a
 }
 
 /**
- * Who of these people could approve requests through this share for `approval`, with the people as they are then: they
- * are in it, may do it for somebody who asks, and hold themselves what the share gives. `wires`: the ones that ask nobody.
+ * Who can approve requests through this share for `approval`, with the people as they are `then` (`aloneMap`): they are in
+ * it, may do it for somebody who asks, and hold themselves what the share gives. `some`: whoever holds only a part of it.
  */
 function approversOf(
-  graph: Graph,
   then: Graph,
   wire: Wire,
   { memberId, self }: ReturnType<typeof approvalsOf>[number],
   now: number,
-): readonly MemberId[] {
+): { readonly all: readonly MemberId[]; readonly some: boolean } {
   const askers = loginsOf(then.members, wire.who);
-  return loginsOf(then.members, memberId).filter((leaf) => {
+  const may = loginsOf(then.members, memberId).filter((leaf) =>
+    askers.some((asker) => isApprover(then, leaf, memberId, asker, self)),
+  );
+  const verifies = (leaf: MemberId) => {
     const member = then.members.get(leaf);
-    return (
-      member?.kind === "leaf" &&
-      askers.some((asker) => isApprover(then, leaf, memberId, asker, self)) &&
+    return member?.kind === "leaf" && canUsePasskey(member.verifier);
+  };
+  const held = effectiveWires(then, targetOf(then, wire.targetId)).filter((each) => isActive(each, now));
+  return {
+    all: may.filter((leaf) =>
       coversGrant(
         then,
         leaf,
         { ...wire, endsAt: now },
         now,
-        ({ needsPasskey }) => !needsPasskey || canUsePasskey(member.verifier),
-      )
-    );
-  });
+        ({ needsPasskey }) => !needsPasskey || verifies(leaf),
+      ),
+    ),
+    some: may.some((leaf) =>
+      held.some((each) => leavesOf(then, each.who).has(leaf) && (!each.needsPasskey || verifies(leaf))),
+    ),
+  };
 }
 /** The map with these people, and only with the shares that let somebody act alone. */
 const aloneMap = (graph: Graph, members: Members): Graph =>
@@ -383,7 +391,6 @@ function stopLines(
   const wiresIn = (some: typeof lost) => new Set(some.map(({ wire }) => wire));
   const groups = [...new Set(lost.flatMap(({ ends }) => ends.map(({ memberId }) => memberId)))];
   const of = (id: MemberId) => lost.filter(({ ends }) => ends.some(({ memberId }) => memberId === id));
-  const out = new Set(who.flatMap((id) => [id, ...loginsOf(before, id)]));
   const then = aloneMap(graph, after);
   return [
     ...(stopped.length === 0
@@ -406,14 +413,13 @@ function stopLines(
       const wires = [...wiresIn(of(id))];
       const each = wires.map((wire) =>
         approversOf(
-          graph,
           then,
           wire,
           approvalsOf(graph, wire).find(({ memberId }) => memberId === id)!,
           now,
-        ).filter((login) => !out.has(login) || holdersOf(after, login).has(id)),
+        ),
       );
-      const rest = each[0]!.filter((login) => each.every((some) => some.includes(login)));
+      const rest = each[0]!.all.filter((login) => each.every(({ all }) => all.includes(login)));
       return [
         ...(less === 0
           ? []
@@ -426,7 +432,7 @@ function stopLines(
         line.power(
           (rest.length > 0
             ? said`In ${name(id)}, these can still approve them: ${named(rest, name, ["person", "people"], undefined, undefined, NAMED)!}`
-            : each.some((some) => some.length > 0)
+            : each.some(({ some }) => some)
               ? said`Nobody else in ${name(id)} can approve all of them.`
               : said`Nobody else in ${name(id)} can approve them.`
           ).text,
