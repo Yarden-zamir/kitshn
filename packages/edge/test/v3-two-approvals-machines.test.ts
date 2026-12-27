@@ -3838,6 +3838,64 @@ describe("one exact thing on a machine", () => {
       expect(await ask(f, { fingerprint: dana.fingerprint })).toMatchObject(asks);
     });
 
+    describe("with one approver", () => {
+      const one = (f: Fixture) => {
+        ready(f);
+        f.unshare();
+        f.grant("garden", "bot", { id: "one", asks: "owner" });
+        f.changed();
+      };
+      scenario("asks once for the key, and then signs with it for a quarter of an hour", async (f) => {
+        one(f);
+        // `kitshn ssh-agent` reads from this answer that it has to ask first.
+        const early = await f.as({ memberId: "bot", noAsk: true }, "exec.ssh_key", {
+          cardId: "box",
+          purpose: "ssh-auth",
+        });
+        expect(early.error, JSON.stringify(early)).toMatchObject({ code: "approval", message: EACH_ASKS });
+        const alone = await sign(f);
+        expect(alone.askId).toBeUndefined();
+        expect(alone.error!.message).toContain("Nobody approved this key for this now");
+        const asked = await ask(f);
+        expect(asked).toMatchObject(asks);
+        expect((await sign(f)).ok).toBe(false);
+        expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
+        expect(await ask(f)).toMatchObject({ ok: true, data: { ...dana } });
+        for (let times = 0; times < 3; times++) expect(await sign(f)).toMatchObject({ ok: true });
+        expect((await sign(f, { fingerprint: other.fingerprint })).ok).toBe(false);
+        expect((await sign(f, { purpose: "sshsig" })).ok).toBe(false);
+        f.advance(MINUTES + 10);
+        expect((await sign(f)).ok).toBe(false);
+        expect(signed(f)).toBe(3);
+        expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+      });
+      scenario(
+        "a signature that somebody asked for before is answered there, and nothing asks beside it",
+        async (f) => {
+          one(f);
+          f.flags.enabled = false;
+          f.changed();
+          const first = await sign(f);
+          expect(first.askId).toBeTruthy();
+          f.flags.enabled = true;
+          f.changed();
+          expect((await sign(f)).askId).toBe(first.askId);
+          const yes = {
+            askId: first.askId,
+            answer: "approve",
+            duration: "once",
+            targetScope: "card",
+            opScope: "op",
+          };
+          expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
+          expect(await sign(f)).toMatchObject({ ok: true });
+          // That one was good for one signature.
+          expect((await sign(f)).error!.message).toContain("Nobody approved this key for this now");
+          expect(f.requests()).toEqual([]);
+        },
+      );
+    });
+
     scenario("tells somebody without a share nothing, and does not ask the machine", async (f) => {
       ready(f, []);
       const { calls } = f.sites;
