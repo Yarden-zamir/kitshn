@@ -91,7 +91,7 @@ A command that a machine also starts while it is offline, and an event that star
 
 ## An agent shares something
 
-`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
+`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If the only approver of `wire.share` or `wire.set` holds less, an owner is asked in their place. `wire.delete` is refused then, and so is a share by a login of kitshn whose own share needs a passkey besides. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
 
 ## Machines
 

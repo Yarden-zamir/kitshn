@@ -1,5 +1,5 @@
-// A share by a call that one person approves is an ordinary request, and one that needs several is one of combined
-// approvals. Whoever calls, and whatever the call is.
+// A share by a call asks the same way, whether it needs one person or several. Whoever calls, and whatever the call is.
+// Only where the one person holds too little, an owner is asked in the way from before.
 import { describe, expect } from "vitest";
 import { getAsk, putMember, putWire } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -75,20 +75,16 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
           const before = wires(f);
           const asked = await send(f, op);
           expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-          expect([old(f), fresh(f)]).toEqual(several ? [0, 1] : [1, 0]);
+          expect([old(f), fresh(f)]).toEqual([0, 1]);
           // The same call again waits for the same request.
           expect((await send(f, op)).askId).toBe(asked.askId);
+          expect(await f.approve("jo", asked.askId)).toEqual({ accepted: true });
           if (several) {
-            expect(await f.approve("jo", asked.askId)).toEqual({ accepted: true });
             await f.settle();
             expect(wires(f)).toBe(before);
             expect(await f.approve("owner", asked.askId)).toEqual({ accepted: true });
-          } else {
-            expect(getAsk(f.sql, asked.askId as never)).toMatchObject({ approver: "jo" });
-            expect(await yes(f, "jo", asked.askId)).toMatchObject({ ok: true });
           }
           await f.settle();
-          if (!several && wires(f) === before) await send(f, op);
           expect(wires(f)).toBe(op === "wire.delete" ? 0 : 1);
           await send(f, op);
           await f.settle();
@@ -96,49 +92,46 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
         });
 
     for (const op of ops.filter((o) => o !== "wire.delete")) {
-      // `wire.set` does not look for an owner yet (#1138).
-      if (op === "wire.share")
-        scenario(`${op}: the one person holds too little, so an owner is asked`, async (f) => {
-          setUp(f, member, [approval("jo")], { ops: ["wire.*"] });
-          const input = { ...CALLS[op](), level: "control" };
-          const asked = await send(f, op, input);
-          expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
-          expect(getAsk(f.sql, asked.askId as never)).toMatchObject({ approver: "owner" });
-          expect(fresh(f)).toBe(0);
-          await yes(f, "jo", asked.askId).catch(() => null);
-          await f.settle();
-          expect(wires(f)).toBe(0);
-        });
+      scenario(`${op}: the one person holds too little, so an owner is asked`, async (f) => {
+        setUp(f, member, [approval("jo")], { ops: ["wire.*"] });
+        const input = { ...CALLS[op](), level: "control" };
+        const asked = await send(f, op, input);
+        expect(asked.askId, JSON.stringify(asked)).toBeTruthy();
+        expect(getAsk(f.sql, asked.askId as never)).toMatchObject({ approver: "owner" });
+        expect(fresh(f)).toBe(0);
+        await yes(f, "jo", asked.askId).catch(() => null);
+        await f.settle();
+        expect(wires(f)).toBe(0);
+      });
       // Several shares of the caller that all cover the call.
       scenario(`${op}: a share that asks one beside a share that asks two`, async (f) => {
         setUp(f, member, TWO);
         f.grant("garden", member, { id: "easy", asks: "jo" });
         f.changed();
         const asked = await send(f, op);
-        expect(getAsk(f.sql, asked.askId as never), JSON.stringify(asked)).toMatchObject({ approver: "jo" });
-        expect(fresh(f)).toBe(0);
+        expect([old(f), fresh(f)], JSON.stringify(asked)).toEqual([0, 1]);
+        expect((await f.view("jo", asked.askId!))!.rows.map(({ label }) => label)).toEqual(["jo"]);
       });
-      if (op === "wire.share")
-        scenario(
-          `${op}: the one share asks somebody who holds too little, the other two who hold all`,
-          async (f) => {
-            setUp(f, member, TWO);
-            putMember(f.sql, {
-              id: "kim2",
-              kind: "leaf",
-              verifier: "person",
-              externalId: "kim2@example.com",
-              body: {},
-            } as never);
-            f.grant("garden", "kim2", { id: "kim2", ops: ["wire.*"] });
-            f.grant("garden", member, { id: "easy", asks: "kim2" });
-            f.changed();
-            const asked = await send(f, op, { ...CALLS[op](), level: "control" });
-            expect(getAsk(f.sql, asked.askId as never), JSON.stringify(asked)).toMatchObject({
-              approver: "owner",
-            });
-          },
-        );
+      scenario(
+        `${op}: the one share asks somebody who holds too little, the other two who hold all`,
+        async (f) => {
+          setUp(f, member, TWO);
+          putMember(f.sql, {
+            id: "kim2",
+            kind: "leaf",
+            verifier: "person",
+            externalId: "kim2@example.com",
+            body: {},
+          } as never);
+          f.grant("garden", "kim2", { id: "kim2", ops: ["wire.*"] });
+          f.grant("garden", member, { id: "easy", asks: "kim2" });
+          f.changed();
+          const asked = await send(f, op, { ...CALLS[op](), level: "control" });
+          expect(getAsk(f.sql, asked.askId as never), JSON.stringify(asked)).toMatchObject({
+            approver: "owner",
+          });
+        },
+      );
       for (const near of [false, true])
         scenario(
           `${op}: two shares that ask two, ${near ? "the nearer" : "the farther"} one with too little`,
@@ -174,3 +167,27 @@ for (const [name, [member, send, ops]] of Object.entries(WHO))
         );
     }
   });
+
+for (const on of [false, true])
+  for (const op of ["wire.share", "wire.set"] as const)
+    scenario(
+      `${op}: a request ends once its approver holds too little, and an owner is asked (${on ? "on" : "off"})`,
+      async (f) => {
+        setUp(f, "bot", []);
+        f.grant("garden", "bot", { id: "calls", asks: "jo" });
+        f.flags.enabled = on;
+        f.changed();
+        const send = () => f.op("bot", op, { ...CALLS[op](), level: "control" });
+        const first = await send();
+        expect(first.identityRequest ?? false, JSON.stringify(first)).toBe(on);
+        f.grant("garden", "jo", { id: "jo", ops: ["wire.*"] });
+        f.changed();
+        expect((await f.op("bot", "ask.read", { askId: first.askId })).data.state).toBe("expired");
+        const next = await send();
+        expect(next.askId).not.toBe(first.askId);
+        expect(getAsk(f.sql, next.askId as never)).toMatchObject({ approver: "owner" });
+        await yes(f, "owner", next.askId);
+        await f.settle();
+        expect(wires(f)).toBe(1);
+      },
+    );

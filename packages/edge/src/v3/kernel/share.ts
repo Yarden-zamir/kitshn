@@ -51,7 +51,7 @@ import {
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
-import { canAnswer, mapHolders } from "./person-gate.ts";
+import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 import { deployWireId } from "./preview-access.ts";
 
@@ -243,7 +243,7 @@ export function shareVerdict(
   graph: Graph,
   { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
-  share: Share,
+  gives: WireGrant,
   now: number,
 ): Run | AskVerdict | Refuse {
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
@@ -253,7 +253,7 @@ export function shareVerdict(
     // The plain rule sees no help in a passkey when it still leaves the right to create people missing.
     if (!verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
       return !passkey &&
-        shareVerdict(graph, { caller, passkey: true }, requirements, share, now).verdict !== "refuse"
+        shareVerdict(graph, { caller, passkey: true }, requirements, gives, now).verdict !== "refuse"
         ? { ...verdict, passkeyHelps: true }
         : verdict;
   }
@@ -266,15 +266,17 @@ export function shareVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const ask = { caller, passkey, requestedWire: shareGrant(share) };
+  const ask = { caller, passkey, requestedWire: gives };
   const answers = (approverId: MemberId) =>
     canAnswer(graph, leavesOf(graph, approverId), { ...ask, approverId }, [requirements], now);
   const named = (asking[0]?.approvers ?? []).filter((who) =>
     asking.every((entry) => entry.approvers.includes(who)),
   );
-  const [first] = [named, mapHolders(graph, now)]
-    .map((group) => group.filter(answers))
-    .filter(({ length }) => length > 0);
+  // An agent can control everything too, but a person has to say yes for somebody whom no share names.
+  const owners = mapHolders(graph, now).filter((id) =>
+    [...leavesOf(graph, id)].some((leaf) => isPerson(graph, leaf)),
+  );
+  const [first] = [named, owners].map((group) => group.filter(answers)).filter(({ length }) => length > 0);
   const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
   const open = [...asking.map(({ requirement }) => requirement), ...missing];
   if (first === undefined)

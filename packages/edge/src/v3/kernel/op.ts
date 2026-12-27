@@ -1316,8 +1316,14 @@ async function verifyFirst(
   const proved = { caller: caller.memberId, passkey: true };
   // Somebody else would have to approve it after that, and the map asks both at once.
   if (
-    askableVerdict(loadGraph(storage.sql), proved, call.requirements, call.askable ?? [], now, call.share)
-      .verdict !== "run"
+    askableVerdict(
+      loadGraph(storage.sql),
+      proved,
+      call.requirements,
+      call.askable ?? [],
+      now,
+      requestedGrant(call),
+    ).verdict !== "run"
   )
     return refusal;
   // A Pause takes no new requests, also not one to verify.
@@ -1589,7 +1595,7 @@ async function run(
         kernelRequirements(graph, call),
         [],
         now,
-        call.op === "wire.share" ? call.input : undefined,
+        call.op === "wire.share" ? shareGrant(call.input) : undefined,
       ).verdict !== "refuse";
     if (made && (linked !== undefined || asks())) {
       plugins.command?.confirm(made.data, made.id);
@@ -1794,7 +1800,7 @@ async function run(
       requirements,
       [],
       now,
-      share,
+      shareGrant(share),
     );
     // After the rule, and only for who knows the answer: they see these Wires, or an approval of theirs made them.
     if (wires !== null && verdict.verdict !== "refuse") {
@@ -2604,23 +2610,26 @@ export function severalOf(
   const asks = (call: SeveralCall, rule: Rule) => {
     if (rule.verdict === "refuse")
       return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
-    // One person who approves a share is found by a rule of its own (`shareVerdict`), and asked in the old way.
-    if (rule.verdict !== "ask" || isShareCall(op) || !(login || combined?.())) return false;
+    if (rule.verdict !== "ask" || !(login || combined?.())) return false;
     if (ordinaryWaits(sql, caller, call)) return false;
     // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
-    const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
-    return !!login || evaluateRule(graph, alone, Date.now()).verdict === "ask";
+    const alone = { caller: caller.memberId, passkey: false };
+    const rests = () =>
+      askableVerdict(graph, alone, call.requirements, call.askable ?? [], Date.now(), requestedGrant(call));
+    return !!login || rests().verdict === "ask";
   };
+  // Where the people of a share hold too little for what it gives, an owner is asked in the old way.
+  const orOwner = (call: SeveralCall, rule: Rule) => ({ ...call, ownerInstead: rule.verdict === "ask" });
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login)
     return (call: SeveralCall, rule: Rule) =>
       asks(call, rule) || command?.asked || severalWaits(login, caller, call)
-        ? gateSeveral(login, asker, call, command)
+        ? gateSeveral(login, asker, orOwner(call, rule), command)
         : null;
   if (caller.plugin !== null || caller.preview || caller.cause) return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
   const gate = (call: SeveralCall, rule: Rule) =>
-    asks(call, rule) ? (combined?.()?.gate(asker, call, command) ?? null) : null;
+    asks(call, rule) ? (combined?.()?.gate(asker, orOwner(call, rule), command) ?? null) : null;
   return caller.siteButton
     ? (call: SeveralCall, rule: Rule) => pressed(caller, () => gate(call, rule))
     : gate;
@@ -2649,15 +2658,22 @@ const passkeyRuns = (
   call: {
     requirements: readonly Requirement[];
     askable?: readonly Requirement[];
-    share?: Parameters<typeof askableVerdict>[5];
+    share?: Share;
+    requestedWire?: OpInput<"wire.set">;
   },
   now: number,
 ) =>
   rule.verdict === "refuse" &&
   rule.reason === "missing" &&
   rule.passkeyHelps &&
-  askableVerdict(graph, { caller, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
-    .verdict === "run";
+  askableVerdict(
+    graph,
+    { caller, passkey: true },
+    call.requirements,
+    call.askable ?? [],
+    now,
+    requestedGrant(call),
+  ).verdict === "run";
 
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
@@ -2825,13 +2841,14 @@ function decideCall(
     }
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
-  const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  const gives = requestedGrant(call);
+  const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
   // Nobody is asked for what runs at once.
   const gains = bare.verdict === "run" ? [] : (call.gains?.() ?? []);
   const rule =
     gains.length === 0
       ? bare
-      : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share, gains);
+      : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, gains);
   const verifies = passkeyRuns(graph, asker.caller, rule, call, now);
   const gated =
     rule.verdict === "run" || verifies
@@ -4031,7 +4048,7 @@ function approvalMakesIt(
   return (
     !caller.passkey ||
     !store.identityEnabled(sql) ||
-    askableVerdict(graph, without, requirements, askable, now, share).verdict === "ask"
+    askableVerdict(graph, without, requirements, askable, now, share && shareGrant(share)).verdict === "ask"
   );
 }
 
@@ -4803,10 +4820,11 @@ export function askableVerdict(
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
-  share?: Share,
+  /** What its approval gives: only somebody who may give exactly that is asked. */
+  gives?: WireGrant,
   gains?: readonly MemberId[],
 ): Run | AskVerdict | Refuse {
-  if (share) return shareVerdict(graph, { caller, passkey }, requirements, share, now);
+  if (gives) return shareVerdict(graph, { caller, passkey }, requirements, gives, now);
   const verdict = evaluateRule(graph, { caller, passkey, requirements, gains }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
@@ -4902,7 +4920,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
     spec.requirements,
     spec.askable ?? [],
     now,
-    spec.share,
+    requestedGrant(spec),
     spec.gains as readonly MemberId[] | undefined,
   );
   const verdict =

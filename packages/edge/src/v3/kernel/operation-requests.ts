@@ -398,6 +398,8 @@ export type SeveralCall = Describing & {
   readonly restartsRun?: true;
   /** `Projection.recipe` */
   readonly recipe?: RecipePart | undefined;
+  /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
+  readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -473,12 +475,14 @@ export function gateSeveral(
   if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
   const maintenance = requestMaintenance(s, operationKernel(hooks));
+  /** The caller does not hold it, so only somebody who does was looked for (`shareVerdict`). */
+  const lacks = requestedGrant(call) !== undefined;
   // Also where the caller holds it: the approvers give it.
   if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
   const askable = (needs: readonly Requirement[], given: typeof gives) =>
     needs.every((need) => exists(graph, need))
-      ? maintenance.readers(caller.memberId, needs, s.now(), call.gaining, given)
+      ? maintenance.readers(caller.memberId, needs, s.now(), call.gaining, given, !hooks.login)
       : null;
   let readers = askable(call.requirements, gives);
   // A new address needs a right of its own. Whoever approves the share can lend it.
@@ -492,6 +496,9 @@ export function gateSeveral(
       readers = others;
     }
   }
+  // One owner is enough, where no single person of the shares can give it.
+  if (gives && call.ownerInstead && new Set(readers).size !== 1)
+    if (lacks || askable(call.requirements, undefined)?.length) return null;
   if (gives && !readers?.length && askable(call.requirements, undefined)?.length)
     throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
   // Another share of the caller can ask somebody else for the same thing.

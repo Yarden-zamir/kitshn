@@ -44,7 +44,7 @@ To start while machines are offline, name each one: `"acceptOffline":["<machine 
 
 ## Shares that ask one person
 
-A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start. A request from before keeps its page. Sharing by a call still asks one person as before. So does what [the next section](combined-approvals.md#what-a-share-can-do-then) lists as refused, or as something for an owner.
+A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start. A request from before keeps its page. What [the next section](combined-approvals.md#what-a-share-can-do-then) lists as refused, or as something for an owner, still asks one person as before.
 
 <!-- The move ends here. -->
 
