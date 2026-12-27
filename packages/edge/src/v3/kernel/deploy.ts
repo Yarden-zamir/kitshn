@@ -1023,8 +1023,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       needs.some((need) => runs(graph, caller, need, now).verdict !== "run") &&
       !askedBefore(sql, caller.memberId, ENSURE_OP, cardId);
     const people = (of: readonly Requirement[]) =>
-      several?.readers(caller.memberId, of)?.filter((id) => !caller.session || id !== caller.memberId) ??
-      null;
+      several
+        ?.readers(caller.memberId, of, caller.session)
+        ?.filter((id) => !caller.session || id !== caller.memberId) ?? null;
     const alone = (who: readonly MemberId[] | null) => new Set(who).size === 1;
     /** What an approver of the other part can give, so nobody of another share is asked. */
     const lent = alone(people(needs))
@@ -1544,7 +1545,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const names = (needs: readonly Requirement[]) => [
               ...new Set(
                 needs.length > 0
-                  ? requests.readers(memberId, needs)?.filter((id) => !session || id !== memberId)
+                  ? requests.readers(memberId, needs, session)?.filter((id) => !session || id !== memberId)
                   : [],
               ),
             ];
@@ -1580,7 +1581,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const gaps = app.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
               return [{ placeId, needs: [...app, ...there], who, gaps }];
             });
-            return requests.asksOne(caller.memberId, options, !together);
+            return requests.asksOne(caller.memberId, options, !together, session);
           };
           const one = several && (await asksOne()) ? sole(several) : null;
           const combined =
@@ -1711,7 +1712,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const covered = (need: Requirement) => {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               if (verdict === "run") return true;
-              const readers = combined.readers(caller.memberId, [need]);
+              const readers = combined.readers(caller.memberId, [need], caller.session);
               return !!readers?.length && (!!caller.session || !readers.includes(caller.memberId));
             };
             /** The people who must say yes to the rest can lend what the caller lacks. */
