@@ -22,6 +22,8 @@ export interface WhoDirectoryProps {
   readonly onSelect: (memberId: MemberId, open?: boolean) => void;
   /** Enter on a row: the Inspector takes the focus. */
   readonly onOpen: () => void;
+  /** The viewer sees every share. */
+  readonly complete: boolean;
   readonly searchRef: RefObject<HTMLInputElement | null>;
   /** A press on a row: a drag of it wires the Member onto the map, a click still selects it. */
   readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
@@ -36,8 +38,15 @@ const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] =
   })),
 ];
 
-const reachText = (reach: MemberSummary["reach"]) =>
-  reach === "global" ? "Global" : reach === 0 ? "No access" : `${reach} ${reach === 1 ? "room" : "rooms"}`;
+/** `complete`: the viewer sees every share. */
+const reachText = (reach: MemberSummary["reach"], complete: boolean) =>
+  reach === "global"
+    ? "Global"
+    : reach === 0
+      ? complete
+        ? "No access"
+        : "Nothing that you can see"
+      : `${reach} ${reach === 1 ? "room" : "rooms"}`;
 
 /** A set that the kernel or the `place` plugin keeps: its keeper holds its members. */
 const isAutoSet = (row: MemberSummary) => row.member.kind === "set" && row.member.managedBy !== undefined;
@@ -177,6 +186,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
                     id={optionId(row.member.id)}
                     graph={graph}
                     row={row}
+                    complete={props.complete}
                     selected={row.member.id === selected}
                     onSelect={() => props.onSelect(row.member.id)}
                     onDrag={props.onDragMember}
@@ -195,6 +205,7 @@ function Row(props: {
   readonly id: string;
   readonly graph: Graph;
   readonly row: MemberSummary;
+  readonly complete: boolean;
   readonly selected: boolean;
   readonly onSelect: () => void;
   readonly onDrag: WhoDirectoryProps["onDragMember"];
@@ -251,7 +262,9 @@ function Row(props: {
         )}
       </span>
       <span className="who-row-right">
-        <span className={cx("who-row-reach", row.reach === 0 && "muted")}>{reachText(row.reach)}</span>
+        <span className={cx("who-row-reach", row.reach === 0 && "muted")}>
+          {reachText(row.reach, props.complete)}
+        </span>
         {row.passkey && (
           <Tooltip content="Uses passkey on at least one Wire">
             <span className="who-row-key" role="img" aria-label="Passkey" tabIndex={-1}>

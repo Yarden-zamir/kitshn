@@ -107,6 +107,7 @@ import {
   type Requirement,
   REPEAT_HEADER,
   CLIENT_HEADER,
+  MEMBER_HEADER,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -781,6 +782,12 @@ const STATUS: Record<OpError["code"], number> = {
 /** The refusal of an identity that no leaf holds: it names the identity, so an owner knows which Member to add. */
 const noMemberMessage = (identity: { readonly verifier: Verifier; readonly externalId: string }) =>
   `No member holds ${identity.verifier}:${identity.externalId}. Add it as a Member on the kitshn map.`;
+/** The one refusal after which an open tab drops its map: the login works, and kitshn has nobody for it. */
+const noMember = (identity: Parameters<typeof noMemberMessage>[0]) => {
+  const answer = error(403, "refused", noMemberMessage(identity));
+  answer.headers.set(MEMBER_HEADER, "none");
+  return answer;
+};
 
 /**
  * Why an owner route refuses the viewer, or null: it needs `control` on the top Room for `op`, with a passkey login
@@ -6664,10 +6671,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
-        !member ||
         [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h))
       )
         return error(403, "refused", "The map requires a signed-in person.");
+      if (!member) return noMember(forwardedCaller);
       const now = Date.now();
       const map = policyMap(identitySnapshot(sql), member as MemberId, now);
       if (checkIds) return this.storeChecks(sql, map.authority, member as MemberId, now, checkIds);
@@ -7258,7 +7265,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
-    if (memberId === null) return error(403, "refused", noMemberMessage(identity));
+    if (memberId === null) return noMember(identity);
     return {
       memberId,
       labels: null,

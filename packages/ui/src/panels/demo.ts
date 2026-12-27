@@ -416,11 +416,16 @@ export function demoPanelsSource({
       job,
     }));
     const changeItems = changes(null).map((change): HistoryItem => {
+      const rows = graphDiff(
+        changeGraphs(change.id)?.before ?? graph(),
+        changeGraphs(change.id)?.after ?? graph(),
+      );
+      const wired = /^wire\.(set|delete)$/.test(changeOp(change.summary))
+        ? rows.find((entry) => entry.table === "wires")
+        : undefined;
+      const wire = wired?.after ?? wired?.before;
       const target =
-        graphDiff(
-          changeGraphs(change.id)?.before ?? graph(),
-          changeGraphs(change.id)?.after ?? graph(),
-        ).flatMap((entry) =>
+        rows.flatMap((entry) =>
           entry.table === "cards"
             ? [entry.id]
             : entry.table === "wires" && (entry.after ?? entry.before)?.targetKind === "card"
@@ -442,6 +447,15 @@ export function demoPanelsSource({
         undoneBy: change.undoneBy,
         undoable: change.undoneBy === null,
         linkedAsk: null,
+        ...(wire && {
+          share: {
+            whoName: graph().members.find(({ id }) => id === wire.who)?.name ?? wire.who,
+            targetKind: wire.targetKind,
+            targetId: wire.targetId,
+            before: wired?.before?.level ?? null,
+            after: wired?.after?.level ?? null,
+          },
+        }),
       };
     });
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);

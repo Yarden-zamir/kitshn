@@ -62,7 +62,7 @@ describe("Pause controls", () => {
     expect(call).toHaveBeenCalledWith("pause.set", { paused: true, lockdown: false }, { passkey: false });
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     expect(document.querySelector(".pause-banner.pause")?.textContent).toMatch(
-      /Changes and new requests wait/,
+      /kitshn refuses changes and new requests\. Open requests end/,
     );
 
     await openPause("Resume…");

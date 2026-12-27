@@ -639,6 +639,20 @@ describe("the own mesh socket of a card", () => {
     return { seen, llm, grants, sockets, data, socket: meshSocketOf(data, C("app")) };
   }
 
+  it("makes its socket in one step, as the others are", async () => {
+    const own = process.umask();
+    const { umask } = process;
+    const later: Array<Promise<number>> = [];
+    process.umask = ((mask?: number) => {
+      if (mask === 0o111) later.push(Promise.resolve().then(() => umask()));
+      return mask === undefined ? umask() : umask(mask);
+    }) as typeof process.umask;
+    onTestFinished(() => void (process.umask = umask));
+    await world();
+    expect(later.length).toBeGreaterThan(0);
+    expect(new Set(await Promise.all(later))).toEqual(new Set([own]));
+  });
+
   it("reaches a uses-linked proxy by path or by Host, with the machine token and no header of Cloudflare or kitshn", async () => {
     const { seen, socket } = await world();
     expect(statSync(socket).mode & 0o777).toBe(0o666);

@@ -108,6 +108,7 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - **Large answers get lost in its tunnel** means that the pages of the machine stay empty from outside, although everything runs. A VPN on the machine can do that. kitshn asks for a large answer through the tunnel every five minutes, and soon after the machine wakes or changes its network. If three in a row get lost while small ones pass, it changes the protocol of the tunnel from QUIC to HTTP/2 and says when. Open terminals and pages of the machine are away for a moment. The usual protocol comes back when the machine starts again or changes its network.
 - A call from one machine to an app on another ends with `504` after about 20 seconds when that machine gives no answer through Cloudflare at all. An app that only takes its time is not cut.
 
+- **A backup or a restore stopped in the middle**, and the machine cannot read its note any more. kitshn does not guess: Health and your phone say what to look at and which file in the data folder of kitshn to delete then.
 - **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. kitshn removes old build cache itself, but only where Docker runs without root in the account of kitshn. Elsewhere, look at `docker system df` on the machine.
 
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.

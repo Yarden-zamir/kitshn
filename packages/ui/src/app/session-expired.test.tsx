@@ -6,7 +6,7 @@ import { KernelReadError } from "../lib/kernel.ts";
 import { holdPage, LOGIN_RELOAD_KEY } from "../lib/reload.ts";
 import { SESSION_EXPIRED } from "../lib/op.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
-import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => {
@@ -190,5 +190,50 @@ describe("a map load that fails for another reason", () => {
     expect(await screen.findByRole("region", { name: "Room Games" })).toBeTruthy();
     expect(reloadPage).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(LOGIN_RELOAD_KEY)).toBeNull();
+  });
+});
+
+describe("a 403 while a card is open", () => {
+  const open = async (then: KernelReadError) => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    const load = vi.fn<() => Promise<RoomsSnapshot>>().mockImplementation(() => base.load());
+    let push: (event: LiveEvent) => void = () => {};
+    renderLive({
+      load,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /^riffle/ }));
+    const notes = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Notes" });
+    await userEvent.type(notes, "Half a thought");
+    load.mockRejectedValue(then);
+    act(() => push({ type: "graph.changed", changeId: null }));
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(1));
+    return { load, base, push: () => act(() => push({ type: "graph.changed", changeId: null })) };
+  };
+
+  it.each([
+    ["approvals are off", "Combined approvals are off. Reload the page."],
+    ["a page of Cloudflare", null],
+  ])("keeps the map and what somebody typed: %s", async (_, words) => {
+    await open(new KernelReadError("/api/state", 403, words));
+    const says = `Could not reload the map: ${words ?? "/api/state: HTTP 403"}`;
+    expect(await screen.findByText(says)).toBeTruthy();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Notes" }).value).toContain(
+      "Half a thought",
+    );
+    expect(screen.getByRole("region", { name: "Room Games" })).toBeTruthy();
+    expect(screen.queryByText("Nothing is shared with you now.")).toBeNull();
+  });
+
+  it("clears the map only when kitshn has no Member for the login, and shows it again after a new share", async () => {
+    const { load, base, push } = await open(new KernelReadError("/api/state", 403, "No member.", true));
+    expect(await screen.findByText("Nothing is shared with you now.")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Notes" })).toBeNull();
+    load.mockImplementation(() => base.load());
+    push();
+    expect(await screen.findByRole("region", { name: "Room Games" })).toBeTruthy();
   });
 });

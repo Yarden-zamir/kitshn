@@ -42,7 +42,7 @@ import {
   appSocketFolder,
   prepareAppFolders,
 } from "../apphost.ts";
-import { Text, cardOf, decode } from "./common.ts";
+import { Text, cardOf, decode, readEach } from "./common.ts";
 import { DEFAULT_STRATEGY, ComposeLogsInput as LogsInput, RemoveInput } from "../driver-contracts.ts";
 import {
   type AppRecord,
@@ -80,18 +80,8 @@ const RollbackInput = Schema.Struct({
 });
 
 /** The Compose apps of a data folder, from their records. Reads files only: no Docker. */
-export function composeApps(data: string): AppRecord[] {
-  const appsFolder = join(data, "apps");
-  if (!existsSync(appsFolder)) return [];
-  return readdirSync(appsFolder).flatMap((cardId) => {
-    try {
-      const app = readRecord(data, cardId as CardId);
-      return app === null ? [] : [app];
-    } catch {
-      return [];
-    }
-  });
-}
+export const composeApps = (data: string): AppRecord[] =>
+  readEach(join(data, "apps"), (cardId) => readRecord(data, cardId as CardId));
 
 /** The cap of a preview app as `compose.stats` shows it, or null for an app with none. */
 export function composePreviewLimits(data: string, cardId: CardId): PreviewLimitsView | null {

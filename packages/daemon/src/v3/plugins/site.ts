@@ -42,7 +42,7 @@ import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
 import { errorText } from "../run.ts";
-import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { Hostname, cardOf, decode, readEach, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { atKitshn, readerLoginRoute } from "@kitshn/edge/site-router";
@@ -430,7 +430,7 @@ export function sitePlugin({
   }
   /** The releases whose files come now, and how many are left. */
   const taking = new Map<string, { left: number; readonly done: Promise<unknown> }>();
-  /** The last try to take the data of each release. An earlier one can still wait for an answer of then. */
+  /** The last try to take the data of each release, while it runs. An earlier one can still wait for an answer of then. */
   const newest = new Map<string, string>();
   /** Runs one try with a folder of its own, which goes at the end. */
   async function inWork<T>(cardId: CardId, revision: string, run: (work: string) => Promise<T>): Promise<T> {
@@ -604,11 +604,8 @@ export function sitePlugin({
     }
     return readJson<SiteRecord | null>(recordOf(data, cardId), null);
   };
-  const records = (): SiteRecord[] => {
-    const folder = join(data, "sites");
-    if (!existsSync(folder)) return [];
-    return readdirSync(folder).flatMap((cardId) => record(cardId as CardId) ?? []);
-  };
+  const records = (onError?: (cardId: string, error: unknown) => void) =>
+    readEach(join(data, "sites"), (cardId) => record(cardId as CardId), onError);
 
   /** Serves the site on its socket; a running server keeps going and reads the record on each request. */
   function serve(cardId: CardId): void {
@@ -655,7 +652,9 @@ export function sitePlugin({
     );
   }
   // Every site that has a release serves again after a daemon restart.
-  for (const each of records()) if (currentRelease(data, each.cardId) !== null) serve(each.cardId);
+  const broken = (cardId: string, error: unknown) =>
+    log(`cannot read the record of the site ${cardId}, so it does not start: ${errorText(error)}`);
+  for (const each of records(broken)) if (currentRelease(data, each.cardId) !== null) serve(each.cardId);
 
   /** Keeps `SITE_KEEP_RELEASES` releases: the current one, the one before it and then the newest. */
   function prune(cardId: CardId): string[] {
@@ -942,7 +941,11 @@ export function sitePlugin({
               left: await Promise.race([done.then(() => 0), Bun.sleep(TAKE_STEP_MS).then(() => run.left)]),
             };
           }
-          return inWork(cardId, revision, (work) => takeAll(cardId, revision, digest, work));
+          return inWork(cardId, revision, (work) =>
+            takeAll(cardId, revision, digest, work).finally(() => {
+              if (newest.get(revision) === work) newest.delete(revision);
+            }),
+          );
         },
       },
       "site.release_ready": {
