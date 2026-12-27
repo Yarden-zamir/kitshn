@@ -125,7 +125,22 @@ function devices(value: unknown): value is Device[] {
 const api = "/api/identity/";
 const protectedApi = "/op/passkey/identity/";
 /** kitshn said no and why, and changed nothing. Views show the message as it is. */
-export class Refusal extends Error {}
+export class Refusal extends Error {
+  /** The reason as a word of the contract, if kitshn gave one. */
+  readonly reason: string | null;
+  constructor(message: string, reason: string | null = null) {
+    super(message);
+    this.reason = reason;
+  }
+}
+/** The refusal in an answer of kitshn, or null when it refused nothing. */
+export function refusedIn(body: unknown) {
+  const message = refusalIn(body);
+  const error = isRecord(body) && isRecord(body["error"]) ? body["error"] : {};
+  return message === null
+    ? null
+    : new Refusal(message, typeof error["reason"] === "string" ? error["reason"] : null);
+}
 /** The login itself no longer counts, so whether an earlier send arrived stays open. */
 export class SignedOut extends Refusal {}
 /** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
@@ -152,9 +167,9 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if ([401, 403, 409].includes(result.status)) {
-    const reason = refusalIn(await result.json().catch(() => null));
-    if (result.status !== 409) throw new SignedOut(reason ?? "");
-    if (reason !== null) throw new Refusal(reason);
+    const refused = refusedIn(await result.json().catch(() => null));
+    if (result.status !== 409) throw new SignedOut(refused?.message ?? "");
+    if (refused) throw refused;
   }
   check(result.ok && !result.redirected);
   const data: unknown = await result.json();

@@ -195,7 +195,10 @@ it("says why kitshn did not save a change, and forgets it", async () => {
   const ui = await editor();
   const error = { code: "refused", reason: "paused", message: "kitshn is paused.", next: "Resume it." };
   send.mockResolvedValueOnce({ state: "stale", error });
-  await expect(ui.commit(review)).rejects.toThrow("kitshn is paused. Resume it.");
+  await expect(ui.commit(review)).rejects.toMatchObject({
+    message: "kitshn is paused. Resume it.",
+    reason: "paused",
+  });
   expect(client.list()[0]?.state).toBe("stale");
   expect(localStorage.length).toBe(0);
 });

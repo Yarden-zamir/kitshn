@@ -1,5 +1,5 @@
 import type { RequestView } from "@kitshn/core/client";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { IdentityReview, Proposal } from "./identity-sharing.ts";
 import { Refusal } from "./identity.ts";
@@ -211,6 +211,110 @@ it("reads the offer again each time its page opens, because the map can have cha
     fireEvent.click(await screen.findByRole("button", { name: "Close" }));
   }
   expect(source.offer).toHaveBeenCalledTimes(3);
+});
+/** The map changes after the page of the share is open: kitshn refuses the first offer, and makes a second one. */
+async function changedMeanwhile(more: { effects?: string[]; scope?: object; again?: string } = {}) {
+  const source = answers();
+  const changed = new Refusal("Somebody changed access while you edited this. Review it again.", "changed");
+  source.commit.mockImplementation(async ({ proposal: { revision } }) => {
+    if (revision === "v1") throw changed;
+    return "committed";
+  });
+  const done = show(source, request("compose.restart"));
+  await open();
+  await screen.findByRole("button", { name: "Share for 1 hour" });
+  await waitFor(() => expect(source.review).toHaveBeenCalledTimes(1));
+  source.offer.mockResolvedValue({
+    revision: more.again ?? "v2",
+    offer: { ...offer, expiresAt: offer.expiresAt + 1000, scope: { ...scope, ...more.scope } },
+  });
+  if (more.effects)
+    source.review.mockImplementation(async (proposal) => ({
+      proposal,
+      reviewKey: "k2",
+      effects: more.effects!,
+    }));
+  await press("Share for 1 hour");
+  return { source, done, changed };
+}
+it("gives the same share with one press, also when the map changed since it was read", async () => {
+  const { source, done } = await changedMeanwhile();
+  await waitFor(() => expect(done).toHaveBeenCalledWith(expect.stringContaining("Shared until")));
+  const [first, second] = source.commit.mock.calls.map(([review]) => review.proposal);
+  expect(second).toEqual({ ...first, revision: "v2" });
+  // One for the request, one for its page and one for the second try.
+  expect(source.offer).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it.each([
+  ["one effect more", { effects: ["agent gets control", "Sam can open shop"] }, ["New: Sam can open shop"]],
+  [
+    "another effect",
+    { effects: ["agent gets view"] },
+    ["New: agent gets view", "No longer: agent gets control"],
+  ],
+  ["other operations", { scope: { ops: ["x", "y"] } }, []],
+])("shares nothing with that press when the share has %s, and shows it", async (_, more, lines) => {
+  const { source, done } = await changedMeanwhile(more);
+  expect((await screen.findByRole("alert")).textContent).toContain("Access changed, and nothing is shared");
+  expect(source.commit).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+  for (const line of lines) expect(screen.getByText(line)).toBeTruthy();
+  // The new share is on screen now, so the next press gives it.
+  expect(screen.getByRole("button", { name: "Share for 1 hour" }).matches(":disabled, :disabled *")).toBe(
+    true,
+  );
+  await press("Share for 1 hour");
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(source.commit).toHaveBeenCalledTimes(2);
+});
+it("tries once more for each press, and not without a newer offer", async () => {
+  const { source, done, changed } = await changedMeanwhile({ again: "v1" });
+  expect((await screen.findByRole("alert")).textContent).toBe(changed.message);
+  expect(source.commit).toHaveBeenCalledTimes(1);
+  source.offer.mockResolvedValue({ revision: "v3", offer });
+  source.commit.mockRejectedValue(changed);
+  await press("Share for 1 hour");
+  await waitFor(() => expect(source.commit).toHaveBeenCalledTimes(3));
+  expect((await screen.findByRole("alert")).textContent).toBe(changed.message);
+  source.commit.mockRejectedValue(new Refusal("kitshn is paused.", "paused"));
+  const before = source.offer.mock.calls.length;
+  await press("Share for 1 hour");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("kitshn is paused."));
+  expect(source.offer).toHaveBeenCalledTimes(before);
+  expect(source.commit).toHaveBeenCalledTimes(4);
+  expect(done).not.toHaveBeenCalled();
+});
+it("shares nothing after its page is gone", async () => {
+  const source = answers();
+  source.commit.mockRejectedValue(new Refusal("Somebody changed access.", "changed"));
+  const page = render(<Page source={source} view={request("compose.restart")} done={vi.fn()} />);
+  await open();
+  const late = Promise.withResolvers<{ revision: string; offer: object }>();
+  await waitFor(() => expect(source.review).toHaveBeenCalledTimes(1));
+  source.offer.mockReturnValue(late.promise);
+  await press("Share for 1 hour");
+  await waitFor(() => expect(source.offer).toHaveBeenCalledTimes(3));
+  // Somebody else denied the request.
+  page.rerender(
+    <Page source={source} view={request("compose.restart", { state: "denied" })} done={vi.fn()} />,
+  );
+  await act(async () => late.resolve({ revision: "v2", offer }));
+  await waitFor(() => expect(source.review).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(source.commit).toHaveBeenCalledTimes(1);
+});
+it("checks another time with a newer offer when the map changed", async () => {
+  const source = answers();
+  show(source, request("compose.restart"));
+  await open();
+  await waitFor(() => expect(source.review).toHaveBeenCalledTimes(1));
+  source.review.mockRejectedValueOnce(new Refusal("Somebody changed access.", "changed"));
+  source.offer.mockResolvedValue({ revision: "v2", offer });
+  fireEvent.click(screen.getByRole("button", { name: "15 min" }));
+  await press("Share for 15 min");
+  await waitFor(() => expect(source.commit).toHaveBeenCalledTimes(1));
+  expect(source.commit.mock.calls[0]![0].proposal.revision).toBe("v2");
 });
 it("opens with the last offer when there is no new one, and says what is wrong with it", async () => {
   const source = answers();
