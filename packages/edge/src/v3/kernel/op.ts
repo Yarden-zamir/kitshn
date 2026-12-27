@@ -1273,11 +1273,12 @@ async function verifyFirst(
   if (isPaused(storage.sql)) return refusal;
   const gated = gateSeveral(login, { ...caller, ...asItself(caller) }, { ...call, window: true }, command);
   if (gated?.kind === "ask") return gated.outcome;
-  if (!gated?.id) return refusal;
+  const proof = login.login && provedLately(login.sessions, login.login.sessionRef);
+  // Only what this person just proved counts as their passkey.
+  if (!gated?.id || !proof) return refusal;
   storage.transactionSync(() => gated.use(now));
   command?.startAnew();
-  const at = login.login && provedLately(login.sessions, login.login.sessionRef)?.at;
-  return run({ ...caller, passkey: true, passkeyAt: at ?? now, lately: true });
+  return run({ ...caller, passkey: true, passkeyAt: proof.at, lately: true });
 }
 
 async function dispatch(
@@ -3717,15 +3718,35 @@ function needsPasskey(
   approver: MemberId,
   now: number,
 ) {
-  // For a pending requirement each of them asks, unless a first deploy asks again (`AskSpec.again`).
-  const covering = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
+  const covering = asksThrough(graph, caller, requirement, approver, now);
+  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no Wire of the caller.
+  return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
+}
+/** For a pending requirement each of them asks, unless a first deploy asks again (`AskSpec.again`). */
+const asksThrough = (
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "passkey">,
+  requirement: Requirement,
+  approver: MemberId,
+  now: number,
+) =>
+  effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
       callerLeaves(graph, caller.memberId).has(grant.leafId) &&
       covers(grant, requirement, caller.passkey) &&
       (grant.asks === null || grant.asks === approver),
   );
-  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no Wire of the caller.
-  return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
+/**
+ * Which passkey a granted Wire takes, as the Wire says it through which the caller asks. undefined: any that this kitshn
+ * takes, which `needsPasskey` says.
+ */
+function whichPasskey(...asked: Parameters<typeof asksThrough>): readonly WireRequirement[] | undefined {
+  const [graph] = asked;
+  const all = asksThrough(...asked).map(({ source }) =>
+    combinedRequirements(graph, source.wireId)?.filter(({ kind }) => kind === "verification"),
+  );
+  const plain = (rows: (typeof all)[number]) => !rows || legacyConditions({ requirements: rows }) !== null;
+  return all.some(plain) ? undefined : all[0];
 }
 
 /** What makes up a request, whoever approves it. */
@@ -5002,6 +5023,20 @@ async function answer(
   const grants = once
     ? []
     : pendingWithChoice.map((entry) => ({
+        requirements: entry.needsPasskey
+          ? // No share of the caller names the machine or the Room that the approver picked.
+            (spec.pending.includes(entry) ? [entry] : spec.pending)
+              .map(({ requirement }) =>
+                whichPasskey(
+                  graph,
+                  { memberId: askCaller, passkey: spec.callerPasskey ?? false },
+                  requirement,
+                  approverId,
+                  now,
+                ),
+              )
+              .find((rows) => rows !== undefined)
+          : undefined,
         // A grant on the chosen machine or on a zone card stays on that card: its Room is not the Room of the app.
         shape: grantShape(
           graph,
@@ -5107,12 +5142,12 @@ async function answer(
     }
     const origins = spec.client
       ? approveClient(sql, graph, writer, askId, spec.client, now)
-      : grants.map(({ shape }) => {
+      : grants.map(({ shape, requirements }) => {
           for (const grant of effectiveAudience(graph, shape, now).grants)
             if (callerLeaves(graph, askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
           const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
-          writer.wire(wire.id, wire);
-          return grantOrigin(wire);
+          writer.wire(wire.id, requirements ? { ...wire, requirements } : wire);
+          return grantOrigin(wire, requirements);
         });
     const answer = {
       by: caller.memberId,
