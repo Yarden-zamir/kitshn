@@ -13,13 +13,14 @@ import {
   type Member,
   type MemberId,
   type RoomId,
+  type WireId,
   type RequestView,
   isRecord,
 } from "@kitshn/core";
 import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
+import { CHANGES_MEMBERS, NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
 import {
   CHANGE_WORDS,
   DEPLOY_CHANGE_OP,
@@ -42,6 +43,7 @@ import {
   type HistoryResponse,
   type HistoryStatus,
   type LinkedAsk,
+  type ShareChange,
 } from "@kitshn/core/history";
 import {
   ASK_TTL_MS,
@@ -89,6 +91,11 @@ export interface HistoryContext {
   readonly shown: Graph;
   /** What the page of a request of several people shows this viewer, or null. Null without combined approvals. */
   readonly requests?: ((id: string) => RequestView | null) | null;
+}
+
+/** `named`: the name of a Member, also of one that is gone. */
+interface Reading extends HistoryContext {
+  readonly named: (id: string) => string;
 }
 
 const PAGE_MAX = 200;
@@ -296,7 +303,7 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.und
   (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
-function patchTouches(graph: Graph, patch: readonly RowPatch[], shown = graph) {
+function patchTouches(graph: Graph, patch: readonly RowPatch[], named: (id: string) => string) {
   const cards: string[] = [];
   const rooms: string[] = [];
   /** Who a Wire names and its level, as the panel shows a grant: `Granted sam CONTROL on minecraft`. */
@@ -318,7 +325,7 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[], shown = graph) {
         for (const wire of [entry.before, reviewGraph(graph).wires.get(entry.id as never) ?? null])
           if (wire !== null) {
             (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
-            words.push(nameOf(shown, wire.who), wire.level);
+            words.push(named(wire.who), wire.level);
           }
         break;
       case "members":
@@ -333,19 +340,69 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[], shown = graph) {
  * serves the whole page; a change out of that order reads `touchedLater` itself.
  */
 function laterTouches(sql: SqlStorage) {
-  const keys = new Set<string>();
-  /** `keys` holds the rows of every change whose id is above `low`. */
+  /** The Wire as it was before the next change of it. A row of another table only says that it changed. */
+  type Next = store.Wire | null | undefined;
+  const all = new Map<string, Next>();
+  /** `all` holds the rows of every change whose id is above `low`. */
   let low: number | null = null;
-  return (change: StoredChange): boolean => {
-    if (low !== null && change.id > low) return touchedLater(sql, change);
+  const read = (into: Map<string, Next>, above: number, to: number | null) => {
     const later =
-      low === null
-        ? sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ?", change.id)
-        : sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? AND id <= ?", change.id, low);
+      to === null
+        ? sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id DESC", above)
+        : sql.exec<{ patch: string }>(
+            "SELECT patch FROM changes WHERE id > ? AND id <= ? ORDER BY id DESC",
+            above,
+            to,
+          );
     for (const row of later)
-      for (const entry of safely(() => decodePatch(row.patch), [], "a later change")) keys.add(rowKey(entry));
-    low = change.id;
-    return change.patch.some((entry) => keys.has(rowKey(entry)));
+      for (const entry of safely(() => decodePatch(row.patch), [], "a later change"))
+        into.set(rowKey(entry), entry.table === "wires" ? entry.before : undefined);
+    return into;
+  };
+  return (change: StoredChange) => {
+    const isOlder = low === null || change.id <= low;
+    const next = isOlder ? read(all, change.id, low) : read(new Map(), change.id, null);
+    if (isOlder) low = change.id;
+    return {
+      touched: isOlder ? change.patch.some((entry) => next.has(rowKey(entry))) : touchedLater(sql, change),
+      next,
+    };
+  };
+}
+
+/** The name of whoever nobody can name any more. */
+const GONE = "A deleted Member";
+/**
+ * The names of Members that are gone, from the changes that took them. Only for a reader of all changes, who can read the
+ * deletion itself. The index `changes_members` holds only the changes of Members.
+ */
+export function goneNames(
+  sql: SqlStorage,
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  includeChanges: boolean,
+): (id: string) => string {
+  const names = new Map<string, string>();
+  /** Newest first, and only as far as somebody looked for a name. */
+  let rows: Iterator<{ patch: string }> | undefined;
+  return (id) => {
+    if (!includeChanges) return GONE;
+    const app = goneApp(sql, graph, id);
+    if (app !== null) return app;
+    while (!names.has(id)) {
+      rows ??= sql
+        .exec<{ patch: string }>(`SELECT patch FROM changes WHERE ${CHANGES_MEMBERS} ORDER BY id DESC`)
+        [Symbol.iterator]();
+      const row = rows.next();
+      if (row.done) break;
+      for (const entry of safely(() => decodePatch(row.value.patch), [], "a change of Members"))
+        if (entry.table === "members" && entry.before !== null && !names.has(entry.id)) {
+          const member = toMember(entry.before.member as store.Member, entry.before.memberIds);
+          names.set(entry.id, shownMembers(graph, [member], viewer, now)[0]!.name);
+        }
+    }
+    return names.get(id) ?? GONE;
   };
 }
 
@@ -390,15 +447,32 @@ function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[
   return `member.attest ${name ?? "T3 thread"}`;
 }
 
-function changeItems(
-  context: HistoryContext,
-  scope: Scope,
-  filter: Filter,
-  need: number,
-  cursor: Cursor | null,
-) {
+/** The share that a change made, changed or removed, as it was then. */
+function shareOf(
+  { graph, named }: Reading,
+  op: string,
+  patch: readonly RowPatch[],
+  next: ReadonlyMap<string, store.Wire | null | undefined>,
+): ShareChange | undefined {
+  const entry = patch.find((each) => each.table === "wires");
+  if ((op !== "wire.set" && op !== "wire.delete") || entry === undefined) return undefined;
+  const key = rowKey(entry);
+  const after = next.has(key) ? next.get(key) : reviewGraph(graph).wires.get(entry.id as WireId);
+  const wire = after ?? entry.before;
+  return wire
+    ? {
+        whoName: named(wire.who),
+        targetKind: wire.targetKind,
+        targetId: wire.targetId,
+        before: entry.before?.level ?? null,
+        after: after?.level ?? null,
+      }
+    : undefined;
+}
+
+function changeItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
   const { sql, graph } = context;
-  const touched = laterTouches(sql);
+  const later = laterTouches(sql);
   // Match changeOp even when an old summary has no text after the op.
   const deploys = filter.category === "deploys";
   return scan<ChangeRow>(
@@ -417,8 +491,8 @@ function changeItems(
     },
     (row): HistoryChangeItem | null => {
       const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
-      const { cards, rooms, words } = patchTouches(graph, patch, context.shown);
-      const actorName = goneApp(sql, context.graph, row.member) ?? nameOf(context.shown, row.member);
+      const { cards, rooms, words } = patchTouches(graph, patch, context.named);
+      const actorName = context.named(row.member);
       const op = changeOp(row.summary);
       if (op === "request.cancel" || op === "request.disown") {
         const id = row.summary.split(" ").at(-1)!;
@@ -446,6 +520,8 @@ function changeItems(
         context.now,
       );
       if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
+      const { touched, next } = later({ id: row.id, patch });
+      const share = shareOf(context, op, patch, next);
       return {
         kind: "change",
         key: `change:${row.id}`,
@@ -463,9 +539,10 @@ function changeItems(
           row.undo_blocked === null &&
           row.undone_by === null &&
           patch.length > 0 &&
-          !touched({ id: row.id, patch }) &&
+          !touched &&
           !undoesNothing(sql, patch),
         linkedAsk,
+        ...(share && { share }),
       };
     },
     filter,
@@ -478,13 +555,7 @@ function changeItems(
 
 // ── Jobs ────────────────────────────────────────────────────────────────────
 
-function jobItems(
-  context: HistoryContext,
-  scope: Scope,
-  filter: Filter,
-  need: number,
-  cursor: Cursor | null,
-) {
+function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
   const { sql, graph, reader } = context;
   // SQLite can match the partial index for either a single failure state or the whole disjunction.
   const states =
@@ -523,7 +594,7 @@ function jobItems(
     },
     (row): HistoryJobItem | null => {
       const job = store.job(row);
-      const callerName = nameOf(context.shown, job.caller);
+      const callerName = context.named(job.caller);
       const exit =
         job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
       const touches = touchesOf(
@@ -585,13 +656,7 @@ const answeredByChange = (sql: SqlStorage, id: string): boolean =>
     )
     .toArray().length > 0;
 
-function askItems(
-  context: HistoryContext,
-  scope: Scope,
-  filter: Filter,
-  need: number,
-  cursor: Cursor | null,
-) {
+function askItems(context: Reading, scope: Scope, filter: Filter, need: number, cursor: Cursor | null) {
   const { sql, graph, viewer, now, includeChanges } = context;
   // askState can turn a pending Ask into an expired one before the sweep. Without its name SQLite takes the index of the
   // states, reads all of them for each step and sorts.
@@ -622,8 +687,8 @@ function askItems(
       const target = mine === null ? askTarget(spec) : undefined;
       const cardId = target?.targetKind === "card" ? target.targetId : null;
       const roomId = target?.targetKind === "room" ? target.targetId : null;
-      const callerName = nameOf(context.shown, ask.caller);
-      const approverName = mine?.approver ?? nameOf(context.shown, ask.approver);
+      const callerName = context.named(ask.caller);
+      const approverName = mine?.approver ?? context.named(ask.approver);
       const state = ask.state === "pending" ? askState(sql, graph, ask, now) : ask.state;
       const canceled = state === "denied" && spec.answer === null;
       // A newer request took its place, or the app that it asked for exists now.
@@ -661,8 +726,7 @@ function askItems(
         approverId: mine?.approver ?? ask.approver,
         approverName,
         answeredBy: spec.answer === null ? null : (mine?.approver ?? spec.answer.by),
-        answeredByName:
-          spec.answer === null ? null : (mine?.approver ?? nameOf(context.shown, spec.answer.by)),
+        answeredByName: spec.answer === null ? null : (mine?.approver ?? context.named(spec.answer.by)),
         requestedDuration: spec.requestedDuration,
         chosenDuration: spec.answer?.duration ?? null,
         expiresAt: ask.expiresAt,
@@ -817,7 +881,10 @@ export function history(request: Request, source: HistoryContext): Response {
   const operation =
     status === "failed" ? "history.failed" : category === "deploys" ? "history.deploys" : "history";
   return sampleSql(source.sql, operation, (sql, json) => {
-    const context = { ...source, sql };
+    const { graph, viewer, now, shown, includeChanges } = source;
+    const gone = goneNames(sql, graph, viewer, now, includeChanges);
+    const named = (id: string) => shown.members.get(id as MemberId)?.name ?? gone(id);
+    const context: Reading = { ...source, sql, named };
     const about = {
       cardId: param("cardId"),
       rooms: scopeRooms(context.graph, param("roomId")),
@@ -1047,7 +1114,9 @@ export async function changeDetail(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: goneApp(sql, graph, row.member) ?? nameOf(names, row.member),
+    memberName:
+      names.members.get(row.member as MemberId)?.name ??
+      goneNames(sql, graph, context.viewer, context.now, true)(row.member),
     summary: shownText(graph, displaySummary(names, row.summary, patch), context.viewer, context.now),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,

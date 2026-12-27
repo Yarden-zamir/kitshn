@@ -94,6 +94,7 @@ import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import { forgetDrafts } from "../lib/drafts.ts";
+import { KernelReadError } from "../lib/kernel.ts";
 import { onLateAnswer } from "../lib/map-requests.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
@@ -549,7 +550,9 @@ export function App({
       // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
       if (isSessionExpired(error)) {
         if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
-      } else store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
+        // Whoever kitshn does not know has no Inbox, and the map says so.
+      } else if (!(error instanceof KernelReadError && error.noMember))
+        store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }
     setAsks(list);
@@ -837,6 +840,19 @@ export function App({
   const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
   const cameBack = owns && returned === "waits";
   if (cameBack && returnOpen === null) setReturnOpen(true);
+  /** Pause, Lockdown and Resume need control of the top Room, and nobody can ask to resume. */
+  const pauseGate =
+    ready !== null &&
+    snapshot !== null &&
+    kernelGate(
+      ready,
+      snapshot.viewer,
+      { op: "pause.set", input: { paused: false } },
+      now,
+      gateOptionsOf(snapshot),
+    ).kind;
+  const mayPause =
+    pauseGate === "allow" || pauseGate === "passkey" || (pauseGate === "ask" && pauseMode === "off");
   const openResume = () => (cameBack ? setReturnOpen(true) : setPauseOpen(true));
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
@@ -1190,14 +1206,18 @@ export function App({
           } satisfies PaletteEntry,
         ]
       : []),
-    {
-      id: "pause",
-      group: "Action",
-      label: pauseMode === "off" ? "Pause or lock down" : "Resume",
-      icon: <Icon name="pause" />,
-      keywords: "pause lockdown resume big red button",
-      run: openResume,
-    },
+    ...(mayPause
+      ? [
+          {
+            id: "pause",
+            group: "Action",
+            label: pauseMode === "off" ? "Pause or lock down" : "Resume",
+            icon: <Icon name="pause" />,
+            keywords: "pause lockdown resume big red button",
+            run: openResume,
+          } satisfies PaletteEntry,
+        ]
+      : []),
     {
       id: "fit",
       group: "Action",
@@ -1437,9 +1457,20 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
-        {pauseMode !== "off" && <PauseBanner mode={pauseMode} returned={cameBack} onOpen={openResume} />}
+        {pauseMode !== "off" && (
+          <PauseBanner mode={pauseMode} returned={cameBack} mayResume={mayPause} onOpen={openResume} />
+        )}
 
-        {store.load.status === "failed" && snapshot === null ? (
+        {store.load.status === "nothing" ? (
+          <main className="map dots map-message">
+            <div className="map-empty" role="status">
+              <strong>Nothing is shared with you now.</strong>
+              <span>
+                Ask the person who invited you. When they share something again, it shows here at once.
+              </span>
+            </div>
+          </main>
+        ) : store.load.status === "failed" && snapshot === null ? (
           <main className="map dots map-message">
             {store.load.auth ? (
               <>
@@ -1703,7 +1734,7 @@ export function App({
                 theme={theme}
                 onTheme={changeTheme}
                 pauseMode={pauseMode}
-                onPause={openResume}
+                onPause={mayPause ? openResume : undefined}
                 cardName={(cardId) => {
                   const named = ready.cards.get(cardId);
                   return named === undefined ? "A deleted app" : cardFace(named).title;
@@ -2003,22 +2034,24 @@ export function App({
                 })),
               }),
             )}
-            footer={{
-              id: "pause",
-              danger: pauseMode === "off",
-              disabled: snapshot === null || topPending.pause !== null,
-              label: (
-                <>
-                  <Icon name={pauseMode === "off" ? "pause" : "play"} />
-                  {topPending.pause
-                    ? PAUSE_PROGRESS[topPending.pause.mode]
-                    : pauseMode === "off"
-                      ? "Pause or lock down…"
-                      : "Resume…"}
-                </>
-              ),
-              onSelect: openResume,
-            }}
+            {...(mayPause && {
+              footer: {
+                id: "pause",
+                danger: pauseMode === "off",
+                disabled: snapshot === null || topPending.pause !== null,
+                label: (
+                  <>
+                    <Icon name={pauseMode === "off" ? "pause" : "play"} />
+                    {topPending.pause
+                      ? PAUSE_PROGRESS[topPending.pause.mode]
+                      : pauseMode === "off"
+                        ? "Pause or lock down…"
+                        : "Resume…"}
+                  </>
+                ),
+                onSelect: openResume,
+              },
+            })}
           />
         )}
         {paletteOpen && (

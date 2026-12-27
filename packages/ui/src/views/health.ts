@@ -101,6 +101,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_ssh: "Machine SSH not ready",
   machine_unguarded: "Unguarded Compose machine",
   machine_disk: "Disk of a machine nearly full",
+  machine_marker: "Backup or restore stopped in the middle",
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
   app_missing: "App not on its new computer",
@@ -943,7 +944,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           id: `card-issue:${card.id}:${each.kind}:${each.slotId ?? ""}`,
           kind: each.kind,
           when: each.severity === "critical" ? "now" : "later",
-          icon: each.kind === "machine_disk" ? "machine" : "plug",
+          icon: each.kind.startsWith("machine_") ? "machine" : "plug",
           name: cardFace(card).title,
           // The text that its plugin sent, or else the words of the kind.
           text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,

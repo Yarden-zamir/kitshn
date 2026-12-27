@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { CardIssueSchema } from "@kitshn/core";
+import { Schema } from "effect";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
@@ -10,6 +12,7 @@ import {
   UNSWAP,
   backup,
   finishRestores,
+  markerIssues,
   restore,
   resumeQuiesced,
   startProxy,
@@ -270,6 +273,61 @@ describe("backup engine: restore (K-1820)", () => {
     expect(logs).toEqual(["finished the restore of shop that stopped while swapping"]);
   });
 });
+
+it.each([
+  ["empty", ""],
+  ["half written", '{"cardId":"broken","ph'],
+  ["null", "null"],
+  ["something else", "{}"],
+])(
+  "a marker that is %s stops neither the start nor the other markers, and the log says what to do",
+  async (_, text) => {
+    const { runner, commands } = fakeRunner();
+    const { env, data } = environment(runner);
+    const markers = {
+      quiesced: { cardId: "shop", resume: ["app", "resume"] },
+      restoring: { cardId: "shop", phase: "swapping", paths: [], stop: null, start: ["app", "start"] },
+    };
+    for (const [folder, marker] of Object.entries(markers)) {
+      mkdirSync(join(data, folder));
+      writeFileSync(join(data, folder, "a.json"), text);
+      writeFileSync(join(data, folder, "b.json"), JSON.stringify(marker));
+      // The process ended before the rename.
+      writeFileSync(join(data, folder, "c.json.1.tmp"), text);
+    }
+    const logs: string[] = [];
+    await resumeQuiesced(env, (line) => logs.push(line));
+    await finishRestores(env, (line) => logs.push(line));
+    expect(commands()).toEqual(["app resume", "app start"]);
+    expect(logs).toEqual([
+      expect.stringMatching(/cannot read .*quiesced.a\.json.* can still be paused/),
+      "resume of shop after a stop in the middle of a backup: done",
+      expect.stringMatching(/cannot read .*restoring.a\.json.* Look at the data .*\.kitshn-before/),
+      "finished the restore of shop that stopped while swapping",
+    ]);
+    // Health shows both until somebody deletes the files.
+    const issues = markerIssues(data);
+    expect(issues).toMatchObject([
+      {
+        kind: "machine_marker",
+        severity: "critical",
+        detail: expect.stringContaining("delete quiesced/a.json."),
+      },
+      {
+        kind: "machine_marker",
+        severity: "critical",
+        detail: expect.stringContaining("delete restoring/a.json."),
+      },
+    ]);
+    expect(new Set(issues.map(({ slotId }) => slotId)).size).toBe(2);
+    for (const issue of issues) expect(Schema.is(CardIssueSchema)(issue)).toBe(true);
+    rmSync(join(data, "quiesced", "a.json"));
+    expect(markerIssues(data)).toEqual(issues.slice(1));
+    writeFileSync(join(data, "quiesced", "a.json"), text);
+    for (const folder of Object.keys(markers))
+      expect(readdirSync(join(data, folder)).toSorted()).toEqual(["a.json", "c.json.1.tmp"]);
+  },
+);
 
 describe("restore swap scripts", () => {
   it("swap moves the restored entries in and the old ones aside; unswap puts everything back", () => {
