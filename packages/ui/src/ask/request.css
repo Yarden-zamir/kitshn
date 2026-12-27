@@ -99,3 +99,13 @@ details.request-account {
   color: inherit;
   font-weight: 700;
 }
+
+.take-back {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.take-back > span {
+  flex-basis: 100%;
+}

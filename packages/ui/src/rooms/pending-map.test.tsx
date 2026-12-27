@@ -384,6 +384,7 @@ it("a move that combined approvals keep waits as a ghost, and a tap opens its re
     state: "loading",
     requests,
     mine: [],
+    asked: [],
     pending: ["r1"],
     count: 1,
     announce: false,
