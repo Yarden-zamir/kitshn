@@ -258,16 +258,19 @@ export function pageConsent(
   return approvalsOf(sql, caller.memberId, cardId).find((id) => covers(store.getAsk(sql, id))) ?? null;
 }
 
-/** A page card that another page is about to take the address of, until its Ask ends or a day passes. */
+/**
+ * What holds this address for another page, until its request ends or a day passes: `ask` is that request, or null when
+ * nobody was asked yet.
+ */
 export const reservedAddress = (
   sql: SqlStorage,
   host: string,
   own: { readonly caller: MemberId; readonly requestId: string },
   now: number,
-) =>
+): { readonly ask: string | null } | undefined =>
   sql
-    .exec(
-      `SELECT 1 FROM site_drops d LEFT JOIN asks a ON a.id=d.ask_id
+    .exec<{ ask: string | null }>(
+      `SELECT d.ask_id AS ask FROM site_drops d LEFT JOIN asks a ON a.id=d.ask_id
        WHERE d.draft IS NOT NULL AND d.created>? AND json_extract(d.draft,'$.siteDrop.hostname')=?
          AND NOT (d.caller=? AND d.request_id=?)
          AND (d.card_id IS NULL OR EXISTS (SELECT 1 FROM cards WHERE id=d.card_id))
@@ -283,7 +286,7 @@ export const reservedAddress = (
       own.requestId,
       now,
     )
-    .toArray().length > 0;
+    .toArray()[0];
 
 /** Lockdown ends every day approval. The published versions stay. */
 export const endDayApprovals = (sql: SqlStorage) =>

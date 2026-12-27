@@ -510,7 +510,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         const locator = { id, op: call.op, origin };
         const operation = kernel.operation({ ...locator, scope: source.scope });
         steady(operation);
-        const plan = source.plan(locator, operation, now);
+        const plan = source.plan(locator, { ...operation, cannotVerify: !login }, now);
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
@@ -538,12 +538,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         steady(kernel.reserve(locator) === undefined);
         // The request is about what was reserved, which can say more than what decided whether to ask.
         const reserved = kernel.operation({ ...locator, scope: source.scope });
-        const asked = reserved && source.plan(locator, reserved, now);
+        const asked = reserved && source.plan(locator, { ...reserved, cannotVerify: !login }, now);
         steady(asked?.decision);
         const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
         requests.create(
           {
             ...asked.ask,
+            ...(reserved?.spec.client ? { until: reserved.spec.client.expiresAt } : {}),
             ...(startedBy ? { startedBy } : {}),
             ...(call.page === undefined ? {} : { page: call.page }),
             expiresAt: now + ASK_TTL_MS,

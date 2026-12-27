@@ -80,6 +80,8 @@ interface Disowned {
 }
 const GONE = { refusal: { reason: "request-gone" } } as const;
 
+/** `?1`: now. Some requests are over before their day, because nobody waits for them any more (`FrozenAsk.until`). */
+const WAITS_STILL = "expires_at>?1 AND coalesce(json_extract(frozen,'$.until'),expires_at)>?1";
 function check(ok: boolean): asserts ok {
   if (ok !== true) throw new Error("Request unavailable");
 }
@@ -188,8 +190,8 @@ export class Requests {
       const { full } = this.sql
         .exec<{ full: number }>(
           `SELECT
-        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND expires_at>?1 LIMIT 1 OFFSET ?2)
-        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND expires_at>?1
+        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND ${WAITS_STILL} LIMIT 1 OFFSET ?2)
+        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND ${WAITS_STILL}
           AND json_extract(frozen,'$.page') IS NULL LIMIT 1 OFFSET ?4) AND ?5 IS NULL
         AS full`,
           now,
@@ -222,6 +224,7 @@ export class Requests {
         completion,
         startedBy,
         page,
+        until,
       } = ask;
       const frozen: FrozenAsk = {
         id,
@@ -236,6 +239,7 @@ export class Requests {
         completion,
         ...(startedBy ? { startedBy } : {}),
         ...(page === undefined ? {} : { page }),
+        ...(until === undefined ? {} : { until }),
         origin: exactOrigin(origin),
       };
       const review: Review = { ...frozen, rows, attempt, now, started: false };
@@ -787,7 +791,7 @@ export class Requests {
     this.storage.transactionSync(() => {
       const due = this.sql
         .exec<{ id: string }>(
-          "SELECT id FROM request_parents WHERE closed IS NULL AND expires_at<=? ORDER BY expires_at LIMIT 32",
+          `SELECT id FROM request_parents WHERE closed IS NULL AND NOT (${WAITS_STILL}) ORDER BY expires_at LIMIT 32`,
           now,
         )
         .toArray();

@@ -513,6 +513,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       (each) => each.id === id,
     );
   async function approve(who: string, id: string | undefined) {
+    // Nobody says yes in the millisecond of the request, and kitshn often sends its call again only then.
+    vi.setSystemTime(Date.now() + 1500);
     const seen = (await view(who, id!))!;
     const row = seen.rows.find((each) => each.actions.includes("approve"))!;
     const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };

@@ -1690,8 +1690,11 @@ async function run(
   ) {
     if (call.op === "client.grant") await plugins.combined?.()?.prepare();
     return storage.transactionSync(() => {
-      // The wait can be long, so what counts is the map after it.
-      const outcome = clientOperation(storage, loadGraph(sql), caller, call, plugins, now, paused, hash);
+      // The wait can be long, so what counts is the map, the time and a Pause after it.
+      const at = call.op === "client.grant" ? Date.now() : now;
+      const pauses = isPaused(sql);
+      if (pauses && !paused && call.op === "client.grant") throw new OpFailure("paused", PAUSED_MESSAGE);
+      const outcome = clientOperation(storage, loadGraph(sql), caller, call, plugins, at, pauses, hash);
       if (outcome.result.ok && kernelOps[call.op].read === undefined)
         plugins.command?.confirm(outcome.result.data);
       return outcome;
@@ -1778,8 +1781,12 @@ async function run(
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
       plugins.validateCardHostname?.(host, true, false);
-      if (claimed.has(host) || reservedAddress(sql, host, own, now))
-        throw new OpFailure("refused", ADDRESS_IN_USE);
+      const held = claimed.has(host) ? { ask: null } : reservedAddress(sql, host, own, now);
+      if (!held) continue;
+      // Whoever may see that request can deny it. Nobody else learns that there is one.
+      const open = held.ask && (await plugins.requestStatus?.(caller.memberId, held.ask));
+      const by = open && open.state === "pending" ? ` An open request holds it: ${open.askUrl}` : "";
+      throw new OpFailure("refused", ADDRESS_IN_USE + by);
     }
   }
   const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;

@@ -51,7 +51,7 @@ import {
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
-import { canAnswer, mapHolders } from "./person-gate.ts";
+import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 import { deployWireId } from "./preview-access.ts";
 
@@ -272,9 +272,11 @@ export function shareVerdict(
   const named = (asking[0]?.approvers ?? []).filter((who) =>
     asking.every((entry) => entry.approvers.includes(who)),
   );
-  const [first] = [named, mapHolders(graph, now)]
-    .map((group) => group.filter(answers))
-    .filter(({ length }) => length > 0);
+  // An agent can control everything too, but a person has to say yes for somebody whom no share names.
+  const owners = mapHolders(graph, now).filter((id) =>
+    [...leavesOf(graph, id)].some((leaf) => isPerson(graph, leaf)),
+  );
+  const [first] = [named, owners].map((group) => group.filter(answers)).filter(({ length }) => length > 0);
   const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
   const open = [...asking.map(({ requirement }) => requirement), ...missing];
   if (first === undefined)

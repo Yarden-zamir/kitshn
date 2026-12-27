@@ -3,7 +3,7 @@
 import { describe, expect } from "vitest";
 import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, type Fixture, TWO, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, TWO, approval, scenario } from "./two-approvals.ts";
 
 const top = {
   targetKind: "room",
@@ -184,6 +184,29 @@ describe("whom it asks", () => {
 });
 
 describe("nobody gets a new right to ask", () => {
+  for (const asks of [TWO, [approval("owner")]])
+    for (const machine of ["attic", "both"])
+      scenario(`a share of ${machine} that asks ${asks.length}, and none of the Room: refused`, async (f) => {
+        setUp(f);
+        machines(f, "attic", "zoo");
+        f.sql.exec("DELETE FROM wires WHERE id='asks'");
+        const on = machine === "both" ? ["attic", "zoo"] : [machine];
+        f.shareAll(
+          on.map((targetId) => ({ id: "m-" + targetId, who: "bot", targetId, ...CARD, requirements: asks })),
+        );
+        for (const id of on) f.grant(id, "jo", { id: "jo-" + id, ...CARD });
+        f.changed();
+        const answers = [];
+        for (const on of [false, true]) {
+          f.flags.enabled = on;
+          f.changed();
+          const answer = await app(f, { driver: "compose", hostnames: [] });
+          expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
+          answers.push(answer.ok);
+        }
+        expect(answers).toEqual([false, false]);
+        expect(f.requests()).toEqual([]);
+      });
   scenario("two shares that ask two people for the Room and the address: refused as before", async (f) => {
     setUp(f);
     f.grant(ZONE, "bot", { id: "asks2", asks: "jo", ...CARD });
