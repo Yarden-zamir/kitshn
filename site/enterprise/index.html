@@ -349,10 +349,17 @@
         </figure>
         <figure class="card ent-code">
           <figcaption><span>.github/workflows/kitshn.yml</span><span class="sticker ok">no deploy key</span></figcaption>
-          <pre><code><span class="c-key">permissions</span>: { contents: read, id-token: write }
+          <pre><code><span class="c-key">on</span>:
+  push:
+  pull_request: { types: [opened, synchronize, reopened, closed] }
+  workflow_dispatch:
+<span class="c-key">permissions</span>: { contents: read, id-token: write }
 <span class="c-key">jobs</span>:
   <span class="c-key">kitshn</span>:
     uses: <span class="c-str">Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main</span>
+    with:
+      # The address of your own kitshn.
+      server: <span class="c-str">https://kitshn.example.com</span>
     secrets: inherit</code></pre>
         </figure>
       </section>
@@ -377,9 +384,9 @@
               <pre><code><b>$</b> kitshn logs billing-api --tail 50</code></pre>
               <p><b>✓</b> The last 50 lines, read on the machine that runs the app</p>
               <pre><code><b>$</b> kitshn deploy</code></pre>
-              <p><b>…</b> compose.deploy waits for approval. Approve it here: https://kitshn.acme.com/ask/ask_9f2a (exit 3)</p>
+              <p><b>…</b> deploy.start waits for approval. Approve it here: https://kitshn.acme.com/ask/ask_9f2a (exit 3)</p>
               <pre><code><b>mcp</b> tools/list → https://kitshn.acme.com/mcp</code></pre>
-              <p><b>✓</b> Every op is a tool: wire.set, compose.deploy, compose.logs, …</p>
+              <p><b>✓</b> Most ops are tools: wire.set, deploy.start, compose.restart, …</p>
             </figure>
 
             <figure class="card ask" id="ask">
