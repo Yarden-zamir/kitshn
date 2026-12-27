@@ -125,8 +125,6 @@ export const RequestView = Schema.Struct({
   ),
   op: Schema.String,
   target: Schema.String,
-  /** The Room that a card or Folder goes to, for the map: `target` is what moves. */
-  movesTo: Schema.optionalKey(Schema.String),
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
   /** A connected app asks (`AskingApp`). */

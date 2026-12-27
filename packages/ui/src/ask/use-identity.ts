@@ -19,7 +19,9 @@ async function dismissResolved(live: Set<string>) {
   }
 }
 
-const NONE: RequestView[] = [];
+/** `movesTo`: the Room that its card or Folder goes to. */
+export type MovingRequest = RequestView & { readonly movesTo?: string };
+const NONE: MovingRequest[] = [];
 
 export function useIdentity(
   enabled: boolean,
@@ -59,9 +61,11 @@ export function useIdentity(
 
   const current =
     state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
-  const [badge, setBadge] = useState<{ client: Identity; live: RequestView[]; mine: RequestView[] } | null>(
-    null,
-  );
+  const [badge, setBadge] = useState<{
+    client: Identity;
+    live: MovingRequest[];
+    mine: MovingRequest[];
+  } | null>(null);
   const requests = badge?.client === current ? badge.live : NONE;
   const mine = badge?.client === current ? badge.mine : NONE;
   const pending = requests.map((item) => item.id);
@@ -78,9 +82,13 @@ export function useIdentity(
     const update = async () => {
       const token = ++version;
       try {
-        const { requests } = await current.load();
+        const { requests: all, moves } = await current.load();
         if (token !== version) return;
-        operations.update(requests);
+        operations.update(all);
+        const requests = all.map((item): MovingRequest => {
+          const movesTo = moves[item.id];
+          return typeof movesTo === "string" ? { ...item, movesTo } : item;
+        });
         const now = Date.now();
         const open = requests.filter((item) => item.state === "pending" && item.expiresAt > now);
         const live = open.filter((item) => item.rows.some((row) => row.actions.length && !row.answered));

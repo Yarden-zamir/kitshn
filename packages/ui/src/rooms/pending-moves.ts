@@ -6,11 +6,11 @@ import {
   type Card,
   type CardId,
   type Graph,
-  type RequestView,
   type Room,
   type RoomId,
   isRecord,
 } from "@kitshn/core/client";
+import type { MovingRequest } from "../ask/use-identity.ts";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
 import type { GhostNeed } from "./model.ts";
@@ -115,8 +115,8 @@ export function moveOfAsk(graph: Graph, ask: AskView, mine: boolean): PendingMov
 /** The moves among the open requests of combined approvals. Who made one and can also answer it sees it once, as theirs. */
 export function requestedMoves(
   graph: Graph,
-  toAnswer: readonly RequestView[],
-  mine: readonly RequestView[],
+  toAnswer: readonly MovingRequest[],
+  mine: readonly MovingRequest[],
 ): PendingMove[] {
   const own = new Set(mine.map(({ id }) => id));
   const all = [...mine, ...toAnswer.filter(({ id }) => !own.has(id))];

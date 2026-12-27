@@ -2,6 +2,7 @@
 // copies of programs that exist, each with the place that it is from.
 import { Schema } from "effect";
 import { describe, expect } from "vitest";
+import { RequestView } from "../../core/src/request-contract.ts";
 import { putMember, putRoom } from "../src/v3/db/store.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { type Fixture, approval, scenario, TWO } from "./two-approvals.ts";
@@ -205,13 +206,19 @@ scenario("a request to move a card or a Folder says where it goes, for the map",
   ]);
   f.grant("shed", "jo");
   f.changed();
+  const moves: Record<string, string> = {};
   for (const [op, input, target] of [
     ["card.move", { cardId: "app", toRoomId: "shed" }, "card:app"],
     ["room.move", { roomId: "bed", toParentRoomId: "shed" }, "room:bed"],
   ] as const) {
     const { askId } = await f.op("bot", op, input);
-    expect(await f.view("owner", askId!)).toMatchObject({ target, movesTo: "shed" });
+    expect(await f.view("owner", askId!)).toMatchObject({ target });
+    moves[askId!] = "shed";
   }
-  const { askId } = await rename(f, "Orchard");
-  expect(await f.view("owner", askId!)).not.toHaveProperty("movesTo");
+  await rename(f, "Orchard");
+  const inbox = await f.identity<{ moves: unknown; requests: unknown[] }>("owner", "inbox", {});
+  expect(inbox.moves).toEqual(moves);
+  // The command line of #1129 approves no request with a part that it does not know.
+  for (const request of inbox.requests)
+    Schema.decodeUnknownSync(RequestView, { onExcessProperty: "error" })(request);
 });

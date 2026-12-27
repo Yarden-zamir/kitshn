@@ -13,13 +13,13 @@ import {
   type KernelCall,
   type Level,
   type MemberId,
-  type RequestView,
   type Room,
   type RoomId,
   type Target,
   isMachineCard,
   workloadDriver,
 } from "@kitshn/core/client";
+import type { MovingRequest } from "../ask/use-identity.ts";
 import {
   useCallback,
   useEffect,
@@ -390,7 +390,7 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
-const NO_REQUESTS: readonly RequestView[] = [];
+const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -618,8 +618,8 @@ export interface RoomsMapProps {
   /** The same moves among the requests of combined approvals. A tap opens one in the Inbox. */
   readonly requested?:
     | {
-        readonly mine: readonly RequestView[];
-        readonly toAnswer: readonly RequestView[];
+        readonly mine: readonly MovingRequest[];
+        readonly toAnswer: readonly MovingRequest[];
         readonly open: (id: AskId) => void;
       }
     | undefined;

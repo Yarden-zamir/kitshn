@@ -44,6 +44,7 @@ function setup(installation = "home", member = "alice") {
   const refresh = vi.spyOn(identity, "refresh").mockResolvedValue();
   const send = vi.spyOn(identity, "send").mockResolvedValue(source);
   const load = vi.spyOn(identity, "load").mockResolvedValue({
+    moves: {},
     origin: location.origin,
     installation,
     member,
@@ -163,6 +164,7 @@ it.each(["changed effects", "new revision", "wrong request", "lost status", "den
     expect(storage).not.toContain(review.effects[0]);
     if (variant === "wrong request")
       load.mockResolvedValueOnce({
+        moves: {},
         origin: location.origin,
         member: "alice",
         installation: "home",
