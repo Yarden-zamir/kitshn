@@ -45,7 +45,9 @@ A deploy can finish within a day without asking again. A newer deploy of the sam
 
 **A new app** asks twice, once in its life: first for the app, then for its files. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless they control the Room without approvals. A Room that does not exist is not made. If the recipe suggests shares, one approver who presses **Make it, without the shares** is enough: then the app gets none of them, and you can share it later.
 
-**A page.** If somebody else can open the page before `kitshn publish` starts, the same command asks again.
+**A page that you drop on the map** asks once, for the page and its first files. Other files ask again. A page that has no files after a day goes away again. If you ask for an address that only an approver may give, it stays reserved for this page.
+
+**A page from `kitshn publish`.** If somebody else can open the page before it starts, the same command asks again.
 
 **A service** runs directly on its machine and not in a container, so the deploy also needs the right to run commands there. With files from the recipe (`source: true`), the machine takes exactly the approved ones. Without files, it runs what is on the machine at each start, and each start by a deploy needs approvals of its own. A deploy, a stop or a removal by somebody else in between ends the request.
 

@@ -65,7 +65,7 @@ A share with one of them asks for almost everything that its level allows. kitsh
 - How people approve here: only an owner decides that.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
-These need an owner too: changing the default verification time, adding a page by dropping files, the first version of a page from `kitshn publish`, making a Room for Cards together with new shares, and Undo when it gives somebody access back.
+These need an owner too: changing the default verification time, the first version of a page from `kitshn publish`, making a Room for Cards together with new shares, and Undo when it gives somebody access back.
 
 A person sees the shared Rooms and Cards on the map. An agent sees them only through another share. Whoever also holds another share keeps what that one gives.
 
