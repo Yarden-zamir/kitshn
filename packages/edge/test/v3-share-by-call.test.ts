@@ -1,7 +1,7 @@
 // An agent or a program shares by a call, under a share that needs several approvals. The last approval makes the share,
 // exactly as its approvers read it.
 import { approvalDecision, type MemberId } from "@kitshn/core";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { deleteMeta, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -150,17 +150,39 @@ describe("a share by a call that something changed", () => {
     "the app is gone": (f) => f.sql.exec("DELETE FROM cards WHERE id='app'"),
   };
   for (const [name, change] of Object.entries(BETWEEN))
-    scenario(`makes nothing when ${name}, before the last approval or right after it`, async (f) => {
-      setUp(f);
-      const id = asked(await f.op("bot", "wire.share", SHARE()));
-      await f.approve("jo", id);
-      change(f);
-      f.changed();
-      await f.approve("owner", id).catch(() => null);
-      await f.settle();
-      expect(wiresOf(f)).toEqual([]);
-      expect(changes(f).filter((each) => each.startsWith("wire."))).toEqual([]);
-    });
+    for (const when of ["before the last approval", "between the last approval and the start"])
+      scenario(`makes nothing when ${name}, ${when}`, async (f) => {
+        setUp(f);
+        const id = asked(await f.op("bot", "wire.share", SHARE()));
+        await f.approve("jo", id);
+        // kitshn starts it right after the last approval. The test holds that moment.
+        const map = f.site() as unknown as { restartRuns(): void };
+        const starts = vi.spyOn(map, "restartRuns").mockImplementation(() => {});
+        const after = when !== "before the last approval";
+        if (after) expect(await f.approve("owner", id)).toEqual({ accepted: true });
+        change(f);
+        f.changed();
+        if (!after) await f.approve("owner", id).catch(() => null);
+        await f.done();
+        starts.mockRestore();
+        map.restartRuns();
+        await f.settle();
+        expect(wiresOf(f)).toEqual([]);
+        expect(changes(f).filter((each) => each.startsWith("wire."))).toEqual([]);
+      });
+  scenario("makes it when nothing changed in that moment", async (f) => {
+    setUp(f);
+    const id = asked(await f.op("bot", "wire.share", SHARE()));
+    const map = f.site() as unknown as { restartRuns(): void };
+    const starts = vi.spyOn(map, "restartRuns").mockImplementation(() => {});
+    for (const who of ["jo", "owner"]) await f.approve(who, id);
+    await f.done();
+    expect(wiresOf(f)).toEqual([]);
+    starts.mockRestore();
+    map.restartRuns();
+    await f.settle();
+    expect(wiresOf(f)).toHaveLength(1);
+  });
 
   scenario("makes nothing during a Pause, and what was approved ends with it", async (f) => {
     setUp(f);
