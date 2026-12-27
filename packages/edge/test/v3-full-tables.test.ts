@@ -124,6 +124,8 @@ async function fill(): Promise<{ readonly delivery: string }> {
     copies(sql, "asks", rename, ASKS, {
       id: "id || '-' || i",
       args_hash: "args_hash || i",
+      // The ones of the last hour are of somebody else, or Sam could make no new one. The limit still reads them.
+      caller: "CASE WHEN i < 60 THEN 'owner' ELSE caller END",
       state: "CASE WHEN i % 4 = 0 THEN 'expired' WHEN i % 10 = 1 THEN 'denied' ELSE 'approved' END",
       created_at: `created_at - i * ${MINUTE}`,
     });
@@ -217,7 +219,7 @@ it("reads little of full tables, and says when older entries can follow", { time
   expect(map.rows).toBeLessThan(500);
   expect(whole.rows).toBeLessThan(CHANGES + 1_000);
 
-  // A call that asks looks for its approval among those of the same call.
+  // A call that asks looks for its approval among those of the same call, and reads what everybody asked in the last hour.
   const asks = await reads(() => op("room.rename", { roomId: "garden", name: "Another" }, SAM));
   expect(asks.answer).toHaveProperty("askId");
   expect(asks.rows).toBeLessThan(300);

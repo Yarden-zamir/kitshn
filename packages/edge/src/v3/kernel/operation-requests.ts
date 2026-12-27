@@ -503,10 +503,8 @@ export function gateSeveral(
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };
-  const page = pageOf(caller);
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
-    ...(page === undefined ? {} : { page }),
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
@@ -571,6 +569,7 @@ export function gateSeveral(
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
+  const page = pageOf(caller);
   /** A request that the call found and that ended by it. */
   let ended: string | undefined;
   const begin = () =>

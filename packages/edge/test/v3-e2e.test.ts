@@ -255,6 +255,16 @@ async function addSecondMachine() {
 }
 
 beforeEach(() => stubAccessCerts());
+/** All tests share one kitshn. Each starts an hour after the ones before, or together they pass the limit of an hour. */
+beforeEach(() =>
+  runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, { storage: { sql } }) => {
+    const has = (table: string) =>
+      sql.exec("SELECT 1 FROM sqlite_master WHERE name=?", table).toArray().length > 0;
+    if (has("asks")) sql.exec("UPDATE asks SET created_at=created_at-3600000 WHERE created_at>3600000");
+    if (has("request_parents"))
+      sql.exec("UPDATE request_parents SET expires_at=expires_at-3600000, closed_at=closed_at-3600000");
+  }),
+);
 
 describe("demo map and per-viewer state", () => {
   it("serves the chosen JPEG icon only to signed-in card viewers", async () => {

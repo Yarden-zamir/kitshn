@@ -1462,9 +1462,6 @@ export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
     .toArray()
     .map(ask);
 
-/** The Site whose page made this request to several people for its visitor. */
-export const PAGE_OF_PARENT =
-  "(SELECT json_extract(projection,'$.page') FROM request_operation_refs WHERE parent=request_parents.id)";
 /** How many requests of this page wait for people now, for this visitor. */
 function openOfPage(sql: SqlStorage, caller: string, page: string, now: number): number {
   const count = (query: string) => sql.exec<{ n: number }>(query, caller, now, page).one().n;
@@ -1474,7 +1471,7 @@ function openOfPage(sql: SqlStorage, caller: string, page: string, now: number):
     ) +
     (identityEnabled(sql)
       ? count(
-          `SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND ${PAGE_OF_PARENT}=?`,
+          `SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND json_extract(frozen,'$.page')=?`,
         )
       : 0)
   );
@@ -1500,10 +1497,12 @@ export function askedTooOften(
   const same = pause ? "=" : "<>";
   const since = now - HOUR;
   const several = `caller=?2 AND expires_at>?1+?3 AND json_extract(frozen,'$.op')${same}'pause.set'
-    AND ${PAGE_OF_PARENT} IS ?4`;
+    AND json_extract(frozen,'$.page') IS ?4`;
   const times = [
+    // SQLite searches by the first bound of the two, so the hour stands first. The `+` keeps it on that index: a caller
+    // has many older requests.
     ...sql.exec<{ at: number }>(
-      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=? AND shape${same}'pause.set'
+      `SELECT created_at AS at FROM asks WHERE created_at>? AND ${NEWEST_FIRST} AND +caller=? AND shape${same}'pause.set'
         AND json_extract(spec,'$.page') IS ?`,
       since,
       caller,

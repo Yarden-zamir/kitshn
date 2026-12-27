@@ -542,7 +542,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         steady(asked?.decision);
         const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
         requests.create(
-          { ...asked.ask, ...(startedBy ? { startedBy } : {}), expiresAt: now + ASK_TTL_MS },
+          {
+            ...asked.ask,
+            ...(startedBy ? { startedBy } : {}),
+            ...(call.page === undefined ? {} : { page: call.page }),
+            expiresAt: now + ASK_TTL_MS,
+          },
           asked.requirements,
           login,
           now,
