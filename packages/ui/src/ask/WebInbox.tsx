@@ -1,5 +1,5 @@
 import { isRecord, methodLabel } from "@kitshn/core/client";
-import { SharingClient } from "../rooms/sharing-client.ts";
+import { SharingClient } from "./sharing-client.ts";
 import { useEffect, useMemo, useState } from "react";
 import type { MemberId, RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";

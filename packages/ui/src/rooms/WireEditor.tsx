@@ -38,7 +38,7 @@ import {
   requirementError,
   type IdentityEdit,
   type IdentitySharing,
-} from "./identity-sharing.ts";
+} from "../ask/identity-sharing.ts";
 import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { MenuPopover } from "../primitives/Menu.tsx";

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { M, onCard, wire, world } from "../../../core/src/testkit.ts";
-import { Identity, Refusal, SignedOut } from "../ask/identity.ts";
-import { EMPTY_LAYOUT } from "./grid.ts";
+import { Identity, Refusal, SignedOut } from "./identity.ts";
+import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import { SharingClient, RecoveryUnavailable } from "./sharing-client.ts";
-import type { RoomsSnapshot } from "./source.ts";
-import type { ReadAccess } from "./sharing.ts";
+import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { ReadAccess } from "../rooms/sharing.ts";
 
 const original = wire("doc", onCard("doc"), "bob");
 const map: RoomsSnapshot = {

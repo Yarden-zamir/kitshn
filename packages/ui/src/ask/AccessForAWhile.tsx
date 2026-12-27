@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
-import type { IdentityReview, IdentitySharing, Proposal } from "../rooms/identity-sharing.ts";
+import type { IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { Decision } from "./Decision.tsx";
 import { reasonFor } from "./identity.ts";
 import { namesOf } from "./RequestPrompt.tsx";

@@ -1,7 +1,7 @@
 import type { RequestView } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import type { IdentityReview, Proposal } from "../rooms/identity-sharing.ts";
+import type { IdentityReview, Proposal } from "./identity-sharing.ts";
 import { Refusal } from "./identity.ts";
 import { useAccessForAWhile } from "./AccessForAWhile.tsx";
 
