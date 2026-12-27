@@ -1347,14 +1347,13 @@ export function machineMember(
 /** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
 function madeBefore(graph: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
   if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
-  if (notInPerson(caller)) return null;
+  const requests = notInPerson(caller) ? null : plugins.combined?.();
+  if (!requests) return null;
   const { op } = call;
   if (op !== "wire.delete")
-    return plugins.combined?.()?.made(caller, { op, hash, requirements: kernelRequirements(graph, call) });
+    return requests.made(caller, { op, hash, requirements: kernelRequirements(graph, call) });
   // An Undo can bring a share back that this call took away. Then it asks again.
-  return graph.wires.has(call.input.wireId)
-    ? null
-    : plugins.combined?.()?.made(caller, { op, hash, requirements: [] });
+  return graph.wires.has(call.input.wireId) ? null : requests.made(caller, { op, hash, requirements: [] });
 }
 
 async function run(
