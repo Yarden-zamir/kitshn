@@ -16,6 +16,11 @@ const write = (fd: number, bytes: Uint8Array, start = 0, length = bytes.byteLeng
   room -= fits;
   return writeSync(fd, bytes, start, fits, at);
 };
+const now = Date.now.bind(Date);
+const clock = process.env["CLOCK"];
+/** Its clock is as many milliseconds ahead as the file `CLOCK` says. */
+Date.now = () =>
+  now() + (clock !== undefined && existsSync(clock) ? Number(fs.readFileSync(clock, "utf8")) : 0);
 fs.writeSync = write as typeof fs.writeSync;
 fs.writeFileSync = (file, ...rest) => {
   if (until !== undefined && String(file).includes("exit.json") && !existsSync(until)) throw full();

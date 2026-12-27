@@ -18,6 +18,7 @@ import {
   rmSync,
   renameSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { type Socket, connect } from "node:net";
@@ -521,6 +522,8 @@ export class Jobs {
       for (const name of [JOB_FILES.info, JOB_FILES.session])
         try {
           renameSync(join(folder, name), join(folder, JOB_FILES.acknowledged));
+          // Else it has the time at which the Job started, and the log of a long one would go at once.
+          utimesSync(join(folder, JOB_FILES.acknowledged), this.#now() / 1000, this.#now() / 1000);
         } catch {
           // The Job has the other one, or none. Without a receipt kitshn hears `lost` after a restart, and keeps the end.
         }
@@ -693,7 +696,7 @@ export class Jobs {
       const folder = join(this.#root, name);
       const receipt = statSync(join(folder, JOB_FILES.acknowledged), { throwIfNoEntry: false });
       if (receipt === undefined) continue;
-      // A full disk took no end. The receipt then has the time at which the Job started.
+      // A full disk took no end. The receipt then has the time of the confirmation.
       const endedAt = readJson<ShimExit>(join(folder, JOB_FILES.exit))?.endedAt ?? receipt.mtimeMs;
       if (this.#now() - endedAt > JOB_KEEP_MS) rmSync(folder, { recursive: true, force: true });
     }

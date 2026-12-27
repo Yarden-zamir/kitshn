@@ -7,6 +7,7 @@ import {
   readdirSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -271,6 +272,9 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       const { jobs, reports } = onDisk({ FULL_UNTIL: "/never" }, data);
       const handle = await jobs.start(J("kept"), sh("echo hi; exit 3"));
       const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      // It started long ago, and its log still stays for the days after its end.
+      const start = time / 1000 - 9 * 24 * 60 * 60;
+      utimesSync(join(handle.folder, JOB_FILES.info), start, start);
       // No daemon can write the end either.
       mkdirSync(join(handle.folder, `${JOB_FILES.exit}.${process.pid}.tmp`));
       await until(() => exits(reports).length === 1, "the first report", SHIM.waitMs);
@@ -295,6 +299,27 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       time += 8 * 24 * 60 * 60 * 1000;
       await last.jobs.prune();
       expect(existsSync(handle.folder)).toBe(false);
+    });
+
+    it("the shim keeps the end for an hour after the last daemon, also when that one came late", async () => {
+      const data = tempFolder();
+      const clock = join(data, "clock");
+      const hours = (count: number) => writeFileSync(clock, String(count * 60 * 60 * 1000));
+      const { jobs } = onDisk({ FULL_UNTIL: "/never", CLOCK: clock }, data);
+      const handle = await jobs.start(J("late"), sh("exit 3"));
+      const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      mkdirSync(join(handle.folder, `${JOB_FILES.exit}.${process.pid}.tmp`));
+      jobs.close();
+      await Bun.sleep(500);
+      hours(2);
+      const next = jobsIn(data);
+      await next.jobs.recover();
+      await until(() => exits(next.reports).length === 1, "the report", SHIM.waitMs);
+      next.jobs.close();
+      await Bun.sleep(2500);
+      expect(gone(shimPid)).toBe(false);
+      hours(3.1);
+      await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
     });
 
     it("the daemon keeps an end in memory until it can save it or kitshn has it", async () => {

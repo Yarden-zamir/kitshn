@@ -75,8 +75,8 @@ const FIRST_CONNECTION_MS = 5000;
 /** How often a shim tries again to write the end of its program on a full disk. */
 const DISK_RETRY_MS = 2000;
 /**
- * A daemon that got the end can have it in memory only, and one that stopped maybe never read it. For this long the
- * shim still gives it to the next one, unless kitshn confirms it before.
+ * A daemon that got the end can have it in memory only, and one that stopped maybe never read it. For this long after
+ * the last one, the shim still gives it to the next, unless kitshn confirms it before.
  */
 const HEARD_MS = 60 * 60 * 1000;
 
@@ -335,8 +335,8 @@ export async function runJobShim(folder: string): Promise<void> {
 
   let current: Socket | null = null;
   let ended: ShimExit | null = null;
-  /** A daemon connected after the end, so it can have it. */
-  let heard = false;
+  /** When the last daemon connected after the end, so it can have it. 0: none did. */
+  let heard = 0;
   const alone = () => {
     if (spec.endsWithDaemon === true && current === null && ended === null) signalGroup(child.pid, "KILL");
   };
@@ -413,7 +413,7 @@ export async function runJobShim(folder: string): Promise<void> {
       alone();
     });
     if (ended !== null) {
-      socket.end(exitFrame(ended), () => (heard = true));
+      socket.end(exitFrame(ended), () => (heard = Date.now()));
       return;
     }
     const reader = new WireReader();
@@ -556,11 +556,11 @@ export async function runJobShim(folder: string): Promise<void> {
     last.resume();
     last.write(exitFrame(ended));
     await closed;
-    heard = true;
+    heard = Date.now();
   }
   // Without the file, only this shim still knows the end after a restart. The next daemon connects and gets it.
   const confirmed = () => existsSync(join(folder, JOB_FILES.acknowledged));
-  while (!safe && !confirmed() && !(heard && Date.now() - end.endedAt > HEARD_MS)) {
+  while (!safe && !confirmed() && !(heard > 0 && Date.now() - heard > HEARD_MS)) {
     await new Promise((resolve) => setTimeout(resolve, DISK_RETRY_MS));
     safe = saved();
   }

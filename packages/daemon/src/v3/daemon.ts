@@ -11,6 +11,7 @@ import {
   SESSION_PATH,
   probeSession,
   sessionHostname,
+  CARD_ISSUE_MAX_PER_CARD,
 } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -1636,6 +1637,9 @@ export class CardIssueStore {
         out.push(issue);
       }
     }
-    return out;
+    // kitshn closes the connection of a machine that sends more.
+    return out
+      .sort((a, b) => Number(b.severity === "critical") - Number(a.severity === "critical"))
+      .slice(0, CARD_ISSUE_MAX_PER_CARD);
   }
 }

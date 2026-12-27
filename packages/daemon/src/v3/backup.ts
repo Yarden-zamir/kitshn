@@ -128,7 +128,7 @@ type RestoreMarker = typeof RestoreMarker.Type;
 /** What a person has to do when a marker of this kind cannot be read. kitshn never guesses which app it was. */
 const UNREADABLE = {
   quiesced:
-    "A backup stopped in the middle, and its app can still be paused. Restart the app that does not answer, then delete",
+    "A backup stopped in the middle, and its app can still be paused. Find it with docker ps --filter status=paused and wake it with docker unpause. Then delete",
   restoring: `A restore stopped in the middle. Look at the data of its app: a folder ${BEFORE} holds the files from before. Then delete`,
 } as const;
 

@@ -1,11 +1,11 @@
 // The other tests of Compose apps have a fake Docker, which answers what we believe that Docker does. These have a real
 // one, on the Linux of GitHub, whose user is not root, as on a machine. They run where `KITSHN_REAL_DOCKER` is set.
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { appSocketFolder } from "./apphost.ts";
-import { HELPER_IMAGE } from "./backup.ts";
+import { HELPER_IMAGE, markerIssues } from "./backup.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
 import { activeProjectOf, readRecord, recoverReleases, stopProxy } from "./plugins/compose-release.ts";
@@ -24,6 +24,42 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
   beforeAll(async () => {
     await sh(`tar -C "$(dirname "$(command -v busybox)")" -ch busybox | docker import - ${IMAGE}`);
     await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
+  }, 60_000);
+
+  it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {
+    const data = tempFolder();
+    const plugin = composePlugin({ data, runner: bunRunner });
+    const host = new PluginHost([plugin]);
+    const cardId = C("kitshn-test-paused");
+    const at = (input: unknown) => ({ cardId, caller: owner, input });
+    onTestFinished(async () => void (await host.call("compose.remove", at({ volumes: true }))));
+    await deployApp(
+      host,
+      at({
+        compose: `services: { web: { image: "${IMAGE}", init: true, command: [/busybox, sleep, "600"] } }`,
+        files: {},
+        env: {},
+        build: false,
+        hostname: "app.example.com",
+        port: await recipePort(data),
+        dump: null,
+        strategy: "recreate",
+      }),
+    );
+    const hook = await plugin.backup!(cardId);
+    await must(bunRunner, "the pause", hook!.quiesce!);
+    mkdirSync(join(data, "quiesced"));
+    writeFileSync(join(data, "quiesced", "a.json"), "");
+    const [find, wake] = [...markerIssues(data)[0]!.detail!.matchAll(/`([^`]+)`/g)].map(
+      ([, command]) => command,
+    );
+    const own = `--filter label=com.docker.compose.project=${activeProjectOf(data, cardId)}`;
+    const paused = async () => (await sh(`${find} -q ${own}`)).trim();
+    const container = await paused();
+    expect(container).not.toBe("");
+    await sh(`${wake} ${container}`);
+    expect(await paused()).toBe("");
+    expect((await sh(`docker ps -q --filter status=running ${own}`)).trim()).toBe(container);
   }, 60_000);
 
   it.each([
