@@ -359,7 +359,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
         // Somebody of the shares can give it now, or the caller may not ask for it any more.
-        if (peopleFor(scope.readers, graph, caller, { ...call, gives }, s.now()).asks !== "an owner")
+        const now = peopleFor(scope.readers, graph, caller, { ...call, gives }, s.now());
+        if (now.asks !== "an owner" || (now.named?.who ?? null) !== (instead.needs ? instead.who : null))
           return null;
       }
       // A share never lasts longer because its approval came late.
@@ -503,7 +504,8 @@ const startedOnTakenBack = (
 
 /**
  * Whom a call asks by the shares of its caller. `lent`: the right to add people, which one of them lends for a new
- * address. `asks`: whether one owner takes their place, because no single one of them can give it.
+ * address. `named`: the group whom the share asks, where only some of its people can add somebody. `asks`: whether one
+ * owner takes their place, because nobody of them can give it.
  */
 function peopleFor(
   ask: ReturnType<typeof requestMaintenance>["readers"],
@@ -522,13 +524,19 @@ function peopleFor(
     needs.every((need) => exists(graph, need)) ? ask(caller, needs, now, gaining, given) : null;
   let readers = people(requirements, gives);
   let lent: readonly Requirement[] = [];
+  let named: Instead | undefined;
   // A new address needs a right of its own. Whoever approves the share can lend it.
   const enrolls = readers ? [] : requirements.filter((need) => share && isEnrollment(need));
   const rest = requirements.filter((need) => !enrolls.includes(need));
   if (enrolls.length > 0) {
     const others = people(rest, gives);
     const may = lender(graph, caller, others ?? []);
+    const [who, another] = new Set(others);
     if (enrolls.every((need) => lends(may, graph, need, now))) [readers, lent] = [others, enrolls];
+    else if (who !== undefined && another === undefined && who !== caller) {
+      const alone = { who, needs: enrolls };
+      if (ask(caller, requirements, now, gaining, gives, alone)?.length === 1) named = alone;
+    }
   }
   // They hold the rest, or a share of theirs asks one person for it. Without that, no owner is asked for them.
   const one = gives ? people(rest, undefined) : null;
@@ -536,6 +544,7 @@ function peopleFor(
   return {
     readers,
     lent,
+    named,
     holdLess: !readers?.length && !!people(requirements, undefined)?.length,
     asks: mayAsk && !readers?.length ? ("an owner" as const) : ("them" as const),
   };
@@ -570,12 +579,15 @@ export function gateSeveral(
   let instead: Instead | undefined = deploys?.instead;
   // One owner is enough, where no single person of the shares can give it.
   if (gives && call.ownerInstead && people.asks === "an owner") {
-    instead = maintenance
-      .owners(s.now())
-      .map((who) => ({ who }))
-      .find(
-        (owner) => ask(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)?.length === 1,
-      );
+    instead =
+      people.named ??
+      maintenance
+        .owners(s.now())
+        .map((who) => ({ who }))
+        .find(
+          (owner) =>
+            ask(caller.memberId, call.requirements, s.now(), call.gaining, gives, owner)?.length === 1,
+        );
     readers = instead ? [instead.who] : [];
   } else if (instead)
     readers = maintenance.readers(
