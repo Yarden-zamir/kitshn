@@ -70,6 +70,8 @@ export type Operation = {
   approversGive?: true;
   /** `PolicyCall.alone` */
   alone?: boolean;
+  /** `PolicyCall.cannotVerify` */
+  cannotVerify?: boolean;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
   /**
@@ -284,6 +286,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements: spec.requirements,
       alone: operation.alone,
+      cannotVerify: operation.cannotVerify,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
       verified: () => false,
@@ -431,10 +434,11 @@ export function index(source: Source, trustVersion: string) {
     gives?: PolicyGrant,
     /** Somebody whom no share names for all of it (`asIf`). */
     instead?: Instead,
+    cannotVerify?: boolean,
   ) {
     const rule = instead ? asIf("", { caller, instead, needs: requirements }, now) : policy;
     if (!rule) return null;
-    const decision = probed(caller, requirements, now, gains, gives, rule);
+    const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -450,6 +454,7 @@ export function index(source: Source, trustVersion: string) {
     gains?: readonly MemberId[],
     gives?: PolicyGrant,
     rule: Pick<typeof policy, "evaluate"> = policy,
+    cannotVerify?: boolean,
   ) {
     const probe: Locator = {
       id: "",
@@ -468,6 +473,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements,
       gains,
+      cannotVerify,
       ...(gives ? { requestedWire: gives, approversGive: true } : {}),
       verified: no,
       answerVerified: no,
@@ -478,9 +484,15 @@ export function index(source: Source, trustVersion: string) {
     return rule.evaluate(call, now);
   }
   /** The logins that can say yes to all of it alone, if it asks only this one Member. */
-  function givers(caller: MemberId, needs: readonly PolicyRequirement[], instead: Instead, now: number) {
+  function givers(
+    caller: MemberId,
+    needs: readonly PolicyRequirement[],
+    instead: Instead,
+    now: number,
+    cannotVerify?: boolean,
+  ) {
     const rule = asIf("", { caller, instead, needs }, now);
-    const found = rule && probed(caller, needs, now, undefined, undefined, rule);
+    const found = rule && probed(caller, needs, now, undefined, undefined, rule, cannotVerify);
     if (!found || found.verdict === "refuse" || !found.singleApproval) return [];
     return found.eligible.get(instead.who) ?? [];
   }

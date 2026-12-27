@@ -47,6 +47,8 @@ export interface PolicyCall {
   readonly approversGive?: boolean | undefined;
   /** The caller goes on alone, with a passkey of the last ten minutes. A share that this does not open does not count. */
   readonly alone?: boolean | undefined;
+  /** The caller has no login that can verify, so a share that needs it counts only where no other one does. */
+  readonly cannotVerify?: boolean | undefined;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
   /** Only server-validated evidence for this exact operation and effects. */
@@ -125,6 +127,11 @@ export function buildWirePolicy(
   }
 
   function evaluate(call: PolicyCall, now: number): PolicyDecision {
+    if (!call.cannotVerify) return choose(call, now);
+    const found = choose(call, now);
+    return found.verdict === "refuse" ? choose({ ...call, cannotVerify: false }, now) : found;
+  }
+  function choose(call: PolicyCall, now: number): PolicyDecision {
     const { caller, requirements, answers = new Map<MemberId, MemberId>(), frozen, requestedWire } = call;
     if (
       !requirements.length ||
@@ -146,7 +153,7 @@ export function buildWirePolicy(
         for (const row of rows) {
           if (row.kind === "verification") {
             const methods = capable(caller, row);
-            if (!methods.length) available = false;
+            if (!methods.length || call.cannotVerify) available = false;
             if (!methods.some((method) => call.verified(caller, row, method))) pending.push(row);
           } else if (row.kind === "signed-check") {
             const state = call.signedCheck(row);
