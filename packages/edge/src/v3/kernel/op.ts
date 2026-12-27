@@ -4005,8 +4005,11 @@ export function describeAsk(
 ): AskSpec & Classified {
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
+  // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.
   const plain =
-    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
+    approver === null && readers.length > 0 && !isShareCall(call.op)
+      ? askNames(sql, graph, readers, now, caller.memberId)
+      : null;
   const shown = shownGraph(graph, readers, now);
   const known = plain ? namedGraph(shown, plain) : shown;
   const ask = call.page ? { ...call, ...call.page(graph, known) } : call;
