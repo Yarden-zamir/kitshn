@@ -1,5 +1,5 @@
 import { planMessage, planReset } from "@kitshn/core/usage";
-import { mapRequestWatcher } from "./map-requests.ts";
+import { dialogSends, mapRequestWatcher } from "./map-requests.ts";
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
 import { identityEnabled } from "./identity-enabled.ts";
@@ -276,6 +276,8 @@ interface Waiting {
 /** The logins that requests wait on, in order of arrival: concurrent requests of one kind share one. */
 const waiting = new Map<LoginPromptKind, Waiting>();
 const listeners = new Set<(prompt: PendingLogin | null) => void>();
+/** The person is at a login, so nothing hangs. */
+export const loginWaits = () => waiting.size > 0;
 /** The page shows the first login that requests wait on. */
 const shown = () => waiting.values().next().value?.prompt ?? null;
 const emit = () => listeners.forEach((listener) => listener(shown()));
@@ -510,8 +512,18 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.checkSession,
   );
 
-/** Posts an op and checks the outer shape of its answer. The page stays until it answers. */
-export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
+/**
+ * Posts an op and checks the outer shape of its answer. The page stays until it answers, and the dialog that sent a
+ * change stays open, so nobody misses a refusal or an answer that shows only once.
+ */
+export const postOp = (name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> =>
+  hasCommandReceipt(name)
+    ? dialogSends(post(name, init, opts), (result) =>
+        result.ok ? null : "error" in result ? result.error.message : "It waits for an approval.",
+      )
+    : post(name, init, opts);
+
+async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   const requestId = opts.requestId ?? crypto.randomUUID();
   const release = holdPage();
   try {

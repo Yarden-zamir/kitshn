@@ -157,6 +157,7 @@ const TransitionSchema = Schema.Struct({
 export const PlaceCriteriaSchema = Schema.Struct({
   runsOn: Schema.optionalKey(RunOnTargetSchema),
   lan: Schema.optionalKey(Schema.Boolean),
+  site: Schema.optionalKey(Schema.Boolean),
 });
 export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
 
@@ -899,6 +900,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     /** Only a machine that finished its join is among `choices`. */
     lan: spec.placeCriteria?.lan === true,
+    ...(spec.placeCriteria?.site && { site: true }),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
     deploy: deployView(spec, ask, shown, now, viewer, decision.effects.length > 0),

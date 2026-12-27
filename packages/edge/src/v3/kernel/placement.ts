@@ -158,19 +158,30 @@ export function matchingPlaces(
 }
 
 /**
- * The machines that can run a new app. A LAN app needs one that finished its join. The deploy, its request, the page
+ * Why a Site cannot run on this machine, or null (K-624). It holds for a machine that said what it is: one that never
+ * connected gets the check when it does, before the upload.
+ */
+export const siteProblem = ({ name, os }: Pick<PlaceCandidate, "name" | "os">) =>
+  os?.startsWith("win32")
+    ? `A Site runs at Cloudflare or on a Mac or Linux machine, and ${name} runs Windows. Choose another place for it.`
+    : null;
+
+/**
+ * The machines that can run a new app. A LAN app needs one that finished its join, and a Site no Windows machine. The deploy, its request, the page
  * and the answer all ask here, so nobody can pick a machine that the deploy then refuses.
  */
 export const fittingPlaces = (
   graph: Graph,
-  { runsOn, lan }: { readonly runsOn?: RunOnTarget; readonly lan?: boolean },
+  { runsOn, lan, site }: { readonly runsOn?: RunOnTarget; readonly lan?: boolean; readonly site?: boolean },
   statusOf: (placeId: CardId) => PlaceRuntimeInfo,
 ): PlaceCandidate[] =>
-  matchingPlaces(graph, runsOn, statusOf).filter((place) => !lan || joinedMachine(graph, place.id));
+  matchingPlaces(graph, runsOn, statusOf).filter(
+    (place) => (!lan || joinedMachine(graph, place.id)) && (!site || siteProblem(place) === null),
+  );
 
 /** What to do when no machine fits. */
-export const addMachineText = (lan: boolean | undefined) =>
-  `Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}`;
+export const addMachineText = ({ lan, site }: { readonly lan?: boolean; readonly site?: boolean } = {}) =>
+  `Add one to those sets first.${lan ? " A LAN app needs a machine that finished its join." : ""}${site ? " A Site needs a Mac or Linux machine." : ""}`;
 
 // ── Deterministic app card IDs (matches all existing migrated v2 app cards) ──
 

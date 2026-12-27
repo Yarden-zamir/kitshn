@@ -387,6 +387,8 @@ import {
   type SiteOpAnswer,
   nextCronTime,
   grantRuns,
+  MAX_INPUT_DEPTH,
+  nestsDeeper,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -814,9 +816,12 @@ const unproven = (answer: ActiveSiteAnswer) =>
 const statusOf = (result: AnyOpResult) =>
   result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
 
+const nested = (value: unknown) => (nestsDeeper(value, MAX_INPUT_DEPTH) ? Option.none() : Option.some(value));
+const NO_JSON = `The body is not JSON, or it nests deeper than ${MAX_INPUT_DEPTH} levels.`;
+
 async function readJson(request: Request): Promise<Option.Option<unknown>> {
   try {
-    return Option.some(await request.json());
+    return nested(await request.json());
   } catch {
     return Option.none();
   }
@@ -825,7 +830,7 @@ async function readJson(request: Request): Promise<Option.Option<unknown>> {
 const parseJson = (text: string | null): Option.Option<unknown> => {
   if (text === null) return Option.none();
   try {
-    return Option.some(JSON.parse(text));
+    return nested(JSON.parse(text));
   } catch {
     return Option.none();
   }
@@ -6587,7 +6592,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Verified dispatch unavailable.");
       const hint = askHint(request);
       if (typeof hint === "string") return error(400, "invalid", hint);
-      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
       try {
         const actor = await operationSession(request, runtime, member);
@@ -6878,7 +6883,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
         if (unsized(request)) return error(411, "invalid", UNSIZED);
       }
-      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (automated) {
         const policy = automated.bindings.runtime;
         if (!policy || caller.plugin || caller.preview)

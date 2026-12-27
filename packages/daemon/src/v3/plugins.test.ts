@@ -17,6 +17,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
+import { DOOR_REFUSAL } from "@kitshn/core/client";
 import { bundleFiles, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
 import { execFileSync } from "node:child_process";
 import { setComposeContainment } from "./plugins/compose-release.ts";
@@ -728,8 +729,8 @@ describe("ports plugin (K-2005)", () => {
     const left = Number(/198\.51\.100\.4 timeout (\d+)ms/.exec(lastScript())![1]);
     expect(left).toBeGreaterThan(50_000);
     expect(left).toBeLessThanOrEqual(60_000);
-    await expect(open(there)).rejects.toThrow("needs a current use grant");
-    await expect(open(here, { ...owner, externalId: "sam@example.com" })).rejects.toThrow("use grant");
+    await expect(open(there)).rejects.toThrow(DOOR_REFUSAL);
+    await expect(open(here, { ...owner, externalId: "sam@example.com" })).rejects.toThrow(DOOR_REFUSAL);
     // A second address does not keep the first one open.
     approved([here, 60_000], [there, 90_000]);
     await open(there);

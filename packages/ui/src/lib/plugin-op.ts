@@ -192,7 +192,7 @@ const refusalText = (result: PluginOpRefusal) =>
   "askId" in result && "identityRequest" in result && result.identityRequest === true
     ? "This waits for an approval. It happens by itself after that, while this tab stays open."
     : "askId" in result
-      ? "This change waits for an approval. It runs once someone approves the request." +
+      ? "This change waits for an approval. Once somebody approved it, do the same again here." +
         (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
       : result.error.message;
 

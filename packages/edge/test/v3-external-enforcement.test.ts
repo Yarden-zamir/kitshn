@@ -381,7 +381,7 @@ it("requires a complete unprotected Wire for a named door", async () => {
       policy,
     );
     expect(currentProjection(sql)?.permits(ana, required, now)).toBe(false);
-    await expect(door()).rejects.toThrow("unprotected use");
+    await expect(door()).rejects.toThrow("a share that needs a passkey does not count");
     changeIdentity(
       storage,
       {
