@@ -183,16 +183,19 @@ export class Requests {
       );
       check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
       const holder = this.authority.holder?.(origin.caller);
+      // What a page asks for its visitor has places of its own (`askedTooOften`).
       const { full } = this.sql
         .exec<{ full: number }>(
           `SELECT
         EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND expires_at>?1 LIMIT 1 OFFSET ?2)
-        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND expires_at>?1 LIMIT 1 OFFSET ?4)
+        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND expires_at>?1
+          AND json_extract(frozen,'$.page') IS NULL LIMIT 1 OFFSET ?4) AND ?5 IS NULL
         AS full`,
           now,
           OPEN_REQUESTS - (holder ? 0 : FOR_PEOPLE) - (ask.op === "pause.set" ? 0 : FOR_A_PAUSE) - 1,
           origin.caller,
           ask.op === "pause.set" ? OPEN_FOR_ONE : OPEN_FOR_ONE - 1,
+          ask.page ?? null,
         )
         .one();
       allow(full === 0, { reason: "too-many-requests" });
@@ -217,6 +220,7 @@ export class Requests {
         paths,
         completion,
         startedBy,
+        page,
       } = ask;
       const frozen: FrozenAsk = {
         id,
@@ -230,6 +234,7 @@ export class Requests {
         paths,
         completion,
         ...(startedBy ? { startedBy } : {}),
+        ...(page === undefined ? {} : { page }),
         origin: exactOrigin(origin),
       };
       const review: Review = { ...frozen, rows, attempt, now, started: false };

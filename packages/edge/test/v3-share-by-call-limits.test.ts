@@ -290,3 +290,46 @@ scenario("a request of the map's editor stays with the editor, beside one of a c
   expect(await f.identity("kim", "sharing/status", { requestId })).toEqual({ state: "pending", parent });
   expect(wires(f, "jo")).toEqual([]);
 });
+
+for (const [who, name] of [
+  ["bot", "an agent"],
+  ["app1", "a connected app"],
+] as const)
+  scenario(`a share that ${name} asks for is one new request of the 60 in an hour`, async (f) => {
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "app1",
+      verifier: "oauth",
+      externalId: "client-1",
+      body: {},
+    } as never);
+    f.unshare();
+    f.shareAll([{ id: "own", targetId: "garden", targetKind: "room", who, requirements: TWO }]);
+    f.changed();
+    const send = (op: string, input: object) =>
+      who === "bot"
+        ? f.op(who, op, input)
+        : f.as({ memberId: who, verifier: "oauth", externalId: "client-1" }, op, input);
+    const share = (n: number) =>
+      send("wire.share", SHARE({ memberId: "kim" }, { endsAt: Date.now() + n * HOUR }));
+    const refused = {
+      ok: false,
+      error: { message: expect.stringContaining("60 new requests in the last hour") },
+    };
+    for (let n = 1; n < 60; n++) {
+      const { askId } = await share(n);
+      expect(askId, String(n)).toEqual(expect.any(String));
+      expect(await send("ask.cancel", { askId })).toMatchObject({ ok: true });
+    }
+    const last = SHARE({ memberId: "kim" });
+    const { askId } = await send("wire.share", last);
+    expect(askId).toEqual(expect.any(String));
+    // Sent again, it is the same request. Another one is one too many.
+    expect((await send("wire.share", last)).askId).toBe(askId);
+    expect(await share(61)).toMatchObject(refused);
+    // Its approvals still make the share, and the same call reads it.
+    for (const by of ["owner", "jo"]) await f.approve(by, askId);
+    await f.settle();
+    expect(f.sql.exec("SELECT id FROM wires WHERE who='kim'").toArray()).toHaveLength(1);
+    expect(await send("wire.share", last)).toMatchObject({ ok: true });
+  });

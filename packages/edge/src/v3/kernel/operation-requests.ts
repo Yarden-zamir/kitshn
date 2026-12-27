@@ -102,6 +102,7 @@ import {
   type Caller,
   type Gated,
   PAUSED_ASK_MESSAGE,
+  pageOf,
   peopleOf,
   refused,
 } from "./op.ts";
@@ -399,7 +400,7 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "login" | "onlyOn">> & {
+  Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton">> & {
     asItself?: true;
     noAsk?: boolean;
     repeats?: boolean;
@@ -616,6 +617,7 @@ export function gateSeveral(
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
+  const page = pageOf(caller);
   /** A request that the call found and that ended by it. */
   let ended: string | undefined;
   const begin = () =>
@@ -626,6 +628,7 @@ export function gateSeveral(
           // A deploy asks for its page as well: another live version is another request.
           argsHash: app ? fingerprint(call.hash, projection.review) : call.hash,
           ...(reference ? { command: reference } : {}),
+          ...(page === undefined ? {} : { page }),
         },
         hooks.parentId,
         caller.repeats || caller.ask?.repeats,
@@ -657,6 +660,11 @@ export function gateSeveral(
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
   if (outcome.state === "refused" && call.window) return null;
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
+  if (outcome.state === "often") {
+    const older = call.recipe ? openOfRecipe(sql, caller.memberId, call.recipe, "") : [];
+    for (const other of older) s.store.transactionSync(() => maintenance.stale(other));
+    throw refused(outcome.refusal);
+  }
   const { id, state } = outcome;
   const open = state === "ready" || state === "pending";
   const again = () => {
@@ -1250,19 +1258,25 @@ export async function requestStatus(
               RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
               { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
             ]
-          : view.endedByPause
-            ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
-            : view.disowned && view.state !== "consumed"
-              ? [
-                  STATUS.cancelled[0],
-                  "The person whose name this request has did not send it, so nothing ran.",
-                  STATUS.cancelled[2],
-                ]
-              : view.state === "stale" && view.why
-                ? [STATUS.stale[0], view.why, STATUS.stale[2]]
-                : code
-                  ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                  : STATUS[view.state];
+          : takenBackBy
+            ? [
+                STATUS.cancelled[0],
+                `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
+                STATUS.cancelled[2],
+              ]
+            : view.endedByPause
+              ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
+              : view.disowned && view.state !== "consumed"
+                ? [
+                    STATUS.cancelled[0],
+                    "The person whose name this request has did not send it, so nothing ran.",
+                    STATUS.cancelled[2],
+                  ]
+                : view.state === "stale" && view.why
+                  ? [STATUS.stale[0], view.why, STATUS.stale[2]]
+                  : code
+                    ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                    : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");

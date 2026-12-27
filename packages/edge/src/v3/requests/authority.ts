@@ -30,6 +30,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly paths: readonly string[];
     /** The login of the person who started it, kept apart from the attempt to verify. */
     readonly startedBy?: StartedBy;
+    /** The Site whose page asked for its visitor. Those have places of their own (`askedTooOften`). */
+    readonly page?: string;
     /**
      * Who had the Member of the caller then (`Sessions.holder`). An older request has none, and so has one of a token or
      * a repository.
