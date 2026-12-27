@@ -2445,31 +2445,16 @@ export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardI
     switchedOnAt(sql),
   );
 
-/** The same for the first deploy of an app, which has no card yet: by its repository, or by its card in the request. */
-export const waitsForApp = (
-  sql: SqlStorage,
-  caller: MemberId,
-  op: string,
-  cardId: CardId,
-  app: string | undefined,
-): boolean =>
-  app === undefined
-    ? waitsFor(
-        sql,
-        "expires_at>? AND +caller=? AND +shape=? AND instr(spec,?)>0 AND +created_at<?",
-        caller,
-        op,
-        JSON.stringify(cardId),
-        switchedOnAt(sql),
-      )
-    : waitsFor(
-        sql,
-        "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=? AND +created_at<?",
-        caller,
-        op,
-        app,
-        switchedOnAt(sql),
-      );
+/** The same for the first deploy of an app by its repository, which has no card yet. */
+export const waitsForApp = (sql: SqlStorage, caller: MemberId, op: string, app: string): boolean =>
+  waitsFor(
+    sql,
+    "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=? AND +created_at<?",
+    caller,
+    op,
+    app,
+    switchedOnAt(sql),
+  );
 
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
 export const ordinaryWaits = (

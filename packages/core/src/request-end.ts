@@ -60,7 +60,8 @@ function endOf(request: Ended, now: number): string | null {
   if (state === "pending") return now >= request.expiresAt ? outcomes.expired : null;
   if (run) return runText(run);
   if (ran) {
-    const more = why ?? (ran === "refused" ? "The next call asks again." : undefined);
+    const first = state === "stale" ? "Something that it decides on changed first. " : "";
+    const more = why ?? (ran === "refused" ? first + "The next call asks again." : undefined);
     return [why && ran === "starts" ? "It could not start yet." : ends[ran], more].filter(Boolean).join(" ");
   }
   if (takenBackBy) return `${takenBackBy} took it back, so nothing happened.`;

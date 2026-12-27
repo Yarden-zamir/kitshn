@@ -302,7 +302,7 @@ export function runtimeRequests(
                   ...view,
                   ...names(view),
                   ...requestRun(s.sql, view),
-                  ...requestCommand(s.sql, id),
+                  ...requestCommand(s.sql, id, view.state),
                   ...takenBack(s.sql, actor.member as MemberId, id, s.now()),
                   ...(view.login
                     ? {
@@ -356,7 +356,7 @@ export function runtimeRequests(
         if (!view) return null;
         return named({
           ...view,
-          ...requestCommand(still.sql, id),
+          ...requestCommand(still.sql, id, view.state),
           ...takenBack(still.sql, memberId, id, s.now()),
         });
       };

@@ -1176,6 +1176,8 @@ export function pressed(sql: SqlStorage, id: string): Pick<RequestView, "ran" | 
 export function requestCommand(
   sql: SqlStorage,
   id: string,
+  /** How it stands for its reader. One that ended starts nothing any more, also if its next try is still noted. */
+  state?: RequestView["state"],
 ): Pick<RequestView, "command" | "intent" | "ran" | "why" | "code"> & Pick<Hides, "typed"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
@@ -1189,12 +1191,15 @@ export function requestCommand(
       )
       .toArray().length > 0;
   const restart = stored?.start && !stored.job && !cancelled() ? restartOf(sql, id) : undefined;
-  const press = stored && !cancelled() ? pressed(sql, id) : null;
-  const why = restart?.why ?? press?.why ?? stored?.why;
+  const over = state === "stale" || state === "expired" || state === "denied";
+  const last = stored && !cancelled() ? pressed(sql, id) : null;
+  const press = over && last?.ran === "starts" ? null : last;
+  const starts = !over && restart?.due !== undefined;
+  const why = (over && restart?.due !== undefined ? null : restart?.why) ?? press?.why ?? stored?.why;
   const ran = stored?.job
     ? howItRan(sql, stored.job)
     : restart
-      ? restart.due
+      ? starts
         ? "starts"
         : "refused"
       : (press?.ran ?? (why ? "refused" : null));
@@ -1228,7 +1233,7 @@ export async function requestStatus(
   const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
   if (!page) return null;
   const graph = loadGraph(sessions.sql);
-  const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id);
+  const { code, why: ended, typed = [] } = requestCommand(sessions.sql, id, page.state);
   const view = shownRequest(graph, viewer, sessions.now())({ ...page, typed, ...(ended && { why: ended }) });
   const { op, text, effects, expiresAt } = view;
   const { start, job, made } = operationReference(sessions.sql, id)!;

@@ -106,6 +106,7 @@ import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import {
   askableVerdict,
   commit,
+  ordinaryWaits,
   pickApprover,
   waitsForApp,
   spendApproval,
@@ -1437,11 +1438,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           };
           /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
-          const asksOne = () =>
+          const asksOne = async () =>
             ruleWith(caller.passkey ?? false).verdict !== "run" &&
             ruleWith(false).verdict === "ask" &&
             // Another push of the app names another recipe, and its older request would stay open beside this one.
-            !waitsForApp(sql, caller.memberId, ENSURE_OP, cardId, app?.key);
+            // Only the request of a repository names its app. Anybody else finds it by the exact call.
+            !(app
+              ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
+              : ordinaryWaits(sql, caller, {
+                  op: ENSURE_OP,
+                  hash: await askBinding(await config.askKey(), text, bind),
+                }));
           /** The people whom the rest asks, if it is one person or a group of whom each can give the zones and a machine. */
           const giver = () => {
             const asked = requirements.filter(
@@ -1458,7 +1465,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return zoneNeeds.every(has) && place ? may : null;
           };
           const enough = oneIsEnough();
-          const gives = enough && several && asksOne() ? giver() : null;
+          const gives = enough && several && (await asksOne()) ? giver() : null;
           const one = gives !== null;
           const combined = enough
             ? one

@@ -3,7 +3,8 @@ import { describe, expect } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { getAsk, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, type Fixture, DAY, HOUR, approval, scenario } from "./two-approvals.ts";
+import { requestEnd } from "@kitshn/core/client";
+import { type Answer, type Fixture, DAY, HOUR, TWO, approval, machineOf, scenario } from "./two-approvals.ts";
 
 const turn = (f: Fixture, on: boolean) => {
   putMeta(
@@ -162,3 +163,36 @@ scenario("a look opens these reads for an hour, for its caller and its Card only
   f.advance(2000);
   expect(await read()).toMatchObject({ ok: false, askId: expect.any(String) });
 });
+
+for (const [way, requirements] of [
+  ["one approver", [approval("owner")]],
+  ["several", TWO],
+] as const)
+  scenario(
+    `${way}: a command whose share goes while it waits for its machine says that it ended`,
+    async (f) => {
+      machineOf(f);
+      f.share(requirements, { who: "kim" });
+      f.changed();
+      const { askId } = await f.own("kim", "action.run", { cardId: "tool", action: "x", detach: true });
+      f.sites.offline = true;
+      for (const each of requirements) await f.approve(each.memberId, askId!);
+      await f.settle();
+      const says = async () => {
+        const page = (await f.view("owner", askId!))!;
+        return [requestEnd(page, Date.now()), (await f.own("kim", "ask.read", { askId })).data.next];
+      };
+      expect((await says())[0]).toMatch(/^It could not start yet\. Its machine is offline\./);
+      f.unshare();
+      f.changed();
+      const over = [
+        "Everybody approved, but it could not start. Something that it decides on changed first. The next call asks again.",
+        expect.stringContaining("Something that this request decides on changed"),
+      ];
+      expect(await says()).toEqual(over);
+      // The next try finds out the same.
+      f.advance(120_000);
+      await f.settle();
+      expect(await says()).toEqual(over);
+    },
+  );

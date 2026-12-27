@@ -279,6 +279,8 @@ export function buildWirePolicy(
       if (++visits > 4096) return best ?? fallback ?? { verdict: "refuse", reason: "search-limit" };
       indices[depth] = indices[depth]! + 1;
       const prefix = [...selected, path];
+      // More shares only add people, so nothing that starts like this can ask fewer than the best one.
+      if (best && unionRequirements(prefix.flatMap(({ rows }) => rows)).length >= best.rows.length) continue;
       if (prefix.length < candidates.length) {
         if (decide(prefix, true)) selected.push(path);
         continue;

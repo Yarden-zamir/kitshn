@@ -171,6 +171,55 @@ describe("a passkey that is enough", () => {
   });
 });
 
+scenario("whoever the shares ask for everything comes before somebody who would lend a part", async (f) => {
+  // Set 2123 of the random ones. The owner was asked, for two parts, and lent the machine. One yes is enough in both.
+  machines(f, "box");
+  f.unshare();
+  f.grant("kitshn", "bot", { id: "all", asks: "jo" });
+  f.grant("zone-example_com", "bot", { id: "zone", targetKind: "card", asks: "owner" });
+  f.grant("garden", "bot", { id: "room", asks: "owner" });
+  f.grant("kitshn", "jo", { id: "jo" });
+  turn(f, true);
+  const asked = await ensure(f, "compose", ZONE);
+  expect(await sees(f, asked.askId)).toEqual(["jo"]);
+  expect(await yes(f, "jo", asked.askId)).toMatchObject({ ok: true });
+  expect(await ensure(f, "compose", ZONE)).toMatchObject({ ok: true, data: { created: true } });
+});
+
+describe("a new app that somebody asked for before the start", () => {
+  const CALLS: Record<string, object> = {
+    "with nothing else": {},
+    "with a share": { suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] } },
+    "with an address": ZONE,
+  };
+  for (const who of ["bot", "kim"])
+    for (const [what, more] of Object.entries(CALLS))
+      for (const approved of [false, true])
+        scenario(`${who}, ${what}: ${approved ? "goes on" : "is the same request"}`, async (f) => {
+          f.unshare();
+          f.grant("garden", who, { asks: "owner" });
+          turn(f, false);
+          const { askId } = await ensure(f, "site", more, who);
+          if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+          f.advance(1000);
+          turn(f, true);
+          const again = await ensure(f, "site", more, who);
+          if (approved) expect(again).toMatchObject({ ok: true, data: { created: true } });
+          else expect([again.askId, again.identityRequest]).toEqual([askId, undefined]);
+        });
+  scenario("another app asks for itself", async (f) => {
+    f.unshare();
+    f.grant("garden", "bot", { asks: "owner" });
+    turn(f, false);
+    await ensure(f);
+    f.advance(1000);
+    turn(f, true);
+    expect(await ensure(f, "site", { cardId: "other", key: "other" })).toMatchObject({
+      identityRequest: true,
+    });
+  });
+});
+
 describe("a request from before, and a newer push", () => {
   const TWO_FILES = { "index.html": "two" };
   const worker = async (f: Fixture, id: string, files = FILES) =>
