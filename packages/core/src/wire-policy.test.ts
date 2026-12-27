@@ -14,7 +14,6 @@ import {
   preservesRequirements,
   requirementKey,
   supportsVerification,
-  verificationExpiry,
   unionRequirements,
   type VerificationRow,
   type WireRequirement,
@@ -202,20 +201,10 @@ describe("Wire conditions", () => {
     ])
       expect(() => parseWireRequirements(bad)).toThrow();
   });
-  it("caps Access at its signed expiry and every-time at the action", () => {
-    const proof = { validUntil: 601000, freshForAction: false };
-    expect(verificationExpiry(verify(), access, 600000, proof, 1000)).toBe(601000);
-    expect(verificationExpiry(verify(), access, 600000, proof, 601000)).toBeNull();
-    expect(verificationExpiry(verify(), access, 600000, proof, 999)).toBeNull();
+  it("takes an Access login only with confirmed bounds and for a window that it can prove", () => {
+    expect(supportsVerification(verify(), access, 600000)).toBe(true);
     expect(supportsVerification(verify(), { ...access, boundsConfirmed: false }, 600000)).toBe(false);
     for (const age of [0, 60000]) expect(supportsVerification(verify(age), access, 600000)).toBe(false);
-    expect(verificationExpiry(verify(60000), device, 0, proof, 1000)).toBeNull();
-    const timed = { ...proof, verifiedAt: 1000 };
-    expect(verificationExpiry(verify(60000), device, 0, timed, 999)).toBeNull();
-    expect(verificationExpiry(verify(60000), device, 0, timed, 60999)).toBe(61000);
-    expect(verificationExpiry(verify(60000), device, 0, timed, 61000)).toBeNull();
-    expect(verificationExpiry(verify(0), device, 0, timed, 1000)).toBeNull();
-    expect(verificationExpiry(verify(0), device, 0, { ...timed, freshForAction: true }, 1000)).toBe(601000);
   });
   it("matches distinct restrictions structurally and discharges only verified rows", () => {
     const held = explicit(approval("team"), check, verify());

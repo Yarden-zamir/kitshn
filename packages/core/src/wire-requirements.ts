@@ -196,33 +196,6 @@ export function ordinaryConditions(wire: WireConditions, defaultAgeMs: number) {
   return { asks, needsPasskey, ...(self ? {} : { self }) };
 }
 
-/** The adapter verifies trust, scope, subject, session, revocation and token validity first.
- * validUntil is the earliest absolute expiry across those checks. No JWT issuance-time fallback. */
-export function verificationExpiry(
-  row: VerificationRow,
-  method: VerificationMethod,
-  defaultAgeMs: number,
-  proof: { validUntil: number; verifiedAt?: number; freshForAction: boolean },
-  now: number,
-): number | null {
-  if (
-    !supportsVerification(row, method, defaultAgeMs) ||
-    !Number.isSafeInteger(now) ||
-    now < 0 ||
-    !Number.isSafeInteger(proof.validUntil) ||
-    proof.validUntil <= now
-  )
-    return null;
-  if (method.assurance === "access-session")
-    return proof.validUntil <= now + ACCESS_WINDOW_MS ? proof.validUntil : null;
-  const at = proof.verifiedAt;
-  if (at === undefined || !Number.isSafeInteger(at) || at < 0 || at > now) return null;
-  const window = row.maxAgeMs ?? defaultAgeMs;
-  if (window === 0) return proof.freshForAction ? proof.validUntil : null;
-  const end = Math.min(at + window, proof.validUntil);
-  return end > now ? end : null;
-}
-
 /** Augmenting paths allow an earlier choice to move when a later row has only one candidate. */
 export function distinctAssignment<T>(choices: readonly (readonly T[])[]): boolean {
   const owners = new Map<T, number>();

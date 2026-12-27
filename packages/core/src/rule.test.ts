@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess } from "./compile.ts";
 import { buildGraph } from "./build.ts";
-import { KITSHN_ROOM_ID, type Level, type Wire } from "./model.ts";
+import { KITSHN_ROOM_ID, type Level, type MemberId, type Target, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
+  evaluateProxyTokenRule,
   evaluateRule,
   evaluateWireSet,
   kernelRequirements,
@@ -12,7 +13,7 @@ import {
   type Requirement,
   type WireGrant,
 } from "./rule.ts";
-import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
+import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world, type WireOptions } from "./testkit.ts";
 
 const need = (
   target: ReturnType<typeof onCard>,
@@ -165,6 +166,76 @@ describe("evaluateRule", () => {
   });
 });
 
+describe("a caller that only its own route can check", () => {
+  const token = leaf("token", "proxy_token");
+
+  it("lets a token call the proxy only through a direct Wire for exactly that, which ends", () => {
+    const exact = { level: "use", ops: ["proxy.call"], endsAt: 100 } as const;
+    const calls = (change: WireOptions, target: Target = onCard("app"), who = "token") =>
+      evaluateProxyTokenRule(
+        buildGraph(world([wire("w", target, who, { ...exact, ...change })], { members: [token] })),
+        M(who),
+        C("app"),
+        50,
+      );
+    expect(calls({})).toBe(true);
+    const refused: Record<string, boolean> = {
+      "asks somebody": calls({ asks: "alice" }),
+      "needs a passkey": calls({ needsPasskey: true }),
+      "has no end": calls({ endsAt: null }),
+      ended: calls({ endsAt: 50 }),
+      "a lower level": calls({ level: "view" }),
+      "a higher level": calls({ level: "control" }),
+      "every op": calls({ ops: null }),
+      "another op": calls({ ops: ["proxy.*"] }),
+      "one more op": calls({ ops: ["proxy.call", "files.read"] }),
+      "another card": calls({}, onCard("doc")),
+      "its Room": calls({}, onRoom("proj")),
+      "a person": calls({}, onCard("app"), "alice"),
+      "a service token": calls({}, onCard("app"), "ci"),
+    };
+    expect(Object.entries(refused).filter(([, runs]) => runs)).toEqual([]);
+  });
+
+  const doc = [need(onCard("doc"), "use")];
+  const graph = buildGraph(
+    world(
+      [
+        wire("own", onCard("doc"), "token", { level: "control" }),
+        wire("all", onCard("doc"), "everyone", { level: "control" }),
+        wire("alice", onCard("doc"), "alice", { level: "control" }),
+      ],
+      { members: [token] },
+    ),
+  );
+
+  it("runs nothing else for it, and tells it nothing about the Wires of others", () => {
+    for (const passkey of [false, true])
+      expect(evaluateRule(graph, { caller: token.id, passkey, requirements: doc }, 0)).toEqual({
+        verdict: "refuse",
+        reason: "missing",
+        missing: [{ requirement: doc[0], conferredBy: [] }],
+        passkeyHelps: false,
+      });
+  });
+
+  it("takes no answer to a request of it", () => {
+    const answer = (caller: MemberId) =>
+      evaluateAnswer(
+        graph,
+        {
+          approver: M("alice"),
+          passkey: true,
+          ask: { caller, passkey: false, approverId: M("alice"), requirements: doc },
+          grant: null,
+        },
+        0,
+      );
+    expect(answer(M("ci"))).toEqual({ verdict: "run" });
+    expect(answer(token.id)).toMatchObject({ verdict: "refuse", reason: "missing" });
+  });
+});
+
 describe("evaluateAnswer", () => {
   const ask = {
     caller: M("ci"),
@@ -295,6 +366,13 @@ describe("evaluateWireSet", () => {
     expect(set_([execOnly], "ci", { ...full, ...onCard("box"), ops: ["*"] })).toBe("refuse");
     const runOnly = wire("r", onCard("box"), "agents", { level: "control", ops: ["exec.run"] });
     expect(set_([runOnly], "ci", { ...full, ...onCard("box"), ops: ["exec.*"] })).toBe("refuse");
+  });
+
+  it("refuses a Wire with combined requirements, which only combined approvals can compare", () => {
+    const owner = wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" });
+    expect(set_([owner], "alice", full)).toBe("run");
+    const combined = { ...full, requirements: [] };
+    expect(set_([owner], "alice", combined)).toBe("refuse");
   });
 
   it("refuses a level above the caller's", () => {

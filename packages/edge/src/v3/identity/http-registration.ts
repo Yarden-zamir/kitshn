@@ -1,4 +1,4 @@
-import { escapeHtml } from "../kernel/html.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 import { issue, pending, type Attempt, type Challenge, type Purpose } from "./challenge.ts";
 import {
   bindNative,

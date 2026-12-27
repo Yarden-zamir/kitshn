@@ -2,6 +2,7 @@
 // that names one subject of one local plugin, such as `t3:thread-abc`. The Worker then treats the call as the leaf
 // `(place, "<placeId>/<plugin>:<subject>")`. That leaf never inherits the grants of the machine's own place leaf.
 // Pure: the daemon and the Worker both import this file.
+import { base64url, unbase64url } from "./base64.ts";
 import { signText, verifyText, type MachinePrivateKey } from "./machine.ts";
 
 /** The header that carries an attestation on `/op/*`, `/mcp`, `/proxy/*` and local `plugins.sock` `check`. */
@@ -149,14 +150,6 @@ export const attestedGroupName = (placeId: string, plugin: string, group: string
 export const attestedExternalId = (placeId: string, plugin: string, subject: string) =>
   `${placeId}/${plugin}:${subject}`;
 
-const toBase64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-const fromBase64url = (text: string) =>
-  Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-
 /** The domain prefix of each token kind keeps a connect or forward signature, or another token, from passing as one. */
 const ATTEST_DOMAIN = "kitshn-attest-v1";
 const PLUGIN_CALL_DOMAIN = "kitshn-plugin-call-v1";
@@ -164,7 +157,7 @@ const CARD_CALL_DOMAIN = "kitshn-card-call-v1";
 
 /** `<base64url JSON payload>.<signature of the domain and the payload>`. */
 async function signToken(key: MachinePrivateKey, domain: string, payload: object): Promise<string> {
-  const body = toBase64url(new TextEncoder().encode(JSON.stringify(payload)));
+  const body = base64url(new TextEncoder().encode(JSON.stringify(payload)));
   return `${body}.${await signText(key, `${domain}\n${body}`)}`;
 }
 
@@ -185,9 +178,7 @@ async function openToken<P extends { readonly placeId: string }>(
   const body = token.slice(0, dot);
   let value: unknown;
   try {
-    value = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(fromBase64url(body)),
-    );
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(unbase64url(body)));
   } catch {
     return { ok: false, reason: "the token is not base64url JSON" };
   }

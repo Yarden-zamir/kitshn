@@ -50,6 +50,16 @@ describe("external Wire projection", () => {
     });
     expect(p.doors(id, 0, "off")).toMatchObject({ openToAll: false, people: [] });
   });
+  it("needs no door on a card that everyone views, and opens the others for persons only", () => {
+    const open = project([wire("all", onCard(id), "everyone")]);
+    expect(open.doors(id, 0, "off")).toEqual({ cardId: id, openToAll: true });
+    const own = project(["alice", "ci"].map((who) => wire(who, onCard(id), who, { level: "use" })));
+    expect(own.doors(id, 0, "off")).toEqual({
+      cardId: id,
+      openToAll: false,
+      people: [{ leafId: "alice", externalId: "person:alice" }],
+    });
+  });
   it("distinguishes legacy flags, explicit overrides and live inheritance", () => {
     const wires = [
       wire("old", onCard(id), "alice", { needsPasskey: true }),

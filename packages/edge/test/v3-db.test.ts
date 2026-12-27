@@ -1,13 +1,7 @@
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
-import {
-  memberGeneration,
-  changeIdentity,
-  identitySnapshot,
-  prepareIdentityRestore,
-  toPolicyWire,
-} from "../src/v3/db/identity-store.ts";
+import { memberGeneration, changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
 
 import type { MemberId, WireId } from "@kitshn/core/client";
@@ -18,8 +12,7 @@ import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type CardId } from
 import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards, restorePoints } from "../src/v3/kernel/backup.ts";
 import { placements } from "../src/v3/kernel/workload-placement.ts";
-import { buildWirePolicy } from "@kitshn/core/client";
-import { loadGraph, omittedWires, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
+import { loadGraph, omittedWires } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
@@ -2213,8 +2206,6 @@ describe("Identity reader and activation", () => {
       expect(restored).toHaveLength(32);
       expect([before, remapped]).not.toContain(restored);
       expect(JSON.stringify(copiedRows(sql))).not.toContain(restored);
-      prepareIdentityRestore(storage, { confirmTrust: () => true, ownerViable: () => true });
-      expect(memberGeneration(sql, "ana")).not.toBe(restored);
     }));
 
   it("knows no time for a value from before an update, and one for each value after it", () =>
@@ -2278,7 +2269,7 @@ describe("Identity reader and activation", () => {
     sql.exec("INSERT INTO request_receipts VALUES ('private-parent','committed')");
   }
 
-  it("round trips durable conditions on a separate copy, clearing private authority before review", async () => {
+  it("round trips durable conditions on a separate copy, without private authority", async () => {
     const recoverable = {
       ...owner,
       requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 600000 }],
@@ -2336,42 +2327,9 @@ describe("Identity reader and activation", () => {
           );
         }
       }
-      privateRows(sql);
-      const before = identitySnapshot(sql);
-      const confirmTrust = () => true;
-      const ownerViable = (candidate: ReturnType<typeof identitySnapshot>, boundsConfirmed = false) =>
-        buildWirePolicy(
-          {
-            rooms: candidate.rooms.map(toRoom),
-            cards: candidate.cards.map(toCard),
-            members: candidate.members.map((m) =>
-              toMember(m, candidate.edges.get(m.id)?.map((e) => e.member_id) ?? []),
-            ),
-            wires: candidate.wires.map(toPolicyWire),
-          },
-          {
-            defaultAgeMs: candidate.trust.defaultAgeMs,
-            methods: () => [{ id: "access-passkey", assurance: "access-session", boundsConfirmed }],
-          },
-        ).checkK105(NOW).ok;
-      expect(() => prepareIdentityRestore(storage, { confirmTrust: () => false, ownerViable })).toThrow(
-        "refused",
-      );
-      expect(() => prepareIdentityRestore(storage, { confirmTrust, ownerViable })).toThrow("refused");
-      expect(identitySnapshot(sql)).toEqual(before);
-      for (const name of PRIVATE_IDENTITY_TABLES)
-        expect(sql.exec("SELECT * FROM " + name).toArray()).toHaveLength(1);
-      const restored = prepareIdentityRestore(storage, {
-        confirmTrust,
-        ownerViable: (candidate) => {
-          for (const name of PRIVATE_IDENTITY_TABLES)
-            expect(sql.exec("SELECT * FROM " + name).toArray()).toEqual([]);
-          return ownerViable(candidate, true);
-        },
-      });
-      expect(restored.wires).toContainEqual(recoverable);
-      expect(restored.trust).toMatchObject(trust);
-      expect(restored.trust.revision).not.toBe(before.trust.revision);
+      const back = identitySnapshot(sql);
+      expect(back.wires).toContainEqual(recoverable);
+      expect(back.trust).toMatchObject(trust);
       expect(() => migrateV3(storage, V3_SCHEMA_VERSION)).toThrow();
       expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
     });

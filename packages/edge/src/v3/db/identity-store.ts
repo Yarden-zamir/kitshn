@@ -13,15 +13,8 @@ import {
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { storageKey } from "./cost.ts";
 import {
-  IDENTITY_SWITCH_KEY,
-  PRIVATE_IDENTITY_TABLES,
-  PROJECTION_DRAIN_KEY,
-  SHARING_SYNC_KEY,
-} from "./identity-migration.ts";
-import {
   deleteMember,
   putWire,
-  deleteMeta,
   dropGuestsWithoutShare,
   getMeta,
   identityEnabled,
@@ -127,8 +120,6 @@ export function identitySnapshot(sql: SqlStorage): Snapshot {
   return next;
 }
 
-type Review = (snapshot: Snapshot) => boolean;
-
 /** A proxy token is nothing but its Wire, so the last one retires it. */
 function retireCredential(sql: SqlStorage, before: Snapshot, who: string) {
   const member = before.members.find((m) => m.id === who);
@@ -204,29 +195,5 @@ export function changeIdentity(
     const after = identitySnapshot(sql);
     if (policy.authorize(before, after) !== true) throw new Error("Identity change refused");
     return after;
-  });
-}
-
-/** Only on an isolated restore candidate. Reconfirm every pin against current revocations
- * and check owner viability without enrolled keys before allowing cutover. */
-export function prepareIdentityRestore(
-  storage: Storage,
-  review: { confirmTrust: Review; ownerViable: Review },
-) {
-  const sql = storage.sql;
-  return storage.transactionSync(() => {
-    if (!identityEnabled(sql)) throw new Error("Identity schema required");
-    for (const table of PRIVATE_IDENTITY_TABLES) sql.exec("DELETE FROM " + table);
-    deleteMeta(sql, IDENTITY_SWITCH_KEY);
-    deleteMeta(sql, PROJECTION_DRAIN_KEY);
-    deleteMeta(sql, SHARING_SYNC_KEY);
-    sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");
-    sql.exec("DELETE FROM asks");
-    sql.exec("DELETE FROM command_receipts WHERE scope GLOB 'ask:*'");
-    sql.exec("UPDATE trust_settings SET revision=hex(randomblob(16)) WHERE id=1");
-    const candidate = identitySnapshot(sql);
-    if (review.confirmTrust(candidate) !== true || review.ownerViable(candidate) !== true)
-      throw new Error("Restore refused");
-    return candidate;
   });
 }

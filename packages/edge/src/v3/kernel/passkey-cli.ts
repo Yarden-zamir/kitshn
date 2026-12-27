@@ -7,7 +7,7 @@ import type { OpError, Verifier } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { sha256Hex } from "./asks.ts";
-import { escapeHtml } from "./html.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 import { PASSKEY_CLI_API_PATH, PASSKEY_CLI_PATH, PASSKEY_CLI_POLL_PATH } from "./router.ts";
 
 /**

@@ -358,16 +358,6 @@ function mapCards(rows: Pick<RawGraphRows, "cards" | "caps" | "links" | "tags">)
   );
 }
 
-export function listCards(sql: SqlStorage): readonly Card[] {
-  const { cards, caps, links, tags } = GRAPH_READS;
-  return mapCards({
-    cards: cards.rows(sql),
-    caps: caps.rows(sql),
-    links: links.rows(sql),
-    tags: tags.rows(sql),
-  });
-}
-
 /** Each relation by itself, because joining independent collections multiplies the rows. `of`: the tables it reads. */
 const GRAPH_READS = {
   members: {
