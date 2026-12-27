@@ -246,7 +246,7 @@ async function answer(
   path: string,
   passkey: boolean,
   token: string,
-  /** A command line from before it printed whole commands. A browser and Desktop always showed them. */
+  /** A command line from before it printed whole commands, or a program that does not say what it is. */
   old: boolean,
 ) {
   const { requests, sessions: s } = runtime;
