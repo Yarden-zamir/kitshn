@@ -29,6 +29,7 @@ const kernelTests = [
   "test/v3-live-updates.test.ts",
   "test/v3-passkey-pushes.test.ts",
   "test/v3-driver-move.test.ts",
+  "test/v3-cloudflare-waits.test.ts",
   "test/v3-publish.test.ts",
   "test/v3-release-says.test.ts",
   "test/v3-side-by-side.test.ts",

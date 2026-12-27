@@ -188,6 +188,7 @@ import {
   type UsageAnalyticsConfig,
   type UsageTag,
 } from "./usage.ts";
+import { hookClientKey, hookTokenSecret, pruneForgotten } from "./forgotten.ts";
 import * as store from "../db/store.ts";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
@@ -687,14 +688,6 @@ interface TabAttachment {
 const SSH_CA_SECRET = "ssh-ca";
 /** The name of the sealed Access service token of the session relay in the `secrets` table. */
 const RELAY_TOKEN_SECRET = "session-relay-token";
-/**
- * K-414: the name of the sealed hook token of one card in the `secrets` table. Sealed like the relay token, never in
- * `plugin_kv` or a copy of kitshn.
- */
-const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
-/** The `meta` key of the client id of `hookTokenSecret`. */
-const hookClientKey = (cardId: string) => `site-hook-client:${cardId}` as const;
-
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
@@ -8656,7 +8649,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         this.ctx.storage.transactionSync(() => {
           endOldStarts(this.ctx.storage.sql, now);
-          store.pruneHistory(this.ctx.storage.sql, now, () => prunePresses(this.ctx.storage.sql, now));
+          store.pruneHistory(this.ctx.storage.sql, now, () => {
+            prunePresses(this.ctx.storage.sql, now);
+            pruneForgotten(this.ctx.storage.sql, now);
+          });
         });
       } catch (error) {
         console.error("v3 History retention failed", error);
