@@ -544,6 +544,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         requests.create(
           {
             ...asked.ask,
+            ...(reserved?.spec.client ? { until: reserved.spec.client.expiresAt } : {}),
             ...(startedBy ? { startedBy } : {}),
             ...(call.page === undefined ? {} : { page: call.page }),
             expiresAt: now + ASK_TTL_MS,

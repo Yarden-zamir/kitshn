@@ -39,6 +39,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly holder?: string;
     /** Whom History lists it for (`history-index.ts`). A request of an older kitshn has none. */
     readonly audience?: string;
+    /** An app waits for it, and gives up then. After that it takes no place of its caller, and the sweep closes it. */
+    readonly until?: number;
     /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
     /** A Pause ended it before it ran. */
