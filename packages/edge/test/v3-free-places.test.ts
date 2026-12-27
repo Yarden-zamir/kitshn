@@ -231,8 +231,7 @@ describe("new requests in one hour", () => {
         expect(await press("Name 0")).toMatchObject({ askId: first.askId });
         expect(await press("Of another page", "shop")).toMatchObject(ASKED);
         expect(await press("Of somebody else", "site", "bot")).toMatchObject(ASKED);
-        const own = share === setUp ? 32 : 10;
-        for (let n = 0; n < own; n++) expect(await rename(f, "kim", "Name " + n)).toMatchObject(ASKED);
+        for (let n = 0; n < 32; n++) expect(await rename(f, "kim", "Name " + n)).toMatchObject(ASKED);
         expect(await rename(f, "kim", "One more")).toMatchObject({ ok: false, error: { code: "refused" } });
         // The page still has the places that it had, and one that is taken back is free again.
         await f.op("kim", "ask.cancel", { askId: first.askId });
