@@ -1044,14 +1044,20 @@ async function runUnshown(
         command ? { ...plugins, command } : plugins,
       );
     // The call that a verification was for uses it itself, also when it comes with its own ID alone.
-    if (identity)
+    if (identity && !identity.page)
       caller = {
         ...caller,
         ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
     const { result } = outcome;
-    if (identity?.login && !result.ok && "error" in result && result.error.code === "passkey") {
+    if (
+      identity?.login &&
+      !identity.page &&
+      !result.ok &&
+      "error" in result &&
+      result.error.code === "passkey"
+    ) {
       command?.finish(outcome);
       outcome = await verifyFirst(storage, caller, name, rawInput, plugins, identity, command, outcome, run);
     }
