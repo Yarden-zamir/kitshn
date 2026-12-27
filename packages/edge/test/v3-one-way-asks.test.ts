@@ -88,14 +88,20 @@ for (const on of [false, true])
       expect(await f.run("5", undefined, call)).toMatchObject({ ok: true });
     });
     scenario(
-      "a person with a passkey login, and no login of kitshn, reads the Jobs after the approval",
+      `a person with a passkey login, and no login of kitshn, ${on ? "hears that they need one" : "reads the Jobs after the approval"}`,
       async (f) => {
         start(f, on);
         f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
         f.changed();
         const read = () =>
           f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "jobs.list", { cardId: "app" });
-        expect(await yes(f, (await read()).askId)).toMatchObject({ ok: true });
+        const first = await read();
+        // On, no request can hold a passkey that no login names.
+        if (on) {
+          expect(first.error!.message).toContain("This program has no login of kitshn");
+          return expect(f.requests()).toEqual([]);
+        }
+        expect(await yes(f, first.askId)).toMatchObject({ ok: true });
         expect(await read()).toMatchObject({ ok: true });
       },
     );

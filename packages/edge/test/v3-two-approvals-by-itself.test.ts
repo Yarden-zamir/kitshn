@@ -4540,7 +4540,6 @@ describe("what the buttons of a Site keep to", () => {
   const shares: Record<string, object> = {
     "one approver": { asks: "jo" },
     "a passkey": { needsPasskey: true },
-    "a passkey and an approver": { asks: "jo", needsPasskey: true },
     "a limit in time": { endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "one approver and a limit in time": { asks: "jo", endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "only use": { level: "use" },
@@ -4584,6 +4583,17 @@ describe("what the buttons of a Site keep to", () => {
     for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
       await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
   };
+  scenario(
+    "a passkey and an approver: with the feature on, the deploy needs a login of kitshn",
+    async (f) => {
+      await ready(f);
+      await keys(f);
+      f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
+      f.changed();
+      expect(await deploys(f, recipes["button"]!, "one")).toContain("has no login of kitshn");
+      expect(f.requests()).toEqual([]);
+    },
+  );
   for (const [share, more] of Object.entries(shares))
     scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
       await ready(f);

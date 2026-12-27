@@ -99,9 +99,10 @@ describe("a change on the map, which confirms the passkey on its own page", () =
 });
 
 describe("a cookie that does not count, so the call has no login", () => {
-  /** As a call with no cookie at all: the page asks for the passkey, and no request opens. */
+  /** As a call with no cookie at all: kitshn says what is missing, and no request opens. */
   const plain = async (f: Fixture, answer: Answer & { status: number }) => {
-    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(answer.error!.message).toMatch(/^Th(is browser|is program) has no login of kitshn/);
     expect(f.requests()).toEqual([]);
   };
   scenario("of another person", async (f) => {

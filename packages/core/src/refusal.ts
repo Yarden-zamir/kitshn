@@ -249,6 +249,22 @@ const REASONS = {
     message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
     next: "Ask an owner for a share that needs one approval or none.",
   })),
+  "nothing-to-look-at": says(
+    "A look at this card does not open that, so nobody was asked.",
+    "Ask an owner for a share that needs no approval.",
+  ),
+  "no-live-logs": says(
+    "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
+    "Ask for a look at it instead. That opens its older lines for an hour.",
+  ),
+  "no-login-to-verify": own<{ readonly browser: boolean }>(({ browser }) => ({
+    message: browser
+      ? "This browser has no login of kitshn yet, and this needs an approval and your passkey together. Nobody was asked."
+      : "This program has no login of kitshn, and this needs an approval and your passkey together. Nobody was asked.",
+    next: browser
+      ? "Open the Inbox on the map, then try again."
+      : "Update kitshn on this computer, then run kitshn login.",
+  })),
   "share-asks-to-verify": says(
     "Your share here asks for a passkey, which only a person can give.",
     "Ask an owner for a share that needs only approvals, or none.",

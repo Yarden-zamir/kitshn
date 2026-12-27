@@ -845,6 +845,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: caller.memberId,
     passkey: caller.passkey ?? false,
     ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+    ...(caller.from ? { from: caller.from } : {}),
   });
   const runs = (
     graph: Graph,

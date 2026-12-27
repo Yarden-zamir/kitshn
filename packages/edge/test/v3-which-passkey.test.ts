@@ -60,26 +60,26 @@ describe("wire.set", () => {
   });
 });
 
-for (const [kind, row, made] of [
-  ["one kind", ONLY_CLOUDFLARE, { requirements: [ONLY_CLOUDFLARE] }],
-  ["any", ANY, { needsPasskey: true, asks: null }],
-] as const)
-  scenario(`an approval for a day keeps which passkey the share takes: ${kind}`, async (f) => {
-    const requirements = [approval("owner"), row];
-    f.shareAll([{ id: "kims", targetKind: "room", targetId: "garden", who: "kim", requirements }]);
-    f.changed();
-    const asked = await f.as(byPasskey(), "card.set_tags", { cardId: "app", tags: ["archived"] });
-    const day = { answer: "approve", duration: "24h", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...day })).toMatchObject({ ok: true });
-    f.changed();
-    expect(others(f)).toMatchObject([made]);
-    // It opens for the passkey, and the page of the request says that the share is there.
-    const again = await f.as(byPasskey(), "card.set_tags", { cardId: "app", tags: ["archived"] });
-    expect(again).toMatchObject({ ok: true });
-    const { data } = await f.op("owner", "ask.read", { askId: asked.askId });
-    expect(data.grants).toMatchObject({ active: [others(f)[0]!.id], changed: [] });
-    expect(await f.op("kim", "card.set_tags", { cardId: "app", tags: [] })).toMatchObject({ ok: false });
-  });
+// One that takes only one kind is no share of the old way, so nobody has such an approval.
+scenario("an approval for a day from before keeps that the share takes a passkey", async (f) => {
+  f.unshare();
+  f.grant("garden", "kim", { id: "kims", asks: "owner", needsPasskey: true });
+  f.flags.enabled = false;
+  f.changed();
+  const asked = await f.as(byPasskey(), "card.set_tags", { cardId: "app", tags: ["archived"] });
+  f.flags.enabled = true;
+  f.changed();
+  const day = { answer: "approve", duration: "24h", targetScope: "card", opScope: "op" };
+  expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...day })).toMatchObject({ ok: true });
+  f.changed();
+  expect(others(f)).toMatchObject([{ needsPasskey: true, asks: null }]);
+  // It opens for the passkey, and the page of the request says that the share is there.
+  const again = await f.as(byPasskey(), "card.set_tags", { cardId: "app", tags: ["archived"] });
+  expect(again).toMatchObject({ ok: true });
+  const { data } = await f.op("owner", "ask.read", { askId: asked.askId });
+  expect(data.grants).toMatchObject({ active: [others(f)[0]!.id], changed: [] });
+  expect(await f.op("kim", "card.set_tags", { cardId: "app", tags: [] })).toMatchObject({ ok: false });
+});
 
 for (const first of ["the approval", "the passkey"])
   scenario(`whoever only has to verify asks nobody else, with ${first} in the first share`, async (f) => {

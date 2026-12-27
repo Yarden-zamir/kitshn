@@ -6794,6 +6794,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
+      ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,

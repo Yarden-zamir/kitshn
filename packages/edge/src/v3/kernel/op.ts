@@ -528,6 +528,8 @@ export interface Caller {
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
    */
   readonly cause?: store.JobCause & Partial<ExecutionCause>;
+  /** Where a person sits: a browser, or the button of a Site. Else a program sent it. */
+  readonly from?: "browser" | "button";
   /** A subscription makes this call as its subscriber (`subscriberCaller`). */
   readonly subscriber?: true;
   /** `PluginCaller.ownRepoId`. */
@@ -565,6 +567,7 @@ const NARROWER = {
   cause: true,
   subscriber: true,
   ownRepoId: true,
+  from: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -2707,6 +2710,43 @@ const pageOfSeveral = (
     ? (call, rule) => several({ ...call, requirements: page.requirements!, lent: page.lent }, rule)
     : several;
 
+/**
+ * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more, except what
+ * `old-requests.ts` names. A request from before is still answered there.
+ */
+function asksNoOne(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "siteButton" | "from">,
+  call: Parameters<typeof requestedGrant>[0] & {
+    readonly op: string;
+    readonly hash: string;
+    readonly requirements: readonly Requirement[];
+    readonly askable?: readonly Requirement[];
+  },
+  now: number,
+): OpFailure | null {
+  if (!identitySwitchedOn(sql) || ordinaryWaits(sql, caller, call)) return null;
+  const verdict = (passkey: boolean) =>
+    askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey },
+      call.requirements,
+      call.askable ?? [],
+      now,
+      requestedGrant(call),
+    ).verdict;
+  // No request can hold the passkey of somebody whom no login names. A button of a Site is for its visitors.
+  if (verdict(false) !== "ask")
+    return verdict(true) === "ask" &&
+      isPerson(graph, caller.memberId) &&
+      !caller.siteButton &&
+      caller.from !== "button"
+      ? refused({ reason: "no-login-to-verify", browser: caller.from === "browser" })
+      : null;
+  return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
+}
+
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
   graph: Graph,
@@ -2922,6 +2962,18 @@ function decideCall(
         );
   if (gated) return gated;
   if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
+  const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
+  if (noOne) throw noOne;
+  // Each read asks with `card.look` (`lookFirst`), so what comes here is not part of it.
+  if (
+    rule.verdict === "ask" &&
+    isLook(call.op) &&
+    caller.oidcRunId === undefined &&
+    !notInPerson(caller) &&
+    identitySwitchedOn(storage.sql) &&
+    !ordinaryWaits(storage.sql, caller, call)
+  )
+    throw refused({ reason: "nothing-to-look-at" });
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -3242,6 +3294,7 @@ const pluginCaller = (
   ...(caller.login === undefined ? {} : { login: caller.login }),
   ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
   ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
+  ...(caller.siteButton ? { from: "button" as const } : caller.from ? { from: caller.from } : {}),
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
@@ -4346,6 +4399,11 @@ export function createAsk(
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
   if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
+  // An older request of this caller waits here, so a newer one goes here too, for a day.
+  const waited = ordinaryWaits(storage.sql, caller, { op: ask.op });
+  // A deploy and a connected app come here without `gate`.
+  const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
+  if (noOne) throw noOne;
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>
@@ -4537,7 +4595,7 @@ export function createAsk(
       endOver();
       result = store.createAsk(storage.sql, row, now);
     }
-    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller);
+    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller, waited);
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(
@@ -4671,7 +4729,13 @@ export async function gateDeployEnsure(
     memberId,
     passkey,
     passkeyAt,
-  }: { readonly memberId: MemberId; readonly passkey: boolean; readonly passkeyAt?: number },
+    from,
+  }: {
+    readonly memberId: MemberId;
+    readonly passkey: boolean;
+    readonly passkeyAt?: number;
+    readonly from?: Caller["from"];
+  },
   options: {
     readonly askKey: Uint8Array<ArrayBuffer>;
     readonly op: string;
@@ -4730,6 +4794,7 @@ export async function gateDeployEnsure(
     memberId,
     passkey,
     ...(passkeyAt === undefined ? {} : { passkeyAt }),
+    ...(from ? { from } : {}),
     preview: false,
     ask: {
       ...NO_ASK_HINT,

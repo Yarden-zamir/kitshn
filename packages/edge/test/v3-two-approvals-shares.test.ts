@@ -106,7 +106,10 @@ scenario("decides at the approval whether it makes the share, and says it when i
     asks: null,
     endsAt: null,
   };
+  // Only a request from before is of one person and a passkey login alone.
+  f.flags.enabled = false;
   const asked = await f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "wire.share", share);
+  f.flags.enabled = true;
   expect(asked.askId).toBeTruthy();
   // As a request from before combined approvals were turned on: its page promised that the approval makes the share.
   f.sql.exec("UPDATE asks SET spec=json_set(spec,'$.applies',json('true')) WHERE id=?", asked.askId!);

@@ -2,7 +2,16 @@
 // page, and a new app. The login that verified is the only one that goes on. `v3-client-grant` has the same for an app.
 import { describe, expect } from "vitest";
 import { putWire } from "../src/v3/db/store.ts";
-import { FILES, type Fixture, TWO, type Answer, approval, kimVerifies, scenario } from "./two-approvals.ts";
+import {
+  FILES,
+  type Fixture,
+  TWO,
+  type Answer,
+  approval,
+  byRun,
+  kimVerifies,
+  scenario,
+} from "./two-approvals.ts";
 import { manifestOf } from "./site.ts";
 
 const MINUTE = 60_000;
@@ -158,6 +167,16 @@ scenario("an approver whose own share needs a passkey verifies too", async (f) =
 });
 
 describe("somebody without a login", () => {
+  for (const share of Object.keys(SHARES))
+    byRun(`a repository, ${share}: hears at once that it does not go, and no request opens`, async (f) => {
+      SHARES[share]!(f, "shop");
+      f.changed();
+      const answer = await f.run("1");
+      expect(answer.ok).toBe(false);
+      expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
+      expect(f.requests()).toEqual([]);
+      expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    });
   for (const who of ["bot", "kim"])
     for (const share of Object.keys(SHARES))
       scenario(`${who}, ${share}: hears at once that it does not go, and no request opens`, async (f) => {

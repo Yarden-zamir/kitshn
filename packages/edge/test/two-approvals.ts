@@ -23,7 +23,7 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { getMeta, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -148,7 +148,9 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     },
     /** As an owner does it, so everything that reads the switch sees it too. */
     set enabled(next: boolean) {
-      if (next !== on) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: next ? "on" : "off" }));
+      const state = next ? "on" : "off";
+      const stored = JSON.parse(getMeta(sql, IDENTITY_SWITCH_KEY) ?? "{}") as { state?: string };
+      if (stored.state !== state) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
       on = next;
     },
   };
