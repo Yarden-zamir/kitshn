@@ -348,7 +348,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
         // The shares ask somebody else now, or those whom they ask can give all of it.
-        if (!asked || [...new Set(asked)].join() !== (who ?? "")) return null;
+        if (!asked) return null;
+        const people = [...new Set(asked)];
+        // Without one whom they ask alone, several can still give a part of it together.
+        if (who === null ? people.length === 1 : people.join() !== who) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
         if (instead.passes && scope.readers(caller, spec.requirements, s.now())?.length) return null;

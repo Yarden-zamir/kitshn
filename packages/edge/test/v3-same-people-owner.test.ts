@@ -182,7 +182,10 @@ async function round(
     if (old.ok !== now.ok) tell("OTHER RESULT", [old, now]);
     return { out, owner: false };
   }
-  if (!now.identityRequest) return { out: (tell("OLD REQUEST"), []), owner: false };
+  if (!now.identityRequest) {
+    tell("OLD REQUEST");
+    return { out, owner: false };
+  }
   const seen = await f.view("bot", now.askId).catch(() => null);
   void seen;
   const labels = JSON.parse(
@@ -214,7 +217,11 @@ async function round(
 const N = 150;
 const owners: Record<string, number> = { share: 0, app: 0 };
 describe.each(["share", "app"] as const)("random shares: %s", (kind) => {
-  for (let part = 0; part < N; part++)
+  // The last ones are rare: two people can give a part of a new app together, and nobody all of it.
+  for (const part of [
+    ...Array.from({ length: N }, (_, at) => at),
+    ...(kind === "app" ? [340, 370, 1166] : []),
+  ])
     scenario(`${kind} ${part}`, async (f) => {
       const w: World =
         kind === "share"

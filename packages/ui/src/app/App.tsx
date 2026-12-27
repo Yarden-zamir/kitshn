@@ -17,10 +17,8 @@ import {
   type ChangeId,
   type Graph,
   type KernelCall,
-  type Level,
   type MemberId,
   type RoomId,
-  type Target,
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
@@ -95,6 +93,8 @@ import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
+import { forgetDrafts } from "../lib/drafts.ts";
+import { onLateAnswer } from "../lib/map-requests.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
@@ -107,6 +107,7 @@ import { LookInside, insideOf } from "../rooms/LookInside.tsx";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
+import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
@@ -722,11 +723,8 @@ export function App({
     },
     [toMap],
   );
-  /** `+ Someone new…` of a Wire editor: the wizard starts with that target and level. */
-  const newMemberFor = useCallback(
-    (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
-    [],
-  );
+  /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
+  const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
     store.setNotice(message);
     void store.refresh();
@@ -808,8 +806,25 @@ export function App({
   const pauseMode = snapshot?.pauseMode ?? "off";
   /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
+  /** How a change ended whose dialog somebody left. It says more than the notice of the change itself, not than others. */
+  const [lateNotice, setLateNotice] = useState<string | null>(null);
+  const saysAll = typeof store.notice === "string" && lateNotice?.includes(store.notice);
+  const notice = saysAll ? lateNotice : (store.notice ?? lateNotice);
+  const { setNotice } = store;
+  useEffect(
+    () =>
+      onLateAnswer((text) => {
+        setNotice(null);
+        setLateNotice(text);
+      }),
+    [setNotice],
+  );
+  const closeNotice = () => {
+    setNotice(null);
+    setLateNotice(null);
+  };
   /** The Arrange toast shows: the Undo of the topbar takes that back first. */
-  const undoesArrange = arranged !== null && store.notice === null && topPending.undo === null;
+  const undoesArrange = arranged !== null && notice === null && topPending.undo === null;
   const undoLast = () => (undoesArrange ? undoArrange(arranged) : store.undo());
   const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
@@ -939,7 +954,22 @@ export function App({
     store.setNotice("Card icon updated.");
   }
 
+  const viewer = snapshot?.viewer;
+  useEffect(() => {
+    if (viewer !== undefined) forgetDrafts(viewer);
+  }, [viewer]);
+
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  /** The open card, while it is there. */
+  const seenCard = useRef<Card>(undefined);
+  useEffect(() => {
+    if (ready === null) return;
+    const gone = seenCard.current;
+    seenCard.current = card;
+    // Who deletes it here reads after this that an Undo brings it back.
+    if (card === undefined && gone?.id === openCard)
+      store.setNotice(`${cardFace(gone).title} is gone. Somebody deleted it, or you cannot see it any more.`);
+  }, [ready, card, openCard]);
   /** The Health list: its "Fix now" part is the number on the tab. */
   const health = useHealth({
     panels: source.panels,
@@ -1852,8 +1882,7 @@ export function App({
             store={store}
             devices={source.devices}
             initialKind={wizard.initialKind}
-            initialTarget={wizard.initialTarget}
-            initialLevel={wizard.initialLevel}
+            initialShare={wizard.initialShare}
             initialMemberIds={wizard.initialMemberIds}
             addToSetId={wizard.addToSetId}
             onOpenMachines={
@@ -2056,11 +2085,11 @@ export function App({
             </Toast>
           </ToastRegion>
         )}
-        {store.notice !== null && (
+        {notice !== null && (
           <ToastRegion>
             <Toast
               action={
-                typeof store.notice === "string" && store.notice.includes(PASSKEY_START_PATH)
+                typeof notice === "string" && notice.includes(PASSKEY_START_PATH)
                   ? {
                       label: "Confirm passkey",
                       onClick: () => {
@@ -2071,7 +2100,7 @@ export function App({
                         );
                       },
                     }
-                  : typeof store.notice === "string" && store.notice.startsWith(RELOAD_FAILED)
+                  : typeof notice === "string" && notice.startsWith(RELOAD_FAILED)
                     ? {
                         label: "Retry",
                         onClick: () => {
@@ -2081,12 +2110,12 @@ export function App({
                       }
                     : undefined
               }
-              onDismiss={() => store.setNotice(null)}
+              onDismiss={closeNotice}
             >
-              {typeof store.notice === "string" ? (
-                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              {typeof notice === "string" ? (
+                <EntityText text={notice} graph={ready} nav={entityNav} />
               ) : (
-                <UploadMessage notice={store.notice} />
+                <UploadMessage notice={notice} />
               )}
             </Toast>
           </ToastRegion>
@@ -2283,7 +2312,7 @@ interface CardPanelProps {
   readonly onAppRemoved: (cardId: CardId) => void;
   readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
-  readonly onNewMember: (target: Target, level: Level) => void;
+  readonly onNewMember: (share: NewShare) => void;
   readonly onClose: () => void;
 }
 

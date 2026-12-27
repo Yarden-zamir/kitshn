@@ -93,7 +93,7 @@ export function changedAnswer(
       deploy?.roomId,
       deploy?.missingRoom,
       sorted(suggestedWires(deploy?.wires ?? [])),
-      placeCriteria && { ...placeCriteria, lan: undefined },
+      placeCriteria && { ...placeCriteria, lan: undefined, site: undefined },
     ]);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);
@@ -297,7 +297,7 @@ export function newAppRefusal(
   { placeCriteria, what = "this new app" }: Pick<AskSpec, "placeCriteria"> & { readonly what?: string },
 ): string {
   const why = {
-    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run ${what}. ${addMachineText(placeCriteria?.lan)}`,
+    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run ${what}. ${addMachineText(placeCriteria)}`,
     named: `a Wire of this repository names an approver for ${what}, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.`,
     nobody: `no person here can say yes to everything that ${what} needs. An owner can check who controls the Room kitshn.`,
   }[reason];

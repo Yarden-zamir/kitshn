@@ -208,6 +208,13 @@ it("signs in the ordinary way once kitshn says that combined approvals are off",
   expect(await f.run(["login"])).toBe(0);
   expect(f.saved()?.identity).toBeUndefined();
   expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
+  // Another login changes nothing about that, so nobody is sent there again.
+  const later = fixture(off);
+  later.save(f.saved()!);
+  expect(await later.run(["requests"])).toBe(1);
+  expect(later.err).toEqual([
+    "kitshn: Combined approvals are off on this kitshn, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
+  ]);
 });
 describe("a login from before combined approvals", () => {
   const before = { ...tokens, identity: undefined } as unknown as LoginTokens;

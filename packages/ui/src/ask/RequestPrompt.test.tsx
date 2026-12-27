@@ -1,10 +1,10 @@
-import { line, type RequestView } from "@kitshn/core/client";
+import { endText, line, type RequestView } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { RequestPrompt, requestWords } from "./RequestPrompt.tsx";
+import { askedBy, RequestPrompt, requestWords, waitsFor } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -55,6 +55,7 @@ function fixture() {
     respond: vi.fn(async () => {}),
     verify: vi.fn(async () => {}),
     disown: vi.fn(async () => "Chrome on a Mac is signed out, and the request is closed."),
+    takeBack: vi.fn(async () => {}),
     reconnect: vi.fn(async () => {}),
     subscribe: (fn: () => void) => {
       invalidate = fn;
@@ -63,6 +64,100 @@ function fixture() {
   };
   return { source, refresh: () => act(async () => invalidate()) };
 }
+
+const own: RequestView = {
+  ...request,
+  caller: account.member,
+  originDevice: null,
+  rows: [{ ...approval, label: "Robin", actions: [], nonce: null }],
+};
+
+it("takes a request back for the one who asked, at once while nobody approved", async () => {
+  const { source } = fixture();
+  source.load.mockResolvedValueOnce({ ...account, requests: [own] });
+  source.load.mockResolvedValue({ ...account, requests: [{ ...own, state: "cancelled" }] });
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Take back");
+  click("Take back");
+  await screen.findByText("It was taken back, so nothing happened.");
+  expect(source.takeBack).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("tells the one who asked to do it again, once everybody approved", async () => {
+  const { source } = fixture();
+  const decision = { headline: null, lines: [], undo: "history" as const, access: null };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...own, decision, state: "ready" }] });
+  render(<RequestInbox source={source} opened="one" />);
+  expect(await screen.findByText("Everybody approved. Do the same again on the map.")).toBeTruthy();
+  expect(screen.queryByText("Access time not stated")).toBeNull();
+});
+
+it("says why a request was not taken back, and keeps the button", async () => {
+  const { source } = fixture();
+  source.load.mockResolvedValue({ ...account, requests: [own] });
+  source.takeBack.mockRejectedValue(new Error("It started already."));
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Take back");
+  click("Take back");
+  expect((await screen.findByRole("alert")).textContent).toBe("It started already.");
+  await enabled("Take back");
+});
+
+it("offers to take back only to the one who asked, and only what did not run", async () => {
+  const shows = async (view: RequestView) => {
+    const { source } = fixture();
+    source.load.mockResolvedValue({ ...account, requests: [view] });
+    const { unmount } = render(<RequestInbox source={source} opened="one" />);
+    await waitFor(() => expect(document.querySelector(".decision")).toBeTruthy());
+    const shown = screen.queryByRole("button", { name: "Take back" }) !== null;
+    unmount();
+    return shown;
+  };
+  expect(await shows(request)).toBe(false);
+  expect(await shows(own)).toBe(true);
+  expect(await shows({ ...own, state: "ready" })).toBe(true);
+  expect(await shows({ ...own, state: "ready", ran: "runs" })).toBe(false);
+  expect(await shows({ ...own, state: "consumed" })).toBe(false);
+  expect(await shows({ ...own, state: "consumed", code: "open" })).toBe(true);
+  expect(await shows({ ...own, state: "consumed", code: "used" })).toBe(false);
+});
+
+it("lists only what a person asked and still waits for, and says where to send it again", () => {
+  const now = Date.now();
+  const listed = (view: RequestView) => askedBy(account.member, [view], now).length === 1;
+  expect(listed(own)).toBe(true);
+  expect(listed(request)).toBe(false);
+  expect(listed({ ...own, rows: [{ ...approval, kind: "verification", actions: ["verify"] }] })).toBe(false);
+  expect(listed({ ...own, expiresAt: now })).toBe(false);
+  const ready: RequestView = { ...own, state: "ready" };
+  expect(listed(ready)).toBe(true);
+  expect(listed({ ...ready, ran: "runs" })).toBe(false);
+  expect(waitsFor(own)).toBe("Waiting for Robin.");
+  expect(waitsFor(ready)).toBe("Everybody approved. Do the same again on the map.");
+  expect(waitsFor({ ...ready, originDevice: "Laptop" })).toBe(
+    "Everybody approved. Do the same again. You asked from Laptop.",
+  );
+});
+
+it("shows an end in the time zone of the reader, in the title and in the label", () => {
+  const { resolvedOptions } = Intl.DateTimeFormat.prototype;
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (
+    this: Intl.DateTimeFormat,
+  ) {
+    return { ...resolvedOptions.call(this), timeZone: "Asia/Tokyo" };
+  });
+  const until = Date.parse("2026-12-25T22:59:00Z");
+  const headline = `Kim can use Blog, ${endText(until)}.`;
+  const decision = { headline, lines: [line.change(headline)], undo: "history" as const, access: { until } };
+  const { container } = render(
+    <RequestPrompt request={{ ...request, decision }} onRespond={async () => {}} onClose={() => {}} />,
+  );
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo).",
+  );
+  expect(container.textContent).not.toContain("22:59 (UTC)");
+  vi.restoreAllMocks();
+});
 
 it("isolates caller text, hides the nonce and locks every row until reconciliation", async () => {
   const result = Promise.withResolvers<void>();

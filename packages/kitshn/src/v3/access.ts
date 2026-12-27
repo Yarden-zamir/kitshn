@@ -195,7 +195,8 @@ export const repositoryId = (text: string) =>
   /^repo:[\w.-]+\/[\w.-]+$/i.test(text) ? text.toLowerCase() : null;
 const NAME_REPOSITORY = "Name a repository in full: repo:owner/name.";
 
-export function exact(state: VisibleState, kind: "card" | "member", text: string) {
+/** `missing`: what to say when nothing has this name; by default how to find the ID. */
+export function exact(state: VisibleState, kind: "card" | "member", text: string, missing?: string) {
   // Before the names, so that nobody gets the share by taking the name of a repository.
   const repository = kind === "member" ? repositoryId(text) : null;
   if (repository !== null) return repository;
@@ -214,7 +215,8 @@ export function exact(state: VisibleState, kind: "card" | "member", text: string
         "This is a Room. kitshn access takes a Card ID. For a Room grant, review the Room and its inherited access before proposing wire.set with targetKind room.",
       );
     return fail(
-      `Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.${kind === "member" ? " " + NAME_REPOSITORY : ""}`,
+      missing ??
+        `Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.${kind === "member" ? " " + NAME_REPOSITORY : ""}`,
     );
   }
   return match.id;

@@ -1,4 +1,8 @@
 import {
+  approverProblem,
+  cardTarget,
+  leavesOf,
+  roomTarget,
   approverList,
   approverText,
   canonicalJson,
@@ -14,7 +18,7 @@ import {
   type AskId,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
-import type { DiffChip } from "./impact.ts";
+import { gateOf, type DiffChip } from "./impact.ts";
 import type { Call, RoomsSource } from "./source.ts";
 
 type Access = BuiltinOutput<"state.access">;
@@ -51,13 +55,12 @@ export const lifetime = (endsAt: number | null) =>
         second: "2-digit",
         timeZoneName: "short",
       }).format(endsAt);
-export function conditions(
-  graph: Graph,
-  wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey"> &
-    Partial<Pick<Wire, "self">> & {
-      readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
-    },
-) {
+type Limits = Pick<Lookup["wires"][number], "ops" | "asks" | "needsPasskey"> &
+  Partial<Pick<Wire, "self">> & {
+    readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
+  };
+/** What a Wire asks for besides its level, or "". */
+export function limits(graph: Graph, wire: Limits) {
   // `asks` names only the first of several.
   const all = (wire.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   return [
@@ -66,11 +69,43 @@ export function conditions(
       ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
       : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
-    lifetime(wire.endsAt),
   ]
     .filter(Boolean)
     .join(" · ");
 }
+/**
+ * Why nobody can approve what this share asks for, or null. Whoever approves needs the same access for themselves.
+ * `complete`: the viewer sees the whole map.
+ */
+export function approverTrouble(
+  graph: Graph,
+  share: {
+    readonly targetKind: string;
+    readonly targetId: string;
+    readonly level: Level;
+    readonly ops: readonly string[] | null;
+    readonly asks: string | null;
+  },
+  now: number,
+  complete: boolean,
+): string | null {
+  const { ops, level } = share;
+  const asks = share.asks as MemberId | null;
+  if (asks === null) return null;
+  if (approverProblem(graph.members.get(asks)) !== null) return reasons["invalid-approver"];
+  if (!complete || !graph.members.has(asks)) return null;
+  const target =
+    share.targetKind === "card" ? cardTarget(share.targetId as CardId) : roomTarget(share.targetId as RoomId);
+  const needs = (ops ?? [null]).map((op) => ({ ...target, level, op }));
+  const can = [...leavesOf(graph, asks)].some((leaf) =>
+    ["allow", "passkey"].includes(gateOf(graph, leaf, needs, now).kind),
+  );
+  return can
+    ? null
+    : `${nameOf(graph, asks)} has less access here than this share gives, so they cannot approve it.`;
+}
+export const conditions = (graph: Graph, wire: Limits & Pick<Lookup["wires"][number], "endsAt">) =>
+  [limits(graph, wire), lifetime(wire.endsAt)].filter(Boolean).join(" · ");
 const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = {
   "above-caller": "This exceeds your access. Try a shorter lifetime, fewer operations or a lower level.",
   "missing-access": "You need control of the Wire’s source to make this change.",

@@ -66,18 +66,11 @@ import {
   MAX_EXPORT_BYTES,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { filesProblem, EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
-import {
-  fileProblem,
-  releasePrincipal,
-  dropMatches,
-  findDrop,
-  requestOfDrop,
-  type Draft,
-} from "./site-drop.ts";
+import { releasePrincipal, dropMatches, findDrop, requestOfDrop, type Draft } from "./site-drop.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginCaller } from "../plugins/contract.ts";
 import {
@@ -133,7 +126,14 @@ import {
   AskPendingSignal,
   spendApproval,
 } from "./op.ts";
-import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
+import {
+  DeployAppKey,
+  deriveAppCardId,
+  describePlace,
+  matchingPlaces,
+  resolveRunOn,
+  siteProblem,
+} from "./placement.ts";
 import { isSubject, standingName, uploadHandlers } from "./pubsub.ts";
 import { timeout } from "./site-go-back.ts";
 import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
@@ -336,7 +336,7 @@ function servedBy(live: ReleaseRow | undefined): NonNullable<ReleaseView["before
 const KITSHN2 = externalCapability(KITSHN2_PLUGIN);
 
 function validateFiles(files: Manifest["files"]) {
-  const problem = fileProblem(files);
+  const problem = filesProblem(files);
   if (problem) throw new PluginError("invalid", problem);
 }
 
@@ -384,7 +384,9 @@ function newHome(
     refuse(`It runs on the machine ${card.placeId}, and only a Site at Cloudflare can move. ${stay}`);
   if (caller.preview) refuse("A pull request run never moves a Site. The merge run does.");
   const places = matchingPlaces(graph, manifest.runsOn, config.machineStatus);
-  const home = places.find(({ id, online }) => (chosen ? id === chosen : online))?.id;
+  const connected = places.filter(({ id, online }) => (chosen ? id === chosen : online));
+  // One that cannot take a Site only when there is no other, so that `target` says why.
+  const home = (connected.find((place) => siteProblem(place) === null) ?? connected[0])?.id;
   if (!home) return refuse(`No machine of its runsOn is connected now. Start one and deploy again. ${stay}`);
   if ([...graph.cards.values()].some((each) => previewOf(each) === card.id))
     refuse(`It has open previews. Close them first.`);
@@ -406,14 +408,24 @@ function newHome(
   return home;
 }
 
-function target(
+/** Where the Site of a release goes. Refuses a machine that cannot run it, before anybody is asked or uploads a file. */
+function target(...call: Parameters<typeof wantedPlace>): CardId {
+  const placeId = wantedPlace(...call);
+  const [config, graph] = call;
+  const place = graph.cards.get(placeId);
+  const problem = place && siteProblem(describePlace(graph, place, config.machineStatus(placeId)));
+  if (problem) throw new PluginError("invalid", problem);
+  return placeId;
+}
+
+function wantedPlace(
   config: ReleaseConfig,
   graph: Graph,
   card: Card,
   caller: PluginCaller,
   manifest: Manifest,
   chosen?: CardId,
-) {
+): CardId {
   const from = workloadDriver(card);
   if (from === "site" && (!siteFile(card) || isPage(manifest))) {
     const placeId = card.placeId ?? PLACE_EDGE_ID;

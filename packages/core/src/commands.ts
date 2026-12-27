@@ -1,6 +1,6 @@
 import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
-import { receiptOperations } from "./receipts.generated.ts";
+import { readOperations, receiptOperations } from "./receipts.generated.ts";
 
 /** The changes of the map that can ask several people. */
 export const mapOperations = [
@@ -42,6 +42,9 @@ export const deployOperations = [
 ] as const;
 
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
+
+/** The reads of a machine and of keys are in no list, because an approval can stand before them. */
+export const isRead = (name: string) => readOperations.has(name) || /\.(read|inject|logs|status)$/.test(name);
 
 /** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
 export const answersOnce = (name: string) => ["proxy.issue_token", "github.mint_token"].includes(name);

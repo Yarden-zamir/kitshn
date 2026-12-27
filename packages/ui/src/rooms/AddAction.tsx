@@ -63,6 +63,7 @@ export function AddAction({ card, graph, stores, scheduled, onClose, onSaved }: 
           <span className="muted clip">{cardFace(card).title}</span>
         </>
       }
+      busy={saving}
       onClose={onClose}
       footer={
         <>
@@ -71,7 +72,7 @@ export function AddAction({ card, graph, stores, scheduled, onClose, onSaved }: 
               {error}
             </span>
           )}
-          <Button onClick={onClose}>{saving ? "Close" : "Cancel"}</Button>
+          <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" form={formId} variant="primary" disabled={saving}>
             {saving ? "Saving…" : draft.scheduled ? "Schedule action" : "Add action"}
           </Button>

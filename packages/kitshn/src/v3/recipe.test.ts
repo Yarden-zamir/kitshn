@@ -325,7 +325,19 @@ describe("validateRecipe", () => {
       "app.backup",
     ]);
     expect(issuesOf(withApp({ ...valid.docs, backup: { paths: ["x"] } }))).toEqual(["app.backup"]);
+    const service = { command: ["bun", "x.ts"] };
+    expect(validateRecipe(withApp({ service, backup: { paths: ["x"] } }))).toEqual([
+      { path: "app.backup", message: "A service app has no backup. Compose apps and ports have one." },
+    ]);
   });
+
+  it.each(["../x", "a/../../x", "/x", "..\\x", "a\\..\\x", "\\x", "C:\\x", "c:x", "\\\\server\\x"])(
+    "refuses the path %s, which leaves the repo on some system",
+    (output) => expect(issuesOf(withApp({ site: { output } }))).toEqual(["app.site.output"]),
+  );
+  it.each(["dist", "a/..b/c", "ab:c", "names with ..", "./dist"])("takes the path %s", (output) =>
+    expect(issuesOf(withApp({ site: { output } }))).toEqual([]),
+  );
 
   it("refuses an uppercase Compose card, a shared card and a needs cycle", () => {
     expect(issuesOf(withApp({ compose: valid.web.compose, card: "Web" }))).toEqual(["app.card"]);

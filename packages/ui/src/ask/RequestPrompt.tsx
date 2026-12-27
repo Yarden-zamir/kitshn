@@ -3,8 +3,10 @@ import {
   commandLines,
   visibleText,
   DATA_WORDS,
+  endsIn,
   lastsAnHour,
   leftOutShares,
+  localTimeZone,
   lookMs,
   programName,
   requestEnd,
@@ -21,6 +23,7 @@ import { AppOrigin, EndApp } from "./AskingApp.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
+import { endsByCaller, TakeBack } from "./TakeBack.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -54,6 +57,8 @@ export interface RequestPromptProps {
   readonly onClose: () => void;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
+  /** Only for whoever asked. */
+  readonly onTakeBack?: (() => Promise<void>) | undefined;
   /** Whether the map, with its Jobs, is at the address of this page. */
   readonly onMap?: boolean;
   /** It follows another screen: its buttons rest first. */
@@ -114,6 +119,32 @@ export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "tar
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
   names ?? { caller, target };
+
+/**
+ * What this person asked for and did not get yet: it waits for others, or for them to send it again. Never one that
+ * they answer themselves, nor one that kitshn starts.
+ */
+export const askedBy = (viewer: string, requests: readonly RequestView[], now: number) =>
+  requests.filter(
+    (item) =>
+      item.caller === viewer &&
+      item.expiresAt > now &&
+      item.run === undefined &&
+      (item.ran === undefined || item.ran === "waits") &&
+      (item.state === "ready" ||
+        (item.state === "pending" && !item.rows.some((row) => row.actions.length > 0 && !row.answered))),
+  );
+
+const listed = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+
+/** Whom a request of the reader waits for. After the approvals, what is left to do. */
+export function waitsFor({ rows, state, login, originDevice }: RequestView) {
+  const open = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
+  if (state === "pending") return `Waiting for ${listed(open)}.`;
+  return originDevice !== null && login?.current !== true
+    ? `Everybody approved. Do the same again. You asked from ${originDevice}.`
+    : "Everybody approved. Do the same again on the map.";
+}
 
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
@@ -182,8 +213,10 @@ function Review(props: RequestPromptProps) {
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const [disowning, disown] = useState(false);
   const locked = useRef(false);
+  /** Everybody approved, and the reader is the one who has to send it again. */
+  const left = props.onTakeBack !== undefined && request.state === "ready" && request.ran === undefined;
   const ended =
-    requestEnd(request, now) ??
+    (left && !request.run && !request.code ? waitsFor(request) : requestEnd(request, now)) ??
     (now < validThrough(request) ? null : "Verification expired. Refresh the request.");
 
   async function respond(response: RequestResponse) {
@@ -199,7 +232,13 @@ function Review(props: RequestPromptProps) {
     }
   }
 
-  const sent = decisionOf(request);
+  const written = decisionOf(request);
+  const local = (text: string) => endsIn(text, localTimeZone());
+  const sent = {
+    ...written,
+    headline: written.headline === null ? null : local(written.headline),
+    lines: written.lines.map((line) => ({ ...line, text: local(line.text) })),
+  };
   const decision = {
     ...sent,
     lines: sent.lines.map((line) => ({
@@ -220,7 +259,11 @@ function Review(props: RequestPromptProps) {
   };
   const bare = request.rows.find((row) => row.without === "shares");
   const leftOut = leftOutShares(request, ended !== null);
-  const access = accessText(bare ? "none" : decision.access, request.op);
+  // kitshn leaves it out for a caller who may not see all of the request. It warns only those who decide.
+  const access =
+    props.onTakeBack && decision.access === null
+      ? null
+      : accessText(bare ? "none" : decision.access, request.op);
   const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
@@ -249,7 +292,7 @@ function Review(props: RequestPromptProps) {
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
-      ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
+      ? `Waiting for ${listed(others)}.`
       : null;
   const outcome = ended ?? waits;
   const text =
@@ -260,6 +303,9 @@ function Review(props: RequestPromptProps) {
       : submission === "sent"
         ? (props.notice ?? "Checking what happens now…")
         : null;
+  const back = props.onTakeBack && !disowning && endsByCaller(request, now) && (
+    <TakeBack approved={approvals.some((row) => row.answered)} act={props.onTakeBack} />
+  );
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
@@ -416,6 +462,7 @@ function Review(props: RequestPromptProps) {
                         Open Jobs
                       </a>
                     )}
+                  {back}
                   {leave}
                 </>
               ),
@@ -530,6 +577,7 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
+      {!text && back && <div className="request-line">{back}</div>}
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
           {!verifies ? (

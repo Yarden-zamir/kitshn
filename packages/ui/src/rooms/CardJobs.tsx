@@ -308,8 +308,11 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${action.title} waits for an approval. It starts once someone approves the request.` +
-            (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
+          ? `${action.title} waits for an approval. ${
+              "identityRequest" in result && result.identityRequest === true
+                ? "It starts by itself after that, while this tab stays open."
+                : "Once somebody approved it, start it again here."
+            }` + (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };

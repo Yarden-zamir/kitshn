@@ -1325,7 +1325,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["mcp"],
     flags: [],
     notes: [
-      "The catalog holds every tool of kitshn's /mcp, plus local_mesh_list and local_mesh_fetch, which reach the cards of the loopback mesh of this machine when the caller holds the same OS user and the loopback mesh is enabled. Under a plugin attestation, local_mesh_* only expose peers on that plugin's link.sock; KITSHN_MESH_PORT=off or place.set_mesh off leaves local mesh tools out.",
+      "The catalog holds every tool of kitshn's /mcp, plus local_mesh_list and local_mesh_fetch, which reach the cards of this machine. They use the link socket of the daemon, so they work with the loopback mesh off too. Only without that socket, as on Windows, do they need the mesh, and KITSHN_MESH_PORT=off leaves them out then. A caller with an attestation (KITSHN_ATTEST or KITSHN_ATTEST_FILE) never gets them.",
     ],
     examples: ['{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"]}}}'],
   },
