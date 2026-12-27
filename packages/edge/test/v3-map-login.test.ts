@@ -183,6 +183,19 @@ describe("it adds a name and no right", () => {
   });
 });
 
+scenario("the same request ID stays the same call, with the login too", async (f) => {
+  f.unshare();
+  f.grant("garden", "kim");
+  f.changed();
+  const { send } = await browser(f);
+  const id = { "x-kitshn-request-id": crypto.randomUUID() };
+  const room = { name: "Pond", parentRoomId: "garden" };
+  const first = await send("room.create", room, false, id);
+  expect(first).toMatchObject({ ok: true });
+  expect(await send("room.create", room, false, id)).toEqual(first);
+  expect(f.sql.exec("SELECT 1 FROM rooms WHERE name='Pond'").toArray()).toHaveLength(1);
+});
+
 describe("only the map itself", () => {
   const FROM: Record<string, Record<string, string>> = {
     "another website": { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
