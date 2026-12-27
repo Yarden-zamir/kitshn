@@ -62,6 +62,18 @@ export const addressCapabilities = (card: HasCapabilities) =>
 export const addressConfigs = (card: HasCapabilities): JsonObject[] =>
   addressCapabilities(card).map(({ config }) => config);
 
+/** The first entry of a list, or the value itself, as trimmed text. */
+const firstText = (value: unknown): string | null => {
+  const first = Array.isArray(value) ? value[0] : value;
+  return typeof first === "string" && first.trim() !== "" ? first.trim() : null;
+};
+/** The web address that one of `addressConfigs` names: `address`, `url`, `hostname`, then `hostnames[0]`. */
+export const configAddress = (config: JsonObject): string | null =>
+  firstText(config["address"]) ??
+  firstText(config["url"]) ??
+  firstText(config["hostname"]) ??
+  firstText(config["hostnames"]);
+
 const texts = (value: unknown): string[] =>
   typeof value === "string"
     ? [value]

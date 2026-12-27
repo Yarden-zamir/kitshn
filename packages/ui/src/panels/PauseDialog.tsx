@@ -18,7 +18,7 @@ const MODES: Record<
 > = {
   pause: {
     name: "Pause",
-    what: "Changes and new requests wait until you resume. Public sites stay up.",
+    what: "Until somebody resumes, kitshn refuses changes and new requests. Open requests end. Public sites stay up.",
     input: { paused: true, lockdown: false },
   },
   lockdown: {
@@ -59,11 +59,14 @@ export function PageStop({
       let result = await setPause(input, false);
       if (!result.ok && "error" in result && result.error.code === "passkey")
         result = await setPause(input, true);
-      if (!result.ok)
-        setSent({
-          status: "failed",
-          message: "error" in result ? result.error.message : "Waiting for approval.",
-        });
+      setSent(
+        result.ok
+          ? { status: "idle" }
+          : {
+              status: "failed",
+              message: "error" in result ? result.error.message : "Waiting for approval.",
+            },
+      );
     } catch (error) {
       setSent({ status: "failed", message: messageOf(error) });
     }
@@ -107,11 +110,14 @@ export function PageClosures({ pages }: { pages: readonly { host: string; closed
 export function PauseBanner({
   mode,
   returned = false,
+  mayResume,
   onOpen,
 }: {
   readonly mode: Paused;
   /** kitshn came back from a copy, and waits for the first Resume. */
   readonly returned?: boolean;
+  /** Who controls all of kitshn, also behind a passkey or an approval. */
+  readonly mayResume: boolean;
   readonly onOpen: () => void;
 }) {
   return (
@@ -122,9 +128,11 @@ export function PauseBanner({
       <span className="pause-banner-text">
         {returned ? "kitshn came back from a copy. Nothing changes until you resume." : MODES[mode].what}
       </span>
-      <Button size="sm" onClick={onOpen}>
-        Resume…
-      </Button>
+      {mayResume && (
+        <Button size="sm" onClick={onOpen}>
+          Resume…
+        </Button>
+      )}
     </div>
   );
 }

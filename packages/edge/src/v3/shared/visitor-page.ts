@@ -1,6 +1,6 @@
 import { ACCESS_LOGOUT_PATH, LOGOUT_PATH } from "@kitshn/core/active-site";
 import { fetchesPage } from "@kitshn/core/paths";
-import { escapeHtml } from "../kernel/html.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 
 /** Marks a page that kitshn wrote itself, so that nobody takes its title or its icon for those of the Site. */
 export const VISITOR_PAGE_HEADER = "x-kitshn-page";

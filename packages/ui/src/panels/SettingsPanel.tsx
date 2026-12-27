@@ -7,7 +7,7 @@ import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import type { CardId, MemberId, PauseMode } from "@kitshn/core/client";
+import { type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -61,12 +61,9 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
   // `public/sw.js` shows the pushes and opens the `/ask/<askId>` of a new Ask on a tap.
   const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
-  const key = Uint8Array.from(atob(vapidPublicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
-    c.charCodeAt(0),
-  );
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
-    applicationServerKey: key,
+    applicationServerKey: unbase64url(vapidPublicKey),
   });
   const { endpoint, keys } = subscription.toJSON();
   if (endpoint === undefined || keys?.p256dh === undefined || keys.auth === undefined)
@@ -94,8 +91,8 @@ export interface SettingsPanelProps {
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly pauseMode: PauseMode;
-  /** Opens the Pause dialog. */
-  readonly onPause: () => void;
+  /** Opens the Pause dialog. Missing: the viewer may not pause or resume. */
+  readonly onPause?: (() => void) | undefined;
   /** The name of a card on the map. */
   readonly cardName: (cardId: CardId) => string;
   readonly onBackups: () => void;
@@ -152,14 +149,16 @@ export function SettingsPanel(props: SettingsPanelProps) {
               </strong>
               .
             </span>
-            <Button
-              size="sm"
-              variant={pauseMode === "off" ? "danger" : "primary"}
-              aria-haspopup="dialog"
-              onClick={onPause}
-            >
-              {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
-            </Button>
+            {onPause && (
+              <Button
+                size="sm"
+                variant={pauseMode === "off" ? "danger" : "primary"}
+                aria-haspopup="dialog"
+                onClick={onPause}
+              >
+                {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
+              </Button>
+            )}
           </div>
           {admin && <SignOut source={source} />}
         </section>
@@ -298,7 +297,9 @@ function PushSection({
 }) {
   const { state, reload } = useLoad(source.push);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const attempt = async (run: () => Promise<void>, done: string) => {
+    setBusy(true);
     try {
       await run();
       setNotice(done);
@@ -306,6 +307,7 @@ function PushSection({
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
   return (
     <section className="ops-group" aria-label="Push notifications">
@@ -320,6 +322,7 @@ function PushSection({
                 <Button
                   size="sm"
                   variant="primary"
+                  disabled={busy}
                   onClick={() =>
                     void attempt(
                       async () => source.subscribePush(await subscribeBrowser(vapidPublicKey)),
@@ -345,6 +348,7 @@ function PushSection({
                     </div>
                     <Button
                       size="sm"
+                      disabled={busy}
                       onClick={() => void attempt(() => source.removePush(device.id), "Removed the device.")}
                     >
                       Remove
@@ -372,7 +376,9 @@ const muteText = (until: MuteUntil | undefined) =>
 function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" | "now">) {
   const { state, reload } = useLoad(source.notifications);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const mute = async (kind: NotificationKind, until: MuteUntil | null) => {
+    setBusy(true);
     try {
       await source.mute(kind, until);
       setNotice(null);
@@ -380,6 +386,7 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
   return (
     <section className="ops-group" aria-label="Notifications">
@@ -396,15 +403,15 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
                   </div>
                   {mutes[kind] === undefined ? (
                     <>
-                      <Button size="sm" onClick={() => void mute(kind, now + HOUR)}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, now + HOUR)}>
                         Snooze 1h
                       </Button>
-                      <Button size="sm" onClick={() => void mute(kind, "forever")}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, "forever")}>
                         Mute
                       </Button>
                     </>
                   ) : (
-                    <Button size="sm" onClick={() => void mute(kind, null)}>
+                    <Button size="sm" disabled={busy} onClick={() => void mute(kind, null)}>
                       Unmute
                     </Button>
                   )}

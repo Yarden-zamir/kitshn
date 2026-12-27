@@ -98,7 +98,7 @@ By default only people of your kitshn can sign in to a Site. Access refuses ever
 kitshn access grant board all:signed-in --level use --permanent
 ```
 
-On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: { kind: "member", name: "Anyone who signs in" }`. The Site needs rows with an owner rule, for example:
+On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: "Anyone who signs in"`. The Site needs rows with an owner rule, for example:
 
 ```ts
 site({

@@ -195,7 +195,7 @@ import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts"
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
-import { lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
+import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
   OpFailure,
@@ -1562,7 +1562,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // Together the needs can be more than their approver holds.
               const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
-              together ||= names([...app, ...there]).length > 0;
+              together ||= giveTogether(names, graph, caller.memberId, [...app, ...there], now);
               if (from.length === 0) return [];
               let who = others.length > 0 ? null : one;
               // What their shares say comes first. The rest is as if a share said so.

@@ -16,7 +16,10 @@ import {
   readSync,
   readdirSync,
   rmSync,
+  renameSync,
   statSync,
+  truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { type Socket, connect } from "node:net";
@@ -50,6 +53,10 @@ const STDIN_FRAME_BYTES = 64 * 1024;
 const SHIM_STDERR_BYTES = 16 * 1024;
 /** The most that kitshn says before a program starts. */
 const EARLY_MAX = 64 * 1024;
+/** Stands in the spool of an op where a part is missing. The log of the daemon has the reason. */
+const GAP = Buffer.from(
+  "\nkitshn: A part of this output is missing here, because this machine could not save it.\n",
+);
 /** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
 export const JOB_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -331,6 +338,10 @@ export class JobHandle {
 export class Jobs {
   readonly #running = new Map<JobId, JobHandle>();
   readonly #pending = new Set<JobId>();
+  /** The ends that a full disk did not take. They go to kitshn from here. */
+  readonly #unsaved = new Map<JobId, ShimExit>();
+  /** The spools of an op in the daemon that miss a part and do not say so yet. */
+  readonly #gaps = new Map<JobId, Set<"stdout" | "stderr">>();
   /** What kitshn says of a Job whose program did not start yet. It becomes the start of the output. */
   readonly #early = new Map<JobId, string>();
   readonly #root: string;
@@ -445,13 +456,7 @@ export class Jobs {
           ? `the job-shim did not start: ${problem}`
           : (ready.error ?? "the job-shim answered no ready");
       if (!existsSync(join(folder, JOB_FILES.exit)))
-        writeJsonFile(join(folder, JOB_FILES.exit), {
-          jobId,
-          code: null,
-          signal: null,
-          error,
-          endedAt: this.#now(),
-        } satisfies ShimExit);
+        this.#keepEnd(jobId, folder, { jobId, code: null, signal: null, error, endedAt: this.#now() });
       this.#report(jobId, folder);
       throw new Error(error);
     }
@@ -469,10 +474,10 @@ export class Jobs {
     void handle.ended.then((exit) => {
       this.#running.delete(handle.jobId);
       this.#dropScript(handle.jobId, handle.folder);
-      if (exit.lost === true) {
-        writeJsonFile(join(handle.folder, JOB_FILES.exit), exit);
+      if (exit.lost === true)
         this.options.log(`the Job ${handle.jobId} is lost: its shim is gone and left no end`);
-      }
+      // The shim writes the file too, but not on a full disk.
+      if (!existsSync(join(handle.folder, JOB_FILES.exit))) this.#keepEnd(handle.jobId, handle.folder, exit);
       this.#report(handle.jobId, handle.folder);
     });
   }
@@ -492,18 +497,51 @@ export class Jobs {
   }
 
   #report(jobId: JobId, folder: string) {
-    if (existsSync(join(folder, "acknowledged"))) return;
+    if (existsSync(join(folder, JOB_FILES.acknowledged))) return;
     this.#pending.add(jobId);
-    const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
+    const unsaved = this.#unsaved.get(jobId);
+    if (unsaved !== undefined) this.#keepEnd(jobId, folder, unsaved);
+    const exit = unsaved ?? readJson<ShimExit>(join(folder, JOB_FILES.exit));
     if (exit !== null) this.options.report(jobId, statusOf(exit));
   }
 
-  /** An older daemon wrote "reported" after send. Only a durable acknowledgement permits pruning. */
+  /** Keeps the end of a Job in its folder. On a full disk it stays in memory, and each report tries it again. */
+  #keepEnd(jobId: JobId, folder: string, exit: ShimExit) {
+    try {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      for (const output of this.#gaps.get(jobId) ?? []) this.spool(jobId, output, new Uint8Array());
+      writeJsonFile(join(folder, JOB_FILES.exit), exit);
+      this.#unsaved.delete(jobId);
+      this.#gaps.delete(jobId);
+    } catch (error) {
+      if (!this.#unsaved.has(jobId))
+        this.options.log(`the end of the Job ${jobId} is only in memory: ${errorText(error)}`);
+      this.#unsaved.set(jobId, exit);
+    }
+  }
+
+  /** Only a durable acknowledgement permits pruning. */
   acknowledge(jobId: JobId) {
     const folder = this.folder(jobId);
+    const unsaved = this.#unsaved.get(jobId);
+    if (unsaved !== undefined) this.#keepEnd(jobId, folder, unsaved);
+    if (this.#unsaved.delete(jobId)) {
+      this.#pending.delete(jobId);
+      this.#gaps.delete(jobId);
+      // No room for a receipt, so a file that is there becomes it. The shim that still has the end sees it and leaves.
+      for (const name of [JOB_FILES.info, JOB_FILES.session])
+        try {
+          renameSync(join(folder, name), join(folder, JOB_FILES.acknowledged));
+          // Else it has the time at which the Job started, and the log of a long one would go at once.
+          utimesSync(join(folder, JOB_FILES.acknowledged), this.#now() / 1000, this.#now() / 1000);
+        } catch {
+          // The Job has the other one, or none. Without a receipt kitshn hears `lost` after a restart, and keeps the end.
+        }
+      return;
+    }
     try {
       if (readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId === jobId) {
-        writeFileSync(join(folder, "acknowledged"), "");
+        writeFileSync(join(folder, JOB_FILES.acknowledged), "");
         this.#pending.delete(jobId);
       }
     } catch {
@@ -525,11 +563,24 @@ export class Jobs {
   /** Keeps output of an op that runs in the daemon, as the job-shim does for a process: the start of each stream. */
   spool(jobId: JobId, output: "stdout" | "stderr", bytes: Uint8Array) {
     const file = join(this.folder(jobId), output === "stdout" ? JOB_FILES.out : JOB_FILES.err);
+    const gaps = this.#gaps.get(jobId) ?? new Set();
+    let size: number | undefined;
+    const more = gaps.has(output) ? Buffer.concat([GAP, bytes]) : bytes;
     try {
-      const room = SPOOL_MAX_BYTES - (statSync(file, { throwIfNoEntry: false })?.size ?? 0);
-      if (room > 0) appendFileSync(file, bytes.subarray(0, room), { mode: 0o600 });
+      size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+      if (size < SPOOL_MAX_BYTES)
+        appendFileSync(file, more.subarray(0, SPOOL_MAX_BYTES - size), { mode: 0o600 });
+      gaps.delete(output);
     } catch (error) {
-      this.options.log(`the Job ${jobId} could not keep its output: ${errorText(error)}`);
+      if (gaps.has(output))
+        try {
+          // The next try writes the whole line about the gap, so no part of it stays.
+          if (size !== undefined) truncateSync(file, size);
+        } catch {
+          // Nothing is there.
+        }
+      else this.options.log(`the Job ${jobId} could not keep its output: ${errorText(error)}`);
+      this.#gaps.set(jobId, gaps.add(output));
     }
   }
 
@@ -539,18 +590,10 @@ export class Jobs {
     if (existsSync(folder) && !existsSync(join(folder, JOB_FILES.exit))) this.#ended(jobId, status);
   }
 
-  /** Keeps the end of a Job with no process and tells kitshn. A full disk costs only the copy here. */
+  /** Keeps the end of a Job with no process and tells kitshn. */
   #ended(jobId: JobId, status: ExitStatus) {
     const folder = this.folder(jobId);
-    const exit: ShimExit = { jobId, ...status, endedAt: this.#now() };
-    try {
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeJsonFile(join(folder, JOB_FILES.exit), exit);
-    } catch (error) {
-      this.options.log(`the Job ${jobId} could not keep its end: ${errorText(error)}`);
-      this.options.report(jobId, statusOf(exit));
-      return;
-    }
+    this.#keepEnd(jobId, folder, { jobId, ...status, endedAt: this.#now() });
     this.#report(jobId, folder);
   }
 
@@ -611,7 +654,8 @@ export class Jobs {
       next,
       done:
         !goesOn &&
-        existsSync(join(folder, JOB_FILES.exit)) &&
+        (this.#unsaved.has(jobId) ||
+          [JOB_FILES.exit, JOB_FILES.acknowledged].some((name) => existsSync(join(folder, name)))) &&
         next.out >= size(files.out) &&
         next.err >= size(files.err),
     };
@@ -626,7 +670,7 @@ export class Jobs {
     if (!existsSync(this.#root)) return;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
-      if (existsSync(join(folder, "acknowledged"))) continue;
+      if (existsSync(join(folder, JOB_FILES.acknowledged))) continue;
       const jobId = this.#jobIdOf(folder);
       if (jobId === null) {
         // A shim that never answered: its start failed and kitshn heard that from the caller.
@@ -649,13 +693,7 @@ export class Jobs {
         continue;
       }
       // A Session with no process that was open when the daemon stopped.
-      writeJsonFile(join(folder, JOB_FILES.exit), {
-        jobId,
-        code: null,
-        signal: null,
-        lost: true,
-        endedAt: this.#now(),
-      } satisfies ShimExit);
+      this.#keepEnd(jobId, folder, { jobId, code: null, signal: null, lost: true, endedAt: this.#now() });
       this.options.log(`the Job ${jobId} is lost: its Session was open when the daemon stopped`);
       this.#report(jobId, folder);
     }
@@ -679,13 +717,11 @@ export class Jobs {
       // Let heartbeats and incoming sessions run between batches, including on slow disks.
       if (++count % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       const folder = join(this.#root, name);
-      const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
-      if (
-        exit !== null &&
-        existsSync(join(folder, "acknowledged")) &&
-        this.#now() - exit.endedAt > JOB_KEEP_MS
-      )
-        rmSync(folder, { recursive: true, force: true });
+      const receipt = statSync(join(folder, JOB_FILES.acknowledged), { throwIfNoEntry: false });
+      if (receipt === undefined) continue;
+      // A full disk took no end. The receipt then has the time of the confirmation.
+      const endedAt = readJson<ShimExit>(join(folder, JOB_FILES.exit))?.endedAt ?? receipt.mtimeMs;
+      if (this.#now() - endedAt > JOB_KEEP_MS) rmSync(folder, { recursive: true, force: true });
     }
   }
 

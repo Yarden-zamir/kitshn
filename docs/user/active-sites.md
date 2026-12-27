@@ -98,7 +98,7 @@ By default only people of your kitshn can sign in to a Site. Access refuses ever
 kitshn access grant board all:signed-in --level use --permanent
 ```
 
-On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: { kind: "member", name: "Anyone who signs in" }`. The Site needs rows with an owner rule, for example:
+On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: "Anyone who signs in"`. The Site needs rows with an owner rule, for example:
 
 ```ts
 site({
@@ -289,6 +289,8 @@ import { defineApp, site } from "kitshn";
 
 export default defineApp(site({ output: "public", card: "quiz", state: true, kv: true, live: true }));
 ```
+
+`card` takes the ID of a Card that exists already and that you may deploy to with `control`. For a new app leave it out: the first deploy makes the Card and [asks where it goes](deploy-app.md).
 
 ```html
 <!doctype html>
@@ -602,7 +604,8 @@ export default defineApp(
 
 ```html
 <!doctype html>
-<input type="file" accept="image/*" />
+<input type="file" accept="image/*" multiple />
+<ul id="problems" role="status"></ul>
 <div id="grid"></div>
 <script type="module">
   import kitshn from "/_kitshn/sdk.js";
@@ -612,10 +615,18 @@ export default defineApp(
 
   document.querySelector("input").onchange = async (event) => {
     if (!me.canUse) return kitshn.login(); // a reader signs in first, then comes back
-    for (const file of event.target.files) {
-      const upload = await kitshn.upload(file);
-      await photos.add({ uploadId: upload.id, url: upload.url, name: upload.filename });
-    }
+    const problems = document.querySelector("#problems");
+    problems.replaceChildren();
+    for (const file of event.target.files)
+      try {
+        const upload = await kitshn.upload(file);
+        await photos.add({ uploadId: upload.id, url: upload.url, name: upload.filename });
+      } catch (error) {
+        // An empty file, one that is too large, or no space: say so and go on with the others.
+        const line = document.createElement("li");
+        line.textContent = `${file.name}: ${error.message}`;
+        problems.append(line);
+      }
   };
 
   async function render() {

@@ -176,7 +176,7 @@ For an imported folder, check the Card, its address and who has access with `kit
 kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
 ~~~
 
-This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
+This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. With `--wait-for-approval`, the deploy waits for it and goes on by itself.
 
 ## A single LAN workload on a shared machine
 

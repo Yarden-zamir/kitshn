@@ -194,6 +194,7 @@ it(
   async () => {
     await account();
     cloudflare.overtaken = true;
+    cloudflare.waitsAtOnce = true;
     const run = await cloudflare.install({ KITSHN_IMPORT: COPY, KITSHN_IMPORT_KEY: KEY });
     expect(run.status).toBe(1);
     expect(run.text).toContain("another run installed another version meanwhile");

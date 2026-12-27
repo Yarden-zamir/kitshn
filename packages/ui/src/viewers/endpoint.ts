@@ -15,6 +15,7 @@ import {
   exposeDenied,
   linksOf,
   proxyRulePathProblem,
+  proxySlug,
   type Card,
   type CardId,
   type ProxyMethod,
@@ -259,30 +260,6 @@ export function endpointLine(card: Card): string | null {
   if (config.auth === undefined) return `${host} · no key`;
   const more = config.moreAuth?.length ?? 0;
   return `${host} · ${config.auth.header.toLowerCase()}${more > 0 ? ` +${more}` : ""}`;
-}
-
-/**
- * `proxySlug`: the loopback mesh name of a proxy card, its name as a DNS label with the last 6 letters and digits of
- * its card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
- */
-export function proxySlug(cardId: string, name: string): string | null {
-  if (name.trim() === "") return null;
-  const base = name
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "")
-    .join("-");
-  if (base === "") return null;
-  const tag = cardId
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
-    .slice(-6);
-  if (tag === "" || base === tag || base.endsWith(`-${tag}`)) {
-    const slug = base.slice(0, 63).replace(/-+$/, "");
-    return slug === "" ? null : slug;
-  }
-  const trimmed = base.slice(0, 63 - 1 - tag.length).replace(/-+$/, "");
-  return trimmed === "" ? tag : `${trimmed}-${tag}`;
 }
 
 /**

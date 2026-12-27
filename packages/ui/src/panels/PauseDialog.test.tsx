@@ -47,6 +47,10 @@ it("shows the stop to everyone and retries a restart through the passkey route",
   rerender(banner(true));
   await userEvent.click(screen.getByRole("button", { name: "Restart public pages" }));
   expect(setPause).toHaveBeenLastCalledWith({ paused: false, restartPages: "stop-1" }, true);
+  // The strip goes once the map says that the pages are back. Until then somebody can try again.
+  expect((await screen.findByRole("button", { name: "Restart public pages" })).matches(":disabled")).toBe(
+    false,
+  );
 });
 
 describe("Pause controls", () => {
@@ -62,7 +66,7 @@ describe("Pause controls", () => {
     expect(call).toHaveBeenCalledWith("pause.set", { paused: true, lockdown: false }, { passkey: false });
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     expect(document.querySelector(".pause-banner.pause")?.textContent).toMatch(
-      /Changes and new requests wait/,
+      /kitshn refuses changes and new requests\. Open requests end/,
     );
 
     await openPause("Resume…");

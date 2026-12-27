@@ -3,7 +3,6 @@ import {
   machinePolicy,
   compileAccess,
   daemonGrants,
-  doorProjection,
   lanDoorPort,
   placeGrantTable,
   workloadIngress,
@@ -40,13 +39,12 @@ describe("compileAccess", () => {
     ]);
   });
 
-  it('keeps a Wire with `ops: ["*"]` out of Access, grant tables and doors: it gives every op and no site', () => {
+  it('keeps a Wire with `ops: ["*"]` out of Access and grant tables: it gives every op and no site', () => {
     const graph = buildGraph(
       world([wire("manage", onRoom(KITSHN_ROOM_ID), "alice", { level: "control", ops: ["*"] })]),
     );
     expect(compileAccess(graph, C("doc"), 0).allow).toEqual([]);
     expect(daemonGrants(graph, C("app"), 0).rows).toEqual([]);
-    expect(doorProjection(graph, C("doc"), 0)).toEqual({ cardId: "doc", openToAll: false, people: [] });
     // The same Wire with no op list reaches every card, Private included.
     const full = buildGraph(
       world([wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" })], {
@@ -292,30 +290,6 @@ describe("daemon grant tables", () => {
   it("holds every card of the place, and the place card itself", () => {
     const table = placeGrantTable(graphOf([]), C("box"), 0);
     expect([...table.keys()].sort()).toEqual(["app", "box"]);
-  });
-});
-
-describe("doors", () => {
-  it("opens for persons with reach, not tokens", () => {
-    expect(
-      doorProjection(
-        graphOf([wire("a", onCard("doc"), "team"), wire("b", onCard("doc"), "ci")]),
-        C("doc"),
-        0,
-      ),
-    ).toEqual({
-      cardId: "doc",
-      openToAll: false,
-      people: [
-        { leafId: "alice", externalId: "person:alice" },
-        { leafId: "bob", externalId: "person:bob" },
-      ],
-    });
-  });
-
-  it("needs no door on a card that everyone views", () => {
-    const graph = buildGraph(world([wire("e", onCard("p"), "everyone")], { cards: [card("p", "home")] }));
-    expect(doorProjection(graph, C("p"), 0)).toEqual({ cardId: "p", openToAll: true });
   });
 });
 

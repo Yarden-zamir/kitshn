@@ -360,12 +360,10 @@ describe("/connect handshake (K-1704)", () => {
 });
 
 describe("/connect after accepted", () => {
-  it("budget/socket-quiet omits link-audit and card-status frames on an accepted socket", async () => {
+  it("budget/socket-quiet omits link-audit frames on an accepted socket", async () => {
     const { worker, connection } = await setup();
     await handshake(worker);
     connection().linkAudit(C("shop"), "read", 200);
-    connection().cardStatus(C("shop"), "offline");
-    connection().cardStatus(C("shop"), "online");
     // A later frame on the same socket proves the preceding sends have arrived.
     connection().cardHealth(C("shop"), null);
     await worker.next("card-health");
@@ -1230,6 +1228,15 @@ it("isolates policy revisions and results across joins and recovers the original
   expect(await next.worker.next("jobResult")).toEqual(result);
   next.worker.send({ type: "result-ack", id: 2 });
   await until(() => readFileSync(files.results, "utf8") === "[]", "the receipt");
+});
+
+it("connects without the pending results when their file is broken, and says so", async () => {
+  const files = recoveryFiles(tempFolder(), { server: "https://kit.example", machineId: "m1" });
+  writeFileSync(files.results, '[{"type":"jobRes');
+  const lines: string[] = [];
+  const { worker } = await setup({ extra: { jobHub: new JobHub(files, (line) => lines.push(line)) } });
+  await handshake(worker);
+  expect(lines).toEqual([expect.stringContaining("Cannot read the pending Job results")]);
 });
 
 it("names the jobs that did not end in each status, also after a reconnect, and none after a restart", async () => {

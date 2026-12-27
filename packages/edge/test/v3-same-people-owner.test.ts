@@ -202,6 +202,20 @@ async function round(
     if (labels.length !== 1) tell("OWNER AND OTHERS", labels);
     const together = togetherNow(f, now.askId, kind);
     if (together.length > 0) tell("OWNER WHERE THEY CAN TOGETHER", together);
+    if (kind === "app" && seed % 2) {
+      // Without the shares that ask one person, kitshn never asks an owner. Whoever it asks then came first here too. In
+      // 4 of 2000 sets it is not so, and none is here: one person can give the Room, and only a second share names somebody
+      // with them who could lend the rest (`giveTogether`).
+      await f.op("bot", "ask.cancel", { askId: now.askId });
+      f.sql.exec(
+        `DELETE FROM wires WHERE id LIKE 'b-%' AND (asks IS NOT NULL OR requirements_id IN
+          (SELECT wire_id FROM wire_requirements WHERE json_array_length(conditions)=1))`,
+      );
+      f.changed();
+      const several = await call(0);
+      if (several.askId) tell("OWNER WHERE THEY CAN LEND TOGETHER", several);
+      return { out, owner: isOwner };
+    }
     // It changes while the request is open.
     const change = deal(f, r, w, r() < 0.6 ? "shares" : "held");
     const state = (await f.op("bot", "ask.read", { askId: now.askId })).data?.state;
@@ -217,10 +231,10 @@ async function round(
 const N = 150;
 const owners: Record<string, number> = { share: 0, app: 0 };
 describe.each(["share", "app"] as const)("random shares: %s", (kind) => {
-  // The last ones are rare: two people can give a part of a new app together, and nobody all of it.
+  // The last ones are rare: several people can give a part of it together, and nobody all of it.
   for (const part of [
     ...Array.from({ length: N }, (_, at) => at),
-    ...(kind === "app" ? [340, 370, 1166] : []),
+    ...(kind === "app" ? [340, 370, 1166] : [342]),
   ])
     scenario(`${kind} ${part}`, async (f) => {
       const w: World =

@@ -747,6 +747,8 @@ describe("topbar + menu", () => {
     await room("Games");
     await openCreate("Something else");
     const form = await dialog("New Card");
+    // The browser puts the cursor into the first field of a modal.
+    expect(form.querySelector("input, button")).toBe(within(form).getByLabelText("Name"));
     expect(
       within(within(form).getByRole("group", { name: "Room" })).getByRole("button", {
         name: "Private",
