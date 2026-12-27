@@ -947,11 +947,7 @@ scenario(
   },
 );
 
-it.each([
-  // The day approval holds after the login of the approver is old. A one-time approval does not.
-  ["24h", true],
-  ["once", false],
-] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
+it("an approved page brings its first files, also once the approver's login is old, and its next version asks", () =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
     const f = await fixture(object, state);
     await f.turnOn();
@@ -976,7 +972,7 @@ it.each([
           },
           as,
         );
-      const answer = { ...approve(await create()), duration };
+      const answer = approve(await create());
       expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
       const { cardId } = ((await create()) as unknown as { data: { cardId: string } }).data;
       return { cardId, requestId, manifest: dropManifest(siteDrop) };
@@ -989,23 +985,21 @@ it.each([
     const staged = await page("staged");
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const waiting = await page("waiting");
+    const lost = await page("lost");
     f.advance(11 * MINUTE);
     // A release that already runs on its approval goes on.
     expect(await states(staged.requestId)).toEqual(["staging"]);
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const later = { ...staged, requestId: crypto.randomUUID() };
-    for (const input of [waiting, later])
-      expect(await start(input)).toMatchObject(
-        holds ? { ok: true, data: { state: "staging" } } : { ok: false, askId: expect.any(String) },
-      );
-    if (!holds) return;
+    // The approver said yes to exactly these files, with the page.
+    expect(await start(waiting)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect(await start(later)).toMatchObject({ ok: false, askId: expect.any(String) });
     // The approver still has to hold the share.
     f.share(combined([], { id: "sam", who: "sam", level: "view" }, true));
-    expect(await start({ ...staged, requestId: crypto.randomUUID() })).not.toMatchObject({ ok: true });
-  }),
-);
+    expect(await start(lost)).not.toMatchObject({ ok: true });
+  }));
 
-scenario("with two approvals, a deploy to a Site asks, and a new page says why not", async (f) => {
+scenario("with two approvals, a deploy to a Site and a new page ask", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putCard(
@@ -1023,14 +1017,11 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
   const siteDrop: SiteDrop = { requestId: crypto.randomUUID(), source: "folder", hostname: null, files };
   const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
   const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
-  const limit = expect.stringMatching(
-    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to do this\.$/,
-  );
-
   f.share(combined(["owner", "sam"], { level: "control" }));
-  expect(await f.op("card.create", page, as)).toEqual({
+  expect(await f.op("card.create", page, as)).toMatchObject({
     ok: false,
-    error: { code: "refused", message: limit },
+    identityRequest: true,
+    askId: expect.any(String),
   });
   expect(await release("two")).toMatchObject({
     ok: false,
@@ -1038,7 +1029,6 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
     askId: expect.any(String),
   });
   expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
-  // The same share asks for one of the changes that the refusal names.
   expect(await f.op("room.rename", { roomId: "garden", name: "Orchard" }, as)).toMatchObject({
     ok: false,
     askId: expect.any(String),
