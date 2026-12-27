@@ -730,7 +730,7 @@ describe("kitshn deploy", () => {
     expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
   });
 
-  it("tells the first deploy what each upload of a Site starts, and nothing of other handlers", async () => {
+  it("tells the first deploy what each upload and each new row of a Site starts, and nothing of other handlers", async () => {
     const site = (more: string) =>
       files({
         "kitshn.recipe.ts": `import { defineApps, site, subscribe } from "kitshn"; export default defineApps({ web: site({ output: "dist", ${more} subscriptions: {
@@ -752,6 +752,12 @@ describe("kitshn deploy", () => {
     site("");
     expect(await sent()).toMatchObject({ key: "web" });
     expect(await sent()).not.toHaveProperty("uploads");
+    site("collections: { guests: {} },");
+    expect(await sent()).toMatchObject({
+      uploads: [
+        { on: "site.submitted", where: {}, runOn: "box", handler: { kind: "command", run: "print" } },
+      ],
+    });
   });
 
   it("tells the first deploy that whoever may use the Site can fill it", async () => {

@@ -53,7 +53,7 @@ import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
-import { approvedOf, manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
+import { approvedOf, manages, readsCommand, visitorHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
@@ -354,10 +354,10 @@ function plainNames(
         return fresh ? said`${cardTitle(fresh)}` : (card(id) ?? said`${id}`);
       };
       return [
-        // The page of a new app says itself what its uploads start (`recipeStartSaid`).
+        // The page of a new app says itself what its visitors start (`recipeStartSaid`).
         ...("newSite" in change
           ? []
-          : strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
+          : strangersStart(graph, now, () => visitorHandlers(sql).map(shown), change).map((start) =>
               startSaid(start, machine, siteOf(start.cardId)),
             )),
         ...unlimitedSaid(graph, now, change, siteOf),

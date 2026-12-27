@@ -345,6 +345,7 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
   - The first deploy of a recipe says it too, whoever may upload: "A file that somebody uploads to this Site can start `sort-files` on studio."
   - The map says it when you add the Wire or turn on uploads yourself, and beside the command under **Events**.
   - The subscriber reads the command, and so does whoever may run commands on each of its machines. Whoever controls the page and sees the machine reads that there is a command, and on which machine. Anybody else reads that an upload starts something that they cannot see.
+  - A handler of new rows (`site.submitted`) gets the same warning, by the `create` rule of its collection: "Anyone on the internet can start `print-badge` on studio, with a row that they add." With `view`, everybody who may open the page can add one.
   - A handler that somebody adds later needs no request, because whoever controls the page may add one. Look under **Events**.
 - A Wire that is limited to `event:site.uploaded` gives the files too, also from a page where only `control` reads the uploads.
 - A photo or video comes without the place where it was taken, unless the Site sets [`keepLocation`](site-examples.md#4-media-gallery-or-drop-box).

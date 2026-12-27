@@ -1,12 +1,13 @@
-// People approve a command, a terminal and a port for the computer that the machine is, although the page says only its
+// People approve a command, and all that opens for an hour, for the computer that the machine is, although the page says only its
 // name. After a new join code nobody knows whether it is the same computer.
-import { describe, expect, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { canonicalJson } from "@kitshn/core/client";
-import type { MemberId } from "@kitshn/core";
+import { TERMINALS, lastsAnHour, type MemberId } from "@kitshn/core";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
+import { getCard, putCard, putJob, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { type Fixture, REPO, TWO, both, machineOf, scenario } from "./two-approvals.ts";
 
 const SAYS = "box was connected again since. Send it again.";
@@ -128,31 +129,93 @@ describe("a command that waits for its machine", () => {
   );
 });
 
-describe("a terminal or a port", () => {
-  for (const [op, input] of [
-    ["exec.ssh", { sshPublicKey: KEY }],
-    ["exec.forward", { port: 5432 }],
-  ] as const)
-    scenario(`${op} opens for an hour on the computer that people approved, and on no other`, async (f) => {
-      vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
-      setUp(f, "bot");
-      const open = () => f.op("bot", op, { cardId: "box", ...input, key: f.thumbprint });
+describe("what opens for an hour", () => {
+  // Only a person opens a port for an address.
+  const DOOR = "ports.open_door";
+  const plugin = (name: string, capability: object, ...ops: string[]) => ({
+    plugin: name,
+    version: "3.0.0",
+    external: false,
+    capability,
+    ops: ops.map((op) => ({ name: op, mode: "call", level: op === DOOR ? "use" : "control" })),
+  });
+  const PLUGINS = [
+    plugin("ports", { workload: ["port"] }, DOOR),
+    plugin("ssh-agent", { targets: ["place"] }, "ssh-agent.identities", "ssh-agent.sign"),
+    plugin("localhost", { workload: ["local-port"] }, "localhost.share"),
+  ];
+  const app = (f: Fixture, id: string, workload: object) =>
+    putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
+  const world = (f: Fixture, who: string) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    f.sites.keys = [{ keyBlob: "a2V5", comment: "dana", fingerprint: "SHA256:" + "A".repeat(43) }];
+    f.sites.plugins = PLUGINS as never;
+    f.sites.protocol = V3_PROTOCOL;
+    f.restart();
+    setUp(f, who);
+    app(f, "db", { driver: "port", hostname: "db.example.com", port: 5432, protocol: "tcp" });
+    app(f, "dev", { driver: "local-port", hostname: "dev.example.com" });
+    putJob(f.sql, {
+      id: "import",
+      placeId: "box",
+      cardId: "tool",
+      kind: "exec.run",
+      caller: "kim",
+      state: "running",
+      progress: {},
+      summary: "npm run import",
+      createdAt: Date.now(),
+      endedAt: null,
+    });
+    f.changed();
+  };
+  /** Each operation of `lastsAnHour`. A look opens with the first read. */
+  const OPENS: Readonly<Record<string, object>> = {
+    "card.look": { cardId: "tool" },
+    "exec.ssh": { cardId: "box", sshPublicKey: KEY },
+    "exec.forward": { cardId: "box", port: 5432 },
+    "ports.connect": { cardId: "db" },
+    "jobs.attach": { cardId: "tool", jobId: "import" },
+    [DOOR]: { cardId: "db", ip: "203.0.113.7" },
+    "localhost.share": { cardId: "dev", hostname: "dev.example.com", port: 5173 },
+    "exec.ssh_key": { cardId: "box", purpose: "ssh-auth" },
+  };
+  it("is all that has a test here", () => {
+    expect(Object.keys(OPENS).toSorted()).toEqual(["card.look", ...TERMINALS].toSorted());
+    for (const op of Object.keys(OPENS)) expect(lastsAnHour(op), op).toBe(true);
+  });
+  for (const [op, input] of Object.entries(OPENS))
+    scenario(`${op}: on the computer that people approved, and on no other`, async (f) => {
+      const who = op === DOOR ? "kim" : "bot";
+      world(f, who);
+      const key = ["exec.ssh", "exec.forward", "ports.connect", "jobs.attach"].includes(op)
+        ? { key: f.thumbprint }
+        : {};
+      const open = () => f.op(who, op === "card.look" ? "jobs.list" : op, { ...input, ...key });
       // Before it opened.
       const first = await open();
-      expect(first, JSON.stringify(first)).toMatchObject({ askId: expect.any(String) });
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: false, askId: expect.any(String) });
       await both(f, first.askId);
       replace(f);
       const second = await open();
-      expect(second).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(second, JSON.stringify(second)).toMatchObject({ ok: false, askId: expect.any(String) });
       expect(second.askId).not.toBe(first.askId);
-      expect(await f.view("owner", first.askId!)).toMatchObject({ state: "stale", why: SAYS });
+      const why =
+        Object(input).cardId === "box"
+          ? SAYS
+          : `The machine of ${Object(input).cardId} was connected again since. Send it again.`;
+      expect(await f.view("owner", first.askId!)).toMatchObject({ state: "stale", why });
       await both(f, second.askId);
-      for (let times = 0; times < 2; times++) expect(await open()).toMatchObject({ ok: true });
+      for (let times = 0; times < 2; times++) {
+        const opened = await open();
+        expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      }
+      expect(f.sessionHolds(second.askId!, Date.now())).toBe(true);
       // Within its hour.
       machineOf(f, "third.access");
       expect(f.sessionHolds(second.askId!, Date.now())).toBe(false);
       const third = await open();
-      expect(third).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(third, JSON.stringify(third)).toMatchObject({ ok: false, askId: expect.any(String) });
       expect([first.askId, second.askId]).not.toContain(third.askId);
     });
 });

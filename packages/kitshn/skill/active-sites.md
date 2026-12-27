@@ -125,7 +125,7 @@ site({
   - Members are not in this list. Change their Wires instead.
   - An agent with `control` uses `site.visitors`, `site.block_visitor` and `site.unblock_visitor`. The buttons of a Site can never run them.
 - **When it stops.** At the end time of the Wire, when you remove it, and in Lockdown. A Pause closes a private Site and stops the writes on a public one.
-- **Uploads that start work.** If [an upload to the Site starts a command](events.md#work-on-an-uploaded-file), a stranger can start it too. The map and an agent's request name the command before you open that.
+- **Uploads and rows that start work.** If [an upload to the Site](events.md#work-on-an-uploaded-file) or a new row starts a command, a stranger can start it too. The map and an agent's request name the command before you open that.
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
