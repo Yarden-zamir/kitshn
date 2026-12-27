@@ -1,7 +1,7 @@
-import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
+import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { CLIENT_HEADER, CLIENT_VERSION, REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
 import { NotApproved, RefusedError, SignedOutError, fail } from "../cli-error.ts";
 import {
@@ -12,6 +12,7 @@ import {
   type Credentials,
   type Fetch,
 } from "./client.ts";
+import { requestLines } from "./request-lines.ts";
 import { AskedError, askLine, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
@@ -117,23 +118,23 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
 
 const validTime = (time: number) => Number.isSafeInteger(time) && Number.isFinite(new Date(time).getTime());
 
-/** A newer kitshn can send a kind of line that this version does not know. It must not hide every other request. */
+/** A newer kitshn can send parts that this version does not know. They must not hide every other request. */
 const ReadRequest = Schema.Struct({
   ...RequestView.fields,
-  decision: Schema.optionalKey(
-    Schema.Struct({
-      ...DecisionSchema.fields,
-      lines: Schema.Array(Schema.Struct({ text: Schema.String, kind: Schema.String })),
-      undo: Schema.Unknown,
-      access: Schema.Unknown,
-    }),
-  ),
+  decision: Schema.optionalKey(Schema.Unknown),
+  command: Schema.optionalKey(Schema.Unknown),
 });
+/** The whole request, or nothing where it holds a part that this version cannot show. */
+const wholeRequest = Schema.decodeUnknownOption(RequestView, { onExcessProperty: "error" });
+/** `whole`: null when this version cannot show all of it. Then nobody approves it here. */
+type Shown = typeof ReadRequest.Type & { readonly whole: RequestView | null };
 const Inbox = Schema.Struct({
   person: Person,
   requests: Schema.Array(ReadRequest),
 });
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
+
+const NOT_ALL = "This version of kitshn does not know every part of this request.";
 
 // One command owns a snapshot. Even an exact retry must stop if another login replaced it.
 export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo, quiet = false) {
@@ -237,7 +238,15 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       new Set(requests.map((r) => r.id)).size !== requests.length
     )
       return invalid();
-    return result;
+    // Only the raw answer still has the parts that the reader above drops.
+    const raw = (data as { readonly requests: readonly unknown[] }).requests;
+    return {
+      person,
+      requests: requests.map((view, at): Shown => ({
+        ...view,
+        whole: Option.getOrNull(wholeRequest(raw[at])),
+      })),
+    };
   }
   async function read(id: string, signal?: AbortSignal) {
     const { person, requests } = await inbox(id, signal);
@@ -336,7 +345,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
     const { person, view } = await read(id);
     if (verb === "read") {
-      show(person, [view], json);
+      show(person, [view], json, true);
       return;
     }
     if (action !== "approve" && action !== "deny")
@@ -349,6 +358,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       view.expiresAt <= Date.now()
     )
       return fail("That answer is unavailable. Read the request again.");
+    if (action === "approve" && view.whole === null)
+      return fail(`${NOT_ALL} It approves nothing that it cannot show. ${inBrowser(id)}`);
     const response: RequestResponse = { requestId: id, rowId: row.id, action, nonce: row.nonce };
     const session = (await current()) ?? invalid();
     const needed = await post(fetcher, origin, session.headers, "requirements", { response });
@@ -368,9 +379,18 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     io.out(json ? '{"accepted":true}' : "Answer accepted.");
   }
 
-  function show(person: typeof Person.Type, requests: typeof Inbox.Type.requests, json: boolean) {
-    const visible = requests.map((view) => ({
+  const inBrowser = (id: string) =>
+    `Read it in your browser at ${requestLink(origin, id)}, or update kitshn.`;
+  /** `all`: each part that the page in the browser shows. The list has only the first line of a text. */
+  function show(person: typeof Person.Type, requests: readonly Shown[], json: boolean, all = false) {
+    const visible = requests.map(({ whole, decision: _decision, command: _command, ...view }) => ({
       ...view,
+      ...(whole
+        ? {
+            ...(whole.decision && { decision: whole.decision }),
+            ...(whole.command && { command: whole.command }),
+          }
+        : { incomplete: true }),
       rows: view.rows.map((row) => ({ ...row, nonce: undefined })),
     }));
     if (json) {
@@ -379,13 +399,18 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
     io.out(safeText(`${person.email} (${person.member}) · ${origin} · ${person.installation}`));
     if (!visible.length) io.out("No requests.");
-    for (const view of visible) {
+    for (const [at, view] of visible.entries()) {
       io.out(
         safeText(
           `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
         ),
       );
-      for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
+      const { whole, command: _command, decision: _decision, ...known } = requests[at]!;
+      if (!all) for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
+      else {
+        for (const text of requestLines(whole ?? known)) io.out("  " + safeText(text));
+        if (whole === null) io.out(safeText(`  ${NOT_ALL} ${inBrowser(view.id)}`));
+      }
       for (const row of view.rows)
         io.out(
           safeText(

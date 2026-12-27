@@ -52,6 +52,62 @@ const page = async (f: Fixture, op: string, input: object, by = "bot", reader = 
 const answer = (f: Fixture, who: string, askId: string | undefined) =>
   f.op(who, "ask.answer", { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" });
 
+describe("who can no longer approve", () => {
+  /** Kim asks two people for the Yard: one of the Judges, and jo. */
+  const duty = (f: Fixture, ...judges: string[]) => {
+    setUp(f);
+    for (const id of judges) addMemberEdge(f.sql, "judges", id);
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      {
+        id: "kims",
+        targetKind: "room",
+        targetId: "yard",
+        who: "kim",
+        requirements: [approval("judges"), approval("jo")],
+      },
+    ]);
+    f.changed();
+  };
+  const stops = [
+    "power: Sam can no longer approve requests for: Yard",
+    "power: In Judges, these can still approve them: owner",
+  ];
+  scenario("somebody who is taken out of the group", async (f) => {
+    duty(f, "sam");
+    expect((await page(f, "member.set", set("judges", "Judges", ["owner"]))).lines).toEqual([
+      "Take Sam out of Judges",
+      ...stops,
+      "detail: No longer approves for Yard: requests of kim",
+    ]);
+  });
+  scenario("somebody who is deleted", async (f) => {
+    duty(f, "sam");
+    const { lines } = await page(f, "member.delete", { memberId: "sam" });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+    expect(lines.join()).not.toContain("loses nothing");
+  });
+  scenario("an Undo that takes them out again", async (f) => {
+    setUp(f);
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+    f.grant("yard", "kim", { id: "kims", asks: "judges" });
+    f.changed();
+    const { data } = await f.op("jo", "member.set", set("judges", "Judges", ["owner", "sam"]));
+    const { lines } = await page(f, "change.undo", { changeId: data.changeId });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+  });
+  scenario("nobody, while they are still in it another way", async (f) => {
+    duty(f, "sam");
+    group(f, "more", "More", "sam");
+    addMemberEdge(f.sql, "judges", "more");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "more"]));
+    expect(lines.join()).not.toContain("no longer");
+    expect(lines).toContain("change: Sam loses nothing.");
+  });
+});
+
 describe("what the page names", () => {
   scenario("five people join the owners: each is named", async (f) => {
     setUp(f);

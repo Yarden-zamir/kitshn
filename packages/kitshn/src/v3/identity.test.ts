@@ -508,6 +508,127 @@ it("shows reviewed effects without disclosing nonces, extra fields or credential
   expect(f.out.join()).not.toContain("private");
   expect(f.calls[1]?.body).toEqual({ opened: "req" });
 });
+it("reads a request with all that its page shows", async () => {
+  const read = async (changes: Partial<RequestView>) => {
+    const f = fixture(() => inbox(changes));
+    expect(await f.run(["requests", "read", "req"])).toBe(0);
+    return f.out.join("\n");
+  };
+  const script = "echo hello\nmake deploy\n";
+  const command = await read({
+    op: "exec.run",
+    names: { caller: "Kim", target: "box" },
+    text: "run a script of 2 lines with /bin/sh on box:\necho hello↵\nmake deploy↵",
+    intent: "The site is old.",
+    effects: ["Runs on the machine itself"],
+    command: {
+      argv: ["/bin/sh", script],
+      script: { at: 1, name: "job.sh" },
+      facts: [{ label: "Folder", value: "/srv/photos" }],
+      variables: ["LEVEL"],
+      input: "typed",
+    },
+  });
+  for (const line of [
+    "  The script, 2 lines:\n    | echo hello↵\n    | make deploy",
+    "  How the script starts:\n    | /bin/sh job.sh",
+    "  Where and with what:\n    Folder · /srv/photos",
+    "  Why, in the words of Kim:\n    | The site is old.",
+    "Kim set LEVEL. You do not see its value, and it can change what the command does.",
+    "Kim can type anything into it while it runs, and you do not see it.",
+    "  Runs on the machine itself",
+  ])
+    expect(command).toContain(line);
+
+  const service = await read({
+    op: "service.apply",
+    text: "service.apply control on card:status",
+    effects: ["It runs directly on box, not in a container."],
+    command: {
+      argv: ["sh", "-c", "serve --all"],
+      service: true,
+      facts: [{ label: "Port", value: "8080" }],
+      variables: [],
+      input: "none",
+    },
+  });
+  expect(service).toContain('  The command:\n    | sh -c "serve --all"\n  How it runs:\n    Port · 8080');
+
+  const deploy = await read({
+    op: "deploy.start",
+    text: "deploy the app",
+    effects: ["Deletes the old one", "Uses 1 key"],
+    decision: {
+      headline: "Deploy shop",
+      lines: [
+        { text: "Uses 1 key", kind: "change" },
+        { text: "Deletes the old one", kind: "final" },
+      ],
+      things: [
+        { kind: "files", name: "Files", short: "3 new", group: "now" },
+        {
+          kind: "hook",
+          name: "nightly",
+          short: "Each night",
+          group: "runs",
+          news: "new",
+          command: "make all",
+        },
+      ],
+      shared: { on: "box", code: "abc123" },
+      undo: { lost: "The old one is gone." },
+      access: { ms: 3_600_000 },
+    },
+  });
+  for (const line of [
+    "  Deploy shop\n  deploy the app",
+    "  New code from commit abc123",
+    "  What changes:\n    Files (files): 3 new",
+    "  Runs by itself on box, and nobody is asked again:\n    nightly (hook) [new]: Each night\n      | make all",
+    // What nobody can take back comes first.
+    "  Deletes the old one\n  Uses 1 key\n  Cannot be undone: The old one is gone.\n  Access for 60 minutes.",
+  ])
+    expect(deploy).toContain(line);
+});
+it("keeps text of the caller apart from the words of kitshn", async () => {
+  const f = fixture(() =>
+    inbox({
+      intent: "Please.\nSecond line.\u001b[2K",
+      command: { argv: ["echo", "a\nAccess forever."], facts: [], variables: [], input: "none" },
+    }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  const lines = f.out.join("\n").split("\n");
+  expect(lines).toContain("    | Second line.?[2K");
+  expect(lines).toContain('    | Access forever."');
+  expect(lines.filter((line) => /^ *(Second line|Access forever)/.test(line))).toEqual([]);
+});
+it.each([
+  ["a part", { newPart: "x" }],
+  [
+    "a kind of line",
+    { decision: { headline: null, lines: [{ text: "x", kind: "costs" }], undo: "history", access: "none" } },
+  ],
+  ["a part of a command", { command: { argv: ["ls"], facts: [], variables: [], input: "none", as: "root" } }],
+  ["an input of a command", { command: { argv: ["ls"], facts: [], variables: [], input: "camera" } }],
+])("says when it does not know %s of a request, and approves nothing then", async (_what, part) => {
+  const newer = () => Response.json({ person, requests: [{ ...view, ...part }] });
+  const f = fixture(
+    newer,
+    newer,
+    newer,
+    () => Response.json({ requirements: [] }),
+    () => Response.json({ accepted: true }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out.join("\n")).toContain("This version of kitshn does not know every part of this request.");
+  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(f.err.join("\n")).toContain("Read it in your browser at https://kit.example.com/ask/req?request=1");
+  expect(f.calls).toHaveLength(2);
+  // Nobody needs to know all of it to say no.
+  expect(await f.run(["requests", "answer", "req", "row", "deny"])).toBe(0);
+  expect(f.calls.at(-1)?.path).toBe("/api/identity/respond");
+});
 it("lists every request, also one with parts that only a newer kitshn knows", async () => {
   const newer = {
     ...view,

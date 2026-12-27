@@ -13,7 +13,8 @@ import {
   type Fixture,
   type Login,
 } from "./identity-login.ts";
-import { asks, scenario as asking } from "./two-approvals.ts";
+import { manifestOf } from "./site.ts";
+import { TWO, asks, scenario as asking } from "./two-approvals.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** So many days go by since each request ended, and kitshn cleans up. */
@@ -188,6 +189,44 @@ scenario("lines that only the caller could see are not stored", async (f) => {
     ];
   expect([kept(shared), kept(alone)]).toEqual([1, 0]);
   expect([await reads(sam, alone), await reads(f.admin, alone)]).toEqual([true, false]);
+});
+
+asking("the caller reads what they sent, as in a request to one person", async (f) => {
+  const live = { "index.html": "one", "about.html": "who", "old.html": "x" };
+  const { revision } = (await f.deploy(live, "live", "owner")).data;
+  await f.upload(revision, live, "owner");
+  expect(await f.activate(revision, live, "owner")).toMatchObject({ ok: true });
+  f.share(TWO, { who: "kim" });
+  const collections = Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h"].map((name) => [name, {}]));
+  const manifest = await manifestOf(
+    { "index.html": "two" },
+    { hostnames: [], active: { collections, uploads: { enabled: true } } as never },
+  );
+  const asked = await f.op("kim", "release.deploy", { cardId: "site", manifest });
+  expect(asked).toMatchObject(asks);
+  const id = asked.askId!;
+  const page = async (who: string) => (await f.view(who, id))!;
+  const callers = async () => {
+    const { effects, decision } = await page("kim");
+    expect(effects).toEqual([]);
+    expect(decision).toMatchObject({ headline: null, lines: [], access: null });
+    expect(decision).not.toHaveProperty("things");
+    expect(decision).not.toHaveProperty("shared");
+  };
+  await callers();
+  expect((await page("jo")).decision!.things!.length).toBeGreaterThan(0);
+  const row = (await page("jo")).rows.find((each) => each.actions.includes("deny"))!;
+  await f.identity("jo", "respond", {
+    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "deny" },
+  });
+  await callers();
+  // Then only its page is left.
+  f.advance(8 * DAY);
+  f.sweeps();
+  expect(f.sql.exec("SELECT id FROM past_requests").toArray()).toEqual([{ id }]);
+  for (const who of ["kim", "jo"]) f.newLogin(who);
+  await callers();
+  expect((await page("jo")).decision!.things!.length).toBeGreaterThan(0);
 });
 
 asking("a new app that nobody made: its approvers read the page while they see its Room", async (f) => {

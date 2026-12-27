@@ -136,7 +136,7 @@ kitshn requests read request-123
 kitshn requests answer request-123 row-1 approve
 ```
 
-Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
+`read` prints what the page shows, with the whole command. If your version of kitshn does not know a part of the request, it says so and takes no approval. Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
 
 ## Call ops and handle approvals
 

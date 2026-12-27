@@ -49,8 +49,12 @@ type Kept = PastPage & {
   readonly room?: string;
 };
 
-/** The lines are for whoever decides. The caller of a request does not read them. */
-export const withoutLines = (decision: NonNullable<PastPage["decision"]>) => ({
+/** What a page says is for whoever decides. The caller reads what they sent, as in a request to one person. */
+export const withoutLines = ({
+  things: _things,
+  shared: _shared,
+  ...decision
+}: NonNullable<PastPage["decision"]>) => ({
   ...decision,
   headline: null,
   lines: [],

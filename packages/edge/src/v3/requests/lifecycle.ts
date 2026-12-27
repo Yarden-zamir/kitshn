@@ -6,6 +6,7 @@ import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { forgetAudiences } from "../db/store.ts";
 import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
+import { withoutLines } from "./past.ts";
 import type {
   Actor,
   Answer,
@@ -482,9 +483,7 @@ export class Requests {
         ...(review.disowned ? { disowned: true as const } : {}),
         ...(review.endedByPause ? { endedByPause: true as const } : {}),
         effects: decides ? review.effects : [],
-        ...(decision
-          ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
-          : {}),
+        ...(decision ? { decision: decides ? decision : withoutLines(decision) } : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),
         rows,

@@ -2111,7 +2111,7 @@ export async function asks(remote: Remote, json: boolean) {
     return;
   }
   const line = (ask: AskRef) =>
-    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + safeText(line)).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
