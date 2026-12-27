@@ -376,16 +376,10 @@ export function sentenceOf(ask: AskView): { readonly text: string; readonly whol
 export function mustsOf(ask: AskView): Must[] {
   const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
   if (hasRows(ask.decision))
-    return [
-      inputsOf(ask.decision),
-      ...rowsOf(ask.decision, ask.op),
-      isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
-      ...careOf(ask.decision),
-    ];
+    return [inputsOf(ask.decision), ...rowsOf(ask.decision, ask.op), ...careOf(ask.decision)];
   return [
     differsOf(ask.decision),
     ...warningsOf(ask.decision),
-    isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
     { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
     inputsOf(ask.decision),
   ];

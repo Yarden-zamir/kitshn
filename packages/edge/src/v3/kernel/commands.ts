@@ -315,7 +315,6 @@ export class Command {
     if (
       !result.ok &&
       "askId" in result &&
-      !result.continuation &&
       this.askRecovery !== "no-id" &&
       !outcome.storedAskReference &&
       this.linkedAsk !== result.askId

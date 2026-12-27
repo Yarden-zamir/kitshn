@@ -86,17 +86,6 @@ describe("ApprovalCard", () => {
     expect(why.closest("details")).toBeNull();
   });
 
-  it("marks a public caller, and says that nobody signed in", () => {
-    renderCard(
-      makeAsk({
-        caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
-      }),
-    );
-    expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
-      "Someone who did not sign in asks for this.",
-    );
-  });
-
   it("omits the note when there is no caller text", () => {
     renderCard(makeAsk({ intent: null }));
     expect(screen.queryByRole("region", { name: "They say" })).toBeNull();

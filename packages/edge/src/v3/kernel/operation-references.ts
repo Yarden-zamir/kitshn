@@ -1,5 +1,5 @@
 import type { Part } from "../requests/authority.ts";
-import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
+import { deployOperations, EVERYONE_MEMBER_ID, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { storageKey } from "../db/cost.ts";
 import { getMember, identityEnabled } from "../db/store.ts";
@@ -109,6 +109,8 @@ export function projectIdentity(caller: Asker): Identity {
 }
 
 export function currentIdentity(sql: SqlStorage, identity: Identity) {
+  // Whoever did not sign in cannot ask, and a request that one sent has ended.
+  if (identity.memberId === EVERYONE_MEMBER_ID) return null;
   const member = getMember(sql, identity.memberId);
   if (member?.kind !== "leaf" || identity.plugin || identity.preview || identity.cause || identity.siteButton)
     return null;

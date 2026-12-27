@@ -432,32 +432,11 @@ test("another default verification time keeps a single approval in combined appr
   expect(room()).toBe("Orchard");
 });
 
-test("anonymous retry needs its own continuation even with the exact parent", async ({
-  run,
-  allow,
-  approve,
-  hooks,
-  sql,
-  room,
-}) => {
+test("whoever did not sign in makes no request", async ({ run, allow, count, room }) => {
   allow("everyone", approval);
-  const result = await run("everyone");
-  const id = pending(result);
-  if (!("continuation" in result) || !result.continuation) throw Error("Missing continuation");
-  const { continuation } = result;
-  const options = { identityRequest: { ...hooks, parentId: id } };
-  expect(
-    JSON.stringify(
-      sql.exec("SELECT * FROM request_operation_refs JOIN request_parents ON id=parent").toArray(),
-    ),
-  ).not.toContain(continuation);
-  approve(id);
-  expect(await run("everyone", options)).toMatchObject({ ok: false });
+  expect(await run("everyone")).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(count("request_parents")).toBe(0);
   expect(room()).toBe("Garden");
-  expect(
-    await run("everyone", options, {}, "room.rename", { ...input, _continuation: continuation }),
-  ).toMatchObject({ ok: true });
-  expect(room()).toBe("Orchard");
 });
 
 test("direct tags record a single change, a parent cannot start another, and denied notes never run", async ({
@@ -1198,26 +1177,6 @@ for (const requestId of ["first", undefined])
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(f.room()).toBe("Orchard");
   });
-
-test("the open request of a visitor survives another default verification time", async (f) => {
-  store.putWire(f.sql, { ...f.grant, id: "legacy", who: "everyone", asks: "owner", needsPasskey: false });
-  const first = await f.run("everyone");
-  if (!("continuation" in first) || first.continuation?.length !== 36)
-    throw Error("Expected ordinary request");
-  const { revision, trust } = identitySnapshot(f.sql);
-  changeIdentity(
-    f.storage,
-    { revision, trust: { ...trust, defaultAgeMs: 3_600_000 } },
-    { extendedWrites: true, supported: () => true, authorize: () => true },
-  );
-  const retry = await f.run("everyone", {}, {}, "room.rename", {
-    ...input,
-    _continuation: first.continuation,
-  });
-  expect(retry, JSON.stringify("error" in retry ? retry.error : retry.ok)).toMatchObject({
-    askId: first.askId,
-  });
-});
 
 for (const page of [true, false])
   test(`a change finds its approvals with another request ID, ${page ? "from a page" : "from the CLI"}`, async (f) => {

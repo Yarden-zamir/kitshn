@@ -236,7 +236,7 @@ describe("one card per invocation", () => {
   });
   it("keeps each journal's pending or refused answer and request identity", async () => {
     const { run, fetch } = fixture("approval");
-    const pending = { ok: false, askId: "ask1", continuation: "follow" };
+    const pending = { ok: false, askId: "ask1" };
     const denied = { ok: false, error: { code: "denied", message: "No" } };
     fetch.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(Response.json(denied));
     expect(await run(grant, flags, "one")).toMatchObject({ requestId: "one", answer: pending });

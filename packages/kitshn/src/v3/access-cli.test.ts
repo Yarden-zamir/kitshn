@@ -344,12 +344,12 @@ describe("access dispatch", () => {
     expect(r.text).toContain("--passkey");
     expect(r.text).toContain("Approval required from alice");
   });
-  it("preserves approval links and exit 3 without exposing the continuation", async () => {
+  it("preserves approval links and exit 3 without the rest of the answer", async () => {
     const r = await cli(create + " --json", [
       catalog(),
       ok(state),
       ok({ ...impact, ...approval }),
-      { ok: false, askId: "new", continuation: "private" },
+      { ok: false, askId: "new", more: "private" },
     ]);
     expect(r.paths).toEqual([...reads, "/op/wire.set"]);
     expect(r.code).toBe(3);

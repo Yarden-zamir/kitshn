@@ -382,13 +382,10 @@ type Asking = Asker &
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
   const { sessions: s, login } = hooks;
   const identity = projectIdentity(caller);
-  const continuation = caller.ask?.continuation;
   if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
-  if (caller.memberId === EVERYONE_MEMBER_ID && !continuation) return false;
   return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
     op: call.op,
     argsHash: call.hash,
-    ...(continuation ? { continuation } : {}),
   });
 }
 
@@ -574,7 +571,6 @@ export function gateSeveral(
           // A deploy asks for its page as well: another live version is another request.
           argsHash: app ? fingerprint(call.hash, projection.review) : call.hash,
           ...(reference ? { command: reference } : {}),
-          ...(caller.ask?.continuation ? { continuation: caller.ask.continuation } : {}),
         },
         hooks.parentId,
         caller.repeats || caller.ask?.repeats,
@@ -609,8 +605,6 @@ export function gateSeveral(
   const open = state === "ready" || state === "pending";
   const again = () => {
     if (open) s.store.transactionSync(() => maintenance.stale(id));
-    // Nobody but this visitor holds the continuation, and it names the request that ended.
-    if (caller.memberId === EVERYONE_MEMBER_ID) return null;
     command?.startAnew();
     const { parentId: _ended, ...rest } = hooks;
     return gateSeveral(rest, caller, call, command);
@@ -640,7 +634,6 @@ export function gateSeveral(
           identityRequest: true,
           ...(projection.start ? { startsItself: true as const } : {}),
           askId: id as AskId,
-          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
         },
         events: [],
       },
