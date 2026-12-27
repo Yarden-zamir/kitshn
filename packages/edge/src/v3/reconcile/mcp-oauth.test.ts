@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "./engine.ts";
-import { mcpAccessReconciler, partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
+import {
+  mcpAccessReconciler,
+  NO_ADMIN,
+  partitionMcpStore,
+  planMcpOAuth,
+  retireMissingMcpRows,
+} from "./mcp-oauth.ts";
 import { FakeCloudflare, MemoryStore, T0, plan, wire, world } from "./testkit.ts";
 
 const host = "kitshn.example.com";
@@ -45,15 +51,15 @@ const app = {
 const applied = { app: app.id, policy: policy.id };
 
 describe("MCP OAuth Access simulation", () => {
-  it("needs no listing when disabled without any applied rows", () => {
-    expect(planMcpOAuth({ ...input, ownerEnabled: false, inventory: null })).toEqual({
-      status: "planned",
-      objects: [],
-    });
-    expect(planMcpOAuth({ ...input, pauseMode: "lockdown", inventory: null })).toEqual({
-      status: "planned",
-      objects: [],
-    });
+  it("names what it does not know also when nothing is to be open", () => {
+    for (const closed of [{ ownerEnabled: false }, { pauseMode: "lockdown" as const }]) {
+      const at = (listing: typeof input.inventory | null) =>
+        planMcpOAuth({ ...input, ...closed, inventory: listing });
+      expect(at(inventory([foreign]))).toEqual({ status: "planned", objects: [] });
+      expect(at(inventory([app]))).toMatchObject({ reason: "unconfirmed Access ownership" });
+      expect(at(inventory([], [policy]))).toMatchObject({ reason: "unconfirmed Access ownership" });
+      expect(at(null)).toMatchObject({ reason: "incomplete Access inventory" });
+    }
     expect(planMcpOAuth({ ...input, pauseMode: "pause" })).toEqual(planMcpOAuth(input));
   });
 
@@ -123,6 +129,18 @@ describe("MCP OAuth Access simulation", () => {
     expect(planMcpOAuth({ ...input, inventory: inventory([admin()], [policy]) }).status).toBe("blocked");
   });
 
+  it("never calls a login application of kitshn the one of somebody else", () => {
+    for (const own of [
+      { ...admin(), id: "made-again" },
+      { ...admin(), self_hosted_domains: [host, "old.example.com"] },
+      { ...admin(), domain: "*.example.com" },
+    ])
+      expect(planMcpOAuth({ ...input, inventory: inventory([own]) })).toEqual({
+        status: "blocked",
+        reason: NO_ADMIN,
+      });
+  });
+
   it("holds both rows on ownership drift or a policy shared with another application", () => {
     for (const listing of [
       inventory([admin(), { ...app, name: "renamed" }], [policy]),
@@ -160,7 +178,7 @@ describe("MCP OAuth Access simulation", () => {
         if (result.status === "blocked") throw new Error(result.reason);
         return reconcile({ desired: [...base, ...result.objects], client, store, now: T0, maxCalls });
       };
-      const disabled = { ...input, adminHost: domain, ownerEnabled: false, inventory: null };
+      const disabled = { ...input, adminHost: domain, ownerEnabled: false };
       await run(disabled);
       expect(client.take()).toEqual(["put access_policy", "put access_app"]);
       await run(disabled);
@@ -481,7 +499,7 @@ function lifecycle() {
 it("shares the call budget, converges and finishes cleanup after a lost deletion reply", async () => {
   const { run, settings, client, store, list } = lifecycle();
   settings.ownerEnabled = false;
-  expect(await run()).toMatchObject({ calls: 0, settled: true });
+  expect(await run()).toMatchObject({ calls: 2, settled: true });
   settings.ownerEnabled = true;
   expect(await run(3)).toMatchObject({ calls: 3, settled: false });
   expect(client.take()).toEqual(["put access_policy"]);

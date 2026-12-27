@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
-import { putMember, putWire } from "../src/v3/db/store.ts";
+import { putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { distrustCloudflare } from "../src/v3/kernel/return.ts";
 import { LOOK_AGAIN_MS } from "../src/v3/oauth/addresses.ts";
 import { forgetAppsState } from "../src/v3/oauth/http.ts";
@@ -44,7 +44,7 @@ function account() {
   const writes: string[] = [];
   /** `lists`: what a list answers, in place of it. */
   const at = {
-    answer: null as null | ((write: string) => Response | null),
+    answer: null as null | ((write: string) => Response | Promise<Response> | null),
     lists: null as null | ((search: string) => Response | null),
   };
   /** Each call of the API. */
@@ -71,7 +71,7 @@ function account() {
     if (method === "GET") return id ? ok(list.find((row) => row.id === id)) : page(list, 1000);
     const body: Partial<Row> = method === "DELETE" ? {} : await request.json<Row>();
     const write = `${method} ${kind} ${list.find((row) => row.id === id)?.name ?? body.name}`;
-    const instead = at.answer?.(write) ?? null;
+    const instead = (await at.answer?.(write)) ?? null;
     if (instead) return instead;
     writes.push(write);
     if (method === "DELETE") {
@@ -106,7 +106,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   const clock = Date.now.bind(Date);
   vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
   const { sql } = state.storage;
-  const map = new ProductionKitshnV3(state, { ...settings, ...more });
+  let map = new ProductionKitshnV3(state, { ...settings, ...more });
   for (const id of ["owner", "dana"])
     putMember(sql, {
       kind: "leaf",
@@ -158,6 +158,9 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
     settle,
     waits,
     alarm: () => map.alarm(),
+    /** The same data in a kitshn with other settings, as after an update. */
+    restart: (changes: Partial<V3Env> = {}) =>
+      void (map = new ProductionKitshnV3(state, { ...settings, ...more, ...changes })),
     advance: (ms: number) => void (offset += ms),
   };
 }
@@ -214,7 +217,12 @@ it("costs little at the first start, and two calls on a quiet day", async () => 
       async (object, state) => {
         Object.assign(object, { alarm: async () => {} });
         const f = await fixture(state);
-        if (way === "off") await f.op("oauth.set", { enabled: false });
+        if (way === "off") {
+          await f.op("oauth.set", { enabled: false });
+          // It has looked already, so it does nothing for the addresses.
+          const looked = { want: "", done: true, retryAt: null, reason: null };
+          putMeta(state.storage.sql, "v3_cf_apps", JSON.stringify(looked));
+        }
         const start = await costs(f, f.settle);
         const day = await costs(f, async () => {
           for (let hour = 0; hour < 25; hour++) {
@@ -283,6 +291,122 @@ scenario("opens none after an update in a lockdown, if an owner turns it off bef
   expect(f.take()).toEqual([]);
   expect(f.names()).toEqual([]);
 });
+
+/** The hosts whose six addresses are open. */
+const openHosts = (f: Awaited<ReturnType<typeof fixture>>) => {
+  const uris: { uri: string }[] = f.rows.apps.find(({ name }) => name === both[0])?.destinations ?? [];
+  return [...new Set(uris.map(({ uri }) => uri.split("/")[0]))];
+};
+const movedTo = "new.example.com";
+const newLogin = { id: "admin-new", name: "kitshn admin", type: "self_hosted", aud: "n", policies: [] };
+/** Until 2026-12-27, kitshn kept the ID of its login application without the host. */
+const withoutHost = (sql: SqlStorage) =>
+  sql.exec("UPDATE meta SET value = json_remove(value, '$.host') WHERE key = 'v3_cf_admin'");
+for (const before of ["open", "from before connected apps"] as const)
+  scenario(`moves to a new host with the addresses ${before}`, async (f) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    if (before !== "open") await f.op("oauth.set", { enabled: false });
+    await f.settle();
+    expect(openHosts(f)).toEqual(before === "open" ? [host] : []);
+    const { sql } = f.state.storage;
+    if (before !== "open") sql.exec("DELETE FROM meta WHERE key IN ('oauth_apps', 'v3_cf_apps')");
+    withoutHost(sql);
+    // The installer makes the login application of the new host beside the old one (docs/operations/host-move.md).
+    f.rows.apps.push({ ...newLogin, domain: movedTo });
+    f.restart({ KITSHN_HOST: movedTo, KITSHN_OLD_HOST: host });
+    const seen: (string | null)[] = [];
+    for (let run = 0; run < 4; run++) {
+      await f.state.storage.deleteAlarm();
+      await f.alarm();
+      seen.push(await f.waits());
+      if (before !== "open") expect(openHosts(f)).not.toContain(host);
+      f.advance(61_000);
+    }
+    await f.settle();
+    expect(openHosts(f)).toEqual([movedTo]);
+    expect(await f.waits()).toBeNull();
+    // Later the old host goes.
+    f.rows.apps.splice(0, 1);
+    f.restart({ KITSHN_HOST: movedTo });
+    await f.settle();
+    f.advance(LOOK_AGAIN_MS);
+    await f.settle();
+    expect(openHosts(f)).toEqual([movedTo]);
+    expect([...seen, await f.waits()].join()).not.toMatch(/remove|delete|Another/i);
+  });
+
+scenario("finds its own login application when somebody made it again", async (f) => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.set(false);
+  f.rows.apps[0] = { ...newLogin, domain: host };
+  await f.set(true);
+  expect(await f.waits()).toContain("has not found its own login application");
+  f.advance(HOUR);
+  await f.settle();
+  f.advance(HOUR);
+  await f.settle();
+  expect(f.names()).toEqual(both);
+});
+
+for (const [name, answer] of [
+  ["nothing", () => Promise.reject(new TypeError("connection lost"))],
+  ["a 500", () => Response.json({ success: false, errors: [] }, { status: 500 })],
+] as const)
+  scenario(`tries less and less often when Cloudflare answers ${name}`, async (f) => {
+    for (const method of ["error", "warn"] as const) vi.spyOn(console, method).mockImplementation(() => {});
+    let tries = 0;
+    f.at.answer = (write) => (write === "POST policies kitshn mcp oauth bypass" ? (tries++, answer()) : null);
+    const { sql } = f.state.storage;
+    const written = () => sql.exec<{ n: number }>("SELECT total_changes() n").one().n;
+    const day = async () => {
+      const [had, rows, end] = [tries, written(), Date.now() + 24 * HOUR];
+      while (Date.now() < end) {
+        await f.state.storage.deleteAlarm();
+        await f.alarm();
+        f.advance(Math.max(0, (await f.state.storage.getAlarm())! - Date.now()));
+      }
+      return { tries: tries - had, rows: written() - rows };
+    };
+    expect((await day()).tries).toBeLessThan(13);
+    await day();
+    const third = await day();
+    expect(third.tries).toBeLessThanOrEqual(2);
+    expect(third.rows).toBeLessThan(400);
+  });
+
+for (const how of ["off", "a lockdown", "a return while it is off"] as const)
+  scenario(`names an application that it does not know after ${how}`, async (f) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { sql } = f.state.storage;
+    if (how === "a return while it is off") await f.set(false);
+    await f.settle();
+    // Cloudflare has the two, and this kitshn has no row of them: a copy from before them came back.
+    if (f.names().length === 0) {
+      f.rows.policies.push({ id: "lost-policy", name: both[1]! });
+      f.rows.apps.push({ id: "lost-app", name: both[0]!, domain: host + MCP_ACCESS_PATHS[0], policies: [] });
+    }
+    sql.exec("DELETE FROM cf_objects WHERE key LIKE ':mcp-oauth%'");
+    sql.exec("DELETE FROM meta WHERE key = 'v3_cf_apps'");
+    if (how === "off") await f.set(false);
+    else if (how === "a lockdown") await f.op("pause.set", { paused: true, lockdown: true });
+    else f.restart();
+    await f.settle();
+    expect(await f.waits()).toContain("this kitshn does not know it");
+    // Once somebody deletes them, the sentence goes, and nothing looks again.
+    f.rows.apps.splice(2);
+    f.rows.policies.splice(
+      0,
+      f.rows.policies.length,
+      ...f.rows.policies.filter(({ name }) => !both.includes(name)),
+    );
+    f.advance(LOOK_AGAIN_MS);
+    await f.settle();
+    expect(await f.waits()).toBeNull();
+    const looks = f.calls.filter(isLook).length;
+    f.advance(LOOK_AGAIN_MS);
+    await f.settle();
+    expect(f.calls.filter(isLook).length).toBe(looks);
+  });
 
 scenario("opens them in a Pause, and in a lockdown only after Resume", async (f) => {
   await f.op("pause.set", { paused: true, lockdown: true });

@@ -3,7 +3,7 @@
 // stands in its way shows only in Settings, and it tries again less and less often.
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
-import { adminAppId, type CloudflareConfig } from "../kernel/cloudflare.ts";
+import { adminAppId, type CloudflareConfig, forgetAdminApp } from "../kernel/cloudflare.ts";
 import { pauseModeOf } from "../kernel/op.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import { BACKOFF_BASE_MS, CALLS_PER_RUN, decodeError } from "../reconcile/engine.ts";
@@ -25,7 +25,7 @@ const State = Schema.Struct({
   /** The host whose addresses are to be open. Empty: none. */
   want: Schema.String,
   done: Schema.Boolean,
-  /** The next look. null: none, because nothing is open. */
+  /** The next look. null: none, because the last one found nothing open. */
   retryAt: Schema.NullOr(Schema.Number),
   reason: Schema.NullOr(Schema.String),
   /** How long the last wait was. Each one in a row is twice as long, up to a day. */
@@ -68,9 +68,10 @@ export class AppAddresses {
 
   #settings() {
     const { sql } = this.host;
+    const adminHost = this.host.config()?.adminHost ?? null;
     return {
-      adminHost: this.host.config()?.adminHost ?? null,
-      adminId: adminAppId(sql) ?? "",
+      adminHost,
+      adminId: adminAppId(sql, adminHost) ?? "",
       pauseMode: pauseModeOf(sql),
       ownerEnabled: appsOn(sql) && this.host.problem() === null,
     };
@@ -84,14 +85,19 @@ export class AppAddresses {
     return text === null ? null : Option.getOrNull(decode(text));
   }
 
-  /** When the alarm runs `sync`; 0: as soon as it can. null: never, because nothing is open and nothing is to be. */
+  /**
+   * When the alarm runs `sync`; 0: as soon as it can. null: never, because nothing is open and nothing is to be. After
+   * an "off", a lockdown and a return from a copy, one look at Cloudflare has to say so.
+   */
   due(): number | null {
-    if (this.host.config() === null) return null;
+    if (!this.host.config()?.adminHost) return null;
+    const { sql } = this.host;
     const state = this.#state();
     const want = this.#want();
-    if (state?.want === want) return state.retryAt;
-    if (state !== null || want !== "") return 0;
-    return store.getCfObject(this.host.sql, "access_app", MCP_OAUTH_KEY) === null ? null : 0;
+    if (state !== null) return state.want === want ? state.retryAt : 0;
+    if (want !== "" || !appsOn(sql) || pauseModeOf(sql) === "lockdown") return 0;
+    // It never could open them, such as without a key.
+    return store.getCfObject(sql, "access_app", MCP_OAUTH_KEY) === null ? null : 0;
   }
 
   /** Why no app can connect now, or what kitshn still changes in Cloudflare. null: neither. */
@@ -141,6 +147,8 @@ export class AppAddresses {
         : !result.settled && (result.nextRetryAt ?? Infinity) > now + 1000
           ? this.#refused()
           : null;
+    if (result.status === "blocked" && result.reason === NO_ADMIN && this.#settings().adminId !== "")
+      forgetAdminApp(sql);
     const same = before?.want === want ? before : null;
     const wait = reason === null ? 0 : Math.min((same?.wait ?? BACKOFF_BASE_MS / 2) * 2, LOOK_AGAIN_MS);
     const state: typeof State.Type =
@@ -156,8 +164,8 @@ export class AppAddresses {
         : result.status !== "blocked" && result.settled
           ? { want, done: true, retryAt: want === "" ? null : now + LOOK_AGAIN_MS, reason }
           : // Never now: a step that changes nothing must not spin the alarm.
-            { want, done: false, retryAt: now + 1000, reason };
-    if (state.retryAt === null) store.deleteMeta(sql, KEY);
-    else store.putMeta(sql, KEY, JSON.stringify(state));
+            // On the way to the same failure, such as after an answer that never came, the count goes on.
+            { want, done: false, retryAt: now + 1000, reason, ...(same?.wait && { wait: same.wait }) };
+    store.putMeta(sql, KEY, JSON.stringify(state));
   }
 }

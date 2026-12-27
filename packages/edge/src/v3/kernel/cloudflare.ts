@@ -559,6 +559,7 @@ const ADMIN_KEY = "v3_cf_admin";
 const decodeAdmin = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
+      host: Schema.optionalKey(Schema.String),
       at: Schema.Number,
       appId: Schema.NullOr(Schema.String),
       people: Schema.NullOr(Schema.Array(Schema.String)),
@@ -566,11 +567,14 @@ const decodeAdmin = Schema.decodeUnknownOption(
   ),
 );
 
-/** The id of the `kitshn admin` application. null: kitshn has not found it. */
-export function adminAppId(sql: SqlStorage): string | null {
+/** The id of the `kitshn admin` application of this host. null: kitshn has not found it. */
+export function adminAppId(sql: SqlStorage, host: string | null): string | null {
   const text = store.getMeta(sql, ADMIN_KEY);
-  return text === null ? null : (Option.getOrNull(decodeAdmin(text))?.appId ?? null);
+  const known = text === null ? null : Option.getOrNull(decodeAdmin(text));
+  return known !== null && known.host === host ? known.appId : null;
 }
+/** Somebody made the application again, so the next run of the reconciler looks for it. */
+export const forgetAdminApp = (sql: SqlStorage): void => store.deleteMeta(sql, ADMIN_KEY);
 
 /** One run of `syncAdminApp` on the stored state. Returns whether it needs no other run. */
 async function reconcileAdmin(

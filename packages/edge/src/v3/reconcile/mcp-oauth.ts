@@ -158,7 +158,6 @@ export function planMcpOAuth(input: Simulation): Plan {
   if (applied === "unknown" || [applied.app, applied.policy].some((id) => id !== null && !id.trim()))
     return { status: "blocked", reason: "unknown applied state" };
   const enable = input.ownerEnabled === true && input.pauseMode !== "lockdown";
-  if (!enable && applied.app === null && applied.policy === null) return { status: "planned", objects: [] };
   if (enable && !validHost(host)) return { status: "blocked", reason: "unsupported host" };
   const snapshot =
     inventory?.fresh && inventory.complete ? Option.getOrNull(decodeInventory(inventory.listing)) : null;
@@ -176,6 +175,7 @@ export function planMcpOAuth(input: Simulation): Plan {
   };
   if (!owned(apps, applied.app, name) || !owned(policies, applied.policy, policyName))
     return { status: "blocked", reason: "unconfirmed Access ownership" };
+  if (!enable && applied.app === null && applied.policy === null) return { status: "planned", objects: [] };
 
   const absent = {
     ...(applied.app && !apps.some((row) => row.id === applied.app) ? { app: applied.app } : {}),
@@ -227,7 +227,11 @@ export function planMcpOAuth(input: Simulation): Plan {
       continue;
     }
     if (uris.some((uri) => overlaps(host, uri)))
-      return { status: "blocked", reason: "Access destination conflict" };
+      // One of kitshn itself is its login under an ID that it does not know. Whoever removes that locks everybody out.
+      return {
+        status: "blocked",
+        reason: app.name?.startsWith(ACCESS_NAME_PREFIX) ? NO_ADMIN : "Access destination conflict",
+      };
   }
   if (enable && !admin) return { status: "blocked", reason: NO_ADMIN };
   return {
@@ -405,8 +409,8 @@ async function reconcileMcpAccess(input: {
     if (row?.retryAt != null && row.retryAt > input.now && sameJson(row.desired, body))
       return { status: "reconciled" as const, settled: false, calls: 0, nextRetryAt: row.retryAt };
   }
-  const { inventory, calls } =
-    active || applied.app || applied.policy ? await input.inventory(limit) : { inventory: null, calls: 0 };
+  // Also when nothing is to be open: an application that this kitshn does not know would stay open.
+  const { inventory, calls } = await input.inventory(limit);
   if (!Number.isSafeInteger(calls) || calls < 0 || calls > limit)
     return blocked("invalid Access inventory accounting", limit);
   if (!sameJson(before, snapshot())) return blocked("state changed during Access inventory", calls);
