@@ -6913,7 +6913,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           await this.scheduleAlarm(null);
         }
       }
-      const outcome = await this.personOp(request, caller, opName, input.value, bytes ? request.body : null);
+      const outcome = await this.personOp(
+        request,
+        caller,
+        opName,
+        input.value,
+        bytes ? request.body : null,
+        request.headers.get(REQUEST_HEADER) ?? undefined,
+      );
       // The file goes from the storage to the caller without a stop in memory.
       if (opName === "copies.read" && outcome.result.ok)
         return (
@@ -7638,10 +7645,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     name: string,
     input: unknown,
     body: ReadableStream<Uint8Array> | null = null,
+    requestId?: string,
   ): Promise<OpOutcome> {
     const page = await this.pageLogin(request, caller, name);
-    const id = name === "machine.join" ? undefined : (request.headers.get(REQUEST_HEADER) ?? undefined);
-    const outcome = await this.runOperation(caller, name, input, body, id, page);
+    const outcome = await this.runOperation(caller, name, input, body, requestId, page);
     if (page) {
       this.announceRequests(this.identityRuntime()!);
       await this.scheduleAlarm(null);
