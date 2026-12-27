@@ -985,11 +985,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
     goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
     /** Without a login the call looks first at the shares that need no passkey. */
-    readers: (
-      caller: MemberId,
-      requirements: readonly Requirement[],
-      session?: Authenticated["login"] | undefined,
-    ) => requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
+    readers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
+      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
      * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option
@@ -999,7 +996,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       caller: MemberId,
       options: readonly Option[],
       orOwner: boolean,
-      session?: Authenticated["login"] | undefined,
+      session?: Authenticated["login"],
     ) {
       const now = sessions.now();
       const { givers, owners } = requests();
