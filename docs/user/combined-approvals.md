@@ -95,6 +95,8 @@ A request for a command shows it exactly as the machine gets it, with the machin
 
 A request to remove an app names the version that goes and the addresses that stop answering. If the data goes too, it says when kitshn keeps no backup. If the app changes before everybody answered, the same call asks again.
 
+**An agent shares something.** With several approvers, `wire.share`, `wire.set` and `wire.delete` ask for all of their approvals at once, as every other change does. The request says who gets what, on which Card or Room, and until when. The last approval makes the share, so the agent does not send the call again. If it does, it reads what was made. The approvers give the access, so each of them needs all of it themselves. Otherwise nobody is asked. A new email address needs an approver who may add people to kitshn. If the end of the share passes before the last approval, nothing is made. The same holds if the agent or an approver loses their access, or if somebody changes the share that the request is about.
+
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 
 A share with one approval, a passkey check of ten minutes or longer, or both does not have this limit. The sharing editor and the review tell you when a share has this limit. A person who also holds another share keeps what that share gives.

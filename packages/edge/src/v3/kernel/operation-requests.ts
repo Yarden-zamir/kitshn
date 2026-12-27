@@ -55,6 +55,7 @@ import {
   type Described,
   isDeploy,
   isMapOperation,
+  isShareCall,
   projectIdentity,
   type Projection,
   readOnce,
@@ -674,7 +675,8 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
-          ...(projection.start ? { startsItself: true as const } : {}),
+          // Whoever shares sends the call again and reads what it made. This is for a command, which has a Job.
+          ...(call.run ? { startsItself: true as const } : {}),
           askId: id as AskId,
           ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
         },
@@ -1199,7 +1201,7 @@ export async function requestStatus(
   if (!view) return null;
   const { op, text, effects, expiresAt } = view;
   const graph = loadGraph(sessions.sql);
-  const { start, job } = operationReference(sessions.sql, id)!;
+  const { start, job, made } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
   const { code } = requestCommand(sessions.sql, id);
   const { takenBackBy } = takenBack(sessions.sql, viewer, id, sessions.now());
@@ -1212,31 +1214,37 @@ export async function requestStatus(
           (view.state === "ready"
             ? "Everybody approved. kitshn starts it"
             : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
-          { kind: "wait", onApproval: "startJob" },
+          { kind: "wait", onApproval: isShareCall(op) ? "returnToClient" : "startJob" },
         ]
-      : ran?.cardId
+      : made
         ? [
             "approved",
-            RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
-            { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
+            "Everybody approved, and it is done. The same call again reads what it made, and makes nothing new.",
+            { kind: "retryExact" },
           ]
-        : takenBackBy
+        : ran?.cardId
           ? [
-              STATUS.cancelled[0],
-              `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
-              STATUS.cancelled[2],
+              "approved",
+              RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
+              { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
             ]
-          : view.endedByPause
-            ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
-            : view.disowned && view.state !== "consumed"
-              ? [
-                  STATUS.cancelled[0],
-                  "The person whose name this request has did not send it, so nothing ran.",
-                  STATUS.cancelled[2],
-                ]
-              : code
-                ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
-                : STATUS[view.state];
+          : takenBackBy
+            ? [
+                STATUS.cancelled[0],
+                `${takenBackBy} took this request back, so nothing ran. Send it again if you still need it.`,
+                STATUS.cancelled[2],
+              ]
+            : view.endedByPause
+              ? [STATUS.stale[0], closed("paused"), { kind: "stop", reason: "changed" }]
+              : view.disowned && view.state !== "consumed"
+                ? [
+                    STATUS.cancelled[0],
+                    "The person whose name this request has did not send it, so nothing ran.",
+                    STATUS.cancelled[2],
+                  ]
+                : code
+                  ? [STATUS.consumed[0], codeText(op, code), STATUS.consumed[2]]
+                  : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   // The caller reads no effects, and hears it from the call itself.
   const bare = view.rows.find(({ without }) => without === "shares");
@@ -1260,7 +1268,8 @@ export async function requestStatus(
     review: null,
     grants: null,
     job: job ?? null,
-    used: view.state === "consumed",
+    // A command line sends nothing again on a request that says so, and here the same call only reads.
+    used: view.state === "consumed" && !made,
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
   };

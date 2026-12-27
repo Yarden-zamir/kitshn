@@ -1,6 +1,6 @@
 // An agent or a program shares by a call, under a share that needs several approvals. The last approval makes the share,
 // exactly as its approvers read it.
-import type { MemberId } from "@kitshn/core";
+import { approvalDecision, type MemberId } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { deleteMeta, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
@@ -31,7 +31,9 @@ const wiresOf = (f: Fixture, who = "kim") =>
     )
     .toArray();
 const asked = (answer: Answer) => {
-  expect(answer, JSON.stringify(answer)).toMatchObject({ identityRequest: true, startsItself: true });
+  expect(answer, JSON.stringify(answer)).toMatchObject({ identityRequest: true });
+  // For a command line, that means a Job to follow.
+  expect(answer).not.toHaveProperty("startsItself");
   return answer.askId!;
 };
 const bothSay = async (f: Fixture, id: string) => {
@@ -71,7 +73,8 @@ describe("a share by a call", () => {
         ends_at: call.endsAt,
       };
       expect(wiresOf(f)).toEqual([made]);
-      expect(await status(f, id)).toMatchObject({ state: "approved", used: true });
+      // A command line that waits sends the call again then, also one from before.
+      expect(approvalDecision(await status(f, id), id, op)).toBe("retryExact");
       const again = await f.op("bot", op, call);
       expect(again).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
       expect(await f.op("bot", op, call)).toEqual(again);
