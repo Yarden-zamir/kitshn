@@ -4149,7 +4149,10 @@ export function describeAsk(
           base,
           now,
           ask.wireChange,
-          next && (plain ? namedGraph(next, plain, graph) : shownGraph(next, readers, now)),
+          next &&
+            (plain
+              ? namedGraph(shownGraph(next, readers, now), plain, graph)
+              : shownGraph(next, readers, now)),
           allSee(graph, readers, now),
           approver === null,
           next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,
