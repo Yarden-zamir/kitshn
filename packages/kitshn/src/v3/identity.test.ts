@@ -478,6 +478,13 @@ it("does not loop when another request arrives on retry", async () => {
   expect(await f.wait(op)).toBe(3);
   expect(f.calls).toHaveLength(3);
 });
+/** The command that approves this request as `requests read` showed it. */
+async function approval(changes: Partial<RequestView> = {}) {
+  const f = fixture(() => inbox(changes));
+  await f.run(["requests", "read", "req", "--json"]);
+  const { confirm } = JSON.parse(f.out[0]!).requests[0].rows[0];
+  return ["requests", "answer", "req", "row", "approve", "--confirm", confirm];
+}
 it("keeps the request ID and unknown outcome when the daily limit blocks a receipt or answer", async () => {
   const limited = () =>
     Response.json({}, { status: 503, headers: { "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" } });
@@ -486,7 +493,7 @@ it("keeps the request ID and unknown outcome when the daily limit blocks a recei
   await expect(client.commitSharing("wire.set", "req", {})).rejects.toThrow(
     /daily free-plan limit.*Sharing outcome unconfirmed.*sharing-status req/,
   );
-  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.err[0]).toMatch(/daily free-plan limit.*Answer unconfirmed.*requests read req/);
   expect(f.calls.map((c) => c.path.split("/").at(-1))).toEqual([
     "commit",
@@ -590,6 +597,99 @@ it("reads a request with all that its page shows", async () => {
   ])
     expect(deploy).toContain(line);
 });
+const script = {
+  op: "exec.run",
+  text: "run a script on box:\nmake deploy↵",
+  command: {
+    argv: ["/bin/sh", "make deploy\n"],
+    script: { at: 1, name: "job.sh" },
+    facts: [],
+    variables: [],
+    input: "none",
+  },
+} as const;
+it("approves only what it printed as a whole", async () => {
+  const listed = fixture(() => inbox(script));
+  expect(await listed.run(["requests"])).toBe(0);
+  expect(listed.out.join("\n")).toContain("Read all of it: kitshn requests read req");
+  expect(listed.out.join("\n")).not.toContain("--confirm");
+  const json = fixture(() => inbox(script));
+  expect(await json.run(["requests", "--json"])).toBe(0);
+  expect(json.out.join()).not.toContain("confirm");
+
+  // Without the value it shows the request instead, with the command that approves exactly this.
+  const f = fixture(() => inbox(script));
+  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(f.out.join("\n")).toContain("    | make deploy");
+  const command = (await approval(script)).join(" ");
+  expect(f.out).toContain(`  To approve all of this as Allow: kitshn ${command}`);
+  expect(f.err.join()).toContain("Nothing approved yet.");
+  expect(f.calls).toHaveLength(1);
+
+  // The script is another one now.
+  const other = fixture(() =>
+    inbox({ ...script, command: { ...script.command, argv: ["/bin/sh", "make clean\n"] } }),
+  );
+  expect(await other.run(await approval(script))).toBe(1);
+  expect(other.err.join()).toContain("the request changed since");
+  expect(other.calls).toHaveLength(1);
+});
+it.each<[string, Partial<RequestView>, string]>([
+  [
+    "a command that never starts",
+    { state: "consumed", ran: "refused", why: "box is offline." },
+    "Everybody approved, but it could not start. box is offline.",
+  ],
+  ["an error", { state: "consumed", ran: "badly" }, "It ran and ended with an error."],
+  [
+    "a Pause",
+    { state: "stale", endedByPause: true },
+    "It ended with a Pause, so nothing happened. It can be asked again.",
+  ],
+  [
+    "a code that is open",
+    { op: "machine.join", state: "consumed", code: "open" },
+    "Everybody approved. No computer has used the code yet.",
+  ],
+  [
+    "somebody who took it back",
+    { state: "cancelled", takenBackBy: "Robin" },
+    "Robin took it back, so nothing happened.",
+  ],
+])("says how a request ended: %s", async (_what, changes, text) => {
+  const f = fixture(() => Response.json({ person, requests: [{ ...view, ...changes }] }));
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out).toContain("  " + text);
+  expect(f.out.join("\n")).not.toMatch(/did not start yet|To approve/);
+});
+it("says that another approver left out the shares, and then no access", async () => {
+  const f = fixture(() =>
+    inbox({
+      op: "deploy.ensure_card",
+      decision: {
+        headline: "Make shop",
+        lines: [{ text: "Crew gets control", kind: "change" }],
+        undo: "history",
+        access: "forever",
+      },
+      rows: [
+        {
+          ...view.rows[0]!,
+          id: "ann",
+          label: "Ann",
+          answered: true,
+          actions: [],
+          nonce: null,
+          without: "shares",
+        },
+        view.rows[0]!,
+      ],
+    }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out.join("\n")).toContain("Ann leaves out the shares, so the app comes without them");
+  expect(f.out.join("\n")).not.toContain("Access forever");
+});
 it("keeps text of the caller apart from the words of kitshn", async () => {
   const f = fixture(() =>
     inbox({
@@ -652,7 +752,8 @@ it.each(["approve", "deny"])("submits only an eligible %s against the fresh nonc
     () => Response.json({ requirements: [] }),
     () => Response.json({ accepted: true, result: "private" }),
   );
-  expect(await f.run(["requests", "answer", "req", "row", action, "--json"])).toBe(0);
+  const answer = action === "approve" ? await approval() : ["requests", "answer", "req", "row", action];
+  expect(await f.run([...answer, "--json"])).toBe(0);
   expect(f.calls[2]?.path).toBe("/api/identity/respond");
   expect(f.calls[2]?.body).toEqual({
     response: { requestId: "req", rowId: "row", nonce: "private-nonce", action },
@@ -688,7 +789,7 @@ it("refuses another Member on refresh without replacing the login", async () => 
 });
 it("leaves approval step-up to the independently signed-in browser", async () => {
   const f = fixture(inbox, () => Response.json({ requirements: [{ id: "proof" }] }));
-  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.calls).toHaveLength(2);
   expect(f.err.join()).toContain(origin + "/ask/req?request=1");
 });
@@ -748,7 +849,7 @@ it.each<Refusal>([
     () => Response.json({ requirements: [] }),
     () => Response.json({ error: { code: "refused", ...refusalText(refusal, String) } }, { status: 409 }),
   );
-  expect(await f.run(["requests", "answer", "req", view.rows[0]!.id, "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.err.join()).toContain(refusalSentence(refusal));
   expect(f.err.join()).not.toContain("unconfirmed");
 });

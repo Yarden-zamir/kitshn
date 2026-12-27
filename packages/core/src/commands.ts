@@ -51,7 +51,7 @@ export const REQUEST_HEADER = "x-kitshn-request-id";
 /** What program calls: `cli/<version>` or `desktop/<version>`. A web page sends none. */
 export const CLIENT_HEADER = "Kitshn-Client";
 /** Raise it when kitshn needs something of these programs that an older one lacks. Health then names the older ones. */
-export const CLIENT_VERSION = 1;
+export const CLIENT_VERSION = 2;
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const RECEIPT_TTL = 7 * 24 * 60 * 60 * 1000;
 

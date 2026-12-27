@@ -93,6 +93,10 @@ const REASONS = {
   "method-not-allowed": says("This share doesn't accept that way to verify.", "Choose another way."),
   "this-login": says("This request comes from the login that you use now.", "Sign out here instead."),
   "session-gone": says("That login has ended already.", null),
+  "old-program": own<{ readonly link: string }>(({ link }) => ({
+    message: "This version of kitshn does not show the whole command that this request is about.",
+    next: `Update kitshn on this computer, or open ${link} in your browser.`,
+  })),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
   "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),
   "request-changed": says("This request changed.", "Look at it again before you answer."),

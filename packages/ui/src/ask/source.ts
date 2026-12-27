@@ -1,5 +1,6 @@
 // Where the Approval UI reads Asks and sends answers. `httpSource` talks to the Worker; demo.ts fakes it.
 import {
+  ends,
   higherLevel,
   targetKey,
   type AskDecision,
@@ -17,7 +18,6 @@ import { connectLive, liveUrl } from "../lib/ws.ts";
 import { decisionOf } from "./consequences.ts";
 import {
   defaultChoice,
-  ends,
   type AskAnswer,
   type AskState,
   type Grants,

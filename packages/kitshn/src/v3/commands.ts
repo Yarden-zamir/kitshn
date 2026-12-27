@@ -1338,7 +1338,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "requests [inbox] [--json]",
       "requests read <id> [--json]",
       "requests sharing-status <id> [--json]",
-      "requests answer <id> <row> <approve|deny> [--json]",
+      "requests answer <id> <row> deny [--json]",
+      "requests answer <id> <row> approve --confirm <value> [--json]",
     ],
     subcommands: [
       { name: "inbox", arity: 0, about: "list your requests" },
@@ -1356,13 +1357,25 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "approve or deny one eligible row",
       },
     ],
-    flags: [JSON_FLAG],
+    flags: [
+      JSON_FLAG,
+      {
+        name: "confirm",
+        value: "value",
+        completes: "text",
+        only: ["answer"],
+        about: "the value that requests read prints below the whole request",
+      },
+    ],
     examples: [
       "kitshn requests",
       "kitshn requests read request-123",
-      "kitshn requests answer request-123 row-1 approve",
+      "kitshn requests answer request-123 row-1 approve --confirm 3f9ab2c4d5e6f708",
     ],
-    notes: ["To verify a request of your own, open its link on a device where you are signed in."],
+    notes: [
+      "An approval covers the whole request, so it needs the value of the request as you read it. A request that changed has another one. Saying no needs none.",
+      "To verify a request of your own, open its link on a device where you are signed in.",
+    ],
   },
   {
     name: "asks",

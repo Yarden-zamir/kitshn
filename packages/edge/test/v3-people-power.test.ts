@@ -108,6 +108,53 @@ describe("who can no longer approve", () => {
   });
 });
 
+describe("who can still approve", () => {
+  /** Kim asks for the Yard: these groups and people decide. */
+  const duty = (f: Fixture, ...requirements: object[]) => {
+    setUp(f);
+    person(f, "weak", "Weak");
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "kims", targetKind: "room", targetId: "yard", who: "kim", requirements } as never,
+    ]);
+    f.grant("yard", "sam", { id: "sams" });
+  };
+  scenario("only somebody who controls the place, as the request itself says it", async (f) => {
+    duty(f, approval("judges"), approval("jo"));
+    for (const id of ["sam", "weak"]) addMemberEdge(f.sql, "judges", id);
+    f.changed();
+    const asked = await f.op("kim", "room.rename", { roomId: "yard", name: "Lawn" });
+    const may = async (who: string) =>
+      (await f.view(who, asked.askId!))?.rows.some(({ actions }) => actions.includes("approve")) ?? false;
+    expect([await may("sam"), await may("weak"), await may("owner")]).toEqual([true, false, true]);
+    const left = await page(f, "member.set", set("judges", "Judges", ["owner", "weak"]));
+    expect(left.lines).toContain("power: In Judges, these can still approve them: owner");
+    const weak = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(weak.lines).toContain("power: Nobody else in Judges can approve them.");
+  });
+  scenario("not the one who asks, where nobody approves for themselves", async (f) => {
+    duty(f, { ...approval("judges"), self: false }, approval("jo"));
+    for (const id of ["sam", "kim"]) addMemberEdge(f.sql, "judges", id);
+    f.grant("yard", "kim", { id: "kim-too", asks: "jo" });
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "kim"]));
+    expect(lines).toContain("power: In Judges, these can still approve them: owner");
+  });
+  scenario("somebody in two groups of one share: the group has one person less", async (f) => {
+    person(f, "sam", "Sam");
+    group(f, "jury", "Jury", "jo", "sam");
+    duty(f, approval("judges"), approval("jury"));
+    addMemberEdge(f.sql, "judges", "sam");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner"]));
+    expect(lines).toEqual([
+      "Take Sam out of Judges",
+      "power: Judges has 1 person less to approve requests for: Yard",
+      "power: In Judges, these can still approve them: owner",
+    ]);
+  });
+});
+
 describe("what the page names", () => {
   scenario("five people join the owners: each is named", async (f) => {
     setUp(f);

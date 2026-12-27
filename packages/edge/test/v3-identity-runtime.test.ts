@@ -5,7 +5,15 @@ import { Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { COMBINED_LIMIT, KERNEL_SETS, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
+import {
+  CLIENT_HEADER,
+  CLIENT_VERSION,
+  COMBINED_LIMIT,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  type AskId,
+} from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { samples } from "../../core/src/op-samples.ts";
 import { contracts } from "../scripts/operations.ts";
@@ -1850,6 +1858,47 @@ scenario("only a change of a request tells the open windows, and never a read", 
   expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(200);
   // The time limit of the test ends this if no message comes.
   await told;
+});
+
+scenario("an older command line denies a command, and approves none that it cannot show", async (f) => {
+  const { sql, login, grant, admin, room } = f;
+  await grant([approval]);
+  const sam = await login("sam", true);
+  const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+  const approve = await admin.action(askId, "approve");
+  const plain = await admin.post("requirements", { response: approve });
+  expect(plain.status).toBe(200);
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_set(projection,'$.review.spec.command',json(?)) WHERE parent=?",
+    JSON.stringify({ argv: ["ls"], facts: [], variables: [], input: "none", covers: "" }),
+    askId,
+  );
+  for (const route of ["requirements", "respond"])
+    for (const old of [{ [CLIENT_HEADER]: "" }, { [CLIENT_HEADER]: "cli/1" }]) {
+      const refused = await admin.post(route, { response: approve }, old);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({
+        error: {
+          message: "This version of kitshn does not show the whole command that this request is about.",
+          next: expect.stringMatching(
+            /^Update kitshn on this computer, or open https:.*\/ask\/.*in your browser\.$/,
+          ),
+        },
+      });
+    }
+  for (const shows of [`cli/${CLIENT_VERSION}`, "desktop/1"])
+    expect(
+      await (await admin.post("respond", { response: approve }, { [CLIENT_HEADER]: shows })).text(),
+    ).not.toContain("Update kitshn");
+  expect(room()).toBe("Garden");
+});
+scenario("an older command line can always say no", async (f) => {
+  await f.grant([approval]);
+  const { askId } = await (
+    await (await f.login("sam", true)).op("room.rename", input)
+  ).json<{ askId: string }>();
+  const response = await f.admin.action(askId, "deny");
+  expect((await f.admin.post("respond", { response }, { [CLIENT_HEADER]: "cli/1" })).status).toBe(200);
 });
 
 scenario("a request that is ready can still be closed, and then nothing runs", async (f) => {

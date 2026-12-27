@@ -1,6 +1,14 @@
 // A request to several people as text: each part that its page in the browser shows. Every line of the caller stands behind
 // a bar or in quotes, so none of them reads like a line of kitshn.
-import { commandPage, lastsAnHour, mayFold, type AskDecision, type RequestView } from "@kitshn/core/client";
+import {
+  commandPage,
+  lastsAnHour,
+  leftOutShares,
+  mayFold,
+  requestEnd,
+  type AskDecision,
+  type RequestView,
+} from "@kitshn/core/client";
 
 type Read = Omit<RequestView, "command" | "decision"> & Pick<Partial<RequestView>, "command" | "decision">;
 
@@ -49,10 +57,12 @@ function thingLines({ things = [], shared = {} }: AskDecision): readonly string[
   ];
 }
 
-export function requestLines(view: Read): readonly string[] {
+export function requestLines(view: Read, now = Date.now()): readonly string[] {
   const { command, decision } = view;
   const caller = view.names?.caller ?? view.caller;
   const page = command && commandPage(command, caller);
+  const end = requestEnd(view, now);
+  const leftOut = leftOutShares(view, end !== null);
   const [first = "", ...rest] = view.text.split("\n");
   // The lines that never fold come first, as on the page.
   const lines = decision
@@ -61,6 +71,7 @@ export function requestLines(view: Read): readonly string[] {
   return [
     ...(decision?.headline ? [decision.headline] : []),
     first,
+    ...(leftOut === null ? [] : [leftOut]),
     // The command below has the rest of the text of a script.
     ...(page ? [] : quoted(rest)),
     ...(view.intent === undefined
@@ -80,13 +91,12 @@ export function requestLines(view: Read): readonly string[] {
       : []),
     ...(decision ? thingLines(decision) : []),
     ...lines.map(({ text }) => text),
-    ...(decision ? [undoText(decision.undo), accessText(decision.access)] : [undoText(null)]).filter(
-      (line) => line !== null,
-    ),
+    ...(decision
+      ? [undoText(decision.undo), accessText(leftOut === null ? decision.access : "none")]
+      : [undoText(null)]
+    ).filter((line) => line !== null),
     ...(lastsAnHour(view.op) ? ["The approvals open it for a while. Pause and End close it sooner."] : []),
-    ...(view.disowned ? ["The person whose name it has said that it is not theirs."] : []),
-    ...(view.takenBackBy === undefined ? [] : [`${view.takenBackBy} took it back.`]),
-    ...(view.why === undefined ? [] : [`It did not start yet: ${view.why}`]),
+    ...(end === null ? [] : [end]),
     ...(view.run ? [`Its workflow run: ${view.run.url}`] : []),
   ];
 }

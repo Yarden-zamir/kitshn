@@ -1,5 +1,6 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { CLIENT_HEADER, CLIENT_VERSION, REQUEST_ID, refusalIn } from "@kitshn/core/client";
+import { CLIENT_HEADER, CLIENT_VERSION, REQUEST_ID, commandLines, refusalIn } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { Option, Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -133,6 +134,15 @@ const Inbox = Schema.Struct({
   requests: Schema.Array(ReadRequest),
 });
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
+
+/** Stands for all that `read` printed of one row, so an approval covers what somebody could read, and nothing else. */
+const digestOf = (view: RequestView, row: string) =>
+  createHash("sha256")
+    .update(JSON.stringify([view.id, row, headOf(view), requestLines(view)]))
+    .digest("hex")
+    .slice(0, 16);
+const headOf = (view: Omit<typeof ReadRequest.Type, "rows" | "decision" | "command">) =>
+  `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`;
 
 const NOT_ALL = "This version of kitshn does not know every part of this request.";
 
@@ -322,7 +332,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       );
   }
 
-  async function command(args: readonly string[], json: boolean) {
+  async function command(args: readonly string[], json: boolean, confirm?: string) {
     const [verb, id, rowId, action] = args;
     if (!verb || verb === "inbox") {
       const { person, requests } = await inbox();
@@ -358,8 +368,18 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       view.expiresAt <= Date.now()
     )
       return fail("That answer is unavailable. Read the request again.");
-    if (action === "approve" && view.whole === null)
-      return fail(`${NOT_ALL} It approves nothing that it cannot show. ${inBrowser(id)}`);
+    if (action === "approve") {
+      if (view.whole === null)
+        return fail(`${NOT_ALL} It approves nothing that it cannot show. ${inBrowser(id)}`);
+      if (confirm !== digestOf(view.whole, row.id)) {
+        if (!json) show(person, [view], false, true);
+        return fail(
+          confirm === undefined
+            ? "Nothing approved yet. Read all of the request first. Then approve it with the --confirm value that stands below it. kitshn requests read prints it too."
+            : "Nothing approved. The --confirm value belongs to another row, or the request changed since. Read it again.",
+        );
+      }
+    }
     const response: RequestResponse = { requestId: id, rowId: row.id, action, nonce: row.nonce };
     const session = (await current()) ?? invalid();
     const needed = await post(fetcher, origin, session.headers, "requirements", { response });
@@ -383,6 +403,9 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     `Read it in your browser at ${requestLink(origin, id)}, or update kitshn.`;
   /** `all`: each part that the page in the browser shows. The list has only the first line of a text. */
   function show(person: typeof Person.Type, requests: readonly Shown[], json: boolean, all = false) {
+    /** Only where all of it shows. */
+    const confirms = (whole: RequestView | null, row: (typeof requests)[number]["rows"][number]) =>
+      all && whole?.state === "pending" && row.actions.includes("approve") ? digestOf(whole, row.id) : null;
     const visible = requests.map(({ whole, decision: _decision, command: _command, ...view }) => ({
       ...view,
       ...(whole
@@ -391,7 +414,10 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
             ...(whole.command && { command: whole.command }),
           }
         : { incomplete: true }),
-      rows: view.rows.map((row) => ({ ...row, nonce: undefined })),
+      rows: view.rows.map((row) => {
+        const confirm = confirms(whole, row);
+        return { ...row, nonce: undefined, ...(confirm === null ? {} : { confirm }) };
+      }),
     }));
     if (json) {
       io.out(JSON.stringify({ person, requests: visible }));
@@ -400,11 +426,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     io.out(safeText(`${person.email} (${person.member}) · ${origin} · ${person.installation}`));
     if (!visible.length) io.out("No requests.");
     for (const [at, view] of visible.entries()) {
-      io.out(
-        safeText(
-          `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
-        ),
-      );
+      io.out(safeText(headOf(view)));
       const { whole, command: _command, decision: _decision, ...known } = requests[at]!;
       if (!all) for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
       else {
@@ -417,6 +439,14 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
             `  ${row.id}  ${row.label}  ${row.answered ? "answered" : row.actions.join(", ")}${row.validUntil === null ? "" : " until " + new Date(row.validUntil).toISOString()}`,
           ),
         );
+      for (const { id, label, confirm } of view.rows)
+        if (confirm !== undefined)
+          io.out(
+            safeText(
+              `  To approve all of this as ${label}: ${commandLines(["kitshn", "requests", "answer", view.id, id, "approve", "--confirm", confirm]).join(" ")}`,
+            ),
+          );
+      if (!all) io.out(safeText(`  This is only its start. Read all of it: kitshn requests read ${view.id}`));
       io.out(requestLink(origin, view.id));
     }
   }

@@ -8,6 +8,7 @@ import { browserRegistration, desktop, nativeResponse, registrationChallenge } f
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import {
+  CLIENT_HEADER,
   distinctName,
   refusalNames,
   refusalText,
@@ -20,6 +21,7 @@ import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
 import { howItEnded, requestCommand } from "../kernel/operation-requests.ts";
+import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -244,10 +246,17 @@ async function answer(
   path: string,
   passkey: boolean,
   token: string,
+  /** A command line from before it printed whole commands. A browser and Desktop always showed them. */
+  old: boolean,
 ) {
   const { requests, sessions: s } = runtime;
   wellFormed(requests);
   const response = decoded(() => decodeResponse(body.response));
+  if (old && response.action === "approve")
+    allow(!requestCommand(s.sql, response.requestId).command, {
+      reason: "old-program",
+      link: `${s.auth.origin}/ask/${encodeURIComponent(response.requestId)}?request=1`,
+    });
   const actions = requests.actions(actor);
   const challenge = path === "challenge";
   if (path === "requirements") {
@@ -456,7 +465,15 @@ export async function identityHttp(
     }
     let reply: Response;
     if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))
-      reply = await answer(runtime, actor, body, path, passkey, token);
+      reply = await answer(
+        runtime,
+        actor,
+        body,
+        path,
+        passkey,
+        token,
+        client.native && olderProgram(request.headers.get(CLIENT_HEADER)) === "cli",
+      );
     else if (passkey && path === "enroll")
       reply = json({
         keyId: await browserRegistration(runtime, actor, token, string(body.nonce), body.credential),

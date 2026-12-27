@@ -1182,7 +1182,7 @@ type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self"
   readonly source?: Grant["source"];
   readonly requirements?: readonly WireRequirement[] | undefined;
 };
-const requirementsOf = (graph: Graph, grant: Permission) => {
+export const requirementsOf = (graph: Graph, grant: Permission) => {
   if (grant.requirements) return grant.requirements;
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);

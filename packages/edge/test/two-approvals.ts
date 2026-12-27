@@ -2,6 +2,8 @@
 // share that needs both `owner` and `jo`, and the calls that they make.
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   type JsonObject,
   KITSHN_ROOM_ID,
   type MemberId,
@@ -429,7 +431,10 @@ export async function fixture(state: DurableObjectState) {
   async function identity<T>(who: string, path: string, body: unknown) {
     if (!logins.has(who)) {
       const login = await post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }));
-      logins.set(who, { "Kitshn-Login": (await login.json<{ handle: string }>()).handle });
+      logins.set(who, {
+        "Kitshn-Login": (await login.json<{ handle: string }>()).handle,
+        [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
+      });
     }
     const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
     return response.json<T>();
