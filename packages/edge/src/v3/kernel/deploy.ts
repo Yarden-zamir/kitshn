@@ -1184,9 +1184,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else if (
               // The deploy asks for its files, and nothing changes here, so one approval covers both.
-              runs(graph, caller, need, now).verdict === "refuse"
+              // With a passkey alone it goes on, so whoever calls verifies here.
+              refused(need)
                 ? !several?.readers(caller.memberId, [need])
-                : input.driver === "service"
+                : runs(graph, caller, need, now).verdict === "refuse" || input.driver === "service"
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {

@@ -1554,7 +1554,13 @@ async function run(
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
   }
-  if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
+  if (call.op === "ask.answer") {
+    const { askId } = call.input;
+    const request = store.getAsk(sql, askId) ? null : await plugins.requestStatus?.(caller.memberId, askId);
+    // Whoever approves proves who they are on that page. Somebody who may not see the request hears that there is none.
+    if (request) throw new OpFailure("refused", `Answer this request on its page: ${request.askUrl}`);
+    return await answer(storage, graph, caller, call.input, now, plugins);
+  }
   if (call.op === "ask.cancel") {
     const { askId } = call.input;
     const several = store.getAsk(sql, askId) === null ? plugins.combined?.() : null;
@@ -2415,39 +2421,29 @@ export function severalOf(
     };
   }
   if (asksNobody(op, caller)) return null;
-  const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
-  // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
-  // exists, and a passkey that only a login of the page could renew.
   const asker = { ...caller, ...asItself(caller) };
-  const oneAsks = (call: SeveralCall, rule: Rule) => {
-    if (rule.verdict !== "ask" || ordinaryWaits(sql, caller, call)) return null;
+  /** An approval is missing, of one person or of several. A request from before kitshn asked here is answered there. */
+  const asks = (call: SeveralCall, rule: Rule) => {
+    if (rule.verdict === "refuse")
+      return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
+    if (rule.verdict !== "ask" || ordinaryWaits(sql, caller, call)) return false;
+    // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
-    return login || evaluateRule(graph, alone, Date.now()).verdict === "ask" ? combined?.() : null;
+    return !!login || evaluateRule(graph, alone, Date.now()).verdict === "ask";
   };
   // The page of a login verifies people in place, also whoever gives the only approval.
-  if (login) {
-    const verifies = () =>
-      hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
-    // A request that exists is answered where it was made. Only a new one chooses.
-    const keeps = (call: SeveralCall, rule: Rule) => {
-      if (isMissing(rule) || command?.asked || oneAsks(call, rule)) return true;
-      if (isMapOperation(op) && verifies()) return !ordinaryWaits(sql, caller, call);
-      return severalWaits(login, caller, call);
-    };
+  if (login)
     return (call: SeveralCall, rule: Rule) =>
-      keeps(call, rule) ? gateSeveral(login, asker, call, command) : null;
-  }
+      asks(call, rule) || command?.asked || severalWaits(login, caller, call)
+        ? gateSeveral(login, asker, call, command)
+        : null;
   if (caller.plugin !== null || caller.preview || caller.cause) return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  if (caller.siteButton)
-    return (call: SeveralCall, rule: Rule) =>
-      isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-        ? pressed(caller, () => combined?.()?.gate(caller, call, command) ?? null)
-        : null;
-  return (call: SeveralCall, rule: Rule) =>
-    isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
-      ? (combined?.()?.gate(asker, call, command) ?? null)
-      : (oneAsks(call, rule)?.gate(asker, call, command) ?? null);
+  const gate = (call: SeveralCall, rule: Rule) =>
+    asks(call, rule) ? (combined?.()?.gate(asker, call, command) ?? null) : null;
+  return caller.siteButton
+    ? (call: SeveralCall, rule: Rule) => pressed(caller, () => gate(call, rule))
+    : gate;
 }
 
 /** Tells a prepared button about the request to several people that its press made, or runs on. */
