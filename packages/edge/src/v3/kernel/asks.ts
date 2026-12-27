@@ -78,6 +78,8 @@ import {
   type CardId,
   type GrantShape,
   type Graph,
+  type MapFor,
+  wholeMap,
   type MemberId,
   type RoomId,
   type Refusal,
@@ -839,8 +841,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     }
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
-  /** For names only. What the request is bound to comes from `graph`. */
-  const shown = viewer === undefined ? graph : shownGraph(graph, viewer, now);
+  /** For names only. What the request is bound to comes from `graph`. Only a test names no viewer. */
+  const shown = viewer === undefined ? wholeMap(graph) : shownGraph(graph, viewer, now);
   const view = {
     ...decision,
     review:
@@ -1012,7 +1014,7 @@ export const spendsOpenly = (graph: Graph, cardId: CardId, now: number) =>
 function deployView(
   spec: AskSpec,
   ask: store.Ask,
-  graph: Graph,
+  graph: MapFor,
   now: number,
   viewer: MemberId | undefined,
   showEffects: boolean,
@@ -1290,7 +1292,7 @@ const approversOf = (graph: Graph, wire: Permission) =>
   approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
 /** What the access asks for each time. */
-const termsOf = (graph: Graph, grant: Permission) => {
+const termsOf = (graph: MapFor, grant: Permission) => {
   const approvers = approvalsOf(graph, grant).map(
     ({ memberId, self }) =>
       showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),
@@ -1307,7 +1309,7 @@ const termsOf = (graph: Graph, grant: Permission) => {
     approvers.length ? `with approval from ${approvers.join(" and ")}` : null,
   ].filter((term) => term !== null);
 };
-export const permission = (graph: Graph, grant: Permission) =>
+export const permission = (graph: MapFor, grant: Permission) =>
   [
     grant.level,
     grant.ops?.join(", "),
@@ -1316,7 +1318,7 @@ export const permission = (graph: Graph, grant: Permission) =>
   ]
     .filter(Boolean)
     .join(" ");
-const source = (graph: Graph, grant: Grant) =>
+const source = (graph: MapFor, grant: Grant) =>
   `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
 
 const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
@@ -1479,19 +1481,19 @@ export function displayReview(ordinary: Graph, ask: store.Ask, spec: AskSpec, no
 
 /** What a Wire allows and where: its level, ops, approvals and end. The words are the same for a new and an old one. */
 /** `can view Journal, with passkey` */
-export const canText = (graph: Graph, grant: Permission & Target) =>
+export const canText = (graph: MapFor, grant: Permission & Target) =>
   [
     `can ${grant.level} ${label(graph, grant)}`,
     ...(grant.ops === null ? [] : [`only ${grant.ops.join(", ")}`]),
     ...termsOf(graph, grant),
   ].join(", ");
 
-export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "Remove") =>
+export const previousWireEffect = (graph: MapFor, wire: Wire, verb: "Replace" | "Remove") =>
   `${verb} the Wire of ${showValue(nameOf(graph, wire.who))}: ${canText(graph, wire)}, ${endText(wire.endsAt)}`;
 
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(
-  graph: Graph,
+  graph: MapFor,
   wire: OpInput<"wire.set">,
   sees: Sees,
   /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
@@ -1569,8 +1571,8 @@ const roomOf = (graph: Graph, on: Target) =>
     : graph.cards.get(on.targetId)?.roomId) ?? null;
 /** Who may open and use what, before a change and after it. Only the finished map shows that for each kind of change. */
 function mapEffects(
-  before: Graph,
-  after: Graph,
+  before: MapFor,
+  after: MapFor,
   op: string,
   now: number,
   sees: Sees,
@@ -1685,13 +1687,13 @@ export const moveLines = (
 ];
 
 export function proposedEffects(
-  ordinary: Graph,
+  ordinary: MapFor,
   spec: AskSpec,
   now: number,
   /** The Wire of a `wire.set`, also when the approval does not end with it. */
   wireChange = spec.requestedWire,
   /** The map with the change in it, for one that `COMPARES_MAP` names. */
-  finished?: Graph,
+  finished?: MapFor,
   /** What everybody who reads the request sees. */
   sees: Sees = () => false,
   /** Several people read what it needs in words, under Details. */

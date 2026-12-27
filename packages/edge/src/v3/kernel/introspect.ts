@@ -2,6 +2,7 @@ import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
+  type MapFor,
   cardHostnames,
   EVERYONE_MEMBER_ID,
   canCheckRoute,
@@ -218,7 +219,7 @@ export function listPlugins(
 
 // ── state.read ──────────────────────────────────────────────────────────────
 
-const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Type => ({
+const wireView = (graph: MapFor, wire: Wire, map?: PolicyMap): typeof WireView.Type => ({
   ...map?.conditions(wire.id),
   id: wire.id,
   targetKind: wire.targetKind,
@@ -257,7 +258,7 @@ interface Scope {
   readonly heads?: ReturnType<typeof siteHeads>;
   /** The Cards whose workload waits for its reconciler. */
   readonly unapplied?: ReadonlyMap<string, "waiting" | "failed">;
-  readonly graph: Graph;
+  readonly graph: MapFor;
   readonly viewer: MemberId;
   readonly admin: boolean;
   readonly now: number;
@@ -423,7 +424,7 @@ export function readStateSummary(
       }),
   );
   return {
-    viewer: { memberId: viewer, name: nameOf(graph, viewer) },
+    viewer: { memberId: viewer, name: nameOf(scope.graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
@@ -746,7 +747,7 @@ const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof
 
 const DIAGNOSTIC_ROWS = 20;
 
-function jobViews(sql: SqlStorage, graph: Graph, query: string, ...bindings: SqlStorageValue[]) {
+function jobViews(sql: SqlStorage, graph: MapFor, query: string, ...bindings: SqlStorageValue[]) {
   return sql
     .exec<{ id: string }>(query, ...bindings)
     .toArray()

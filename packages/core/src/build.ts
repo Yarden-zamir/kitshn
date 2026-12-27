@@ -11,9 +11,9 @@ import {
   isStandardVerifier,
   targetKey,
   unseenPlace,
-  type Graph,
   type GraphInput,
   type GraphIssue,
+  type MapFor,
   type Member,
   type MemberId,
   type Noun,
@@ -34,14 +34,17 @@ export function validateGraph(input: GraphInput): GraphIssue[] {
   return build(input).issues;
 }
 
-/** The graph of `input`, or a `GraphError` with every issue. */
-export function buildGraph(input: GraphInput): Graph {
+/**
+ * The graph of `input`, or a `GraphError` with every issue. Whoever has the names of `input` gets them back. The kernel
+ * hands out a `Graph` without them (kernel/graph.ts).
+ */
+export function buildGraph(input: GraphInput): MapFor {
   const { graph, issues } = build(input);
   if (issues.length > 0) throw new GraphError(issues);
   return graph;
 }
 
-function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
+function build(input: GraphInput): { graph: MapFor; issues: GraphIssue[] } {
   const issues: GraphIssue[] = [];
   const rooms = indexById("room", input.rooms, issues);
   const cards = indexById("card", input.cards, issues);

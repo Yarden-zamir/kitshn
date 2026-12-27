@@ -25,7 +25,7 @@ import {
   type CardId,
   type Graph,
   type PauseMode,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import type { Json } from "../db/store.ts";
 import type { Projection } from "../kernel/external-projection.ts";
 import {

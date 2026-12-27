@@ -43,6 +43,8 @@ import {
   teardownProblem,
 } from "./workload-placement.ts";
 import {
+  type UnnamedMember,
+  wholeMap,
   RecipeEventsSchema,
   type RecipeEvents,
   KEEPALIVE_MS,
@@ -60,7 +62,6 @@ import {
   placeGrantTable,
   runsOn,
   type Card,
-  type Member,
   type OpenLook,
   utcTime,
   type CardId,
@@ -2537,7 +2538,8 @@ export class ConnectBridge {
                     row.verifier === "place"
                       ? graph.cards.get(row.externalId as CardId)?.name
                       : row.verifier === "token"
-                        ? graph.members.get(row.leafId)?.name
+                        ? // The name of an agent, for the machine that it uses.
+                          wholeMap(graph).members.get(row.leafId)?.name
                         : undefined;
                   return name && name !== row.externalId ? { ...row, displayName: name } : row;
                 }),
@@ -3512,7 +3514,7 @@ export class ConnectBridge {
   }
 
   /** Why nobody can open this port on approvals. It asks nobody then. */
-  private checkDoor(placeId: CardId, card: Card, member: Member | undefined, input: unknown) {
+  private checkDoor(placeId: CardId, card: Card, member: UnnamedMember | undefined, input: unknown) {
     if (!isRecord(input) || typeof input["ip"] !== "string" || isIP(input["ip"]) === 0)
       throw new PluginError("invalid", "Name the IP address in ip.");
     if (member?.kind !== "leaf" || member.verifier !== "person")

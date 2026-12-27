@@ -1,5 +1,7 @@
 // The server entry: the client entry plus the Effect Schema OpRegistry.
 export * from "./client.ts";
+/** Without names: kitshn itself holds the map of everybody, and `shownGraph` makes the one of a reader. */
+export type { Graph } from "./model.ts";
 export * from "./ask-inputs.ts";
 export * from "./schedule-words.ts";
 export * from "./version-changes.ts";

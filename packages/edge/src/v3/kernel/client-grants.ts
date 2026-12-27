@@ -1,6 +1,7 @@
 import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
 import {
+  wholeMap,
   canonicalJson,
   cardTarget,
   daemonGrants,
@@ -538,8 +539,9 @@ function decide(
           duration: input.duration,
           needsPasskey,
           verdict,
+          // Only the fingerprint holds this name.
           approver: answerer && [
-            nameOf(graph, answerer),
+            nameOf(wholeMap(graph), answerer),
             [...(graph.leavesOf.get(answerer) ?? [])].map((id) => reviewMember(graph.members.get(id))),
           ],
         });

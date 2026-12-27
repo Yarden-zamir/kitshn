@@ -1,4 +1,5 @@
 // What the people who decide about a request of a connected app read about it.
+import { wholeMap } from "@kitshn/core";
 import type { AskingApp, Graph, MemberId } from "@kitshn/core";
 import { nameOf } from "../kernel/graph.ts";
 import { seenMap } from "../kernel/state.ts";
@@ -31,7 +32,8 @@ export function askingApp(
   const by = seen?.find(({ id }) => id === row.granted_by);
   return {
     host: hostOf(row.redirect_host),
-    by: you ? nameOf(graph, reader) : (by?.name ?? null),
+    // Their own name.
+    by: you ? nameOf(wholeMap(graph), reader) : (by?.name ?? null),
     you,
     ends: mayDisconnect(graph, reader, row.granted_by, now),
   };

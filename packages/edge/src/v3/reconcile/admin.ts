@@ -3,7 +3,7 @@
 // who calls the map, `/op` and the Asks; a visitor with no login calls `/public/op` (reconcile/plan.ts). Like
 // `fresh-passkey.ts`, it never creates or deletes the application, and never removes a policy that it did not add, so
 // a bug here cannot lock the owner out.
-import type { Graph } from "@kitshn/core/client";
+import type { Graph } from "@kitshn/core";
 import { CfApiError, type CfApiClient, type ResolvedAppBody } from "./engine.ts";
 import { ACCESS_NAME_PREFIX, type AccessAppListing, type AccessPolicyBody } from "./plan.ts";
 import { emailsOf } from "./fresh-passkey.ts";

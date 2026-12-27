@@ -1,7 +1,7 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
 import { goneApp } from "../oauth/connections.ts";
-import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
+import type { MapFor, CapabilityKey, CapabilityRules } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
   ACTIVE_JOB_STATES,
@@ -86,7 +86,7 @@ export interface HistoryContext {
   /** Which Jobs and cards the viewer sees. */
   readonly reader: JobReader;
   /** The map with the names that the viewer may read. */
-  readonly shown: Graph;
+  readonly shown: MapFor;
   /** What the page of a request of several people shows this viewer, or null. Null without combined approvals. */
   readonly requests?: ((id: string) => RequestView | null) | null;
 }
@@ -296,7 +296,7 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.und
   (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
-function patchTouches(graph: Graph, patch: readonly RowPatch[], shown = graph) {
+function patchTouches(graph: Graph, patch: readonly RowPatch[], shown: MapFor) {
   const cards: string[] = [];
   const rooms: string[] = [];
   /** Who a Wire names and its level, as the panel shows a grant: `Granted sam CONTROL on minecraft`. */
@@ -383,7 +383,7 @@ function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary
   });
 }
 
-function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
+function displaySummary(graph: MapFor, summary: string, patch: readonly RowPatch[]): string {
   if (!summary.startsWith("member.attest t3:thread-")) return summary;
   const leaf = patch.find((row) => row.table === "members");
   const name = leaf && graph.members.get(leaf.id as MemberId)?.name;

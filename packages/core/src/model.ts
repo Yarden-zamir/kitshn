@@ -259,9 +259,12 @@ export type SetMember = {
   readonly managedBy?: ManagedBy;
 };
 export type Member = LeafMember | IdentityMember | SetMember;
+/** A Member without its name. A guest is named by their email address, and not everybody may read that. */
+export type UnnamedLeaf = Omit<LeafMember, "name">;
+export type UnnamedMember = UnnamedLeaf | Omit<IdentityMember, "name"> | Omit<SetMember, "name">;
 
 /** The direct Members of an identity or a set; a leaf holds none. */
-export const childrenOf = (member: Member): readonly MemberId[] =>
+export const childrenOf = (member: UnnamedMember): readonly MemberId[] =>
   member.kind === "leaf" ? [] : member.kind === "identity" ? member.leafIds : member.memberIds;
 
 export interface GraphInput {
@@ -276,13 +279,22 @@ export interface Graph {
   readonly rooms: ReadonlyMap<RoomId, Room>;
   readonly cards: ReadonlyMap<CardId, Card>;
   readonly wires: ReadonlyMap<WireId, Wire>;
-  readonly members: ReadonlyMap<MemberId, Member>;
+  readonly members: ReadonlyMap<MemberId, UnnamedMember>;
   readonly wiresOn: ReadonlyMap<string, readonly Wire[]>;
   /** The leaves of each Member, identities and sets expanded transitively. A leaf holds only itself. */
   readonly leavesOf: ReadonlyMap<MemberId, ReadonlySet<MemberId>>;
   /** The identity of each leaf that sits in one. */
   readonly identityOf: ReadonlyMap<MemberId, MemberId>;
 }
+/** The map as somebody reads it: only here do the Members have names (`shownGraph`). */
+export interface MapFor extends Graph {
+  readonly members: ReadonlyMap<MemberId, Member>;
+}
+/**
+ * The map with every name, for what kitshn compares, binds or keeps itself. Each use says why nobody reads an email
+ * address there.
+ */
+export const wholeMap = (graph: Graph) => graph as MapFor;
 
 export type Noun = "room" | "card" | "wire" | "member";
 
@@ -366,13 +378,14 @@ export function getWire(graph: Graph, id: WireId): Wire {
   return wire;
 }
 
-export function getMember(graph: Graph, id: MemberId): Member {
-  const member = graph.members.get(id);
+type MemberOf<G extends Graph> = G["members"] extends ReadonlyMap<MemberId, infer M> ? M : never;
+export function getMember<G extends Graph>(graph: G, id: MemberId): MemberOf<G> {
+  const member = graph.members.get(id) as MemberOf<G> | undefined;
   if (!member) throw new MissingError("member", id);
   return member;
 }
 
-export function getLeaf(graph: Graph, id: MemberId): LeafMember {
+export function getLeaf(graph: Graph, id: MemberId): UnnamedLeaf {
   const member = getMember(graph, id);
   if (member.kind !== "leaf") throw new Error(`Member ${id} is a ${member.kind}, not a leaf`);
   return member;
@@ -381,7 +394,6 @@ export function getLeaf(graph: Graph, id: MemberId): LeafMember {
 /** Who a leaf is to people: its identity when it sits in one, else the leaf itself. */
 export interface Principal {
   readonly id: MemberId;
-  readonly name: string;
   readonly kind: "identity" | "leaf";
 }
 
@@ -393,7 +405,6 @@ export function principalOf(graph: Graph, memberId: MemberId): Principal {
   const principal = identityId === undefined ? member : getMember(graph, identityId);
   return {
     id: principal.id,
-    name: principal.name,
     kind: principal.kind === "identity" ? "identity" : "leaf",
   };
 }

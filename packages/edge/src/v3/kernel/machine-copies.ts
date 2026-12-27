@@ -2,6 +2,7 @@
 // An owner chooses it. The machine fetches the copies with its own login, so this file holds who gets an answer, what
 // the machine said about its files, and who can read them there.
 import {
+  type MapFor,
   cardTarget,
   coversScope,
   effectiveAudience,
@@ -185,7 +186,7 @@ export interface MachineChoice {
 
 /** Each machine, and who can read the files there at this moment. */
 export function machinesToChoose(
-  graph: Graph,
+  graph: MapFor,
   now: number,
   live: (cardId: CardId) => MachineLive | null,
 ): MachineChoice[] {

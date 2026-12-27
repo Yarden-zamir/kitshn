@@ -2,6 +2,8 @@
 // it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, an
 // identity or both, so the Wires of those Members reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
 import {
+  wholeMap,
+  type MapFor,
   roomTarget,
   KITSHN_ROOM_ID,
   cardTarget,
@@ -126,15 +128,16 @@ const answer = (response: Response, changeId: ChangeId | null = null): JoinAnswe
 });
 
 /** The sets that hold `leaf` directly. */
-const setsHolding = (graph: Graph, leaf: MemberId): SetMember[] =>
+type Unnamed<M> = Omit<M, "name">;
+const setsHolding = (graph: Graph, leaf: MemberId) =>
   [...graph.members.values()].filter(
-    (member): member is SetMember => member.kind === "set" && member.memberIds.includes(leaf),
+    (member): member is Unnamed<SetMember> => member.kind === "set" && member.memberIds.includes(leaf),
   );
 
 /** Where a new device token goes: an identity, a Member set, or both. At least one is not null. */
 interface DeviceHome {
-  readonly identity: IdentityMember | null;
-  readonly set: SetMember | null;
+  readonly identity: Unnamed<IdentityMember> | null;
+  readonly set: Unnamed<SetMember> | null;
 }
 
 /**
@@ -162,14 +165,17 @@ function deviceHome(
  * The Member set that a new device token joins: the one that the inviter names, else the one set that holds the
  * inviter directly. Throws when that set is missing or not one set.
  */
-function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): SetMember {
+function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): Unnamed<SetMember> {
   if (named !== undefined) {
     const member = graph.members.get(named as MemberId);
     if (member === undefined) throw new PluginError("not-found", `No member ${named}.`);
     if (member.kind !== "set")
       throw new PluginError("invalid", `Member ${named} is a ${member.kind}, not a set.`);
     if (member.managedBy !== undefined)
-      throw new PluginError("invalid", `${member.name} is an automated set: kitshn keeps its members.`);
+      throw new PluginError(
+        "invalid",
+        `${publicName(graph, member.id)} is an automated set: kitshn keeps its members.`,
+      );
     return member;
   }
   // An automated set (`all:people`) holds the inviter too, but takes no device.
@@ -184,12 +190,15 @@ function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): 
 
 /** The map with this device in it, under an ID that nobody has. */
 const NEW_DEVICE = "(device)" as MemberId;
-function withDevice(ordinary: Graph, name: string, { identity, set }: DeviceHome) {
+function withDevice(ordinary: MapFor, name: string, { identity, set }: DeviceHome) {
   const graph = reviewGraph(ordinary);
+  const nameOfHome = (id: MemberId) => ({ name: nameOf(graph, id) });
   const after = withMembers(graph.members, [
     { kind: "leaf", id: NEW_DEVICE, name, verifier: "token", externalId: NEW_DEVICE },
-    ...(identity === null ? [] : [{ ...identity, leafIds: [...identity.leafIds, NEW_DEVICE] }]),
-    ...(set === null ? [] : [{ ...set, memberIds: [...set.memberIds, NEW_DEVICE] }]),
+    ...(identity === null
+      ? []
+      : [{ ...identity, ...nameOfHome(identity.id), leafIds: [...identity.leafIds, NEW_DEVICE] }]),
+    ...(set === null ? [] : [{ ...set, ...nameOfHome(set.id), memberIds: [...set.memberIds, NEW_DEVICE] }]),
   ]);
   return { graph, before: graph.members, after };
 }
@@ -264,7 +273,8 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
 /** A Member that not everybody who reads the page sees has its ID for a name. */
 function memberName(names: AskNames, graph: Graph, id: string): Said {
   const seen = names.member(id);
-  return seen.text === id ? seen : nameIn(reviewGraph(graph), graph.members)(id);
+  const map = wholeMap(graph);
+  return seen.text === id ? seen : nameIn(reviewGraph(map), map.members)(id);
 }
 
 /** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need control on the top Room, as `member.set`. */
@@ -440,7 +450,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               sql,
               writer,
               context.caller.memberId,
-              `device.revoke ${leaf.name} ${leafId}`,
+              // History hides an address from whoever may not read it (`shownText`).
+              `device.revoke ${nameOf(wholeMap(graph), leaf.id)} ${leafId}`,
               context.now,
               null,
             );
@@ -515,7 +526,8 @@ function homesNow(graph: Graph, { identityId, memberSetId }: InviteRecord): read
     { id: memberSetId ?? undefined, kind: "set" },
   ].flatMap(({ id, kind }) => {
     if (id === undefined) return [];
-    const member = graph.members.get(id as MemberId);
+    // The new device reads whose it is. It has the code of that person.
+    const member = wholeMap(graph).members.get(id as MemberId);
     return [member?.kind === kind ? member : null];
   });
   return homes.some((home) => home === null) ? null : homes.filter((home) => home !== null);

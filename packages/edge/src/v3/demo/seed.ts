@@ -1,6 +1,7 @@
 // The demo map (roadmap WP2.4): a realistic graph with a timed Wire, an `asks` Wire and two pending Asks, so the UI
 // runs end to end against a real local KitshnV3 with no Cloudflare credential. The same input gives the same rows.
 import {
+  wholeMap,
   checkK105,
   decodeOpInput,
   evaluateRule,
@@ -219,7 +220,8 @@ export async function seedDemoV3(
         answer: null,
       };
       const { undo } = afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never);
-      const { headline, lines, gained } = proposedEffects(graph, base, now);
+      // The demo has no real person.
+      const { headline, lines, gained } = proposedEffects(wholeMap(graph), base, now);
       const spec = { ...base, ...classified(lines, { undo, access: accessOf(gained), headline }) };
       const created = store.createAsk(
         sql,

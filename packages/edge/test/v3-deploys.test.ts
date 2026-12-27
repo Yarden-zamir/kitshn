@@ -2,6 +2,7 @@
 // routing of `deploy.redeploy`, and the release record of a Job in `jobs.list`.
 import { runInDurableObject } from "cloudflare:test";
 import type { CardId, MemberId } from "@kitshn/core";
+import { wholeMap } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   getCard,
@@ -193,7 +194,7 @@ describe("the release state of an app card", () => {
     await inDb(object, (sql) => putJob(sql, { ...deployJob(object, "restart"), progress: null }));
     // `jobs.list` answers `jobView` of each row; the kernel tests have no machines, so it runs here directly.
     const listed = await inDb(object, (sql) =>
-      jobsOfCard(sql, "web", ["rollback", "restart"]).map((job) => jobView(loadGraph(sql), job)),
+      jobsOfCard(sql, "web", ["rollback", "restart"]).map((job) => jobView(wholeMap(loadGraph(sql)), job)),
     );
     expect(listed.map((job) => [job.kind, job.deploy])).toEqual(
       expect.arrayContaining([

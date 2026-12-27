@@ -1,5 +1,7 @@
 // Where deploys and event handlers run (`RunOnTarget`), and deterministic app card ID derivation for v3 deploys.
 import {
+  wholeMap,
+  type MapFor,
   DEPLOY_SET_ID,
   line,
   showValue,
@@ -55,7 +57,7 @@ export function placeOrder(body: unknown): number {
 }
 
 /** The names of the sets that hold the leaf, through other sets too. */
-export function setsOf(graph: Graph, leafId: MemberId | null): string[] {
+export function setsOf(graph: MapFor, leafId: MemberId | null): string[] {
   if (leafId === null) return [];
   const names = [...graph.members.values()].flatMap((member) =>
     member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true ? [member.name] : [],
@@ -64,7 +66,7 @@ export function setsOf(graph: Graph, leafId: MemberId | null): string[] {
 }
 
 /** Summarizes a place card: its sets, online state, and placement order. */
-export function describePlace(graph: Graph, card: Card, runtime: PlaceRuntimeInfo): PlaceCandidate {
+export function describePlace(graph: MapFor, card: Card, runtime: PlaceRuntimeInfo): PlaceCandidate {
   return {
     id: card.id,
     name: cardTitle(card),
@@ -154,7 +156,8 @@ export function matchingPlaces(
 ): PlaceCandidate[] {
   const resolved = resolveRunOn(graph, runsOn, DEPLOY_SET_ID);
   if ("problem" in resolved) throw new PluginError("invalid", `runsOn: ${resolved.problem}`);
-  return resolved.places.map((id) => describePlace(graph, graph.cards.get(id)!, statusOf(id)));
+  // The page of a request hides an address in the name of a group itself (`askView`). A deploy reads only the machines.
+  return resolved.places.map((id) => describePlace(wholeMap(graph), graph.cards.get(id)!, statusOf(id)));
 }
 
 /**

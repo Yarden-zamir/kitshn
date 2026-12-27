@@ -71,6 +71,8 @@ import type { Installation } from "./infra-provider.ts";
 import { forgetPublished } from "./site-file.ts";
 import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
+  type UnnamedMember,
+  wholeMap,
   type RecipeEvents,
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -136,7 +138,6 @@ import {
   type EventType,
   evaluateProxyTokenRule,
   holdsGrant,
-  type Member,
   type Wire,
   signedInOpen,
   previewOf,
@@ -5723,7 +5724,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         throw new PluginError("not-found", `No token ${memberId} of the proxy ${cardId}.`);
       const writer = new Writer(sql);
       writer.member(memberId, null);
-      return commit(sql, writer, caller, `proxy.revoke_token ${cardId} ${member.name}`, Date.now(), null);
+      // Whoever made the token named it.
+      const { name } = wholeMap(graph).members.get(memberId)!;
+      return commit(sql, writer, caller, `proxy.revoke_token ${cardId} ${name}`, Date.now(), null);
     });
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
@@ -8840,8 +8843,8 @@ export function withVirtualLeaf(
         grew = true;
       }
   }
-  const members = new Map<MemberId, Member>(graph.members);
-  members.set(memberId, { kind: "leaf", id: memberId, name: externalId, verifier: "place", externalId });
+  const members = new Map<MemberId, UnnamedMember>(graph.members);
+  members.set(memberId, { kind: "leaf", id: memberId, verifier: "place", externalId });
   const leavesOf = new Map(graph.leavesOf);
   leavesOf.set(memberId, new Set([memberId]));
   for (const id of holders) leavesOf.set(id, new Set([...(graph.leavesOf.get(id) ?? []), memberId]));
@@ -8851,7 +8854,8 @@ export function withVirtualLeaf(
 /** The tokens issued for one proxy card, as `proxy.list_tokens` shows them: never a nonce or a token. */
 function proxyTokenViews(sql: SqlStorage, graph: Graph, cardId: CardId, now: number): ProxyTokenView[] {
   const views: ProxyTokenView[] = [];
-  for (const member of graph.members.values()) {
+  // Whoever made a token named it.
+  for (const member of wholeMap(graph).members.values()) {
     if (
       member.kind !== "leaf" ||
       member.verifier !== "proxy_token" ||

@@ -1,6 +1,7 @@
 // What a person can give an app on the consent page. Each choice stands for ordinary Wires, and the rule of `wire.set`
 // says whether this person may make them. Nothing here is a permission of its own.
 import {
+  wholeMap,
   APP_DAYS,
   EVERYONE_MEMBER_ID,
   callerLeaves,
@@ -99,7 +100,7 @@ export const everyoneSees = (graph: Graph, now: number) =>
 
 /** Who is signed in, for a page where they decide. Their own address is no secret to them. */
 export function personOf(graph: Graph, id: MemberId): { readonly name: string; readonly address: string } {
-  const member = graph.members.get(id);
+  const member = wholeMap(graph).members.get(id);
   return { name: member?.name ?? id, address: member?.kind === "leaf" ? member.externalId : "" };
 }
 

@@ -1,7 +1,7 @@
 import { copiedRows } from "./copy.ts";
 import { beginStart, endOldStarts, startHandle, startOf } from "../src/v3/kernel/starts.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
-import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
+import { wholeMap, cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
@@ -3606,9 +3606,11 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await run("  ");
     const id = (await subLeaf(subject))!;
     const groupId = await attestedGroupId("vps-1", "t3", group);
-    const name = () => inDurable((sql) => loadGraph(sql).members.get(id)?.name);
+    const name = () => inDurable((sql) => wholeMap(loadGraph(sql)).members.get(id)?.name);
     expect(await name()).toBe("T3 thread on vps-1");
-    expect(await inDurable((sql) => loadGraph(sql).members.get(groupId)?.name)).toBe("T3 agents on vps-1");
+    expect(await inDurable((sql) => wholeMap(loadGraph(sql)).members.get(groupId)?.name)).toBe(
+      "T3 agents on vps-1",
+    );
     const leaf = { id, kind: "leaf", verifier: "place", externalId } as const;
     await inDurable((sql) => {
       removeMemberEdge(sql, groupId, id);

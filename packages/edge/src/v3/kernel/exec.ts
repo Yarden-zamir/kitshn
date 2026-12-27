@@ -6,6 +6,7 @@ import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { storeRequirements } from "./action-needs.ts";
 import {
+  type MapFor,
   type AskNames,
   askText,
   type AskText,
@@ -297,7 +298,7 @@ const need = (cardId: CardId, level: Level, op: string): Requirement => ({
 });
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
-export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>
+export const jobView = (graph: MapFor, job: store.Job): JobView & { execution: Execution } =>
   ({
     jobId: job.id,
     execution: jobExecution(job),

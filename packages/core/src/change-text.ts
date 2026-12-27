@@ -1,7 +1,7 @@
 // What a change in History did, in words: from its stored summary, such as `card.move <id> to <roomId>`, and the map. The
 // page of an Undo uses the same words. Pure and free of `effect`, for the map and the Worker.
 import { CHANGE_WORDS } from "./history.ts";
-import type { CardId, Graph, MemberId, RoomId, WireId } from "./model.ts";
+import type { CardId, MapFor, MemberId, RoomId, WireId } from "./model.ts";
 
 /** How the reader writes a time. */
 export interface Times {
@@ -33,7 +33,7 @@ type RefToken =
 
 export type Segment = string | RefToken;
 
-function resolveKey(kind: "card" | "room" | "member", rawId: string, graph: Graph): RefToken | null {
+function resolveKey(kind: "card" | "room" | "member", rawId: string, graph: MapFor): RefToken | null {
   if (kind === "card") {
     const card = graph.cards.get(rawId as CardId);
     return card ? { kind: "card", id: card.id, label: card.name || card.id } : null;
@@ -52,7 +52,7 @@ function resolveKey(kind: "card" | "room" | "member", rawId: string, graph: Grap
  * - Explicit target keys: `card:<id>`, `room:<id>`, `member:<id>`
  * - Known bare ids preceded by `Card ` / `Room ` / `Member ` or standing as a whitespace-delimited token
  */
-export function parseEntityText(text: string, graph: Graph): Segment[] {
+export function parseEntityText(text: string, graph: MapFor): Segment[] {
   const out: Segment[] = [];
   let cursor = 0;
   let plainStart = 0;
@@ -130,7 +130,7 @@ export function parseEntityText(text: string, graph: Graph): Segment[] {
   return out;
 }
 
-function parseExplicitKey(token: string, graph: Graph): RefToken | null {
+function parseExplicitKey(token: string, graph: MapFor): RefToken | null {
   if (token.startsWith("card:")) return resolveKey("card", token.slice(5), graph);
   if (token.startsWith("room:")) return resolveKey("room", token.slice(5), graph);
   if (token.startsWith("member:")) return resolveKey("member", token.slice(7), graph);
@@ -149,7 +149,7 @@ const PAUSES: Readonly<Record<string, string>> = {
 };
 
 /** Turns a kernel change summary (e.g. `card.move <uuid> to <roomId>`) into human-readable segments with chips. */
-export function changeSegments(summary: string, graph: Graph, times: Times): Segment[] {
+export function changeSegments(summary: string, graph: MapFor, times: Times): Segment[] {
   const parts = summary.split(" ");
   const op = parts[0] ?? "";
   const cardPart = (id: string): Segment => resolveKey("card", id, graph) ?? id;
@@ -385,5 +385,5 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
 }
 
 /** The same as plain text. */
-export const changeText = (summary: string, graph: Graph, times: Times): string =>
+export const changeText = (summary: string, graph: MapFor, times: Times): string =>
   segmentsToText(changeSegments(summary, graph, times));

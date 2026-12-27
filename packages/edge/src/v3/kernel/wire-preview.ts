@@ -1,4 +1,5 @@
 // Evaluate a single decoded Wire call on a fresh authority snapshot. No dispatch, approval lookup or writes.
+import { withWires } from "./graph.ts";
 import {
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
@@ -7,7 +8,6 @@ import {
   GraphError,
   asTarget,
   atLeast,
-  buildGraph,
   canUsePasskey,
   canonicalJson,
   checkK105,
@@ -228,12 +228,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   }
   let after: Graph;
   try {
-    after = buildGraph({
-      rooms: [...graph.rooms.values()],
-      cards: [...graph.cards.values()],
-      members: [...graph.members.values()],
-      wires: updated,
-    });
+    after = withWires(graph, updated);
   } catch (error) {
     if (error instanceof GraphError) return blocked("invalid-wire");
     throw error;

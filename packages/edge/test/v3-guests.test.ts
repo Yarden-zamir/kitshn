@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import type { CardId, MemberId } from "@kitshn/core";
+import { wholeMap } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { pageAsk } from "../src/v3/kernel/page.ts";
 import { shownGraph } from "../src/v3/kernel/shown-members.ts";
@@ -1426,7 +1427,7 @@ it("binds a page to everybody who can open it, also for a reader who sees no add
       page,
       Date.now(),
     );
-    const whole = pageAsk(graph, graph, "agent" as MemberId, page, Date.now());
+    const whole = pageAsk(graph, wholeMap(graph), "agent" as MemberId, page, Date.now());
     expect(whole.publish.viewers.length).toBeGreaterThan(1);
     expect(seen.publish).toEqual(whole.publish);
     expect(JSON.stringify(seen.lines)).not.toContain("@");

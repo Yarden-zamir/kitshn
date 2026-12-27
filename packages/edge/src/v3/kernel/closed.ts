@@ -3,6 +3,7 @@
 // holds nobody else. So every reader of the graph, such as a machine, a page or Cloudflare, refuses all others, also a
 // reader that nobody thought of. `return.ts` brings the copy back and makes this record.
 import {
+  wholeMap,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -142,7 +143,8 @@ export function takesAwayOnly(graph: Graph, call: { readonly op: string }): bool
   if (call.op === "wire.delete" || call.op === "member.delete") return true;
   if (call.op === "member.set") {
     const { input } = call;
-    const before = input.memberId === null ? undefined : graph.members.get(input.memberId);
+    const before = input.memberId === null ? undefined : wholeMap(graph).members.get(input.memberId);
+    // Only a comparison.
     return (
       input.kind === "set" &&
       before?.kind === "set" &&

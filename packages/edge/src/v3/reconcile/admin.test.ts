@@ -7,7 +7,7 @@ import {
   type MemberId,
   type RoomId,
   type Wire,
-} from "@kitshn/core/client";
+} from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { ADMIN_MISSING_MS, ADMIN_PEOPLE_NAME, adminPeople, syncAdminApp, type AdminKnown } from "./admin.ts";
 import type { AccessAppListing } from "./plan.ts";

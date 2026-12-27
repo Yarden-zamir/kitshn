@@ -13,11 +13,11 @@ import {
   readerLogin,
   type AccessPolicy,
   type CardId,
-  type Graph,
   type Level,
   type MemberId,
   type PauseMode,
 } from "./client.ts";
+import type { Graph } from "./model.ts";
 import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
 import { siteContactProblem } from "./signed-in.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
