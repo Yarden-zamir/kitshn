@@ -481,10 +481,13 @@ describe("what counts as Fix now", () => {
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
   });
-  it("says of a share for everyone with an approval that visitors have to sign in", () => {
+  it.each([
+    ["one approver", false],
+    ["several approvers and a passkey, as the Worker shows it", true],
+  ])("says of a share for everyone with %s that visitors have to sign in", (_, needsPasskey) => {
     const demo = demoGraph(NOW);
     const [first] = demo.wires;
-    const more = { who: "everyone" as MemberId, level: "use" as const, needsPasskey: false, endsAt: null };
+    const more = { who: "everyone" as MemberId, level: "use" as const, needsPasskey, endsAt: null };
     const wire = { ...first!, ...more, id: "ask" as WireId, asks: first!.who };
     const found = healthIssues(input({ graph: buildGraph({ ...demo, wires: [...demo.wires, wire] }) }));
     expect(only("visitors_ask", found)).toMatchObject([

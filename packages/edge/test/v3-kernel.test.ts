@@ -4856,8 +4856,16 @@ describe("everyone", () => {
     const object = await seed();
     await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
     const input = { cardId: "vault", notes: "anon" };
-    for (const more of [{}, { _continuation: crypto.randomUUID() }])
-      expect((await publicOp(object, "card.set_data", { ...input, ...more })).status).toBeOneOf([400, 403]);
+    const refused = await publicOp(object, "card.set_data", input);
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { error: { message: expect.stringContaining("Sign in") } },
+    });
+    // Whether there is such a share, another card without one, or no card at all: one answer.
+    for (const cardId of ["app", "no-such-card"])
+      expect(await publicOp(object, "card.set_data", { ...input, cardId })).toEqual(refused);
+    const secret = { ...input, _continuation: crypto.randomUUID() };
+    expect((await publicOp(object, "card.set_data", secret)).body.ok).toBe(false);
     const asks = () => inDb(object, (sql) => sql.exec("SELECT caller FROM asks").toArray());
     expect(await asks()).toEqual([]);
     expect((await op(object, "bob", "card.set_data", input)).status).toBe(202);
