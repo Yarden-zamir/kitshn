@@ -1556,15 +1556,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const whole = names([...asks, ...theirs]);
               const all = whole.length === 1 ? whole : names(from);
               // Together the needs can be more than their approver holds.
-              const [who = null, ...others] =
+              const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
               together ||= names([...app, ...there]).length > 0;
-              if (from.length === 0 || others.length > 0) return [];
+              if (from.length === 0) return [];
+              let who = others.length > 0 ? null : one;
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
-              if (who !== null && names(theirs).join() !== who) return [];
-              const gaps = app.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
+              // Those whom the shares ask cannot give all that the shares ask them for: then only an owner can.
+              if (who !== null && names(theirs).join() !== who) who = null;
+              const gaps = app.filter((need) =>
+                who === null ? verdict(need) === "refuse" : verdict(need) !== "run" && !theirs.includes(need),
+              );
               return [{ placeId, needs: [...app, ...there], who, gaps }];
             });
             return requests.asksOne(caller.memberId, options, !together);
