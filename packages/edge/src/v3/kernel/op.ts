@@ -1120,16 +1120,17 @@ async function lookFirst(
   const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
   if (!isLook(name) || typeof cardId !== "string") return null;
   if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
+  const combined = plugins.combined?.();
+  if (!combined) return null;
   // One that is not there answers like one that the caller does not see, and the rule would name it.
-  if (!loadGraph(storage.sql).cards.has(cardId as CardId)) return null;
+  const before = loadGraph(storage.sql);
+  if (!before.cards.has(cardId as CardId)) return null;
   const reads = (graph: Graph) => {
     const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
     return evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now).verdict;
   };
   // Most reads need nobody, and the rest of this costs rows.
-  if (reads(loadGraph(storage.sql)) === "run") return null;
-  const combined = plugins.combined?.();
-  if (!combined) return null;
+  if (reads(before) === "run") return null;
   // Until this ran, a share that needs a verification counts as not there.
   await combined.prepare();
   const graph = loadGraph(storage.sql);
