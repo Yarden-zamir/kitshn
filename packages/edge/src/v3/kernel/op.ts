@@ -381,7 +381,7 @@ import {
 } from "./capability-hooks.ts";
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds } from "./action-needs.ts";
-import { actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { ANOTHER_SHARE, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
@@ -1344,16 +1344,46 @@ export function machineMember(
   return member;
 }
 
+/** Whether the caller sees this share, or could take it away. */
+function mayKnow(
+  sql: SqlStorage,
+  graph: Graph,
+  { memberId, passkey }: Caller,
+  wireId: WireId,
+  requirements: readonly Requirement[],
+  now: number,
+): boolean {
+  if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
+  // Their own share covers it, and needs several approvals.
+  if (limitedShare(sql, graph, memberId, requirements, now, "wire.delete") !== null) return true;
+  return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
+}
+
 /** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
-function madeBefore(graph: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
+function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
   if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
   const requests = notInPerson(caller) ? null : plugins.combined?.();
   if (!requests) return null;
-  const { op } = call;
-  if (op !== "wire.delete")
-    return requests.made(caller, { op, hash, requirements: kernelRequirements(graph, call) });
+  const graph = reviewGraph(ordinary);
   // An Undo can bring a share back that this call took away. Then it asks again.
-  return graph.wires.has(call.input.wireId) ? null : requests.made(caller, { op, hash, requirements: [] });
+  if (call.op === "wire.delete")
+    return graph.wires.has(call.input.wireId)
+      ? null
+      : requests.made(caller, { op: call.op, hash, requirements: [] });
+  // Somebody can have changed it since, and then this answer would be wrong. A Wire that is not here says so later.
+  if (call.op === "wire.share" && sharedAlready(graph, call.input) === null) return null;
+  if (call.op === "wire.set" && call.input.wireId !== null && !graph.wires.has(call.input.wireId))
+    return null;
+  const made = requests.made(caller, { op: call.op, hash, requirements: kernelRequirements(ordinary, call) });
+  if (call.op !== "wire.set" || made === null) return made;
+  const { wireId: _, ...asked } = call.input;
+  const wire = graph.wires.get((made as { wireId: WireId }).wireId);
+  return wire &&
+    Object.entries(asked).every(
+      ([key, value]) => canonicalJson(wire[key as "level"]) === canonicalJson(value as never),
+    )
+    ? made
+    : null;
 }
 
 async function run(
@@ -1944,6 +1974,9 @@ async function run(
         }
       : {}),
   };
+  // The refusal names the target. A share that the caller does not see answers like one that is not there.
+  if (call.op === "wire.delete" && !mayKnow(sql, graph, caller, call.input.wireId, requirements, now))
+    throw new OpFailure("not-found", `No wire ${call.input.wireId}`);
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
@@ -2444,7 +2477,8 @@ export function severalOf(
     // A request that exists is answered where it was made. Only a new one chooses.
     const keeps = (call: SeveralCall, rule: Rule) => {
       if (isMissing(rule) || command?.asked || oneAsks(call, rule)) return true;
-      if (isMapOperation(op) && verifies()) return !ordinaryWaits(sql, caller, call);
+      // One person who approves a share is found by a rule of its own (`shareVerdict`).
+      if (isMapOperation(op) && !isShareCall(op) && verifies()) return !ordinaryWaits(sql, caller, call);
       return severalWaits(login, caller, call);
     };
     return (call: SeveralCall, rule: Rule) =>
@@ -2508,7 +2542,15 @@ const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller,
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
-export function gate(
+export function gate(...call: Parameters<typeof decideCall>): Gated {
+  const [, , { onlyOn }] = call;
+  const gated = decideCall(...call);
+  // kitshn sends a stored call for exactly its approvals. On another share by now, its caller has to send it again.
+  if (onlyOn !== undefined && gated.kind === "run" && gated.id !== onlyOn)
+    throw new OpFailure("refused", ANOTHER_SHARE);
+  return gated;
+}
+function decideCall(
   storage: Storage,
   graph: Graph,
   caller: Caller,

@@ -1626,7 +1626,7 @@ export function proposedEffects(
     headline = wire.headline;
     lines.push(...wire.lines);
   }
-  if (spec.requestedWire) add("Approval permits one creation of this Wire.");
+  if (spec.requestedWire && !spec.wire) add("Approval permits one creation of this Wire.");
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);
     if (wire) {

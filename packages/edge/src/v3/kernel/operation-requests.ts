@@ -1,6 +1,7 @@
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
+  type OpInput,
   EVERYONE_MEMBER_ID,
   EACH_ASKS,
   isTerminal,
@@ -378,6 +379,7 @@ export type SeveralCall = Describing & {
   readonly finds?: ((readers: readonly MemberId[]) => Found) | undefined;
   /** The command that starts by itself after the last approval. */
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
+  readonly wireChange?: OpInput<"wire.set"> | undefined;
   /** The same for a call that is no command, so its page says nothing of a Job. */
   readonly starts?: { readonly op: string; readonly input: unknown } | undefined;
   /** What the caller lacks, and one of the people who must say yes can give alone. */
@@ -461,6 +463,8 @@ export function gateSeveral(
   if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
   const maintenance = requestMaintenance(s, operationKernel(hooks));
+  // Also where the caller holds it: the approvers give it.
+  if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
   const askable = (needs: readonly Requirement[], given: typeof gives) =>
     needs.every((need) => exists(graph, need))
