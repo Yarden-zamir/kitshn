@@ -3869,6 +3869,65 @@ describe("one exact thing on a machine", () => {
         expect(signed(f)).toBe(3);
         expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
       });
+      for (const [what, end] of Object.entries(ends))
+        scenario(`signs nothing after ${what}`, async (f) => {
+          one(f);
+          const { askId } = await ask(f);
+          await f.approve("owner", askId);
+          expect(await ask(f)).toMatchObject({ ok: true });
+          expect(await sign(f)).toMatchObject({ ok: true });
+          // The two that name somebody else, or another share, than here.
+          if (what === "an approver") {
+            f.sql.exec("DELETE FROM wires WHERE who='owner'");
+            f.grant("kitshn", "jo", { id: "new-owner" });
+            f.changed();
+          } else if (what === "the share") {
+            f.sql.exec("DELETE FROM wires WHERE id='one'");
+            f.changed();
+          } else await end(f, askId!);
+          expect((await sign(f)).ok).toBe(false);
+          expect(signed(f)).toBe(1);
+        });
+      scenario("signs nothing after its person signed out the login", async (f) => {
+        ready(f);
+        f.unshare();
+        f.grant("garden", "kim", { id: "one", asks: "owner" });
+        f.changed();
+        const key = { cardId: "box", purpose: "ssh-auth" };
+        const data = { ...key, ...dana, data: "ZGF0YQ==", flags: 0, summary: "x" };
+        const { askId } = await f.own("kim", "exec.ssh_key", key);
+        await f.approve("owner", askId);
+        expect(await f.own("kim", "exec.ssh_key", key)).toMatchObject({ ok: true });
+        expect(await f.own("kim", "ssh-agent.sign", data)).toMatchObject({ ok: true });
+        f.newLogin("kim");
+        f.advance(2000);
+        await f.identity("kim", "disown", { requestId: askId });
+        expect((await f.own("kim", "ssh-agent.sign", data)).ok).toBe(false);
+        expect((await f.op("kim", "ssh-agent.sign", data)).ok).toBe(false);
+        expect(signed(f)).toBe(1);
+      });
+      scenario("signs nothing for a computer that took the place of the one that asked", async (f) => {
+        ready(f);
+        f.unshare();
+        f.grant("garden", "studio", { id: "one", asks: "owner" });
+        const place = (clientId: string) => {
+          const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+          const capabilities = { place: { machine: { clientId, key } } as JsonObject };
+          putCard(f.sql, card("box", { roomId: "garden", capabilities }));
+          f.changed();
+        };
+        const as = (externalId: string, op: string, more: object = {}) =>
+          f.as({ verifier: "token", externalId }, op, { cardId: "box", purpose: "ssh-auth", ...more });
+        const data = { ...dana, data: "ZGF0YQ==", flags: 0, summary: "x" };
+        place("studio.access");
+        const { askId } = await as("studio.access", "exec.ssh_key");
+        await f.approve("owner", askId);
+        expect(await as("studio.access", "exec.ssh_key")).toMatchObject({ ok: true });
+        expect(await as("studio.access", "ssh-agent.sign", data)).toMatchObject({ ok: true });
+        place("new.access");
+        expect((await as("new.access", "ssh-agent.sign", data)).ok).toBe(false);
+        expect((await as("studio.access", "ssh-agent.sign", data)).ok).toBe(false);
+      });
       scenario(
         "a signature that somebody asked for before is answered there, and nothing asks beside it",
         async (f) => {
