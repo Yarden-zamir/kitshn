@@ -9,12 +9,7 @@ import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
-import {
-  isDeploy,
-  isLocalCall,
-  operationReference,
-  type LocalCall,
-} from "./operation-references.ts";
+import { isDeploy, isLocalCall, operationReference, type LocalCall } from "./operation-references.ts";
 import {
   OtherMap,
   gateSeveral,
@@ -352,7 +347,6 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
-  hasCombinedWires,
   reviewGraph,
   loadGraph,
   madeByInvite,
