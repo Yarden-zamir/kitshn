@@ -11,6 +11,7 @@ import {
   SESSION_PATH,
   probeSession,
   sessionHostname,
+  CARD_ISSUE_MAX_PER_CARD,
 } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -37,7 +38,15 @@ import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
-import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
+import {
+  type BackupEnv,
+  backup,
+  finishRestores,
+  markerIssues,
+  restore,
+  resumeQuiesced,
+  startProxy,
+} from "./backup.ts";
 import {
   type Connection,
   recoveryFiles,
@@ -1051,6 +1060,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   };
   void probeFactsNow();
   const factsTimer = setInterval(() => void probeFactsNow(), FACTS_INTERVAL_MS);
+  let shownMarkers = "[]";
+  const checkMarkers = () => {
+    const issues = markerIssues(data);
+    if (JSON.stringify(issues) === shownMarkers) return;
+    shownMarkers = JSON.stringify(issues);
+    cardIssues.report("kitshn-backups", placeId, issues);
+  };
+  checkMarkers();
+  const markerTimer = setInterval(checkMarkers, METRICS_INTERVAL_MS);
+  markerTimer.unref?.();
   factsTimer.unref?.();
 
   // Events (section 1.6): local events with their offline triggers and outbox, and the delivery worker.
@@ -1262,6 +1281,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
+    clearInterval(markerTimer);
     clearInterval(localTimer);
     localDoor.close();
     placeWatch.stop();
@@ -1617,6 +1637,9 @@ export class CardIssueStore {
         out.push(issue);
       }
     }
-    return out;
+    // kitshn closes the connection of a machine that sends more.
+    return out
+      .sort((a, b) => Number(b.severity === "critical") - Number(a.severity === "critical"))
+      .slice(0, CARD_ISSUE_MAX_PER_CARD);
   }
 }

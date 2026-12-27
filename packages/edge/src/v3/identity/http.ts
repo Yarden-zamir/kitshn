@@ -1,3 +1,4 @@
+import { MAX_INPUT_DEPTH, nestsDeeper } from "@kitshn/core/active-site";
 import { dailyLimit } from "../plan-limit.ts";
 import { offer } from "./offer.ts";
 import { IDENTITY_PREFIX, PROOF_PREFIX } from "../kernel/router.ts";
@@ -51,7 +52,7 @@ async function payload(request: Request): Promise<Body> {
   const bytes = await readLimited(request.body, 65536);
   wellFormed(bytes);
   const body: unknown = decoded(() => JSON.parse(new TextDecoder().decode(bytes)));
-  wellFormed(body && typeof body === "object" && !Array.isArray(body));
+  wellFormed(body && typeof body === "object" && !Array.isArray(body) && !nestsDeeper(body, MAX_INPUT_DEPTH));
   return body as Body;
 }
 function loginCookies(h: Headers) {

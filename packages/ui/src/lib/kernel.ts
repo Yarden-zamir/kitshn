@@ -4,6 +4,7 @@ import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
 import {
   type AskingApp,
   LEVELS,
+  MEMBER_HEADER,
   VERIFIERS,
   type AskDuration,
   type AskId,
@@ -91,9 +92,13 @@ export interface KernelAsk {
 /** A failed read. `status` 404 means that the thing does not exist for this viewer. */
 export class KernelReadError extends Error {
   readonly status: number;
-  constructor(path: string, status: number) {
-    super(`${path}: HTTP ${status}`);
+  /** The login works, and kitshn has no Member for it: the last share ended, or somebody deleted this person. */
+  readonly noMember: boolean;
+  /** `words`: what kitshn itself says about it. */
+  constructor(path: string, status: number, words: string | null = null, noMember = false) {
+    super(words ?? `${path}: HTTP ${status}`);
     this.status = status;
+    this.noMember = noMember;
   }
 }
 
@@ -112,7 +117,13 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
     throw new KernelReadError(path, 401);
   }
   noteServerIdentity(response.headers.get("Kitshn-Identity"));
-  if (!response.ok) throw new KernelReadError(path, response.status);
+  if (!response.ok) {
+    // Cloudflare can answer too, with a page.
+    const body: unknown = await response.json().catch(() => null);
+    const refusal = isRecord(body) && isRecord(body.error) ? body.error.message : null;
+    const noMember = response.headers.get(MEMBER_HEADER) === "none";
+    throw new KernelReadError(path, response.status, typeof refusal === "string" ? refusal : null, noMember);
+  }
   return response.json();
 }
 

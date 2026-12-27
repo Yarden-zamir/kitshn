@@ -179,6 +179,7 @@ import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
+import type { NewShare } from "./WireEditor.tsx";
 import {
   accessPending,
   markText,
@@ -640,7 +641,7 @@ export interface RoomsMapProps {
   /** Opens the Who panel on a Member: the highlight pill, the canvas menu and Member chips of the matrix. */
   readonly onInspectMember?: (memberId: MemberId | null) => void;
   /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
-  readonly onNewMember?: (target: Target, level: Level) => void;
+  readonly onNewMember?: (share: NewShare) => void;
   readonly ref?: Ref<RoomsMapHandle>;
   /** The topbar slot of the lens menu (its Eye button); the map renders the menu there through a portal. */
   readonly lensHost?: HTMLElement | null;
@@ -3976,6 +3977,11 @@ export function RoomsMap(props: RoomsMapProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
+        {spotlight == null && override?.cards.size === 0 && graph.cards.size > 0 && (
+          <p className="map-empty" role="status">
+            No card matches “{search.trim()}”.
+          </p>
+        )}
         {drag?.kind === "marquee" && drag.moved && (
           <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
         )}

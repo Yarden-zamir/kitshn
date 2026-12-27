@@ -9,6 +9,7 @@ import type {
   JobKind,
   JobState,
   JobView,
+  Level,
   Member,
   Room,
   Wire,
@@ -288,6 +289,17 @@ export interface HistoryChangeItem extends HistoryBase {
   readonly undoable: boolean;
   /** The Ask that an `ask.answer` change approved, while the Ask row exists. */
   readonly linkedAsk: LinkedAsk | null;
+  /** What `wire.set` or `wire.delete` did to its share then, whatever became of the share since. */
+  readonly share?: ShareChange;
+}
+
+export interface ShareChange {
+  readonly whoName: string;
+  readonly targetKind: "card" | "room";
+  readonly targetId: string;
+  /** The levels. null: there was no share, or none is left. */
+  readonly before: Level | null;
+  readonly after: Level | null;
 }
 
 /** The `jobs.list` view of a Job, with the progress that a backup reports. */

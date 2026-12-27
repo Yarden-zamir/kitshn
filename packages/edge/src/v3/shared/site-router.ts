@@ -89,6 +89,9 @@ import {
   type SiteRow,
   type SiteUpload,
   type SqlParam,
+  MAX_VALUE_DEPTH,
+  depthProblem,
+  nestsDeeper,
 } from "@kitshn/core/active-site";
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
@@ -263,11 +266,13 @@ async function readBody(request: Request, maxBytes = MAX_BODY_BYTES): Promise<{ 
   const bytes = await readLimited(request.body, maxBytes);
   if (bytes === null) return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
   const text = new TextDecoder().decode(bytes);
+  let value: Json;
   try {
-    return { value: JSON.parse(text) as Json };
+    value = JSON.parse(text) as Json;
   } catch {
     return fail(400, "invalid", "The body is not JSON.");
   }
+  return nestsDeeper(value, MAX_VALUE_DEPTH) ? fail(400, "invalid", depthProblem()) : { value };
 }
 
 /** One key: `/_kitshn/state`, `/_kitshn/kv/<key>` or `/_kitshn/kv/me/<key>`. */
@@ -1061,7 +1066,7 @@ async function upload(
   if (lengthText === null || !Number.isSafeInteger(length) || length < 0)
     return fail(411, "invalid", "An upload sends a Content-Length.");
   if (length > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
-  if (request.body === null || length === 0) return fail(400, "invalid", "An upload has a body.");
+  if (request.body === null || length === 0) return fail(400, "invalid", "This file is empty.");
   const name = uploadName(request, url);
   const contentType = safeContentType(request.headers.get("content-type"));
   const id = crypto.randomUUID();

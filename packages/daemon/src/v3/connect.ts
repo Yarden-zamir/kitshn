@@ -349,10 +349,14 @@ export class JobHub {
     private readonly log?: (line: string) => void,
   ) {
     if (!files) return;
-    for (const saved of readJson<unknown[]>(files.results, [])) {
-      const message = decodeDaemonMessage(saved);
-      if (message.type !== "jobResult") throw new Error("Invalid pending Job result.");
-      this.#pendingResults.set(message.id, message);
+    try {
+      for (const saved of readJson<unknown[]>(files.results, [])) {
+        const message = decodeDaemonMessage(saved);
+        if (message.type !== "jobResult") throw new Error("Invalid pending Job result.");
+        this.#pendingResults.set(message.id, message);
+      }
+    } catch (error) {
+      this.log?.(`Cannot read the pending Job results, so kitshn can miss reports: ${errorText(error)}`);
     }
   }
 
@@ -883,9 +887,6 @@ export class Connection {
     if (this.#phase !== "accepted") return;
     this.#send({ type: "card-issue-sync", cards });
   }
-
-  /** Like `linkAudit`: no Worker reads a card status yet (K-1108), so the daemon sends none (budget/socket-quiet). */
-  cardStatus(_cardId: CardId, _status: "online" | "offline") {}
 
   #refuse(reason: string) {
     this.deps.log(reason);

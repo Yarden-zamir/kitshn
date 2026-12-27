@@ -11,6 +11,7 @@ import {
   type MemberId,
   type RequestView,
   type SiteDrop,
+  MEMBER_HEADER,
 } from "@kitshn/core";
 import { canonicalJson } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
@@ -351,6 +352,8 @@ scenario("turns off at once, during a Pause too, and on again without a wait", a
   await f.map.alarm();
   const marked = () => f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
   expect((await marked()).status).toBe(200);
+  const stranger = await f.fetchAs("stranger", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+  expect([stranger.status, stranger.headers.get(MEMBER_HEADER)]).toEqual([403, "none"]);
 
   expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
   expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
@@ -358,6 +361,8 @@ scenario("turns off at once, during a Pause too, and on again without a wait", a
   // An open tab learns that its page is stale. A page without the marker works.
   const stale = await marked();
   expect([stale.status, stale.headers.get("Kitshn-Identity")]).toEqual([403, "off"]);
+  // It is no sign that nothing is shared any more, so the map stays.
+  expect(stale.headers.get(MEMBER_HEADER)).toBeNull();
   expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
   expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
 

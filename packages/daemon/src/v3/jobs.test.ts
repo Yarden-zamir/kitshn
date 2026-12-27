@@ -1,11 +1,13 @@
 import type { JobId } from "@kitshn/core/client";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -36,11 +38,16 @@ import { holdTimers, SHIM, tempFolder, until } from "./testkit.ts";
 const J = (id: string) => id as JobId;
 
 /** Jobs in a temp folder with real job-shims; `connected` says whether reports reach kitshn. */
-function jobsIn(data = tempFolder(), connected = { value: true }, now = () => Date.now()) {
+function jobsIn(
+  data = tempFolder(),
+  connected = { value: true },
+  now = () => Date.now(),
+  shim: () => readonly [string, ...string[]] = selfCommand,
+) {
   const reports: Array<{ jobId: string; event: JobEvent }> = [];
   const jobs = new Jobs({
     data,
-    shimCommand: async () => selfCommand(),
+    shimCommand: async () => shim(),
     log: () => {},
     now,
     report: (jobId, event) => {
@@ -52,6 +59,14 @@ function jobsIn(data = tempFolder(), connected = { value: true }, now = () => Da
   onTestFinished(() => jobs.close());
   return { jobs, data, reports, connected };
 }
+
+const gone = (pid: number) => {
+  try {
+    return !process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+};
 
 function collect() {
   const text = { stdout: "", stderr: "" };
@@ -164,6 +179,176 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(jobs.output(J("masked"), { out: 0, err: 0 }, 1024)).toMatchObject({
       out: "key=[secret]\nend",
       err: "[secret]\n",
+    });
+  });
+
+  describe("on a full disk", () => {
+    /** Jobs whose shims have a disk with this room (full-disk.fixture.ts). */
+    const onDisk = (env: Record<string, string>, data = tempFolder()) => {
+      const [bun, main] = selfCommand() as readonly [string, string];
+      const preload = join(import.meta.dirname, "full-disk.fixture.ts");
+      const vars = Object.entries(env).map(([name, value]) => `${name}=${value}`);
+      return jobsIn(data, undefined, undefined, () => ["env", ...vars, bun, "--preload", preload, main]);
+    };
+    const NOTE = "\nkitshn: The disk of this machine is full, so it did not save the rest of this output.\n";
+    const exits = (reports: { jobId: string; event: JobEvent }[]) =>
+      reports.filter(({ event }) => event.kind === "exit");
+
+    it.each([
+      ["the first", 0],
+      ["a later", 100_000],
+    ])("a Job goes on when %s write of its output fails, and says so once", async (_, room) => {
+      const { jobs, reports } = onDisk({ FULL_AFTER: String(room) });
+      const seen = collect();
+      // More than a pipe holds, on both outputs, and a secret that comes in two parts after the disk got full.
+      const much = "head -c 3000000 /dev/zero | tr '\\0' x";
+      const secret = "printf 'key=s3cr'; sleep 0.2; printf 'et-v4lue\\n'";
+      const process_ = { ...sh(`${much}; ${much} >&2; ${secret}; exit 7`), maskValues: ["s3cret-v4lue"] };
+      const handle = await jobs.start(J("full"), process_, seen.sink);
+      expect(await handle.ended).toMatchObject({ code: 7, signal: null });
+      await until(() => seen.exit() !== null, "the exit of the sink", SHIM.waitMs);
+      const { stdout, stderr } = seen.text;
+      expect(stderr.split(NOTE)).toHaveLength(2);
+      // What the program wrote and nothing else, as somebody can pipe it into a file.
+      expect(stdout).toBe("x".repeat(3_000_000) + "key=[secret]\n");
+      expect(stderr.replace(NOTE, "")).toBe("x".repeat(3_000_000));
+      expect(exits(reports)).toEqual([{ jobId: "full", event: { kind: "exit", code: 7, signal: null } }]);
+      // What was there stays, and says at its end that more came. With no room at all, only the live output says it.
+      const { out, err, done } = jobs.output(J("full"), { out: 0, err: 0 }, 10_000_000);
+      expect(out + err).toBe(room === 0 ? "" : "x".repeat(room - NOTE.length) + NOTE);
+      expect(done).toBe(true);
+    });
+
+    it("says it in each output that lost a part, and leaves a whole one as it is", async () => {
+      const { jobs } = onDisk({ FULL_AFTER: "20000" });
+      const spools = async (id: string, after: string) => {
+        const flood = "head -c 50000 /dev/zero | tr '\\0' e >&2";
+        const first = "printf '%0200d' 7";
+        await (
+          await jobs.start(J(id), sh(`${first}; sleep 0.3; ${flood}; sleep 0.3; ${after}`))
+        ).ended;
+        const { out, err } = jobs.output(J(id), { out: 0, err: 0 }, 1_000_000);
+        expect(err.endsWith(NOTE)).toBe(true);
+        return out;
+      };
+      const line = "0".repeat(199) + "7";
+      expect(await spools("more", "echo the result is 42")).toBe(line.slice(0, -NOTE.length) + NOTE);
+      expect(await spools("whole", "true")).toBe(line);
+    });
+
+    it("the end of a Job reaches the daemon when nobody can save it", async () => {
+      const { jobs, reports } = onDisk({ FULL_UNTIL: "/never" });
+      const handle = await jobs.start(J("end"), sh("echo hi; exit 3"));
+      expect(await handle.ended).toMatchObject({ code: 3 });
+      await until(() => exits(reports).length === 1, "the report");
+      expect(reports.at(-1)).toEqual({ jobId: "end", event: { kind: "exit", code: 3, signal: null } });
+    });
+
+    it.each(["the next daemon", "room on the disk"])("the end of a Job waits for %s", async (what) => {
+      const data = tempFolder();
+      const room = join(data, "room");
+      const { jobs } = onDisk({ FULL_UNTIL: room }, data);
+      const handle = await jobs.start(J("alone"), sh("sleep 0.5; exit 3"));
+      jobs.close();
+      const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      await Bun.sleep(1500);
+      expect(existsSync(join(handle.folder, JOB_FILES.exit))).toBe(false);
+      expect(gone(shimPid)).toBe(false);
+      if (what === "room on the disk") {
+        writeFileSync(room, "");
+        await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+      }
+      const next = jobsIn(data);
+      await next.jobs.recover();
+      await until(() => exits(next.reports).length === 1, "the report", SHIM.waitMs);
+      expect(next.reports).toEqual([{ jobId: "alone", event: { kind: "exit", code: 3, signal: null } }]);
+      await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+    });
+
+    it("the end is there for the next daemon until kitshn confirms it, and then the shim leaves", async () => {
+      const data = tempFolder();
+      let time = Date.now();
+      const daemon = () => jobsIn(data, undefined, () => time);
+      const { jobs, reports } = onDisk({ FULL_UNTIL: "/never" }, data);
+      const handle = await jobs.start(J("kept"), sh("echo hi; exit 3"));
+      const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      // It started long ago, and its log still stays for the days after its end.
+      const start = time / 1000 - 9 * 24 * 60 * 60;
+      utimesSync(join(handle.folder, JOB_FILES.info), start, start);
+      // No daemon can write the end either.
+      mkdirSync(join(handle.folder, `${JOB_FILES.exit}.${process.pid}.tmp`));
+      await until(() => exits(reports).length === 1, "the first report", SHIM.waitMs);
+      jobs.close();
+      // Longer than the shim waits before it looks again.
+      await Bun.sleep(2500);
+      const next = daemon();
+      await next.jobs.recover();
+      await until(() => exits(next.reports).length === 1, "the next report", SHIM.waitMs);
+      expect(next.reports).toEqual([{ jobId: "kept", event: { kind: "exit", code: 3, signal: null } }]);
+      expect(gone(shimPid)).toBe(false);
+      next.jobs.acknowledge(J("kept"));
+      await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+      expect(existsSync(join(handle.folder, JOB_FILES.exit))).toBe(false);
+      // A log that somebody follows ends, and a restart does not call the Job lost.
+      expect(next.jobs.output(J("kept"), { out: 0, err: 0 }, 100)).toMatchObject({ out: "hi\n", done: true });
+      const last = daemon();
+      await last.jobs.recover();
+      expect(last.reports).toEqual([]);
+      await last.jobs.prune();
+      expect(existsSync(handle.folder)).toBe(true);
+      time += 8 * 24 * 60 * 60 * 1000;
+      await last.jobs.prune();
+      expect(existsSync(handle.folder)).toBe(false);
+    });
+
+    it("the shim keeps the end for an hour after the last daemon, also when that one came late", async () => {
+      const data = tempFolder();
+      const clock = join(data, "clock");
+      const hours = (count: number) => writeFileSync(clock, String(count * 60 * 60 * 1000));
+      const { jobs } = onDisk({ FULL_UNTIL: "/never", CLOCK: clock }, data);
+      const handle = await jobs.start(J("late"), sh("exit 3"));
+      const { shimPid } = JSON.parse(readFileSync(join(handle.folder, JOB_FILES.info), "utf8"));
+      mkdirSync(join(handle.folder, `${JOB_FILES.exit}.${process.pid}.tmp`));
+      jobs.close();
+      await Bun.sleep(500);
+      hours(2);
+      const next = jobsIn(data);
+      await next.jobs.recover();
+      await until(() => exits(next.reports).length === 1, "the report", SHIM.waitMs);
+      next.jobs.close();
+      await Bun.sleep(2500);
+      expect(gone(shimPid)).toBe(false);
+      hours(3.1);
+      await until(() => gone(shimPid), "the end of the shim", SHIM.waitMs);
+    });
+
+    it("the daemon keeps an end in memory until it can save it or kitshn has it", async () => {
+      const { jobs, reports } = jobsIn();
+      const ends = async (id: string) => {
+        const handle = await jobs.start(J(id), sh("cat; exit 5", true));
+        // As good as a full disk: nobody can write a new file there.
+        chmodSync(handle.folder, 0o500);
+        onTestFinished(() => chmodSync(handle.folder, 0o700));
+        await handle.endStdin();
+        await handle.ended;
+        await until(() => exits(reports).some(({ jobId }) => jobId === id), "the report");
+        expect(jobs.output(J(id), { out: 0, err: 0 }, 100).done).toBe(true);
+        return handle.folder;
+      };
+      const saved = await ends("saved");
+      chmodSync(saved, 0o700);
+      jobs.flushReports();
+      expect(exits(reports)).toHaveLength(2);
+      expect(JSON.parse(readFileSync(join(saved, JOB_FILES.exit), "utf8"))).toMatchObject({ code: 5 });
+      jobs.acknowledge(J("saved"));
+      await ends("heard");
+      jobs.acknowledge(J("heard"));
+      jobs.flushReports();
+      expect(exits(reports)).toHaveLength(3);
+      expect(exits(reports).at(-1)).toEqual({
+        jobId: "heard",
+        event: { kind: "exit", code: 5, signal: null },
+      });
     });
   });
 
@@ -452,6 +637,58 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     });
   });
 
+  describe("the saved output of an op in the daemon that lost a part", () => {
+    const GAP = "\nkitshn: A part of this output is missing here, because this machine could not save it.\n";
+    const op = () => {
+      const logs: string[] = [];
+      const jobs = new Jobs({
+        data: tempFolder(),
+        shimCommand: async () => selfCommand(),
+        log: (line) => logs.push(line),
+        report: () => true,
+      });
+      const id = J("op");
+      jobs.openSession(id);
+      const file = join(jobs.folder(id), JOB_FILES.out);
+      return {
+        jobs,
+        logs,
+        says: (text: string) => jobs.spool(id, "stdout", new TextEncoder().encode(text)),
+        full: (is: boolean) => chmodSync(file, is ? 0o400 : 0o600),
+        ends: () => jobs.closeSession(id, { code: 0, signal: null }),
+        read: () => jobs.output(id, { out: 0, err: 0 }, 1000),
+      };
+    };
+
+    it("says so once where the part is missing, as soon as there is room", () => {
+      const { says, full, ends, read, logs } = op();
+      says("step 1\n");
+      full(true);
+      says("step 2\n");
+      says("step 3\n");
+      full(false);
+      says("step 4\n");
+      says("step 5\n");
+      ends();
+      expect(read()).toMatchObject({ out: `step 1\n${GAP}step 4\nstep 5\n`, err: "", done: true });
+      expect(logs).toHaveLength(1);
+    });
+
+    it("also when nothing comes after it, and with no line where nothing is missing", () => {
+      const lost = op();
+      lost.says("step 1\n");
+      lost.full(true);
+      lost.says("the reason\n");
+      lost.full(false);
+      lost.ends();
+      expect(lost.read()).toMatchObject({ out: `step 1\n${GAP}`, done: true });
+      const whole = op();
+      whole.says("step 1\n");
+      whole.ends();
+      expect(whole.read()).toMatchObject({ out: "step 1\n", done: true });
+    });
+  });
+
   /** Starts a real shim with no daemon, and waits for its `ready`. */
   async function readyShim(folder: string, spec: ShimSpec) {
     const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
@@ -676,7 +913,6 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       { jobId: "sent", event: { kind: "exit", code: 4, signal: null } },
     ]);
     clock.now += 8 * 86400_000;
-    writeFileSync(join(jobs.folder("sent"), JOB_FILES.reported), "");
     await jobs.prune();
     const second = jobsIn(data, { value: true }, () => clock.now);
     await second.jobs.recover();

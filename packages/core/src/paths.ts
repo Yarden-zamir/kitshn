@@ -13,6 +13,27 @@ export const isRelativePath = (path: string) =>
  */
 export const isHiddenName = (name: string) => name.startsWith(".");
 
+/** The path of every runtime route of a Site (`ACTIVE_PREFIX`), as a file path. */
+export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
+/** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. */
+export const UPLOADS_DIR = "_uploads/";
+
+/** Why a Site takes no version with this list of files, for whoever sends it and for the Worker. */
+export function filesProblem(files: readonly { readonly path: string }[]): string | null {
+  if (new TextEncoder().encode(JSON.stringify(files)).length > 1024 * 1024)
+    return "The Site file manifest exceeds 1 MiB.";
+  let previous = "";
+  for (const { path } of files) {
+    for (const own of [RESERVED_UPLOAD_PREFIX, UPLOADS_DIR])
+      if (path.startsWith(own))
+        return `A Site cannot hold ${path}, because kitshn keeps the folder ${own} for itself. Rename it.`;
+    if (path <= previous || !isRelativePath(path) || path.split("/").some(isHiddenName))
+      return "Use unique, sorted, visible Site paths.";
+    previous = path;
+  }
+  return null;
+}
+
 /** Maximum size of each root _headers and _redirects file on the edge. */
 export const EDGE_SITE_RULES_MAX_BYTES = 16 * 1024;
 

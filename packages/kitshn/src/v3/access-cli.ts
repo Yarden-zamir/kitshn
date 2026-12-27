@@ -29,7 +29,7 @@ import {
 import type { OpClient } from "./client.ts";
 import { shareAccess } from "./access-share.ts";
 import { AskedError, EXIT, askedError, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
-import { repeatHint } from "./until.ts";
+import { againHint, repeatHint } from "./until.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
@@ -438,6 +438,9 @@ export async function access(
     );
   }
   line("Request " + result.requestId);
+  const { op, input } = result.mutation;
+  const again = againHint(flags.until, op === "wire.set" ? input.endsAt : null);
+  if (again !== null) line(again);
   if (result.kind === "unknown") {
     io.err(
       "Wire outcome unknown. Check command.status with request ID " + result.requestId + " before retrying.",

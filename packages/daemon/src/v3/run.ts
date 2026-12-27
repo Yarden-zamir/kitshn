@@ -51,6 +51,7 @@ export const bunRunner: Runner = {
         stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
         stdout: "pipe",
         stderr: "pipe",
+        windowsHide: true,
         ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         ...(options.cwd ? { cwd: options.cwd } : {}),
       });
@@ -99,6 +100,7 @@ export const bunRunner: Runner = {
       stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
       detached: posix,
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),

@@ -2,7 +2,15 @@ import { createHash } from "node:crypto";
 import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1597,6 +1605,57 @@ export default defineApps({
     expect(err.join("\n")).toContain("Deploy the full recipe");
     expect(op("release.deploy")).toBeUndefined();
   });
+  it("goes on with the other apps when the build of one fails, and ends with 1", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{
+        a,
+        b: site({ card: "b", output: "dist" }),
+        c: site({ card: "c", output: "dist", needs: [a] }),
+        d: cfApp({ card: "d", main: "worker.js", compatibilityDate: "2026-10-20", hostname: "d", build: "exit 8" }),
+      }`).replace(
+        "export default",
+        'const a = site({ card: "a", output: "dist", build: "exit 7" });\nexport default',
+      ),
+      "dist/index.html": "ok",
+      "worker.js": "export default {}",
+    });
+    expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
+    expect(err).toEqual(
+      expect.arrayContaining([
+        "kitshn: [a] the build failed with exit code 7.",
+        "kitshn: [c] not deployed, because it needs a, which did not deploy (K-820).",
+        "kitshn: [d] the build failed with exit code 8.",
+      ]),
+    );
+    const deployed = server.calls.filter((call) => call.path === "/op/release.deploy");
+    expect(deployed.map((call) => call.input)).toMatchObject([{ cardId: "b" }]);
+  });
+
+  it.each([
+    ["site", `site({ card: "docs", output: "out" })`, "the site folder out is outside the repo."],
+    ["file", `file({ card: "docs", path: "page.html" })`, "the file page.html is outside the repo."],
+    [
+      "compose",
+      `compose({ card: "docs", file: "compose.yaml", hostname: "docs" })`,
+      "the file compose.yaml is outside the repo.",
+    ],
+  ])("follows no link of a %s app out of the repo", async (_, app, says) => {
+    const outside = mkdtempSync(join(tmpdir(), "kitshn-outside-"));
+    try {
+      writeFileSync(join(outside, "index.html"), "private");
+      writeFileSync(join(outside, "compose.yaml"), "services: {}\n");
+      files({ "kitshn.recipe.ts": recipe(`{ docs: ${app} }`) });
+      symlinkSync(outside, join(dir, "out"));
+      symlinkSync(join(outside, "index.html"), join(dir, "page.html"));
+      symlinkSync(join(outside, "compose.yaml"), join(dir, "compose.yaml"));
+      expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
+      expect(err).toContain(`kitshn: ${says}`);
+      expect(server.calls.some((call) => /deploy\.start|release/.test(call.path))).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("stops before activation when a Site upload fails", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),
@@ -2694,13 +2753,14 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`),
     });
     writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
-    await expect(
-      cli(["deploy"], () => run({}), {
+    expect(
+      await cli(["deploy"], () => run({}), {
         GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
         GITHUB_EVENT_PATH: eventFile,
       }),
-    ).rejects.toThrow("exit 7");
+    ).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("the build failed with exit code 7.");
     expect(op("deploy.ensure_card")).toBeUndefined();
 
     // 2. The pull request that switches the recipe to site() skips its preview with the note, and its check stays green.

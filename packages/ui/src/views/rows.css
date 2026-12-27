@@ -226,6 +226,8 @@ button.row-hit:focus-visible::after {
     font-size: 0.95rem;
     white-space: normal;
   }
+  /* A reason in Health helps only as a whole. */
+  .rows.whole .row-text,
   .row.open .row-text {
     display: block;
   }

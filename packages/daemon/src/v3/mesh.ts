@@ -897,18 +897,19 @@ export class CardMeshSockets {
     resolve: Parameters<typeof linkListener>[0],
   ): Promise<{ readonly path: string; readonly stop: () => void }> {
     const { listener, lasting, stop } = linkListener(resolve, this.#listenerOptions(cardId));
-    // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
+    // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod
+    // another file. The socket is made in this one step, as the others are.
     const priorUmask = process.umask(0o111);
+    const opened = listen(listener, { path }, lasting);
+    process.umask(priorUmask);
     try {
-      await listen(listener, { path }, lasting);
+      await opened;
       listener.on("error", (error: Error) =>
         this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
       );
     } catch (error) {
       stop();
       throw error;
-    } finally {
-      process.umask(priorUmask);
     }
     return { path, stop };
   }

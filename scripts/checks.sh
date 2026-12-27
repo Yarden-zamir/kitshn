@@ -10,8 +10,8 @@ set -euo pipefail
 home="$(cd "$HOME" && pwd -P)"
 cache="$home/Library/Caches/kitshn-checks"
 
-# People and agents work on this Mac, so it checks one commit at a time. Exit 75 gives the commit to the next Mac, and to
-# GitHub after the last one. `lockf` exits with it too. kitshn shows what the file $KITSHN_WHY says.
+# People and agents work on this Mac, so it checks one commit at a time. Exit 75 gives the commit to the next Mac.
+# `lockf` exits with it too. kitshn shows what the file $KITSHN_WHY says.
 why="${KITSHN_WHY:-/dev/null}"
 not_here() {
   echo "$1"

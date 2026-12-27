@@ -11,6 +11,7 @@ import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
 import { namesOf, requestWords, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
+import { takeBack } from "./TakeBack.tsx";
 import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
@@ -286,6 +287,10 @@ function Connected({
             },
             signal,
           ),
+      },
+      takeBack: async (requestId) => {
+        await takeBack(requestId);
+        client.invalidate();
       },
       disown: async (requestId) => {
         const { message: done } = await client.send("disown", { requestId }, signal);

@@ -83,7 +83,7 @@ if (ask) {
   const approved = () =>
     span === "once"
       ? "✓ dana@acme.com approved it once with a passkey. kitshn ran the deploy one time, and the next deploy asks again. History names the thread “Invoice rounding”."
-      : `✓ dana@acme.com approved it with a passkey and made a Wire: compose.deploy on billing-api for this agent, for ${SPOKEN[span]}. Until it ends, the agent deploys with no Ask.`;
+      : `✓ dana@acme.com approved it with a passkey and made a Wire: deploy.start on billing-api for this agent, for ${SPOKEN[span]}. Until it ends, the agent deploys with no Ask.`;
   const reset = () => {
     ask.classList.remove("done");
     result.hidden = true;

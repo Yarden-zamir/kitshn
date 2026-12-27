@@ -172,6 +172,11 @@
   padding: 12px;
   overflow: auto;
 }
+.inbox-asked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
 .inbox-pane:has(.decision) > .inbox-back {
   align-self: flex-start;
   flex: none;
@@ -270,7 +275,10 @@ body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  padding-top: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 0 0;
+  border: 0;
   border-top: var(--bw) solid var(--hairline);
 }
 .store-add {
