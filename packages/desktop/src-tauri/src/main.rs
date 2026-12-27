@@ -503,7 +503,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![accounts, connect, act, browser, notify])
+        .invoke_handler(tauri::generate_handler![
+            accounts, connect, act, browser, notify
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
