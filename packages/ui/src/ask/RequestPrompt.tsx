@@ -96,6 +96,10 @@ export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
 }
 
+/** What a person decides on. An answer of somebody else changes nothing about it. */
+export const readOf = (request: RequestView) =>
+  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
+
 export function useRequestClock() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

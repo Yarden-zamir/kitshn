@@ -199,17 +199,28 @@ it("names the one Action that the share is for", async () => {
   await screen.findByText(/^agent can run the Action backup of shop until .*, as often as needed\.$/);
   expect(screen.queryByText(/^Any /)).toBeNull();
 });
-it("reads the offer again after its page was closed, because the map can have changed", async () => {
+it("reads the offer again each time its page opens, because the map can have changed", async () => {
+  const source = answers();
+  show(source, request("compose.restart"));
+  await screen.findByRole("button", { name: "Give access for a while…" });
+  expect(source.offer).toHaveBeenCalledTimes(1);
+  for (const revision of ["v2", "v3"]) {
+    source.offer.mockResolvedValue({ revision, offer });
+    await open();
+    await waitFor(() => expect(source.share).toHaveBeenLastCalledWith(revision));
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  }
+  expect(source.offer).toHaveBeenCalledTimes(3);
+});
+it("opens with the last offer when there is no new one, and says what is wrong with it", async () => {
   const source = answers();
   source.review.mockRejectedValue(new Refusal("Somebody changed access while you edited this."));
   show(source, request("compose.restart"));
+  await screen.findByRole("button", { name: "Give access for a while…" });
+  source.offer.mockRejectedValue(new Error("offline"));
   await open();
-  await screen.findByRole("alert");
-  source.offer.mockResolvedValue({ revision: "v2", offer });
-  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-  await waitFor(() => expect(source.offer).toHaveBeenCalledTimes(2));
-  await open();
-  await waitFor(() => expect(source.share).toHaveBeenLastCalledWith("v2"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Somebody changed access");
+  expect(source.share).toHaveBeenLastCalledWith("v1");
 });
 it("promises no time that the share of the caller does not have", async () => {
   const source = answers({ offered: { ...offer, expiresAt: Date.now() + HOUR / 6 } });
