@@ -793,8 +793,6 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
 const OLD_WAY: Record<string, string> = {
-  "wire.share": "an approval that makes a share",
-  "wire.delete": "an approval that takes a share away",
   "cf-app.logs_live": "nobody could close them for hours",
   "site.go_back": "each approver would have to verify",
   "site.undo_go_back": "each approver would have to verify",

@@ -397,6 +397,8 @@ export type SeveralCall = Describing & {
   readonly restartsRun?: true;
   /** `Projection.recipe` */
   readonly recipe?: RecipePart | undefined;
+  /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
+  readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -491,6 +493,8 @@ export function gateSeveral(
       readers = others;
     }
   }
+  // One owner is enough, where no single person of the shares can give it.
+  if (gives && call.ownerInstead && new Set(readers).size !== 1) return null;
   if (gives && !readers?.length && askable(call.requirements, undefined)?.length)
     throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
   // Another share of the caller can ask somebody else for the same thing.

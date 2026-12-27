@@ -243,7 +243,7 @@ export function shareVerdict(
   graph: Graph,
   { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
-  share: Share,
+  gives: WireGrant,
   now: number,
 ): Run | AskVerdict | Refuse {
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
@@ -253,7 +253,7 @@ export function shareVerdict(
     // The plain rule sees no help in a passkey when it still leaves the right to create people missing.
     if (!verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
       return !passkey &&
-        shareVerdict(graph, { caller, passkey: true }, requirements, share, now).verdict !== "refuse"
+        shareVerdict(graph, { caller, passkey: true }, requirements, gives, now).verdict !== "refuse"
         ? { ...verdict, passkeyHelps: true }
         : verdict;
   }
@@ -266,7 +266,7 @@ export function shareVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const ask = { caller, passkey, requestedWire: shareGrant(share) };
+  const ask = { caller, passkey, requestedWire: gives };
   const answers = (approverId: MemberId) =>
     canAnswer(graph, leavesOf(graph, approverId), { ...ask, approverId }, [requirements], now);
   const named = (asking[0]?.approvers ?? []).filter((who) =>
