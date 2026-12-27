@@ -11,7 +11,7 @@ import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
 import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
-import { asksAgainAt } from "../db/store.ts";
+import { askedTooOften } from "../db/store.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
@@ -516,8 +516,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
-        const until = asksAgainAt(s.sql, origin.caller, call.op, now);
-        if (until !== null) throw new Refused({ reason: "asked-too-often", until });
+        const often = askedTooOften(s.sql, origin.caller, call.op, now);
+        if (often) throw new Refused(often);
         if (ref.kind === "command")
           s.sql.exec(
             "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,?,?,?,'unknown',NULL)",

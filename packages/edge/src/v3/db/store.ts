@@ -20,6 +20,7 @@ import {
   type LinkRelation,
   type ManagedBy,
   NEW_REQUESTS_AN_HOUR,
+  type Refusal,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
@@ -1421,8 +1422,8 @@ export type CreateAskResult =
   | { readonly kind: "created"; readonly ask: Ask }
   | { readonly kind: "duplicate"; readonly ask: Ask }
   | { readonly kind: "capped" }
-  /** This caller made too many new ones. `until`: when they can go on. */
-  | { readonly kind: "often"; readonly until: number };
+  /** This caller made too many new ones. */
+  | { readonly kind: "often"; readonly refusal: Refusal };
 
 export const getAsk = (sql: SqlStorage, id: string): Ask | null => {
   const row = first(sql.exec<AskRow>("SELECT * FROM asks WHERE id = ?", id).toArray());
@@ -1465,23 +1466,27 @@ const HOUR = 60 * 60 * 1000;
 /** Each request to several people waits this long, so its end says when somebody made it. */
 const WAITS = 24 * HOUR;
 /**
- * When this caller can make a new request again, or null: now, as always for a Pause. It counts the ones of the last
- * hour, of one person and of several, also those that were taken back. The rows are there anyway, so a call writes
- * nothing for this. It reads the open ones of the caller and what everybody asked or ended in that hour.
+ * Why this caller can make no new request now, or null. It counts the ones of the last hour, of one person and of
+ * several, also those that were taken back. The ones for a Pause count apart, so nobody's other requests keep them from
+ * asking for one. The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
+ * what everybody asked or ended in that hour.
  */
-export function asksAgainAt(sql: SqlStorage, caller: string, op: string, now: number): number | null {
-  if (op === "pause.set") return null;
+export function askedTooOften(sql: SqlStorage, caller: string, op: string, now: number): Refusal | null {
+  const pause = op === "pause.set";
+  const same = pause ? "=" : "<>";
   const since = now - HOUR;
   const times = [
     ...sql.exec<{ at: number }>(
-      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=?`,
+      `SELECT created_at AS at FROM asks WHERE ${NEWEST_FIRST} AND created_at>? AND caller=? AND shape${same}'pause.set'`,
       since,
       caller,
     ),
     ...(identityEnabled(sql)
       ? sql.exec<{ at: number }>(
           `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND caller=?2 AND expires_at>?1+?3
-           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND caller=?2 AND expires_at>?1+?3`,
+             AND json_extract(frozen,'$.op')${same}'pause.set'
+           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND caller=?2 AND expires_at>?1+?3
+             AND json_extract(frozen,'$.op')${same}'pause.set'`,
           WAITS,
           caller,
           since,
@@ -1489,7 +1494,8 @@ export function asksAgainAt(sql: SqlStorage, caller: string, op: string, now: nu
       : []),
   ].map(({ at }) => at);
   if (times.length < NEW_REQUESTS_AN_HOUR) return null;
-  return times.sort((a, b) => b - a)[NEW_REQUESTS_AN_HOUR - 1]! + HOUR;
+  const until = times.sort((a, b) => b - a)[NEW_REQUESTS_AN_HOUR - 1]! + HOUR;
+  return { reason: "asked-too-often", until, pause };
 }
 
 /**
@@ -1509,8 +1515,8 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
   // Nobody's other requests keep them from asking for a Pause.
   const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
   if (pending >= places) return { kind: "capped" };
-  const until = asksAgainAt(sql, value.caller, value.shape, now);
-  if (until !== null) return { kind: "often", until };
+  const often = askedTooOften(sql, value.caller, value.shape, now);
+  if (often) return { kind: "often", refusal: often };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)

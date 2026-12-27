@@ -4134,7 +4134,7 @@ export function createAsk(
       result = store.createAsk(storage.sql, row, now);
     }
     // Inside the transaction, so that no older request ends without a newer one.
-    if (result.kind === "often") throw refused({ reason: "asked-too-often", until: result.until });
+    if (result.kind === "often") throw refused(result.refusal);
     if (result.kind === "capped")
       throw new OpFailure(
         "refused",

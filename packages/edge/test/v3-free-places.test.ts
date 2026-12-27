@@ -115,7 +115,7 @@ describe("new requests in one hour", () => {
     expect(result).toMatchObject(ASKED);
     await f.op(who, "ask.cancel", { askId: result.askId });
   };
-  for (const [approvers, share] of [
+  const WAYS = [
     ["several approvers", setUp],
     [
       "one approver",
@@ -125,7 +125,8 @@ describe("new requests in one hour", () => {
         f.changed();
       },
     ],
-  ] as const)
+  ] as const;
+  for (const [approvers, share] of WAYS)
     scenario(`${approvers}: 60 for each caller, also when they take them back`, async (f) => {
       share(f);
       vi.setSystemTime(Date.UTC(2027, 0, 5, 10, 0, 0));
@@ -154,5 +155,30 @@ describe("new requests in one hour", () => {
       expect(await rename(f, "bot", "Name 61")).toMatchObject({ askId: last.askId });
       expect(await rename(f, "bot", "Name 62")).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(await pause(f, "bot")).toMatchObject(ASKED);
+    });
+  for (const [approvers, share] of WAYS)
+    scenario(`${approvers}: 60 more for a Pause, which count apart`, async (f) => {
+      share(f);
+      vi.setSystemTime(Date.UTC(2027, 0, 5, 10, 0, 0));
+      for (let n = 0; n < 60; n++) {
+        const result = await pause(f, "bot");
+        expect(result).toMatchObject(ASKED);
+        await f.op("bot", "ask.cancel", { askId: result.askId });
+      }
+      const refused = await pause(f, "bot");
+      expect(refused).toMatchObject({
+        ok: false,
+        error: {
+          code: "refused",
+          message: expect.stringMatching(/60 new requests for a Pause.*Ask again after 11:00 UTC\.$/),
+        },
+      });
+      expect(await rename(f, "bot", "Something else")).toMatchObject(ASKED);
+      expect(await pause(f, "kim")).toMatchObject(ASKED);
+      f.advance(60 * MINUTE);
+      expect(await pause(f, "bot")).toMatchObject(ASKED);
+      // Whoever may pause alone asks nobody.
+      for (let n = 0; n < 61; n++)
+        expect(await f.op("jo", "pause.set", { paused: n % 2 === 0 })).toMatchObject({ ok: true });
     });
 });
