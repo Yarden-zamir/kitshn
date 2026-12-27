@@ -1102,11 +1102,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
-    const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
-    const rule = askableVerdict(graph, asker, requirements, page ? askable : [], Date.now());
+    const ruleWith = (passkey: boolean) =>
+      askableVerdict(
+        graph,
+        { caller: caller.memberId, passkey },
+        requirements,
+        page ? askable : [],
+        Date.now(),
+      );
+    const rule = ruleWith(caller.passkey ?? false);
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
     const missing = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
-    const asks = rule.verdict === "ask" && !askedBefore(sql, caller.memberId, OP, cardId);
+    // This request knows no login, so a share that also needs a passkey keeps the request from before.
+    const asks = ruleWith(false).verdict === "ask" && !askedBefore(sql, caller.memberId, OP, cardId);
     const combined = rests.size > 0 || missing || asks ? several : null;
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =

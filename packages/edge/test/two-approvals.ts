@@ -804,6 +804,7 @@ export async function fixture(state: DurableObjectState) {
     deploy,
     upload,
     activate,
+    everybody,
     /** Asks, and everybody approves at the same moment. */
     approved: async (files = FILES, requestId?: string) => {
       const { askId } = await deploy(files, requestId);

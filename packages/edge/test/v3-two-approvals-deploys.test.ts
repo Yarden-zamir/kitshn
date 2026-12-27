@@ -365,7 +365,11 @@ scenario("without a share, a Card that exists and one that does not read the sam
 
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
   f.share([approval("owner")]);
-  const askId = await f.approved();
+  f.flags.enabled = false;
+  const askId = (await f.deploy()).askId!;
+  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
+  f.flags.enabled = true;
   const { spec } = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", askId).one();
   const { revision } = (await f.deploy()).data;
   // Its request ended while the files arrived.
@@ -662,15 +666,7 @@ describe.each([
     putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
     const site = f.releaseOf("site", { hostnames });
     const asked = await site.deploy();
-    if (asked.identityRequest) await both(f, asked.askId);
-    else if (asked.askId)
-      await f.op("owner", "ask.answer", {
-        askId: asked.askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      });
+    if (asked.askId) await f.everybody(asked.askId);
     const { revision } = (asked.ok ? asked : await site.deploy()).data;
     const { data } = await site.bundle(revision);
     f.restart();
@@ -682,17 +678,6 @@ describe.each([
   ["one approval", [approval("owner")]],
   ["two approvals", TWO],
 ] as const)("a Site on a machine under a share that needs %s", (_, requirements) => {
-  const agree = async (f: Fixture, asked: Answer) => {
-    if (asked.identityRequest) return both(f, asked.askId);
-    const answer = {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    };
-    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
-  };
   const onMachine = (f: Fixture) => {
     f.share(requirements);
     const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
@@ -704,7 +689,7 @@ describe.each([
     const site = onMachine(f);
     const asked = await site.deploy();
     expect(asked).toMatchObject(asks);
-    await agree(f, asked);
+    await f.everybody(asked.askId);
     const { revision } = (await site.deploy()).data;
     const first = (await site.bundle(revision)).data;
     const second = (await site.bundle(revision)).data;
@@ -724,7 +709,7 @@ describe.each([
   ] as const)
     scenario(`gives its machine nothing after ${name}`, async (f) => {
       const site = onMachine(f);
-      await agree(f, await site.deploy());
+      await f.everybody((await site.deploy()).askId);
       const { revision } = (await site.deploy()).data;
       const { data } = await site.bundle(revision);
       change(f);
@@ -736,7 +721,7 @@ describe.each([
   scenario("asks again after a rollback on the machine", async (f) => {
     const site = onMachine(f);
     const asked = await site.deploy();
-    await agree(f, asked);
+    await f.everybody(asked.askId);
     f.sites.current = "20261224100000-abc1234-1a2b";
     const again = await site.deploy();
     expect(again).toMatchObject(asks);
@@ -1919,9 +1904,9 @@ describe("a Compose app under a share that needs two approvals", () => {
                 if (done.identityRequest) {
                   log.push(
                     "names it: " +
-                      JSON.stringify((await f.view("jo", done.askId))!.decision).includes("welcome"),
+                      JSON.stringify((await f.view("owner", done.askId))!.decision).includes("welcome"),
                   );
-                  await both(f, done.askId);
+                  await f.everybody(done.askId);
                 } else {
                   log.push("names it: " + JSON.stringify(f.asks()).includes("welcome"));
                   await f.op("owner", "ask.answer", {
@@ -3388,7 +3373,7 @@ describe("a look inside for an hour", () => {
     },
   );
 
-  scenario("leaves an ordinary share its own way: each read asks, and a look asks nobody", async (f) => {
+  scenario("asks one approver for the hour as well, and only where combined approvals are on", async (f) => {
     for (const on of [true, false]) {
       f.unshare();
       if (!on) {
@@ -3397,7 +3382,9 @@ describe("a look inside for an hour", () => {
         f.restart();
       }
       f.grant("garden", "kim", { asks: "owner" });
-      expect((await look(f, ["jobs.list"], "kim")).askId).toBeUndefined();
+      const hour = await look(f, ["jobs.list"], "kim");
+      expect(hour.identityRequest).toBe(on ? true : undefined);
+      expect(hour.askId === undefined).toBe(!on);
       const asked = await f.op("kim", "jobs.list", { cardId });
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       expect(f.asks().find(({ id }) => id === asked.askId)).toBeDefined();

@@ -2372,7 +2372,7 @@ export function needText(
   const seen = combined?.sees(caller.memberId, card.id) === true;
   return `${op} on ${seen ? `the machine ${card.id}` : "a machine that you do not see"}`;
 }
-/** Whoever may ask one person keeps the ordinary request, with its own lines. */
+/** What a request needs and says besides the call. A request from before kitshn asked here keeps its own lines. */
 export const withPage = (
   several: Several | null,
   page: Page | null | undefined,
@@ -2382,7 +2382,7 @@ export const withPage = (
 ): Several | null =>
   several &&
   ((call, rule) => {
-    if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    if (rule.verdict === "run" || !page) return several(call, rule);
     /** Whether the people whom the caller can ask can give all of this. */
     const give = (all: readonly Requirement[]) => combined?.()?.readers(caller.memberId, all) != null;
     const { check, needs, adds, ...own } = page;
@@ -3061,10 +3061,10 @@ async function runPrepared(
     if (!severalOf(storage.sql, name, graph, caller, plugins)) return false;
     const { memberId, passkey } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
-    // A query shows the same page to one approver as to several.
+    // One approver reads the same page as several.
     return rule.verdict === "refuse"
       ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
-      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.() != null;
+      : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
   const hash = await askBinding(

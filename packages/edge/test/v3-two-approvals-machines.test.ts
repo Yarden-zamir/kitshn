@@ -706,7 +706,9 @@ describe("a Worker under a share that needs two approvals", () => {
         })
       ).json<Answer>();
     f.share([approval("owner")]);
+    f.flags.enabled = false;
     expect((await call()).askId).toEqual(expect.any(String));
+    f.flags.enabled = true;
     f.share(TWO);
     const other = await f.deployWorker();
     await both(f, other.askId);
@@ -3515,12 +3517,10 @@ describe("one exact thing on a machine", () => {
           ).json<Answer>();
         expect(await create()).toMatchObject({ error: { code: "approval", message: EACH_ASKS } });
         expect(f.requests()).toEqual([]);
-        // One person who approves alone is asked in the old way.
+        // One person who approves alone is asked the same way.
         f.unshare();
         f.grant("garden", "bot", { id: "asks", asks: "owner" });
-        const { error } = await create();
-        expect(error).toMatchObject({ code: "approval" });
-        expect(error!.message).not.toBe(EACH_ASKS);
+        expect(await create()).toMatchObject({ error: { code: "approval", message: EACH_ASKS } });
       },
     );
 
@@ -4263,7 +4263,7 @@ describe("a service, which runs without a container", () => {
       expect(start).toHaveBeenCalledTimes(1);
     });
 
-    scenario("an approval of one person covers the service alone, and the answer says so", async (f) => {
+    scenario("an approval of one person covers its Actions too, as with several", async (f) => {
       ready(f);
       f.unshare();
       f.grant("garden", "bot", { id: "bot-asks", asks: "owner" });
@@ -4274,8 +4274,7 @@ describe("a service, which runs without a container", () => {
       expect(await f.op("owner", "ask.answer", { askId, ...once })).toMatchObject({ ok: true });
       const done = await apply(f, { actions: { backup } });
       expect(done).toMatchObject({ ok: true });
-      expect(done.data).not.toHaveProperty("bringsActions");
-      expect(onCard(f)).toBeUndefined();
+      expect(done.data).toMatchObject({ bringsActions: true });
     });
 
     scenario("names the right that nobody can give", async (f) => {
@@ -4670,7 +4669,7 @@ describe("a service, which runs without a container", () => {
   });
 
   scenario(
-    "needs the app and the machine, and one person who approves alone is asked as before",
+    "needs the app and the machine, and one person who approves alone is asked the same way",
     async (f) => {
       ready(f);
       f.unshare();
@@ -4682,9 +4681,7 @@ describe("a service, which runs without a container", () => {
       f.unshare();
       f.grant("garden", "bot", { id: "asks", asks: "owner" });
       f.changed();
-      const asked = await publish(f);
-      expect(asked).toMatchObject(asks);
-      expect(asked.identityRequest).toBeUndefined();
+      expect(await publish(f)).toMatchObject({ ...asks, identityRequest: true });
     },
   );
 
@@ -5164,15 +5161,21 @@ describe("a service, which runs without a container", () => {
         f.grant("garden", "bot", { id: "asks", asks: "owner" });
         f.changed();
       };
-      scenario("one approver: an older command line without secretKeys still asks", async (f) => {
+      scenario(
+        "one approver: an older command line without secretKeys reads what to change, and asks nobody",
+        async (f) => {
+          one(f);
+          const env = { SOURCE: "/srv/photos-library" };
+          const input = { command: ["./x", env.SOURCE], env, secretKeys: undefined };
+          expect((await apply(f, input)).error!.message).toContain(
+            "Pass the secrets of a service only through env",
+          );
+        },
+      );
+      scenario("one approver: a variable with a dash reads what to change, and asks nobody", async (f) => {
         one(f);
-        const env = { SOURCE: "/srv/photos-library" };
-        const input = { command: ["./x", env.SOURCE], env, secretKeys: undefined };
-        expect(await apply(f, input)).toMatchObject(asks);
-      });
-      scenario("one approver: a variable with a dash still asks", async (f) => {
-        one(f);
-        expect(await apply(f, { env: { "my-name": "x" }, secretKeys: [] })).toMatchObject(asks);
+        const { error } = await apply(f, { env: { "my-name": "x" }, secretKeys: [] });
+        expect(error!.message).toContain('This one does not: "my-name"');
       });
       scenario("apply: the name of an unknown input cannot be a sentence", async (f) => {
         all(f);
