@@ -156,6 +156,7 @@ export class ActiveTrySite extends DiskSiteBackend {
       },
       () => [...this.sockets],
     );
+    while (this.data.flatten());
     if (!this.data.syncIndexes(siteIndexes(options.config))) options.log("Site compound indexes unavailable");
     this.runtime = {
       login: { unavailable },

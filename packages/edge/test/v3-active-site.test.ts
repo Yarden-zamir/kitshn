@@ -3078,6 +3078,70 @@ const inbound = (host: string, name: string, body: unknown, headers: Record<stri
     v3Env,
   );
 
+describe("the depth of a value", () => {
+  /** Without `JSON.stringify`, which stops at some depth itself. */
+  const text = (levels: number) => `{"m":${"[".repeat(levels - 1)}${"]".repeat(levels - 1)}}`;
+  it("is at most 100 levels on each way into a Site", async () => {
+    const { host, cardId, emails } = await board("depth", {
+      state: true,
+      kv: true,
+      collections: { notes: { rules: { create: "view" } } },
+      inbound: {
+        row: { auth: "wire", target: { kind: "collection", collection: "notes" } },
+        key: { auth: "wire", target: { kind: "kv", key: "said" } },
+      },
+    } as never);
+    const send = (path: string, method: string, body: string) =>
+      visit(host, "/_kitshn/" + path, emails.ana, {
+        method,
+        body,
+        headers: { origin: `https://${host}`, "x-kitshn-requested": "1", "content-type": "application/json" },
+      });
+    const refused = { error: { code: "invalid", message: "A value nests at most 100 levels." } };
+    for (const [path, method] of [
+      ["data/notes", "POST"],
+      ["kv/one", "PUT"],
+      ["kv/me/one", "PUT"],
+      ["state", "PUT"],
+      ["in/row", "POST"],
+      ["in/key", "POST"],
+    ] as const) {
+      expect((await send(path, method, text(100))).ok, path).toBe(true);
+      for (const levels of [101, 5000, 100_000])
+        expect(await json(await send(path, method, text(levels))), path).toEqual({
+          status: 400,
+          body: refused,
+        });
+    }
+    // Objects of a patch have their smaller limit, and all of it has this one.
+    expect((await send("state", "PATCH", text(5000))).status).toBe(400);
+    const list = await json(
+      await visit(host, "/_kitshn/data/notes?where=" + encodeURIComponent('{"m":1}'), emails.ana),
+    );
+    expect(list).toMatchObject({ status: 200, body: { rows: [] } });
+
+    const value = JSON.parse(text(101)) as unknown;
+    const problem = { ok: false, error: { code: "invalid", message: "A value nests at most 100 levels." } };
+    expect(await op("site.kv_set", { cardId, key: "one", value })).toMatchObject(problem);
+    expect(
+      await op("site.rows_mutate", { cardId, collection: "notes", action: "create", data: value }),
+    ).toMatchObject(problem);
+    const entry = { scope: "shared", key: "one", value, version: 1, updatedAt: 1, updatedBy: null };
+    expect(await op("site.import", { cardId, snapshot: { version: 1, kv: [entry] } })).toMatchObject({
+      ok: false,
+      error: { message: "kv one: A value nests at most 100 levels." },
+    });
+    // A whole call has room for a value at its limit, and not for more.
+    expect(await op("site.kv_set", { cardId, key: "one", value: JSON.parse(text(100)) })).toMatchObject({
+      ok: true,
+    });
+    expect(await op("site.kv_set", { cardId, key: "one", value: JSON.parse(text(1000)) })).toMatchObject({
+      ok: false,
+      error: { message: "The body is not JSON, or it nests deeper than 128 levels." },
+    });
+  });
+});
+
 describe("an Active Site inbound webhook", () => {
   it("takes a bearer secret from its store, writes a row with no author, and broadcasts it live", async () => {
     const vaultId = await vault({ GH_SECRET: "s3cret-token" });

@@ -274,6 +274,24 @@ describe("a new app on a machine", () => {
     expect(await wiresOfRepo(object)).toEqual([`card:${CARD} control all`]);
   });
 
+  it("offers no Windows machine for a Site, and says what it needs", async () => {
+    const object = await seed();
+    await addMachine(object, "m-win");
+    await runInDurableObject(stub(object), (kernel) => void kernel.os.set("m-win", "win32 x64"));
+    const site = { driver: "site", runsOn: "Deploy machines" };
+    expect(await deploy(object, run(1), site)).toMatchObject(refused("A Site needs a Mac or Linux machine."));
+    expect(await count(object)).toBe(0);
+    await addMachine(object, "m-b");
+    const askId = await asked(object, run(1), site);
+    expect((await view(object, askId))!.choices!.map(({ id }) => id)).toEqual(["m-b"]);
+    expect(await respond(object, askId, { choice: "m-win" })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(await respond(object, askId)).toMatchObject({ ok: true });
+    expect(await deploy(object, run(1, 2), site)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
+  });
+
   it("asks the owner for the machine when the repository already holds the Room", async () => {
     const object = await seed();
     await addMachine(object, "m-a");

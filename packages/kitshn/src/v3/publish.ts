@@ -16,7 +16,7 @@ import {
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
-import { isRelativePath } from "@kitshn/core/paths";
+import { filesProblem, isRelativePath } from "@kitshn/core/paths";
 import {
   ADDRESS_IN_USE,
   RELEASE_CHANGED,
@@ -45,7 +45,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
-import { HttpAnswerError, type OpAnswer } from "./client.ts";
+import { HttpAnswerError, LostReplyError, type OpAnswer } from "./client.ts";
 import {
   EXIT,
   askStaysOpen,
@@ -149,7 +149,12 @@ async function readSource(target: string, name: string): Promise<Source> {
   const odd = paths.find((each) => !isRelativePath(each));
   if (odd !== undefined)
     return fail(`A page cannot hold ${JSON.stringify(odd)}. Rename it without ?, # and %.`);
-  if (paths.length === 0) return fail(`${folder} has no files to publish.`);
+  if (paths.length === 0)
+    return fail(
+      leftOut.length === 0
+        ? `${folder} has no files to publish.`
+        : `${folder} has only files that a page leaves out: ${leftOut.slice(0, 10).join(", ")}.`,
+    );
   if (paths.length > SITE_DROP_LIMIT)
     return fail(
       `${folder} has ${paths.length} files, and a page takes up to ${SITE_DROP_LIMIT}. Use kitshn deploy with a recipe.`,
@@ -157,14 +162,18 @@ async function readSource(target: string, name: string): Promise<Source> {
   const problem = siteOutputProblem(folder, paths, undefined) ?? edgeSiteRulesProblem(folder, paths);
   if (problem) return fail(problem);
   const files: Files[number][] = [];
-  for (const path of paths.sort())
+  for (const path of paths)
     files.push({ path, contentType: contentType(path), sha256: await sha256(join(folder, path)) });
   // The address of a page of one file shows that file. Without a start page, the address of several shows "Not found."
   const listed = paths.length > 1 && paths.length < SITE_DROP_LIMIT && !paths.includes("index.html");
-  const start = listed ? madePage(filesPage(name, paths)) : null;
+  const start = listed ? madePage(filesPage(name, paths.toSorted())) : null;
+  if (start) files.push(start.file);
+  files.sort((a, b) => (a.path < b.path ? -1 : 1));
+  const wrong = filesProblem(files);
+  if (wrong) return fail(wrong);
   return {
     kind: dist ? "dist" : "folder",
-    files: start ? [start.file, ...files] : files,
+    files,
     body: async (path) =>
       start && path === "index.html" ? start.body : await openAsBlob(join(folder, path)),
     leftOut: leftOut.sort(),
@@ -337,7 +346,9 @@ const ROUTE_CHECKS = 8;
 
 /** Every step repeats safely, so whatever cut this run off, the same command continues. */
 export const publish = (remote: Remote, target: string, options: PublishOptions): Promise<number> =>
-  run(remote, target, options).catch((error: unknown) => {
+  run(remote, target, options).catch((caught: unknown) => {
+    // Its requests have an ID, so the same command finds what a lost reply left.
+    const error = caught instanceof LostReplyError ? caught.cause : caught;
     if (error instanceof CliError && !(error instanceof HttpAnswerError)) throw error;
     return fail(`${errorText(error)}\nRun the same command again. It continues with the same page.`);
   });
@@ -419,8 +430,9 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       );
     // An address that somebody gave the page in the meantime wins over the one that this command planned.
     const hosts = configHostnames(card.configs["workload"]);
-    const host = page.host && hosts.length && !hosts.includes(page.host) ? null : page.host;
-    page = { ...page, name: card.title, roomId: card.roomId, host };
+    const moved = page.host !== null && hosts.length > 0 && !hosts.includes(page.host);
+    // Its request names the old address, so it cannot continue. No digest: the files go out with a new one.
+    page = { ...page, name: card.title, roomId: card.roomId, ...(moved ? { host: null, digest: "" } : {}) };
   } else {
     // Nothing is on the map yet, so a changed name or Room is still a change of the request.
     const name = (options.name ?? page?.name ?? defaultName(path)).trim() || "page";

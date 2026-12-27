@@ -5,7 +5,14 @@ import { INTENT_ARG, RAW_BODY_META } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
 import { afterApproval, startsItself } from "./approval.ts";
-import { checkPlan, type Credentials, type Fetch, type OpAnswer } from "./client.ts";
+import {
+  READ_LIMIT_MS,
+  brokenCall,
+  checkPlan,
+  type Credentials,
+  type Fetch,
+  type OpAnswer,
+} from "./client.ts";
 import type { Remote } from "./remote.ts";
 import { EXIT, askedError, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 
@@ -20,22 +27,40 @@ const isJsonRpc = (value: unknown): boolean =>
   (isRecord(value) && value["jsonrpc"] === "2.0") ||
   (Array.isArray(value) && value.every((item) => isRecord(item) && item["jsonrpc"] === "2.0"));
 
+/** The tool that a message calls, also in a batch. null: it calls none, so it only reads. */
+function calledTool(message: unknown): string | null {
+  const call = (Array.isArray(message) ? message : [message]).find(
+    (each) => isRecord(each) && each["method"] === "tools/call",
+  ) as Record<string, unknown> | undefined;
+  if (call === undefined) return null;
+  const params = call["params"];
+  return isRecord(params) && typeof params["name"] === "string" ? params["name"] : "this tool";
+}
+
 /** The JSON-RPC answer of one MCP message, or null for a notification (HTTP 202 with no body). */
 export async function postMcp(target: McpTarget, message: unknown, signal?: AbortSignal): Promise<unknown> {
   const auth = await target.credentials();
-  const response = await target.fetch(new URL("/mcp", target.server), {
-    method: "POST",
-    headers: {
-      ...auth,
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-    },
-    body: JSON.stringify(message),
-    signal: signal ?? null,
-  });
+  const tool = calledTool(message);
+  const broken = (error: unknown): never => {
+    throw tool === null || signal?.aborted ? error : brokenCall(tool, error);
+  };
+  const response = await target
+    .fetch(new URL("/mcp", target.server), {
+      method: "POST",
+      headers: {
+        ...auth,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(message),
+      redirect: "error",
+      // Nobody knows how long a tool takes.
+      signal: signal ?? (tool === null ? AbortSignal.timeout(READ_LIMIT_MS) : null),
+    })
+    .catch(broken);
   if (response.status === 202) return null;
   const type = response.headers.get("content-type") ?? "";
-  const text = await response.text().catch(() => "");
+  const text = await response.text().catch((error: unknown) => (response.ok ? broken(error) : ""));
   if (!type.startsWith("application/json"))
     return fail(`/mcp answered HTTP ${response.status} with no JSON-RPC answer. ${text.slice(0, 200)}`);
   let parsed: unknown;

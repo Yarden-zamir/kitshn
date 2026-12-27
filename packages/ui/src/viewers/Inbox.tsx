@@ -9,7 +9,7 @@ import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import { capital } from "../ask/consequences.ts";
-import { namesOf, requestWords } from "../ask/RequestPrompt.tsx";
+import { askedBy, namesOf, requestWords, waitsFor } from "../ask/RequestPrompt.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
@@ -48,15 +48,16 @@ export interface InboxPanelProps {
 
 /** Requests of the demo, which has no sign-in. */
 function useDemoRequests(source: AskSource["requests"]) {
-  const [requests, set] = useState<readonly RequestView[]>([]);
+  const [all, set] = useState<readonly RequestView[]>([]);
   useEffect(() => {
     if (!source) return;
-    const read = () =>
-      void source.load().then(({ requests: all }) => set(all.filter((item) => item.state === "pending")));
+    const read = () => void source.load().then(({ requests }) => set(requests));
     read();
     return source.subscribe(read);
   }, [source]);
-  return requests;
+  const asked = askedBy(source?.member ?? "", all, Date.now());
+  const requests = all.filter((item) => item.state === "pending" && !asked.includes(item));
+  return { requests, asked };
 }
 
 /** One list of everything that waits for this person, whichever way it is approved. */
@@ -69,7 +70,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
     hasRoom: (id) => graph.rooms.has(id),
   };
   const demo = useDemoRequests(identity ? undefined : source.requests);
-  const requests = identity?.requests ?? demo;
+  const { requests, asked } = identity ?? demo;
   const waiting = asks.filter((ask) => ask.state.status === "pending");
   const items = [
     ...waiting.map((ask) => ({
@@ -116,7 +117,26 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                 </span>
               </Button>
             ))}
-            {items.length === 0 && <p className="muted ask-note">Nothing waits for you.</p>}
+            {items.length === 0 && <p className="muted ask-note">Nothing waits for your answer.</p>}
+            {asked.length > 0 && (
+              <section className="inbox-asked" aria-label="You asked">
+                <span className="label">You asked</span>
+                {asked.map((item) => (
+                  <Button
+                    key={item.id}
+                    className="request-pick"
+                    onClick={() => pick({ id: item.id, account: true })}
+                  >
+                    <span>
+                      <RequestText value={`${requestWords(item)} ${namesOf(item).target}`} />
+                      <small className="muted">
+                        <RequestText value={waitsFor(item)} />
+                      </small>
+                    </span>
+                  </Button>
+                ))}
+              </section>
+            )}
             {identity ? (
               <WebInbox connection={identity} only="account" />
             ) : (

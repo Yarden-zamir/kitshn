@@ -8,7 +8,7 @@ import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/clie
 import { capabilityConfig, previewOf } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
 import { Locked, useLoad, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -123,6 +123,8 @@ export function StoreEditor({
   const locked = [keys, readBy, health].find((each) => each.locked);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
   const [edit, setEdit] = useState<Edit | null>(null);
+  /** The new key, or the key whose edit is on its way. Its form keeps what somebody typed until it is saved. */
+  const [saving, setSaving] = useState<string | null>(null);
   const [guard, setGuard] = useState<readonly Consumer[] | null>(null);
   const [deleting, setDeleting] = useState<{
     readonly key: string;
@@ -266,8 +268,8 @@ export function StoreEditor({
       const result = await runAction(card.id, action, {}, { passkey: false });
       if (!result.ok)
         setNotice(
-          "askId" in result
-            ? `${action.title} waits for an approval. It runs once someone approves the request.`
+          "askId" in result && !("identityRequest" in result && result.identityRequest)
+            ? "This change waits for an approval. Once somebody approved it, do the same again here."
             : (resultNotice(result) ?? `kitshn refused ${action.title}.`),
         );
       else {
@@ -331,15 +333,42 @@ export function StoreEditor({
       setNotice(`Copied ${key}.`);
     });
 
-  const saveEdit = (current: Edit) =>
+  /** `saved` takes out of the form what goes on without it: it is saved, or this page sends it after its approvals. */
+  const save = async (key: string, value: string, preview: boolean, secret: boolean, saved: () => void) => {
+    setSaving(key);
+    try {
+      await stores.set(card.id, key, value, preview, secret);
+      saved();
+    } catch (error) {
+      if (error instanceof PluginOpRefused && error.request?.combined === true) saved();
+      throw error;
+    } finally {
+      setSaving(null);
+    }
+  };
+  const saveEdit = ({ key, ...typed }: Edit) =>
     void change(async () => {
-      setEdit(null);
-      if (current.value !== "")
-        await stores.set(card.id, current.key, current.value, false, isSecret(current.key));
-      if (current.preview !== "")
-        await stores.set(card.id, current.key, current.preview, true, isSecret(current.key));
-      hide(current.key);
+      const left = { ...typed };
+      for (const part of ["value", "preview"] as const)
+        if (left[part] !== "")
+          await save(key, left[part], part === "preview", isSecret(key), () => {
+            left[part] = "";
+            setEdit(left.value === "" && left.preview === "" ? null : { key, ...left });
+          });
+      hide(key);
     });
+
+  /** The name is taken, so what somebody typed for it goes into the form that changes it. */
+  const editForm = useRef<HTMLFieldSetElement>(null);
+  const editTaken = (key: string) => {
+    setEdit({ key, value: newValue, preview: "" });
+    setNewKey("");
+    setNewValue("");
+    requestAnimationFrame(() => {
+      editForm.current?.scrollIntoView({ block: "nearest" });
+      editForm.current?.querySelector("input")?.focus();
+    });
+  };
 
   /** Deletes a key. A plain value offers Undo from the listed value; a secret never pulls plaintext into memory. */
   const deleteKey = (key: string) =>
@@ -356,7 +385,9 @@ export function StoreEditor({
   const askDelete = async (key: string) => {
     const readers = usage?.consumers.filter((each) => takes(each) && each.storeKey === key) ?? [];
     if (readers.length === 0) {
-      deleteKey(key);
+      // Only a plain value has an Undo.
+      if (isSecret(key)) setDeleting({ key, broken: [] });
+      else deleteKey(key);
       return;
     }
     try {
@@ -384,13 +415,17 @@ export function StoreEditor({
     nav?.onOpenCard?.(consumer.cardId as CardId);
   };
 
+  const isTaken = load.status === "ready" && load.data.keys.some(({ key }) => key === newKey);
   const keyError =
-    newKey === "" || STORE_KEY.test(newKey) ? null : "A key is a variable name, like API_TOKEN.";
+    newKey === "" || STORE_KEY.test(newKey)
+      ? isTaken
+        ? `This card has ${newKey} already. Use Edit to change it.`
+        : null
+      : "A key is a variable name, like API_TOKEN.";
   const addKey = () =>
     void change(async () => {
-      await stores.set(card.id, newKey, newValue, false, newSecret);
       const rest = asked.filter(({ key }) => key !== newKey);
-      askFor(rest);
+      await save(newKey, newValue, false, newSecret, () => askFor(rest));
       if (asked.length > 0 && rest.length === 0) setNotice(`That was all. ${DEPLOY_AGAIN}`);
     });
 
@@ -643,7 +678,12 @@ export function StoreEditor({
                   />
                 )}
                 {edit?.key === key && (
-                  <div className="store-edit" role="group" aria-label={`Edit ${key}`}>
+                  <fieldset
+                    className="store-edit"
+                    aria-label={`Edit ${key}`}
+                    disabled={saving !== null}
+                    ref={editForm}
+                  >
                     <Field
                       label="Value"
                       type={isSecret(key) ? "password" : "text"}
@@ -695,7 +735,11 @@ export function StoreEditor({
                         disabled={edit.value === "" && edit.preview === ""}
                         onClick={() => saveEdit(edit)}
                       >
-                        {broken.length > 0 ? `Save anyway · breaks ${affectedApps(broken)}` : "Save"}
+                        {broken.length > 0
+                          ? `Save anyway · breaks ${affectedApps(broken)}`
+                          : saving === key
+                            ? "Saving…"
+                            : "Save"}
                       </Button>
                       {previewOverride && (
                         <Button
@@ -715,7 +759,7 @@ export function StoreEditor({
                         Cancel
                       </Button>
                     </span>
-                  </div>
+                  </fieldset>
                 )}
               </li>
             );
@@ -728,7 +772,7 @@ export function StoreEditor({
         aria-label="Add a key"
         onSubmit={(event) => {
           event.preventDefault();
-          if (newKey !== "" && keyError === null) addKey();
+          if (newKey !== "" && keyError === null && saving === null) addKey();
         }}
       >
         <Field
@@ -755,9 +799,24 @@ export function StoreEditor({
           checked={newSecret}
           onChange={(event) => setSealNew(event.currentTarget.checked)}
         />
-        <Button type="submit" size="sm" variant="primary" disabled={newKey === "" || keyError !== null}>
-          Add key
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          disabled={newKey === "" || keyError !== null || saving !== null}
+        >
+          {saving !== null && saving === newKey ? "Adding…" : "Add key"}
         </Button>
+        {isTaken && (
+          <Button size="sm" onClick={() => editTaken(newKey)}>
+            Edit {newKey}
+          </Button>
+        )}
+        {load.status === "failed" && newKey !== "" && keyError === null && (
+          <p className="muted">
+            You do not see which keys this card has. If it has {newKey}, this replaces it.
+          </p>
+        )}
       </form>
 
       {notice !== null && (
@@ -781,7 +840,10 @@ export function StoreEditor({
       >
         {deleting !== null &&
           (deleting.broken.length === 0 ? (
-            <p>No app loses a value it needs.</p>
+            <p>
+              {usage !== null && "No app loses a value it needs. "}
+              {isSecret(deleting.key) && "Nobody can bring a deleted secret back."}
+            </p>
           ) : (
             <div className="env-detach">
               <p>These apps lose a value they need. Their next deploy fails:</p>
