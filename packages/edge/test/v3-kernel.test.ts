@@ -1663,9 +1663,18 @@ describe("OAuth Members", () => {
   const id = "connection";
   async function connected() {
     const object = await seed();
-    await inDb(object, (sql) =>
-      putMember(sql, { id, kind: "leaf", verifier: "oauth", externalId: id, body: {} }),
-    );
+    await inDb(object, (sql) => {
+      putMember(sql, { id, kind: "leaf", verifier: "oauth", externalId: id, body: {} });
+      // Without a connection, the next alarm removes the app once its last Wire goes (`sweepConnections`).
+      sql.exec(
+        `INSERT INTO oauth_connections (id, client_id, client_name, redirect_host, member_id, granted_by, state,
+           generation, refresh_hash, renewed_at, created_at, expires_at)
+         VALUES ('c1', 'client-1', 'App', 'app.example', ?, 'ana', 'connected', 1, ?, 1, 1, ?)`,
+        id,
+        "b".repeat(64),
+        Date.now() + 6 * 60 * 60_000,
+      );
+    });
     return object;
   }
 
@@ -1736,15 +1745,14 @@ describe("OAuth Members", () => {
     const object = await connected();
     const change = async (name: string, input: unknown) => {
       const { body } = await op(object, "ana", name, input);
-      expect(body).toMatchObject({ ok: true });
+      expect(body, JSON.stringify(body)).toMatchObject({ ok: true });
       return body.data!;
     };
     const room = { ...share("team"), targetKind: "room", who: id, level: "use" };
     const { wireId, changeId } = await change("wire.set", room);
     await change("wire.set", { ...room, wireId, level: "control", ops: ["jobs.*"], asks: "ana" });
-    await change("wire.delete", { wireId });
-    const [last] = await inDb(object, (sql) => store.recentChanges(sql, 1));
-    await change("change.undo", { changeId: String(last!.id) });
+    const gone = await change("wire.delete", { wireId });
+    await change("change.undo", { changeId: gone["changeId"] });
     expect(await inDb(object, (sql) => getWire(sql, String(wireId)))).toMatchObject({ who: id, asks: "ana" });
     expect(changeId).toBeTruthy();
     const group = { memberId: null, kind: "set", name: "Helpers", memberIds: [id] };

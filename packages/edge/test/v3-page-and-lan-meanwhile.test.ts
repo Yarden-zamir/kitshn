@@ -132,9 +132,9 @@ describe("a dropped page", () => {
     const page = await drop();
     const { askId } = await create(f, page);
     await f.op("owner", "pause.set", { paused: true });
-    const during = await state(f, page);
+    await state(f, page);
     await f.op("owner", "pause.set", { paused: false });
-    const after = await state(f, page);
+    await state(f, page);
     const next = await create(f, page);
     expect(next.askId).toBeDefined();
     expect(next.askId).not.toBe(askId);
@@ -221,7 +221,7 @@ describe("only the local network", () => {
     putCard(f.sql, app);
     f.changed();
     await f.everybody((await optIn(f)).askId).catch(() => {});
-    const both = await Promise.all([optIn(f), optIn(f)]);
+    await Promise.all([optIn(f), optIn(f)]);
     expect(ingress(f)).toBe("lan");
     expect(f.requests().filter((closed) => closed === "consumed").length).toBe(1);
   });
