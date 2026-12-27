@@ -4,9 +4,10 @@ import type { MemberId } from "@kitshn/core";
 import type { ButtonProgress } from "@kitshn/core/active-site";
 import { canonicalJson } from "@kitshn/core/client";
 import { describe, expect, vi } from "vitest";
-import { getAsk, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { getAsk, getCard, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { type Fixture, HOUR, TWO, both, machineOf, scenario } from "./two-approvals.ts";
 
 const LAMP = {
@@ -126,6 +127,35 @@ for (const way of WAYS)
       "the button as it was": (f) => setButton(f, { ...LAMP, fixedInput: { key: "door" } }),
       "the right of whoever set it up": (f) => setButton(f, { ...LAMP, grantedBy: "bot" }),
     };
+    const leaves: Record<string, (f: Fixture) => unknown> = {
+      nothing: () => {},
+      "the right to use the page": gone["the right to use the page"]!,
+      "the login that pressed it": (f) =>
+        putMeta(f.sql, SIGNED_OUT_KEY, String(Math.floor(Date.now() / 1000) * 1000)),
+    };
+    for (const [what, change] of Object.entries(leaves))
+      scenario(`looks again right before it starts, when ${what} is gone`, async (f) => {
+        await setUp(f, way);
+        const { askId } = await prepared(f).submit();
+        const map = f.site() as unknown as { lookUpNames(...of: unknown[]): Promise<void> };
+        const plain = map.lookUpNames.bind(map);
+        // The first wait of the call that kitshn sends itself.
+        vi.spyOn(map, "lookUpNames").mockImplementation(async (...of) => {
+          await plain(...of);
+          if (of[1] !== LAMP.op) return;
+          change(f);
+          f.changed();
+        });
+        await approve(f, way, askId);
+        await f.settle();
+        await f.done();
+        expect(await runs(f)).toBe(what === "nothing" ? 1 : 0);
+        const why = {
+          "the right to use the page": "Whoever pressed the button may not use its page any more.",
+          "the login that pressed it": "The login that pressed the button has ended.",
+        }[what];
+        if (why) expect(await pageOf(f, way, askId!)).toMatchObject({ ran: "refused", why });
+      });
     for (const [what, change] of Object.entries(gone))
       scenario(`starts nothing without ${what}, and says so`, async (f) => {
         await setUp(f, way);

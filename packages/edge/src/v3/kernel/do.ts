@@ -252,6 +252,7 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
+import { askReason, requestEnds } from "./same-computer.ts";
 import {
   approvedEntries,
   buttonName,
@@ -3507,6 +3508,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return new NotStarted(why, true);
       };
       if (!proven()) throw end("The login that asked has ended. Somebody has to ask again.");
+      const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
+      if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
       const as: Caller = {
         ...caller,
@@ -3584,10 +3587,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const graph = loadGraph(sql);
       if (
         provenBy(graph, leaf) !== asked ||
-        memberGeneration(sql, leaf) !== generation ||
+        // null: nobody had one yet at the press, before combined approvals started for the first time.
+        (generation !== null && memberGeneration(sql, leaf) !== generation) ||
         signedOutSince(sql, at)
       )
         return "The login that pressed the button has ended.";
+      const why = requestEnds(sql, graph, request);
+      if (why !== null) return why;
       const level = this.siteConfig(site)?.ops?.[button]?.level ?? "use";
       const login = isPerson(graph, leaf);
       const held = graph.cards.has(site as CardId)
@@ -3621,7 +3627,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const { result } = pressed;
       if (result.ok || !this.approvalWaits(request)) return true;
       if ("askId" in result) throw new NotStarted("Somebody has to verify again. Then it starts.", true);
-      if (result.error.code !== "offline" && result.error.code !== "paused") throw over(result.error.message);
+      if (result.error.code !== "offline" && result.error.code !== "paused")
+        throw over(refusal() ?? result.error.message);
       action.notStarted(request, "ask");
       throw new NotStarted("Its machine is offline. It starts when the machine is back, for up to an hour.");
     };
@@ -6786,11 +6793,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       )
         return error(404, "not-found", "No such Ask.");
       const newer = newerRequest(sql, ask);
+      const why = askReason(sql, graph, ask, now);
       return Response.json(
         askView(ask, graph, now, {
           viewer: memberId,
           restart: restartOf(sql, ask.id),
-          press: pressed(sql, ask.id),
+          press: pressed(sql, ask.id) ?? (why === null ? null : { why }),
           machineStatus: (id) => this.machineStatus(id),
           ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:
