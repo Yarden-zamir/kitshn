@@ -58,37 +58,46 @@ const direct = wire("direct", work, "team", { level: "control" });
 it("looks no further once nobody can be asked instead of the people that it found", () => {
   // Two people can give the Room, and only a third one the machine, so no single one is enough.
   const base = world();
-  const docs = Array.from({ length: 20 }, (_, i) => "d" + i);
   const one = base.cards.find(({ id }) => id === "doc")!;
-  const input = {
-    ...base,
-    members: [...base.members, ...["p1", "p2", "p3"].map((id) => leaf(id, "person"))],
-    cards: [...base.cards, ...docs.map((id) => ({ ...one, id: id as never }))],
-    wires: [
-      ...["p1", "p2"].flatMap((id) => [
-        extended("h" + id, id, [], work),
-        extended("s" + id, "ci", [approval(id)], work),
-      ]),
-      extended("hp3", "p3", [], onCard("box")),
-      extended("sp3", "ci", [approval("p3")], onCard("box")),
-    ],
-  };
-  const requirements = [...docs.map(onCard), onCard("box")].map((target) => ({
-    ...target,
-    level: "control" as const,
-    op: "files.read",
-  }));
-  const of = buildWirePolicy(input, settings);
-  const times = Array.from({ length: 5 }, () => {
-    const at = performance.now();
-    expect(of.evaluate({ ...call, requirements }, 0)).toMatchObject({
+  /** How often it looks at `gains`: for each choice of shares that it tries, once for each person. */
+  const looks = (parts: number) => {
+    const docs = Array.from({ length: parts }, (_, i) => "d" + i);
+    const input = {
+      ...base,
+      members: [...base.members, ...["p1", "p2", "p3"].map((id) => leaf(id, "person"))],
+      cards: [...base.cards, ...docs.map((id) => ({ ...one, id: id as never }))],
+      wires: [
+        ...["p1", "p2"].flatMap((id) => [
+          extended("h" + id, id, [], work),
+          extended("s" + id, "ci", [approval(id)], work),
+        ]),
+        extended("hp3", "p3", [], onCard("box")),
+        extended("sp3", "ci", [approval("p3")], onCard("box")),
+      ],
+    };
+    const requirements = [...docs.map(onCard), onCard("box")].map((target) => ({
+      ...target,
+      level: "control" as const,
+      op: "files.read",
+    }));
+    let count = 0;
+    const counted: PolicyCall = {
+      ...call,
+      requirements,
+      get gains() {
+        count++;
+        return undefined;
+      },
+    };
+    expect(buildWirePolicy(input, settings).evaluate(counted, 0)).toMatchObject({
       verdict: "pending",
       rows: [approval("p1"), approval("p3")],
     });
-    return performance.now() - at;
-  });
-  // All 4,096 steps took 35 ms and more.
-  expect(Math.min(...times)).toBeLessThan(10);
+    return count;
+  };
+  const [five, ten] = [looks(5), looks(10)];
+  // It grows with the parts, about twice as many here, and not with all their combinations, which are 32 times as many.
+  expect(ten).toBeLessThan(five * 4);
 });
 
 describe("several shares for each part of a call", () => {
