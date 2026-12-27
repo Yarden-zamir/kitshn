@@ -409,6 +409,8 @@ export type SeveralCall = Describing & {
   readonly restartsRun?: true;
   /** `Projection.recipe` */
   readonly recipe?: RecipePart | undefined;
+  /** Several people cannot approve it. */
+  readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
@@ -558,7 +560,7 @@ export function gateSeveral(
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
     throw new OpFailure("refused", ONLY_GAINERS);
-  if (!readers) return null;
+  if (!readers || (call.oneOnly && new Set(readers).size !== 1)) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.

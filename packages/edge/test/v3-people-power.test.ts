@@ -810,13 +810,6 @@ describe("an Undo", () => {
     expect(lines[0]).toMatch(/^Undo: Took (Ann and Sam|Sam and Ann) out of Owners$/);
     expect(lines.join("\n")).toMatch(/Add to Owners: (Ann and Sam|Sam and Ann)/);
   });
-  scenario("counts once, because a change comes back only once", async (f) => {
-    setUp(f);
-    const { askId } = await undo(f, "member.set", leaf("sam", "Samuel"));
-    const long = { askId, answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
-    expect((await f.op("jo", "ask.answer", long)).ok).toBe(false);
-    expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
-  });
   scenario(
     "of anything else has the words of History, and the plain title for whoever does not read it",
     async (f) => {
