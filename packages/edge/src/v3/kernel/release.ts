@@ -66,11 +66,11 @@ import {
   MAX_EXPORT_BYTES,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { filesProblem, EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
-import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
+import { releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginCaller } from "../plugins/contract.ts";
 import {
@@ -336,7 +336,7 @@ function servedBy(live: ReleaseRow | undefined): NonNullable<ReleaseView["before
 const KITSHN2 = externalCapability(KITSHN2_PLUGIN);
 
 function validateFiles(files: Manifest["files"]) {
-  const problem = fileProblem(files);
+  const problem = filesProblem(files);
   if (problem) throw new PluginError("invalid", problem);
 }
 

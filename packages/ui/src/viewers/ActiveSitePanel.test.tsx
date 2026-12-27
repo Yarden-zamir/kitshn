@@ -8,7 +8,7 @@ import {
   type JsonObject,
   type WireId,
 } from "@kitshn/core/client";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
@@ -118,6 +118,39 @@ for (const mixed of [false, true])
     rerender(page(false));
     await waitFor(() => expect(screen.queryByText(/Count me in for day 3!/)).toBeNull());
   });
+
+describe("the shared state", () => {
+  const VALUE = (value: number, version: number) =>
+    ({ value: { count: value }, version, updatedAt: 1 }) as never;
+  const box = () => screen.findByLabelText<HTMLTextAreaElement>("State document (JSON)");
+  it("keeps what somebody types while it loads or saves", async () => {
+    const { sites } = renderPanel(graphWith("view", { state: true }));
+    const answers: ((entry: never) => void)[] = [];
+    const later = () => new Promise<never>((resolve) => answers.push(resolve));
+    vi.spyOn(sites, "kvGet").mockResolvedValueOnce(VALUE(1, 1)).mockImplementation(later);
+    const save = vi.spyOn(sites, "kvSet").mockImplementation(later);
+    await section("Data");
+    const text = await box();
+    const type = (value: string) => fireEvent.change(text, { target: { value } });
+    // A slow read.
+    const state = within(screen.getByRole("region", { name: "Shared state" }));
+    await userEvent.click(state.getByRole("button", { name: "Reload" }));
+    type('{"count":7}');
+    answers.shift()!(VALUE(2, 2));
+    await state.findByText(/You typed meanwhile/);
+    expect(text.value).toBe('{"count":7}');
+    // The save names the state that this text began with, so it never hides that a newer one is there.
+    await userEvent.click(state.getByRole("button", { name: "Save state" }));
+    expect(save.mock.calls[0]!.slice(2)).toEqual([{ count: 7 }, 1]);
+    type('{"count":70}');
+    answers.shift()!(VALUE(7, 3));
+    await state.findByText("v3");
+    expect(text.value).toBe('{"count":70}');
+    await userEvent.click(state.getByRole("button", { name: "Reload" }));
+    answers.shift()!(VALUE(8, 4));
+    await waitFor(() => expect(text.value).toContain("8"));
+  });
+});
 
 describe("accessSummary", () => {
   it("says who opens the site, from the everyone Wire and the wired Members", () => {

@@ -6,14 +6,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
-import { demoRoomsSource } from "./demo.ts";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
-import type { ReadAccess } from "./sharing.ts";
+import { approverTrouble, type ReadAccess } from "./sharing.ts";
 import type { useRooms } from "./store.ts";
 
 beforeEach(() => {
@@ -1142,6 +1142,22 @@ it("shares with a new address under exactly the limits that the review names", a
     ops: ["exec.run"],
     needsPasskey: true,
     asks: expect.any(String),
+  });
+});
+
+describe("an approver", () => {
+  const graph = buildGraph(demoGraph(Date.now()));
+  const share = { targetKind: "room", targetId: "games", level: "use", ops: null } as const;
+  const trouble = (asks: string, more: object = {}, complete = true) =>
+    approverTrouble(graph, { ...share, asks, ...more }, Date.now(), complete);
+  it("needs the access that the share gives", () => {
+    expect(trouble("dana")).toBeNull();
+    // Whoever needs an approval there cannot give one.
+    expect(trouble("you")).toBe("you has less access here than this share gives, so they cannot approve it.");
+    expect(trouble("you", { ops: ["exec.run"] })).toContain("you has less access");
+    // Whoever sees a part of the map cannot know that.
+    expect(trouble("you", {}, false)).toBeNull();
+    expect(approverTrouble(graph, { ...share, asks: null }, 0, true)).toBeNull();
   });
 });
 

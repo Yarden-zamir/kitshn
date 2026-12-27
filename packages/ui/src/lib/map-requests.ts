@@ -27,6 +27,12 @@ export interface Wait {
   readonly stop: (() => void) | null;
 }
 export interface AskingDialog {
+  /** It shows by itself how a change goes on after its approval. */
+  readonly goesOn: boolean;
+  /** How many of its changes have no answer yet. */
+  readonly sends: (more: 1 | -1) => void;
+  /** An answer took so long that the person could leave. */
+  late: boolean;
   /** null: the form is back, because the person has to send it again. */
   readonly show: (wait: Wait | null) => void;
   readonly close: () => void;
@@ -36,6 +42,42 @@ const dialogs: AskingDialog[] = [];
 export function dialogOpens(dialog: AskingDialog): () => void {
   dialogs.push(dialog);
   return () => void dialogs.splice(dialogs.indexOf(dialog), 1);
+}
+/** The general notice of the map. */
+let tellMap: ((text: string) => void) | undefined;
+export function onLateAnswer(tell: (text: string) => void): () => void {
+  tellMap = tell;
+  return () => {
+    if (tellMap === tell) tellMap = undefined;
+  };
+}
+/** What the map says of work whose dialog somebody left before it ended. */
+export const tellLate = (text: string) => tellMap?.(text);
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The open dialog sends a change, so it stays until the answer. Whoever left because that took too long reads on the map
+ * how it ended. `refused`: why the answer is a refusal, or null.
+ */
+export async function dialogSends<T>(work: Promise<T>, refused: (answer: T) => string | null): Promise<T> {
+  const dialog = dialogs.at(-1);
+  const tell = (text: string) => {
+    if (dialog?.late && !dialogs.includes(dialog)) tellLate(text);
+  };
+  const failed = (why: string) => tell(`The change that you did not wait for did not go through: ${why}`);
+  dialog?.sends(1);
+  try {
+    const answer = await work;
+    const why = refused(answer);
+    if (why === null) tell("The change that you did not wait for went through.");
+    else failed(why);
+    return answer;
+  } catch (error) {
+    failed(messageOf(error));
+    throw error;
+  } finally {
+    dialog?.sends(-1);
+  }
 }
 const LOST =
   "This page does not hear about the request any more. Once everybody approved, do the same again: nobody is asked twice.";
@@ -93,7 +135,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
   const waitsFor = (id: string) => mine.entries().find(([each]) => each === id)?.[1];
   /** What the dialog of a change does now. false: it is not open any more. */
   const inDialog = ({ dialog, reader }: Pending, act: (dialog: AskingDialog) => void) => {
-    if (!dialog || reader || !dialogs.includes(dialog)) return false;
+    if (!dialog || dialog.goesOn || reader || !dialogs.includes(dialog)) return false;
     act(dialog);
     return true;
   };

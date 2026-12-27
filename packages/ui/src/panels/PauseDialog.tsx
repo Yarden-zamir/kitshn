@@ -191,11 +191,7 @@ export function PauseDialog({
       heading={
         mode === "off" ? "Pause kitshn" : mode === "lockdown" ? "kitshn is in lockdown" : "kitshn is paused"
       }
-      footer={
-        <Button disabled={busy} onClick={onClose}>
-          Cancel
-        </Button>
-      }
+      footer={<Button onClick={onClose}>Cancel</Button>}
     >
       <div className="pause-dialog">
         {mode === "off" ? (

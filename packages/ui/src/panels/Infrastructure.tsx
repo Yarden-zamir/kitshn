@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { isIncluded } from "@kitshn/core/client";
 import type { Infrastructure as Inventory, StorageState } from "@kitshn/edge/reads";
+import { dialogSends } from "../lib/map-requests.ts";
 import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -77,10 +78,14 @@ export function Infrastructure({
             }),
           }
         : { method: "GET", cache: "no-store" };
+      const sent = (answer: Promise<Response>) =>
+        change
+          ? dialogSends(answer, ({ ok }) => (ok ? null : "Look at Infrastructure for the reason."))
+          : answer;
       // A focus event must never open a login popup or interrupt the draft.
       const response = background
         ? await fetch(path, { ...init, credentials: "same-origin", redirect: "manual" })
-        : await fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock);
+        : await sent(fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock));
       if (background && protectedRead && (isRedirectResponse(response) || response.status === 401)) {
         setNeedsPasskey(true);
         return;
