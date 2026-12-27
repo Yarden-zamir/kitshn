@@ -1,6 +1,12 @@
 import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/core/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
-import { LOCAL_ROUTE_HEADER, decodeFrame, encodeFrame } from "@kitshn/core/client";
+import {
+  CLIENT_HEADER,
+  CLIENT_VERSION,
+  LOCAL_ROUTE_HEADER,
+  decodeFrame,
+  encodeFrame,
+} from "@kitshn/core/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
@@ -1354,6 +1360,7 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
       "cf-access-client-id": "m1-client",
       "cf-access-client-secret": "m1-secret",
       "x-kitshn-attest": token,
+      "kitshn-client": `cli/${CLIENT_VERSION}`,
     });
     expect(received[0]).toEqual({ type: "forward-head", status: 200, contentType: "text/plain" });
     const text = received
@@ -1379,6 +1386,8 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     });
     expect(s.calls).toHaveLength(1);
     expect(s.calls[0]!.headers.get("x-kitshn-request-id")).toBe("create-room");
+    // The daemon says for the CLI which version calls, so kitshn does not count it as an old one.
+    expect(s.calls[0]!.headers.get(CLIENT_HEADER)).toBe(`cli/${CLIENT_VERSION}`);
   });
 
   it("passes the wish for a direct route on, and an older daemon never gets it", async () => {
@@ -1414,6 +1423,7 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
       "cf-access-client-id": "m1-client",
       "cf-access-client-secret": "m1-secret",
       "x-kitshn-attest": token,
+      "kitshn-client": `cli/${CLIENT_VERSION}`,
     });
   });
 

@@ -21,6 +21,8 @@ import {
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
   REPEAT_HEADER,
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   REQUEST_HEADER,
   externalCapability,
   type CardId,
@@ -758,6 +760,8 @@ class PluginSession {
     }
     const machineToken = {
       ...headers,
+      // The CLI on this computer is the same program.
+      [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
       "CF-Access-Client-Id": identity.clientId,
       "CF-Access-Client-Secret": identity.clientSecret,
     };
