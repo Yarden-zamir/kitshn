@@ -43,7 +43,7 @@ import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
+import { changeDetail, goneNames, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
@@ -260,11 +260,15 @@ function jobs(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
-  const shown = shownGraph(context.graph, context.viewer, context.now);
+  const { sql, graph, viewer, now } = context;
+  const shown = shownGraph(graph, viewer, now);
+  const gone = goneNames(sql, graph, viewer, now, holdsTopRoom(graph, viewer, "change.read", now));
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(shown, job.caller) }];
+      return job === null
+        ? []
+        : [{ ...job, callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller) }];
     }),
   });
 }

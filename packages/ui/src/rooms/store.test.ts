@@ -1,12 +1,12 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { getJson } from "../lib/kernel.ts";
+import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
-import { moveCards, useRooms } from "./store.ts";
+import { moveCards, RELOAD_FAILED, useRooms } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
 
@@ -140,6 +140,23 @@ describe("useRooms", () => {
       await first;
     });
     expect(hook.result.current.snapshot?.admin).toBe(false);
+  });
+
+  it("clears the map once nothing is shared any more, and shows it again with the next load that works", async () => {
+    const { source, hook } = await mountDemo();
+    const load = vi
+      .spyOn(source, "load")
+      .mockRejectedValueOnce(new KernelReadError("/api/state", 403, null, true));
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current).toMatchObject({ snapshot: null, load: { status: "nothing" }, notice: null });
+    // Another failure keeps the last map, as before.
+    load.mockRestore();
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current.load.status).toBe("ready");
+    vi.spyOn(source, "load").mockRejectedValueOnce(new KernelReadError("/api/state", 500));
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current.snapshot).not.toBeNull();
+    expect(hook.result.current.notice).toContain(RELOAD_FAILED);
   });
 
   it("ignores a stale snapshot load failure after a newer load succeeded", async () => {

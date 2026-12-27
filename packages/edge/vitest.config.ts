@@ -38,6 +38,7 @@ const kernelTests = [
   "test/v3-held-tunnel.test.ts",
   "test/v3-copies.test.ts",
   "test/v3-return.test.ts",
+  "test/v3-history-says.test.ts",
 ];
 
 // The first test of a file also waits for the start of its Worker, which took more than 5 s on a slow runner.
