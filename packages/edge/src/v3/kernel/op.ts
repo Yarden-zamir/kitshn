@@ -7,6 +7,7 @@ import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
+import { switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isDeploy, isLocalCall, operationReference, type LocalCall } from "./operation-references.ts";
@@ -1117,9 +1118,9 @@ async function lookFirst(
   // One that is not there answers like one that the caller does not see, and the rule would name it.
   const before = loadGraph(storage.sql);
   if (!before.cards.has(cardId as CardId)) return null;
-  const reads = (graph: Graph) => {
+  const reads = (graph: Graph, passkey = true) => {
     const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
-    return evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now).verdict;
+    return evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now).verdict;
   };
   // Most reads need nobody, and the rest of this costs rows.
   if (reads(before) === "run") return null;
@@ -1128,6 +1129,8 @@ async function lookFirst(
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
+  // Only a login can verify in a request, so without one this read keeps the request of its own.
+  if (!plugins.identityRequest && reads(graph) === "ask" && reads(graph, false) !== "ask") return null;
   // Somebody asked for this read alone before kitshn asked for looks.
   if (reads(graph) === "ask" && ordinaryWaits(storage.sql, caller, { op: name })) return null;
   // Whoever started a Job follows it without any share.
@@ -1135,8 +1138,20 @@ async function lookFirst(
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const data = looksIntoData(name);
   const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
-  const ops = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
-  if (!ops.includes(name)) return null;
+  const all = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
+  if (!all.includes(name)) return null;
+  // One person who can approve this read is enough: what would ask somebody else too gets a request of its own.
+  const asked = (...ops: readonly LookOp[]) =>
+    canonicalJson(
+      combined
+        .readers(
+          caller.memberId,
+          ops.map((op) => ({ ...cardTarget(card.id), level: lookLevel(op), op })),
+        )
+        ?.toSorted() ?? null,
+    );
+  const own = reads(graph) === "ask" ? asked(name) : null;
+  const ops = own === null ? all : all.filter((op) => op === name || asked(name, op) === own);
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
@@ -2285,10 +2300,11 @@ const allowed = (
 export const askedBefore = (sql: SqlStorage, caller: MemberId, op: string, cardId: CardId): boolean =>
   waitsFor(
     sql,
-    "expires_at>? AND +caller=? AND +shape=? AND target=?",
+    "expires_at>? AND +caller=? AND +shape=? AND target=? AND +created_at<?",
     caller,
     op,
     targetKey(cardTarget(cardId)),
+    switchedOnAt(sql),
   );
 
 /** The same for the first deploy of an app, which has no card yet: by its repository, or by its card in the request. */
@@ -2302,17 +2318,19 @@ export const waitsForApp = (
   app === undefined
     ? waitsFor(
         sql,
-        "expires_at>? AND +caller=? AND +shape=? AND instr(spec,?)>0",
+        "expires_at>? AND +caller=? AND +shape=? AND instr(spec,?)>0 AND +created_at<?",
         caller,
         op,
         JSON.stringify(cardId),
+        switchedOnAt(sql),
       )
     : waitsFor(
         sql,
-        "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=?",
+        "+expires_at>? AND +caller=? AND +shape=? AND json_extract(spec,'$.app')=? AND +created_at<?",
         caller,
         op,
         app,
+        switchedOnAt(sql),
       );
 
 /** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. Without `hash`: any for this op. */
@@ -2322,11 +2340,17 @@ export const ordinaryWaits = (
   { op, hash }: { readonly op: string; readonly hash?: string },
 ): boolean =>
   hash === undefined
-    ? waitsFor(sql, "expires_at>? AND +caller=? AND +shape=?", memberId, op)
+    ? waitsFor(
+        sql,
+        "expires_at>? AND +caller=? AND +shape=? AND +created_at<?",
+        memberId,
+        op,
+        switchedOnAt(sql),
+      )
     : waitsFor(sql, "+expires_at>? AND caller=? AND shape=? AND args_hash=?", memberId, op, hash);
 
 /** "+" keeps SQLite from the wrong index: of all that did not expire, or of each old Ask of the caller. */
-const waitsFor = (sql: SqlStorage, which: string, ...of: string[]): boolean =>
+const waitsFor = (sql: SqlStorage, which: string, ...of: (string | number)[]): boolean =>
   sql
     .exec(
       `SELECT 1 FROM asks WHERE state='pending' AND ${which}
@@ -2457,7 +2481,7 @@ export function severalOf(
   const asks = (call: SeveralCall, rule: Rule) => {
     if (rule.verdict === "refuse")
       return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
-    if (rule.verdict !== "ask" || ordinaryWaits(sql, caller, call)) return false;
+    if (rule.verdict !== "ask" || !(login || combined?.()) || ordinaryWaits(sql, caller, call)) return false;
     // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
     const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
     return !!login || evaluateRule(graph, alone, Date.now()).verdict === "ask";

@@ -1581,7 +1581,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               // The one approver lends the rest, so nobody of another share is asked.
               if (verdict === "run") return true;
-              if (gives) return verdict === "ask" && (need === roomNeed || !lends(gives, graph, need, now));
+              if (gives)
+                return (
+                  verdict === "ask" &&
+                  // One person whom the shares ask for both comes before one who lends it.
+                  (new Set(combined.readers(caller.memberId, [roomNeed, need])).size === 1 ||
+                    !lends(gives, graph, need, now))
+                );
               const readers = combined.readers(caller.memberId, [need]);
               return !!readers?.length && !readers.includes(caller.memberId);
             };

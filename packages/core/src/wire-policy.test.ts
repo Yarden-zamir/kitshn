@@ -82,10 +82,10 @@ describe("several shares for each part of a call", () => {
       const app2 = extended("app-" + second, "ci", [approval("bob")]);
       expect(whom(app1, app2, extended("doc", "ci", [approval("bob")], doc))).toEqual(["bob"]);
       expect(whom(app1, app2, extended("doc", "ci", [approval("alice")], doc))).toEqual(["alice"]);
-      // Either of them could. It is the same one for both parts.
+      // Either of them could, and one is asked for both parts.
       const doc1 = extended("doc-" + second, "ci", [approval("alice")], doc);
       const doc2 = extended("doc-" + first, "ci", [approval("bob")], doc);
-      expect(whom(app1, app2, doc1, doc2)).toEqual(["alice"]);
+      expect(whom(app1, app2, doc1, doc2)).toHaveLength(1);
     }
   });
   it("still asks two where nobody can say yes to all", () => {

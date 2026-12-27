@@ -460,7 +460,8 @@ export function gateSeveral(
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
-  const asks = app || call.restartsRun ? repoRunOf(graph, caller) : undefined;
+  // A command starts by itself. For anything else, the run that asked goes on after the approval.
+  const asks = call.run ? undefined : repoRunOf(graph, caller);
   const deployed = app?.cardId ?? (SERVICE_STARTS.includes(op) ? call.requirements[0]!.targetId : undefined);
   if (asks && deployed && newerAsks(sql, deployed, asks))
     throw new OpFailure(

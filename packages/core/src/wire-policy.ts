@@ -2,6 +2,7 @@ import { isApprover, ruleScope } from "./rule-scope.ts";
 import { buildGraph } from "./build.ts";
 import { checkK105 } from "./k105.ts";
 import {
+  targetKey,
   EVERYONE_MEMBER_ID,
   callerLeaves,
   canUsePasskey,
@@ -153,10 +154,14 @@ export function buildWirePolicy(
         }
         if (available) choices.push({ wireId, rows, pending });
       }
+      const targets = [...ids].map((id) => targetKey(graph.wires.get(id)!));
+      const near = ({ wireId }: WirePath) => targets.indexOf(targetKey(graph.wires.get(wireId)!));
       return choices.sort(
         (a, b) =>
           a.pending.length - b.pending.length ||
           a.rows.length - b.rows.length ||
+          // The nearest share comes first, as for a share that asks one person.
+          near(a) - near(b) ||
           (a.wireId < b.wireId ? -1 : a.wireId > b.wireId ? 1 : 0),
       );
     };
@@ -253,24 +258,11 @@ export function buildWirePolicy(
     for (const [need, list] of frozen ? [] : alternatives.entries()) {
       for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true, need)) list.splice(i, 1);
     }
-    // Whoever can say yes to most of the needs comes first in each of them, so one person is asked where one is enough.
-    if (!frozen && alternatives.length > 1) {
-      const whom = (path: WirePath) => path.pending.map(requirementKey).sort().join();
-      const orders = alternatives.map((list) => new Set(list.map(whom)));
-      const reach = (key: string) => orders.filter((keys) => keys.has(key) || keys.has("")).length;
-      for (const list of alternatives)
-        list.sort((a, b) => {
-          const [one, other] = [whom(a), whom(b)];
-          return (
-            a.pending.length - b.pending.length ||
-            reach(other) - reach(one) ||
-            (one < other ? -1 : one > other ? 1 : 0)
-          );
-        });
-    }
     const selected: WirePath[] = [];
     const indices = candidates.map(() => 0);
     let insufficientGrant = false;
+    let best: Exclude<PolicyDecision, { verdict: "refuse" }> | undefined;
+    const fewest = Math.max(...candidates.map((list) => Math.min(...list.map(({ rows }) => rows.length))));
     let fallback: PolicyDecision | undefined;
     let visits = 0;
     while (true) {
@@ -282,7 +274,7 @@ export function buildWirePolicy(
         selected.pop();
         continue;
       }
-      if (++visits > 4096) return fallback ?? { verdict: "refuse", reason: "search-limit" };
+      if (++visits > 4096) return best ?? fallback ?? { verdict: "refuse", reason: "search-limit" };
       indices[depth] = indices[depth]! + 1;
       const prefix = [...selected, path];
       if (prefix.length < candidates.length) {
@@ -293,7 +285,12 @@ export function buildWirePolicy(
       if (!decision || decision === true) continue;
       const selectedKeys = new Set(decision.rows.map(requirementKey));
       const covered: PolicyCall["verified"] = (_, row) => selectedKeys.has(requirementKey(row));
-      if (canGrant(caller, covered)) return decision;
+      if (canGrant(caller, covered)) {
+        // One person who can give everything is enough, also where the first shares would ask two.
+        if (!best || decision.rows.length < best.rows.length) best = decision;
+        if (best.rows.length <= fewest) return best;
+        continue;
+      }
       insufficientGrant = true;
       // A separate holding Wire may need verification even when wire.set itself is direct.
       // Only suggest proofs that together cover the full requested grant.
@@ -322,7 +319,10 @@ export function buildWirePolicy(
         if (!missing.length) return fallback;
       }
     }
-    return fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" };
+    return (
+      best ??
+      fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" }
+    );
   }
   return { evaluate, holds, checkK105: (now: number) => checkK105(graph, now, viable) };
 }
