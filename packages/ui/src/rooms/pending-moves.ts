@@ -117,13 +117,14 @@ export function requestedMoves(
   graph: Graph,
   toAnswer: readonly MovingRequest[],
   mine: readonly MovingRequest[],
+  now: number,
 ): PendingMove[] {
   const own = new Set(mine.map(({ id }) => id));
   const all = [...mine, ...toAnswer.filter(({ id }) => !own.has(id))];
-  return all.flatMap(({ id, target, movesTo, names, caller, rows }): PendingMove[] => {
+  return all.flatMap(({ id, target, movesTo, names, caller, rows, expiresAt }): PendingMove[] => {
     const [kind, ...rest] = target.split(":");
     const [what, to] = [rest.join(":"), movesTo as RoomId | undefined];
-    if (to === undefined) return [];
+    if (to === undefined || expiresAt <= now) return [];
     const path = pathOf(
       graph,
       kind === "card" ? { kind, id: what as CardId, to } : { kind: "folder", id: what as RoomId, to },

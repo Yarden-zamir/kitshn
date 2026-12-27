@@ -202,7 +202,14 @@ describe("answerMove", () => {
 describe("requestedMoves", () => {
   const row = { kind: "approval", label: "Dana", answered: false };
   const request = (id: string, more: object) =>
-    ({ id, caller: "claude", names: { caller: "claude-laptop" }, rows: [row], ...more }) as never;
+    ({
+      id,
+      caller: "claude",
+      names: { caller: "claude-laptop" },
+      rows: [row],
+      expiresAt: NOW + 1,
+      ...more,
+    }) as never;
   const card = request("r1", { target: "card:docs", movesTo: "home-lab" });
 
   it("draws the move of a card and of a Folder, once each, and has no answer of its own", () => {
@@ -211,7 +218,7 @@ describe("requestedMoves", () => {
       movesTo: "sites",
       rows: [row, { ...row, label: "Sam" }],
     });
-    const moves = requestedMoves(graph, [card, folder], [card]);
+    const moves = requestedMoves(graph, [card, folder], [card], NOW);
     expect(moves.map(({ ask, view, mine, from, to }) => [ask.id, view, mine, from.id, to.id])).toEqual([
       ["r1", null, true, "sites", "home-lab"],
       ["r2", null, false, expect.any(String), "sites"],
@@ -226,6 +233,10 @@ describe("requestedMoves", () => {
       request("r5", { target: "card:docs", movesTo: "nope" }),
       request("r6", { target: "card:docs", movesTo: "sites" }),
     ];
-    expect(requestedMoves(graph, others, [])).toEqual([]);
+    expect(requestedMoves(graph, others, [], NOW)).toEqual([]);
+    // Its time is over, for whoever made it and for whoever could answer it.
+    const over = request("r7", { target: "card:docs", movesTo: "home-lab", expiresAt: NOW });
+    expect(requestedMoves(graph, [over], [], NOW)).toEqual([]);
+    expect(requestedMoves(graph, [], [over], NOW)).toEqual([]);
   });
 });
