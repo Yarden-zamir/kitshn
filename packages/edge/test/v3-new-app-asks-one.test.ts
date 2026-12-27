@@ -154,6 +154,27 @@ describe("whom it asks", () => {
     f.changed();
     expect(await asked(f, await app(f))).toEqual(["owner"]);
   });
+  scenario("a service, where another person decides about running things on its machine: both", async (f) => {
+    setUp(f);
+    machines(f, "attic");
+    f.grant("attic", "jo", { id: "jos", ...CARD });
+    f.grant("attic", "bot", { id: "machine", asks: "jo", ...CARD });
+    f.changed();
+    const service = { driver: "service", hostnames: [] };
+    const first = await app(f, service);
+    expect(await asked(f, first)).toEqual(["jo", "kim"]);
+    expect(await f.approve("kim", first.askId)).toEqual({ accepted: true });
+    expect((await app(f, service)).ok).toBe(false);
+    expect(await f.approve("jo", first.askId)).toEqual({ accepted: true });
+    expect(await app(f, service)).toMatchObject({ ok: true, data: { placeId: "attic" } });
+  });
+  scenario("nobody for a service on a machine where the caller may ask for nothing", async (f) => {
+    setUp(f);
+    machines(f, "attic");
+    f.changed();
+    expect(await app(f, { driver: "service", hostnames: [] })).toMatchObject({ error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
+  });
   scenario("nobody for somebody without a share there", async (f) => {
     setUp(f);
     const answer = await app(f, {}, "jo");

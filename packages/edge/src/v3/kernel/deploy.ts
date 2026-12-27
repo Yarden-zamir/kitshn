@@ -1517,7 +1517,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             } as const;
             return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
           };
-          /** Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. */
+          let two = false;
+          /**
+           * Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. `two`:
+           * one person decides about the app, and another about running things on its machine, which nobody can lend.
+           */
           const sole = (requests: DeployRequests) => {
             const verdict = (need: Requirement) =>
               runs(graph, { memberId: caller.memberId }, need, now).verdict;
@@ -1551,18 +1555,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
-              if (who !== null && names(theirs).join() !== who) return [];
+              if (who !== null && names(theirs).join() !== who) {
+                two ||= names(theirs).length > 0;
+                return [];
+              }
               const gaps = all.filter((need) => verdict(need) !== "run" && !theirs.includes(need));
               return [{ placeId, needs: [...all, ...there], who, gaps }];
             });
             return requests.asksOne(caller.memberId, options);
           };
           const one = several && (await asksOne()) ? sole(several) : null;
-          const combined = one
-            ? several
-            : oneIsEnough()
-              ? null
-              : severalFor([...requirements, ...(direct === null ? machines : [])]);
+          const combined =
+            one || two
+              ? several
+              : oneIsEnough()
+                ? null
+                : severalFor([...requirements, ...(direct === null ? machines : [])]);
           const noMachine = () =>
             new PluginError(
               "invalid",
