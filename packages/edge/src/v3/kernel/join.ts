@@ -170,13 +170,28 @@ export function sweep<R extends { readonly expiresAt: number }>(
   now: number,
   drop: (record: R) => boolean = () => false,
 ) {
-  for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
-    "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-    kind,
-  )) {
-    const record = decode(row.blob);
-    if (record.expiresAt <= now || drop(record)) store.deletePluginKv(sql, kind, row.scope_key);
-  }
+  for (const { hash, record } of codeRecords(sql, kind, decode))
+    if (record === null) dropUnread(sql, kind, hash);
+    else if (record.expiresAt <= now || drop(record)) store.deletePluginKv(sql, kind, hash);
+}
+/** The codes of one kind. null: kitshn cannot read it, so it lets nobody in. It must not hold up the others, or a Resume. */
+export const codeRecords = <R>(sql: SqlStorage, kind: string, decode: (blob: ArrayBuffer) => R) =>
+  sql
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      kind,
+    )
+    .toArray()
+    .map(({ scope_key: hash, blob }) => {
+      try {
+        return { hash, record: decode(blob) };
+      } catch {
+        return { hash, record: null };
+      }
+    });
+function dropUnread(sql: SqlStorage, kind: string, hash: string) {
+  console.error(`v3 unused code of the kind ${kind} ended, because kitshn cannot read it`);
+  store.deletePluginKv(sql, kind, hash);
 }
 
 /** A new join code and its SHA-256 hash, made before the op transaction because hashing awaits. */
@@ -247,12 +262,12 @@ function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type,
 
 /** The requests whose codes nobody used yet: of machines, and of phones and desktop apps. */
 export const codeRequests = (sql: SqlStorage): readonly string[] =>
-  codeRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
-/** Ends the unused codes that `ends` names, for good, and returns them. */
+  codeRows(sql).flatMap(({ record }) => (record?.request === undefined ? [] : [record.request]));
+/** Ends the unused codes that `ends` names, for good, and returns them. One that kitshn cannot read ends too. */
 export function endCodes(sql: SqlStorage, now: number, ends: (record: Unused) => boolean): readonly Unused[] {
-  const over = codeRows(sql).filter(({ record }) => ends(record));
+  const over = codeRows(sql).filter(({ record }) => record === null || ends(record));
   for (const { drop } of over) drop(now);
-  return over.map(({ record }) => record);
+  return over.flatMap(({ record }) => record ?? []);
 }
 /** What ends a code, whatever it lets in. */
 type Unused = Pick<
@@ -261,14 +276,17 @@ type Unused = Pick<
 >;
 const codeRows = (
   sql: SqlStorage,
-): readonly { readonly record: Unused; readonly drop: (now: number) => void }[] => [
+): readonly { readonly record: Unused | null; readonly drop: (now: number) => void }[] => [
   ...joinRows(sql).map(({ hash, record }) => ({
     record,
-    drop: (now: number) => dropJoin(sql, hash, record, now),
+    drop: (now: number) => (record ? dropJoin(sql, hash, record, now) : dropUnread(sql, JOIN_KIND, hash)),
   })),
   ...inviteRows(sql).map(({ hash, record }) => ({
-    record: { ...record, createdAt: record.expiresAt - DEVICE_INVITE_TTL_MS },
-    drop: () => store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash),
+    record: record && { ...record, createdAt: record.expiresAt - DEVICE_INVITE_TTL_MS },
+    drop: () =>
+      record
+        ? store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash)
+        : dropUnread(sql, DEVICE_INVITE_KIND, hash),
   })),
 ];
 /** Ends the unused code of this request. Whether there was one. */
@@ -307,23 +325,17 @@ export function codeHolds(
 export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
   usedIn(sql, request)
     ? "used"
-    : codeRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
+    : codeRows(sql).some(({ record }) => record?.request === request && record.expiresAt > now)
       ? "open"
       : "ended";
 
-const joinRows = (sql: SqlStorage) =>
-  sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      JOIN_KIND,
-    )
-    .toArray()
-    .map((row) => ({ hash: row.scope_key, record: decodeJoin(row.blob) }));
+const joinRows = (sql: SqlStorage) => codeRecords(sql, JOIN_KIND, decodeJoin);
 
 /** Drops the join codes that ended and those of `placeId`, so their rows stay few and their service tokens go. */
 function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null) {
   for (const { hash, record } of joinRows(sql))
-    if (record.expiresAt <= now || record.placeId === placeId) dropJoin(sql, hash, record, now);
+    if (record === null) dropUnread(sql, JOIN_KIND, hash);
+    else if (record.expiresAt <= now || record.placeId === placeId) dropJoin(sql, hash, record, now);
 }
 
 /**
@@ -333,17 +345,12 @@ function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null)
 export function nextJoinDue(sql: SqlStorage): number | null {
   const times: number[] = [];
   for (const row of sql.exec<{ plugin_kind: string; blob: ArrayBuffer }>(
-    "SELECT plugin_kind, blob FROM plugin_kv WHERE plugin_kind IN (?, ?, ?)",
-    JOIN_KIND,
+    "SELECT plugin_kind, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
     JOIN_ORPHAN_KIND,
     RETIRED_KIND,
-  )) {
-    if (row.plugin_kind !== JOIN_KIND) times.push(decodeEnding(row.plugin_kind, row.blob).retryAt);
-    else {
-      const record = decodeJoin(row.blob);
-      if (record.token !== undefined) times.push(record.expiresAt);
-    }
-  }
+  ))
+    times.push(decodeEnding(row.plugin_kind, row.blob).retryAt);
+  for (const { record } of joinRows(sql)) if (record?.token !== undefined) times.push(record.expiresAt);
   return times.length === 0 ? null : Math.min(...times);
 }
 
