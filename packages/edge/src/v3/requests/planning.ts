@@ -66,6 +66,8 @@ export type Operation = {
   approversGive?: true;
   /** `PolicyCall.alone` */
   alone?: boolean;
+  /** `PolicyCall.cannotVerify` */
+  cannotVerify?: boolean;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
   /**
@@ -198,6 +200,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements: spec.requirements,
       alone: operation.alone,
+      cannotVerify: operation.cannotVerify,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
       verified: () => false,
@@ -340,8 +343,9 @@ export function index(source: Source, trustVersion: string) {
     gains?: readonly MemberId[],
     /** The share that they would make. */
     gives?: PolicyGrant,
+    cannotVerify?: boolean,
   ) {
-    const decision = probed(caller, requirements, now, gains, gives);
+    const decision = probed(caller, requirements, now, gains, gives, cannotVerify);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -356,6 +360,7 @@ export function index(source: Source, trustVersion: string) {
     now: number,
     gains?: readonly MemberId[],
     gives?: PolicyGrant,
+    cannotVerify?: boolean,
   ) {
     const probe: Locator = {
       id: "",
@@ -374,6 +379,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements,
       gains,
+      cannotVerify,
       ...(gives ? { requestedWire: gives, approversGive: true } : {}),
       verified: no,
       answerVerified: no,
