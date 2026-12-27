@@ -13,6 +13,7 @@ import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
+import { dialogSends } from "../lib/map-requests.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { httpCopies, type CopiesSource } from "./copies.ts";
@@ -459,6 +460,14 @@ class ActRefused extends Error {
 
 /** Sends an action route. Answers its `data`; a refusal throws `ActRefused` with the Worker's message. */
 async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
+  const answered = dialogSends();
+  try {
+    return await sendAct(method, path, body);
+  } finally {
+    answered();
+  }
+}
+async function sendAct(method: "POST" | "DELETE", path: string, body: unknown): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchWithAuthRedirect(

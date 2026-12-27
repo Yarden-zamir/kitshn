@@ -940,6 +940,16 @@ export function App({
   }
 
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  /** The open card, while it is there. */
+  const seenCard = useRef<Card>(undefined);
+  useEffect(() => {
+    if (ready === null) return;
+    const gone = seenCard.current;
+    seenCard.current = card;
+    // Who deletes it here reads after this that an Undo brings it back.
+    if (card === undefined && gone?.id === openCard)
+      store.setNotice(`${cardFace(gone).title} is gone. Somebody deleted it, or you cannot see it any more.`);
+  }, [ready, card, openCard]);
   /** The Health list: its "Fix now" part is the number on the tab. */
   const health = useHealth({
     panels: source.panels,

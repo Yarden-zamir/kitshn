@@ -263,16 +263,13 @@ export function DropDialog({
     <Dialog
       open
       goesOn
-      onClose={() => {
-        if (!sending) onClose();
-      }}
+      busy={sending}
+      onClose={onClose}
       heading={heading}
       className="drop-dialog"
       footer={
         <>
-          <Button onClick={onClose} disabled={sending}>
-            {stuck ? "Close" : "Cancel"}
-          </Button>
+          <Button onClick={onClose}>{stuck ? "Close" : "Cancel"}</Button>
           <Button
             type="submit"
             form={FORM_ID}

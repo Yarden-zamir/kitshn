@@ -1,5 +1,5 @@
 import { planMessage, planReset } from "@kitshn/core/usage";
-import { mapRequestWatcher } from "./map-requests.ts";
+import { dialogSends, mapRequestWatcher } from "./map-requests.ts";
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
 import { identityEnabled } from "./identity-enabled.ts";
@@ -510,10 +510,14 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.checkSession,
   );
 
-/** Posts an op and checks the outer shape of its answer. The page stays until it answers. */
+/**
+ * Posts an op and checks the outer shape of its answer. The page stays until it answers, and the dialog that sent a
+ * change stays open, so nobody misses a refusal or an answer that shows only once.
+ */
 export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   const requestId = opts.requestId ?? crypto.randomUUID();
   const release = holdPage();
+  const answered = hasCommandReceipt(name) ? dialogSends() : undefined;
   try {
     // A read shows its answer where somebody asked for it, so they send it again themselves.
     const watch = hasCommandReceipt(name) && identityEnabled() ? mapRequestWatcher() : undefined;
@@ -564,6 +568,7 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
     }
     throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
   } finally {
+    answered?.();
     release();
   }
 }

@@ -27,6 +27,10 @@ export interface Wait {
   readonly stop: (() => void) | null;
 }
 export interface AskingDialog {
+  /** It shows by itself how a change goes on after its approval. */
+  readonly goesOn: boolean;
+  /** How many of its changes have no answer yet. */
+  readonly sends: (more: 1 | -1) => void;
   /** null: the form is back, because the person has to send it again. */
   readonly show: (wait: Wait | null) => void;
   readonly close: () => void;
@@ -36,6 +40,12 @@ const dialogs: AskingDialog[] = [];
 export function dialogOpens(dialog: AskingDialog): () => void {
   dialogs.push(dialog);
   return () => void dialogs.splice(dialogs.indexOf(dialog), 1);
+}
+/** The open dialog sends a change. It cannot close until the function that this gives back runs. */
+export function dialogSends(): () => void {
+  const dialog = dialogs.at(-1);
+  dialog?.sends(1);
+  return () => dialog?.sends(-1);
 }
 const LOST =
   "This page does not hear about the request any more. Once everybody approved, do the same again: nobody is asked twice.";
@@ -93,7 +103,7 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
   const waitsFor = (id: string) => mine.entries().find(([each]) => each === id)?.[1];
   /** What the dialog of a change does now. false: it is not open any more. */
   const inDialog = ({ dialog, reader }: Pending, act: (dialog: AskingDialog) => void) => {
-    if (!dialog || reader || !dialogs.includes(dialog)) return false;
+    if (!dialog || dialog.goesOn || reader || !dialogs.includes(dialog)) return false;
     act(dialog);
     return true;
   };

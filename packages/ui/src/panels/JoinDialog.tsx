@@ -187,7 +187,11 @@ export function JoinDialog(props: JoinDialogProps) {
           <>
             <Button onClick={onClose}>Cancel</Button>
             <Button type="submit" form={FORM_ID} variant={cutOff ? "danger" : "primary"} disabled={!ready}>
-              {cutOff ? "Cut off and make command" : "Make join command"}
+              {join.status === "sending"
+                ? "Making the command…"
+                : cutOff
+                  ? "Cut off and make command"
+                  : "Make join command"}
             </Button>
           </>
         )

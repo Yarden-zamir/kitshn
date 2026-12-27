@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { isIncluded } from "@kitshn/core/client";
 import type { Infrastructure as Inventory, StorageState } from "@kitshn/edge/reads";
+import { dialogSends } from "../lib/map-requests.ts";
 import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -59,6 +60,7 @@ export function Infrastructure({
     active.current = true;
     setBusy(true);
     setNotice("");
+    const answered = change ? dialogSends() : undefined;
     try {
       if (unlock && renew.current) await promptPasskeyLogin();
       const protectedRead = unlock || openedWithPasskey.current;
@@ -125,6 +127,7 @@ export function Infrastructure({
     } catch {
       setNotice("Could not confirm the result. Check again before retrying.");
     } finally {
+      answered?.();
       active.current = false;
       setBusy(false);
     }

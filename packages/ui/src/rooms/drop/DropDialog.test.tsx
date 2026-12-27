@@ -1,7 +1,7 @@
 import { buildGraph, isZoneCard } from "@kitshn/core/client";
 import { demoGraph } from "../demo.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropFailed } from "./deploy.ts";
@@ -199,6 +199,22 @@ describe("DropDialog", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("stays open while it uploads, whoever wants to close it, and then shows what went wrong", async () => {
+    let fail: (error: Error) => void = () => {};
+    const run = () => new Promise<never>((_, reject) => (fail = reject));
+    const { user, onClose } = setup([choice({ run })]);
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+    act(() => dialog.close());
+    expect(dialog.open).toBe(true);
+    expect(screen.getByRole("button", { name: "Cancel" }).closest("fieldset")!.disabled).toBe(true);
+    await act(async () => fail(new Error("The machine pi is not connected.")));
+    expect(screen.getByRole("alert").textContent).toBe("The machine pi is not connected.");
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => dialog.close());
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("does not deploy again after a failed drop left a card that it could not take back", async () => {

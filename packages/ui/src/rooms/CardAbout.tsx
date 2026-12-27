@@ -12,6 +12,34 @@ import { kernelGate, type GateOptions } from "./impact.ts";
 import type { RoomsStore } from "./store.ts";
 import { useHold } from "../lib/reload.ts";
 
+interface Draft {
+  /** null: untouched, so it follows a change that somebody else makes. */
+  readonly name: string | null;
+  readonly notes: string | null;
+}
+const UNTOUCHED: Draft = { name: null, notes: null };
+/** What somebody typed stays in this tab when they close the card, until they save or reset it. */
+function useDraft(viewer: MemberId, cardId: string) {
+  const key = `kitshn.ui.about.${viewer}.${cardId}`;
+  const [draft, setDraft] = useState<Draft>(() => {
+    try {
+      return { ...UNTOUCHED, ...(JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<Draft>) };
+    } catch {
+      return UNTOUCHED;
+    }
+  });
+  const keep = (next: Draft) => {
+    setDraft(next);
+    try {
+      if (next.name === null && next.notes === null) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      // Blocked storage keeps the draft only while the card is open.
+    }
+  };
+  return [draft, keep] as const;
+}
+
 /** The limit of `card.set_data` (`Notes` of the core ops). */
 const MAX_NOTES = 4000;
 
@@ -25,11 +53,9 @@ export interface CardAboutProps {
 }
 
 export function CardAbout({ card, graph, viewer, now, gateOptions, store }: CardAboutProps) {
-  const [draftName, setName] = useState<string | null>(null);
-  const name = draftName ?? card.name;
-  // null: untouched, so it follows a change that somebody else makes.
-  const [draftNotes, setNotes] = useState<string | null>(null);
-  const notes = draftNotes ?? card.notes;
+  const [draft, setDraft] = useDraft(viewer, card.id);
+  const name = draft.name ?? card.name;
+  const notes = draft.notes ?? card.notes;
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   useHold(name.trim() !== card.name || notes !== card.notes);
@@ -54,10 +80,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
   };
   const nameError = title === "" ? "Give the card a name." : null;
   const ready = Object.keys(changed).length > 0 && nameError === null && !saving;
-  const reset = () => {
-    setName(null);
-    setNotes(null);
-  };
+  const reset = () => setDraft(UNTOUCHED);
   const save = async () => {
     setSaving(true);
     setAlert(null);
@@ -80,14 +103,16 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
         value={name}
         maxLength={CARD_NAME_MAX}
         error={nameError}
-        onChange={({ target }) => setName(target.value === card.name ? null : target.value)}
+        onChange={({ target }) =>
+          setDraft({ ...draft, name: target.value === card.name ? null : target.value })
+        }
       />
       <TextArea
         label="Notes"
         value={notes}
         rows={3}
         placeholder="What this card is for"
-        onChange={(next) => setNotes(next === card.notes ? null : next)}
+        onChange={(next) => setDraft({ ...draft, notes: next === card.notes ? null : next })}
       />
       {notes.length > MAX_NOTES && <span className="field-error">At most {MAX_NOTES} characters.</span>}
       <span className="card-about-actions">

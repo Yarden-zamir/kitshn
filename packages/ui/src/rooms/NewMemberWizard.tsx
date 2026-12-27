@@ -692,9 +692,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         {back("details")}
         {drafts.length > 0 &&
           (createdId !== null && !isDevice ? (
-            <Button disabled={sending !== null} onClick={close}>
-              Close
-            </Button>
+            <Button onClick={close}>Close</Button>
           ) : (
             <Button disabled={sending !== null || paused} onClick={() => void create(false)}>
               Skip access
@@ -720,6 +718,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     <Dialog
       open
       className="member-wizard"
+      busy={sending !== null}
       onClose={close}
       heading={heading}
       headerActions={
