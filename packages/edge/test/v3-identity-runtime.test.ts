@@ -651,14 +651,14 @@ scenario(
 );
 
 scenario(
-  "existing plain Asks remain unmarked and readable through verified dispatch",
+  "a request to one person is marked like one to several, and its caller can read it",
   async ({ sql, login }) => {
     putWire(sql, { ...owner, id: "ask", who: "sam", targetId: "garden", asks: "owner" });
     const sam = await login("sam");
     const pending = await sam.op("room.rename", input);
     expect(pending.status).toBe(202);
     const result = await pending.json<{ askId: string }>();
-    expect(result).not.toHaveProperty("identityRequest");
+    expect(result).toHaveProperty("identityRequest", true);
     expect((await sam.op("ask.read", { askId: result.askId })).status).toBe(200);
   },
 );
@@ -2785,7 +2785,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     };
     expect(await f.call("ask.answer", answer)).toMatchObject({
       ok: false,
-      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
+      error: { code: "refused", message: expect.stringContaining("Answer this request on its page") },
     });
     f.sql.exec("DELETE FROM wires WHERE id='jo'");
     f.share("garden", "jo", [{ kind: "approval", memberId: "sam", self: true }, approval]);
@@ -2854,11 +2854,13 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { askId, identityRequest } = await f.call("card.set_data", { cardId: "app", notes: "one" });
     expect([typeof askId, identityRequest]).toEqual(["string", true]);
     f.sql.exec("DELETE FROM request_parents");
-    expect(await f.call("jobs.list", { cardId: "app" })).toMatchObject({
-      ok: false,
-      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
-    });
-    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+    // One request for a read as well, and the page verifies its caller.
+    for (const _ of [1, 2])
+      expect(await f.call("jobs.list", { cardId: "app" })).toMatchObject({
+        ok: false,
+        identityRequest: true,
+      });
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toHaveLength(1);
   });
 
   cli("asks nobody to verify for a call that a person makes on the spot", async (f) => {

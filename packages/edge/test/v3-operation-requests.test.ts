@@ -402,11 +402,16 @@ test("a verification cannot be discharged by caller.passkey, and people read the
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
 });
-test("a legacy plain approval retains its duration gate", async ({ sql, run, grant, count }) => {
+test("an approval of one person counts once, however long its caller wants it", async ({
+  sql,
+  run,
+  grant,
+  count,
+}) => {
   store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
   const id = pending(await run("sam", {}, { ask: { ...NO_ASK_HINT, requestedDuration: "1h" } }));
-  expect(store.getAsk(sql, id)?.spec).toMatchObject({ requestedDuration: "1h" });
-  expect(count("request_parents")).toBe(0);
+  expect(store.getAsk(sql, id)).toBeNull();
+  expect(count("request_parents")).toBe(1);
 });
 
 test("another default verification time keeps a single approval in combined approvals", async ({
@@ -843,12 +848,9 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
   sql.exec("DELETE FROM wires WHERE id='grant'");
   store.putWire(sql, { ...grant, id: "one", who: "sam", asks: "owner", needsPasskey: false });
   const asked = pending(await change());
-  expect(count(sql, asked)).toBe("pending");
+  action("owner", asked, "approve");
   sql.exec("DELETE FROM card_icons");
-  const answer = { askId: asked, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(
-    await run("owner", { ...untracked, identityRequest: undefined } as never, {}, "ask.answer", answer),
-  ).toMatchObject({ ok: false, error: { message: expect.stringContaining("changed") } });
+  expect(() => action("owner", asked, "approve")).toThrow();
 });
 const count = (sql: SqlStorage, id: string) => store.getAsk(sql, id)?.state;
 
@@ -888,16 +890,18 @@ async function people(f: Awaited<ReturnType<typeof setup>>, count: number) {
   if (count === 1) store.putWire(f.sql, { ...one, asks: "owner" });
   const send = (op: string, args: unknown, requestId?: string) =>
     call(op, args, count === 1 ? "svc" : "sam", requestId);
-  const page = (id: string): readonly string[] =>
-    count === 2
-      ? says(id).effects
-      : JSON.parse(f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", id).one().spec).effects;
+  /** An Undo and a new Room that make shares still ask one person in the old way. */
+  const old = (id: string) =>
+    store.getAsk(f.sql, id)?.spec as { effects: readonly string[]; access: unknown } | undefined;
+  const page = (id: string): readonly string[] => (old(id) ?? says(id)).effects;
   const approveAll = async (id: string) => {
-    if (count === 2) expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
-    else {
+    if (old(id)) {
       const answer = { answer: "approve", duration: "once", targetScope: "card", opScope: "op", askId: id };
       expect(await call("ask.answer", answer, "owner")).toMatchObject({ ok: true });
+      return;
     }
+    expect(yes("owner", id)).toBe(true);
+    if (count === 2) expect(yes("jo", id)).toBe(true);
   };
   const own = async (op: string, args: unknown) => {
     const done = await call(op, args, "owner");
@@ -1066,9 +1070,7 @@ for (const count of [1, 2]) {
     const id = pending(await send("card.set_capability", set({ hostnames: [b, a], address: b })));
     expect(page(id)).toContain(`Address: ${b}, ${a}`);
     expect(page(id).join()).not.toContain("stops answering");
-    expect(
-      JSON.stringify(count === 2 ? says(id) : f.sql.exec("SELECT spec FROM asks WHERE id=?", id).one()),
-    ).toContain(`make ${b} the first address of the card app`);
+    expect(JSON.stringify(says(id))).toContain(`make ${b} the first address of the card app`);
     if (count === 2) expect(says(id).decision.headline).toBe(`Make ${b} the first address of app`);
   });
 
@@ -1348,10 +1350,8 @@ test("one approver gets the same request for a command as several", async (f) =>
     expect(await send()).toMatchObject({ ok: true, data: { kind: "done" } });
   }
   expect([state.started.length, jobs().length, f.count("asks")]).toEqual([2, 2, 0]);
-  // Nobody waits for this one, so its approval starts it, as before. Without combined approvals nothing changes.
   pending(await call({}, "detached"));
-  pending(await call({ detach: false, wait: true }, "off"));
-  expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
+  expect(f.count("asks")).toBe(0);
 });
 
 test("a script shows whole, and its approvals count for exactly this one", async (f) => {

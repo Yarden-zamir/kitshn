@@ -29,9 +29,7 @@ for (const [way, several] of [
     };
     const approve = async (f: Fixture, askId: string | undefined) => {
       if (several) await both(f, askId);
-      // A command has the same page for one approver.
-      else if (getAsk(f.sql, askId as never) === null) await f.approve("jo", askId);
-      else expect(await yes(f, askId)).toMatchObject({ ok: true });
+      else await f.approve("jo", askId);
     };
     const state = async (f: Fixture, askId: string | undefined) => (await read(f, askId)).state;
 
@@ -159,6 +157,8 @@ scenario("an approval for a time gave a share, and that goes on after a Pause", 
   f.grant("kitshn", "jo");
   f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
   f.changed();
+  // Only where combined approvals are off, an approval lasts longer than one call.
+  f.flags.enabled = false;
   const { askId } = await send(f);
   expect(await yes(f, askId, "24h")).toMatchObject({ ok: true });
   await f.op("jo", "pause.set", PAUSE);
@@ -175,19 +175,22 @@ scenario("whoever may do it alone still takes access away during a Pause", async
   expect(await f.op("jo", "member.delete", { memberId: "kim" })).toMatchObject({ ok: true });
 });
 
-/** One open request and one that is approved, of one person and of several. */
+/** One open request and one that is approved, of one person from before combined approvals were on, and of several. */
 async function four(f: Fixture) {
   f.grant("kitshn", "jo");
   f.shareAll([{ id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO }]);
   f.grant("kitshn", "kim", { id: "kims", asks: "jo" });
   f.changed();
   const ids: string[] = [];
-  for (const who of ["bot", "kim"])
+  for (const who of ["bot", "kim"]) {
+    f.flags.enabled = who === "bot";
     for (const name of ["Yard", "Shed"]) {
       const { askId } = await f.op(who, "room.rename", { roomId: "garden", name });
       if (name === "Shed") await (who === "bot" ? both(f, askId) : yes(f, askId));
       ids.push(askId!);
     }
+  }
+  f.flags.enabled = true;
   return ids;
 }
 /** The rows as they are stored, before any reader says more. */

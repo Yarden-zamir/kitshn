@@ -1113,8 +1113,21 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const rule = ruleWith(caller.passkey ?? false);
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
     const missing = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
+    // The approval of a new page also covers its first files, and one for a day its next versions.
+    const covers = () =>
+      page &&
+      id !== undefined &&
+      pageConsent(
+        sql,
+        graph,
+        { memberId: caller.memberId, passkey: caller.passkey ?? false },
+        { cardId, requestId: id, addresses: pageAddresses(hostnames, library), requirements, askable },
+        Date.now(),
+      ) !== null;
     // This request knows no login, so a share that also needs a passkey keeps the request from before.
-    const asks = ruleWith(false).verdict === "ask" && !askedBefore(sql, caller.memberId, OP, cardId);
+    const asks =
+      ruleWith(false).verdict === "ask" && !askedBefore(sql, caller.memberId, OP, cardId) && !covers();
     const combined = rests.size > 0 || missing || asks ? several : null;
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =
@@ -1135,7 +1148,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
       throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
     }
-    const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
     if (library && manifest.files.length > 1)
       throw new PluginError(
         "invalid",

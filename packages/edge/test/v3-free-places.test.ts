@@ -86,10 +86,9 @@ describe("the places of one caller", () => {
     f.grant("kitshn", "jo");
     f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
     f.changed();
-    const full = { ok: false, error: { message: expect.stringContaining("10 pending Asks") } };
-    for (let n = 0; n < 10; n++) expect(await rename(f, "bot", "Name " + n)).toMatchObject(ASKED);
-    expect(await rename(f, "bot", "One more")).toMatchObject(full);
+    for (let n = 0; n < 32; n++) expect(await rename(f, "bot", "Name " + n)).toMatchObject(ASKED);
+    expect(await rename(f, "bot", "One more")).toMatchObject(FULL);
     expect(await pause(f, "bot")).toMatchObject(ASKED);
-    expect(await pause(f, "bot", true)).toMatchObject(full);
+    expect(await pause(f, "bot", true)).toMatchObject(FULL);
   });
 });
