@@ -133,6 +133,7 @@ function states(
 ): readonly State[] {
   const applies = runtime.reconcileEnabled && runtime.cloudflareApiConfigured;
   const { connectedMachines: connected, totalMachines: machines } = runtime;
+  const old = read.status === "ready" ? read.data.oldAddress : null;
   return [
     versionState(runtime.version, read),
     {
@@ -140,7 +141,13 @@ function states(
       icon: "globe",
       tone: "stone",
       name: runtime.host ?? "Unknown address",
+      ...(old && {
+        text: `${old.host} works too. ${old.usedAt === null ? "Nobody has used it since kitshn counts." : `Last used ${ago(old.usedAt, props.now)}.`}`,
+      }),
       facts: [
+        ...(old
+          ? ([["Old address last used", old.usedAt === null ? "never" : fullTime(old.usedAt)]] as const)
+          : []),
         ["Address", runtime.host ?? "unknown"],
         ["Domain", runtime.zone ?? (runtime.host?.endsWith(".workers.dev") ? "No custom domain" : "unknown")],
       ],

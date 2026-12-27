@@ -514,6 +514,21 @@ describe("the GitHub App", () => {
   });
 });
 
+it("names each person who still calls with an old program, for an owner", () => {
+  const found = (oldPrograms: HealthInput["oldPrograms"]) =>
+    only("client_old", healthIssues(input({ oldPrograms: oldPrograms ?? null })));
+  expect(
+    found([
+      { memberId: "gone", program: "cli", at: NOW - HOUR },
+      { memberId: "other", program: "desktop", at: NOW },
+    ]),
+  ).toMatchObject([
+    { when: "later", name: "Old command line of gone", facts: [["Last call", expect.any(String)]] },
+    { when: "later", name: "Old Kitshn Desktop of other", fix: { label: "Get the newest one" } },
+  ]);
+  expect(found(null)).toEqual([]);
+});
+
 describe("the copies of kitshn", () => {
   const DAYS = 24 * HOUR;
   const last = (at: number) => ({ at, bytes: 1, unknown: [] });

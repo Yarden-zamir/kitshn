@@ -35,6 +35,7 @@ Passkeys survive the move, because they belong to the Access team domain. During
 
 ## After
 
-1. Run the bootstrap with `KITSHN_OLD_HOST=none`. The Worker then takes only the new host and its audience tags.
-2. Remove the `kit.` Access applications, the `kit.` custom domain and its DNS record.
-3. Run `node scripts/host-move-check.ts kit.example.com Yarden-zamir` again. It passes.
+1. Look at **Settings → This installation** until nobody uses the old address any more. It says when the last call came.
+2. Run the bootstrap with `KITSHN_OLD_HOST=none`. The Worker then takes only the new host and its audience tags.
+3. Remove the `kit.` Access applications, the `kit.` custom domain and its DNS record.
+4. Run `node scripts/host-move-check.ts kit.example.com Yarden-zamir` again. It passes.

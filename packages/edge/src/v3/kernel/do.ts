@@ -102,6 +102,7 @@ import {
   type Outcome,
   type Requirement,
   REPEAT_HEADER,
+  CLIENT_HEADER,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -611,6 +612,7 @@ import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
 import { lastBackups, newestVersion } from "./installation.ts";
+import { olderProgram, OutdatedCalls } from "./outdated-calls.ts";
 import type { InstallationRead, MachineInfo } from "../shared/reads.ts";
 import {
   cachedMeta,
@@ -3251,6 +3253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected releaseFetch(): typeof fetch {
     return fetch;
   }
+  private readonly outdated = new OutdatedCalls(() => this.ctx.storage.sql);
   private readonly newestVersion = newestVersion(() => this.releaseFetch());
 
   /** The size of the R2 bucket that the last daily measure found (K-1818), or null. */
@@ -5184,6 +5187,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
+  /** During a host move, the one from before. */
+  private oldHost(): string | null {
+    if (this.formerHost === undefined)
+      this.formerHost = this.createConnect()?.hosts[1]?.toLowerCase() ?? null;
+    return this.formerHost;
+  }
+  private formerHost?: string | null;
+
   /** The hosts that no endpoint calls: the admin host of kitshn, and the old one during a host move (K-1209). */
   private reservedEndpointHosts(): readonly string[] {
     const host = this.deployment()?.host ?? null;
@@ -6065,7 +6076,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           : request.headers.has("sec-fetch-site") || request.headers.has("origin") || url.pathname === "/ws"
             ? "browser"
             : "cli";
-    if (identityPath(url.pathname)) {
+    if (forwarded.value.verifier !== "everyone" && url.hostname === this.oldHost())
+      this.outdated.oldAddress(Date.now());
+    const identityCall = identityPath(url.pathname);
+    // A script of somebody's own sends no request ID, and a machine updates itself.
+    if (
+      tag.caller === "cli" &&
+      (identityCall ||
+        (url.pathname.startsWith("/op/") &&
+          request.headers.has(REQUEST_HEADER) &&
+          !isMachineEventOp(url.pathname.slice("/op/".length))))
+    ) {
+      const older = olderProgram(request.headers.get(CLIENT_HEADER));
+      if (older !== null) this.outdated.program(forwarded.value, older, Date.now());
+    }
+    if (identityCall) {
       const runtime = this.identityRuntime();
       if (!runtime) return error(404, "not-found", "Identity is unavailable.");
       const proof = url.pathname.startsWith(PROOF_PREFIX);
@@ -6817,6 +6842,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               copies: this.copies.status(),
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
+              ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
       response.headers.set("cache-control", "no-store");

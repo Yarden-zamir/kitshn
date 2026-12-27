@@ -15,6 +15,8 @@ export KITSHN_SERVER=https://kitshn.example.com
 kitshn login
 ```
 
+Each call says that it comes from the command line, and the version of its calls. It says nothing about your computer. If somebody still uses a command line that is too old, **Health** names them for an owner until three days after their last call.
+
 `kitshn skill show` prints the short agent guide. Add a task name, for example `kitshn skill show machines`. These public reads need no login. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
 
 ### Check the free plan

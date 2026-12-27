@@ -133,6 +133,7 @@ export const META_FATES = {
   history_retention_due: "again",
   operation_usage: "again",
   usage_state: "again",
+  outdated_calls: "again",
   access_seats: "again",
   sign_out_left: "again",
   token_waits: "again",
