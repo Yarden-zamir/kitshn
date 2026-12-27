@@ -940,7 +940,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** null while combined approvals are off. */
   private combined() {
-    const runtime = this.identityRuntime();
+    // Where they never ran, nothing else is read.
+    const runtime = store.identityEnabled(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
