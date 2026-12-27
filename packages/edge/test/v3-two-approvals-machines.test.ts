@@ -5168,14 +5168,14 @@ describe("a service, which runs without a container", () => {
           const env = { SOURCE: "/srv/photos-library" };
           const input = { command: ["./x", env.SOURCE], env, secretKeys: undefined };
           expect((await apply(f, input)).error!.message).toContain(
-            "Pass the secrets of a service only through env",
+            "Let the program read the variable, or a file in the folder of the service.",
           );
         },
       );
       scenario("one approver: a variable with a dash reads what to change, and asks nobody", async (f) => {
         one(f);
         const { error } = await apply(f, { env: { "my-name": "x" }, secretKeys: [] });
-        expect(error!.message).toContain('This one does not: "my-name"');
+        expect(error!.message).toContain('"my-name". Give it another name, with _ in place');
       });
       scenario("apply: the name of an unknown input cannot be a sentence", async (f) => {
         all(f);

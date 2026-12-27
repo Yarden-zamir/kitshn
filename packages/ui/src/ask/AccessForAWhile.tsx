@@ -117,7 +117,7 @@ export function useAccessForAWhile(
   return {
     note: (
       <div className="decision-again">
-        <span className="muted">Asked for the {ordinal(offer.count)} time today.</span>
+        <span className="muted">Asked for the {ordinal(offer.count)} time this week.</span>
         <Button size="sm" disabled={page === "opening"} onClick={() => void open(state)}>
           Give access for a while…
         </Button>

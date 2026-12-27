@@ -128,10 +128,10 @@ function serviceCallProblem(call: ServiceCall): string | null {
   // The page puts the names into a sentence of its own.
   const name = call.variables.find((each) => !ENV_NAME.test(each));
   if (name !== undefined)
-    return `The name of a variable has only letters, digits and _, and starts with no digit. This one does not: ${JSON.stringify(name)}`;
+    return `The name of a variable has only letters, digits and _, and starts with no digit. This one does not: ${JSON.stringify(name)}. Give it another name, with _ in place of any other character.`;
   // The machine refuses it too, but only after the approvals.
   return holdsSecret([...command, folder, ...hostnames, ...gets.map(([, text]) => text)], env, secretKeys)
-    ? "Pass the secrets of a service only through env. Its command and settings would show one to others."
+    ? "Pass the secrets of a service only through env. Its command and settings would show one to others. Let the program read the variable, or a file in the folder of the service."
     : null;
 }
 

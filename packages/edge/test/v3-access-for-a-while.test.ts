@@ -68,7 +68,7 @@ describe("the offer", () => {
     );
     expect(await asksWhom(await rename(f, "one", "api"))).toEqual(["jo", "owner"]);
   });
-  scenario("does not come for another card, another operation, another caller or after a day", async (f) => {
+  scenario("does not come for another card, another operation, another caller or after a week", async (f) => {
     setUp(f);
     f.shareAll([{ id: "kims", targetKind: "room", targetId: "garden", who: "kim", requirements: TWO }]);
     f.changed();
@@ -79,8 +79,12 @@ describe("the offer", () => {
     await none(await rename(f, "three", "api"));
     await none(await f.op("bot", "card.set_tags", { cardId: "app", tags: ["archived"] }));
     await none(await f.op("kim", "card.set_data", { cardId: "app", name: "x" }));
-    f.advance(25 * HOUR);
-    await none(await rename(f, "three"));
+    f.advance(6 * 24 * HOUR);
+    await f.done();
+    const late = await rename(f, "three");
+    expect((await offerOf(f, "jo", late.askId)).offer).toMatchObject({ count: 3 });
+    f.advance(24 * HOUR);
+    await none(await rename(f, "four"));
   });
   scenario("does not come for a denied request, nor for somebody whom nobody asks", async (f) => {
     setUp(f);

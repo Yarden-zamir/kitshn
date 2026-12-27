@@ -95,7 +95,7 @@ it("shares one operation for an hour, and names who still approves", async () =>
     { id: "b", kind: "approval", label: "dana", actions: [], answered: false },
   ];
   const done = show(source, request("compose.restart", { rows }));
-  expect((await screen.findByText(/Asked for the/)).textContent).toBe("Asked for the third time today.");
+  expect((await screen.findByText(/Asked for the/)).textContent).toBe("Asked for the third time this week.");
   await open();
   expect((await screen.findByText(/agent can restart shop until/)).textContent).toContain(
     "as often as needed",
