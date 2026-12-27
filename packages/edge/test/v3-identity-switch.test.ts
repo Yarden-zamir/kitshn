@@ -30,6 +30,7 @@ import {
   putCard,
   putMember,
   putMeta,
+  putPluginKv,
   putRoom,
   getRoom,
   putWire,
@@ -37,7 +38,10 @@ import {
   type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
 import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -952,11 +956,7 @@ scenario(
   },
 );
 
-it.each([
-  // The day approval holds after the login of the approver is old. A one-time approval does not.
-  ["24h", true],
-  ["once", false],
-] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
+it("an approved page brings its first files, also once the approver's login is old, and its next version asks", () =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
     const f = await fixture(object, state);
     await f.turnOn();
@@ -981,7 +981,7 @@ it.each([
           },
           as,
         );
-      const answer = { ...approve(await create()), duration };
+      const answer = approve(await create());
       expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
       const { cardId } = ((await create()) as unknown as { data: { cardId: string } }).data;
       return { cardId, requestId, manifest: dropManifest(siteDrop) };
@@ -994,23 +994,21 @@ it.each([
     const staged = await page("staged");
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const waiting = await page("waiting");
+    const lost = await page("lost");
     f.advance(11 * MINUTE);
     // A release that already runs on its approval goes on.
     expect(await states(staged.requestId)).toEqual(["staging"]);
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const later = { ...staged, requestId: crypto.randomUUID() };
-    for (const input of [waiting, later])
-      expect(await start(input)).toMatchObject(
-        holds ? { ok: true, data: { state: "staging" } } : { ok: false, askId: expect.any(String) },
-      );
-    if (!holds) return;
+    // The approver said yes to exactly these files, with the page.
+    expect(await start(waiting)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect(await start(later)).toMatchObject({ ok: false, askId: expect.any(String) });
     // The approver still has to hold the share.
     f.share(combined([], { id: "sam", who: "sam", level: "view" }, true));
-    expect(await start({ ...staged, requestId: crypto.randomUUID() })).not.toMatchObject({ ok: true });
-  }),
-);
+    expect(await start(lost)).not.toMatchObject({ ok: true });
+  }));
 
-scenario("with two approvals, a deploy to a Site asks, and a new page says why not", async (f) => {
+scenario("with two approvals, a deploy to a Site and a new page ask", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putCard(
@@ -1028,14 +1026,11 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
   const siteDrop: SiteDrop = { requestId: crypto.randomUUID(), source: "folder", hostname: null, files };
   const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
   const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
-  const limit = expect.stringMatching(
-    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to do this\.$/,
-  );
-
   f.share(combined(["owner", "sam"], { level: "control" }));
-  expect(await f.op("card.create", page, as)).toEqual({
+  expect(await f.op("card.create", page, as)).toMatchObject({
     ok: false,
-    error: { code: "refused", message: limit },
+    identityRequest: true,
+    askId: expect.any(String),
   });
   expect(await release("two")).toMatchObject({
     ok: false,
@@ -1043,7 +1038,6 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
     askId: expect.any(String),
   });
   expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
-  // The same share asks for one of the changes that the refusal names.
   expect(await f.op("room.rename", { roomId: "garden", name: "Orchard" }, as)).toMatchObject({
     ok: false,
     askId: expect.any(String),
@@ -2091,3 +2085,109 @@ scenario("a press from before the first start ends with its person, also when th
   expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
   expect([await press.yes(), await press.written()]).toEqual([false, false]);
 });
+
+// T3 Code holds such grants on real installations, for a month at a time.
+for (const approved of [false, true])
+  scenario(
+    `an app that ${approved ? "somebody approved" : "a person connected alone"} before stays connected through the start and "off"`,
+    async (f) => {
+      f.machines.set("box", true);
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putCard(f.sql, place("box"));
+      putMember(f.sql, {
+        id: "studio",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: {},
+      } as never);
+      const capabilities = { "external:studio": {} } as never;
+      putCard(f.sql, card("home", { roomId: "garden", placeId: "box", capabilities }));
+      const exposures = [
+        { cardId: "home", hostname: "studio.example.com", service: { kind: "port", port: 80 } },
+      ];
+      putPluginKv(
+        f.sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/studio",
+        new TextEncoder().encode(JSON.stringify(exposures)).buffer as ArrayBuffer,
+      );
+      putWire(f.sql, {
+        ...admin,
+        id: "sees",
+        who: "sam",
+        targetKind: "card",
+        targetId: "home",
+        level: "view",
+      } as never);
+      const asks = approved ? "owner" : null;
+      putWire(f.sql, { ...admin, id: "sam", who: "sam", targetId: "garden", asks } as never);
+      const app = { memberId: "studio", plugin: { name: "studio", placeId: "box" } };
+      const plugin = async (op: string, input: object): Promise<any> => {
+        const as = {
+          ...app,
+          passkey: false,
+          preview: false,
+          ask: { intent: null, noAsk: false, labels: null },
+        };
+        const { result } = await f.map.op(as as never, op, input);
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.data;
+      };
+      const ref = { connectionId: crypto.randomUUID(), cardId: "home" };
+      const mode = {
+        op: "studio.mcp.full_access",
+        label: "Full access",
+        description: "Runs",
+        level: "control",
+      };
+      await plugin("client.propose", {
+        ...ref,
+        initiatorId: "sam",
+        clientName: "Orbit",
+        redirectHost: "orbit.example",
+        returnHost: "studio.example.com",
+        returnPath: "/continue",
+        modes: [mode],
+      });
+      const choice = { connectionId: ref.connectionId, cardIds: ["home"], op: mode.op, duration: "30d" };
+      const sam = { person: "sam", passkey: false };
+      const { data } = (await f.op("client.preview", choice, sam)) as { data: any };
+      const sent = (await f.op("client.grant", { ...choice, review: data.review }, sam)) as any;
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      if (approved) {
+        const review = (await f.op("client.review", { connectionId: ref.connectionId }, sam)) as {
+          data: any;
+        };
+        const once = { duration: "once", targetScope: "card", opScope: "op" };
+        const yes = { askId: review.data.askId, answer: "approve", ...once };
+        expect(await f.op("ask.answer", yes)).toMatchObject({ ok: true });
+      }
+      const seen = async () => ({
+        status: await plugin("client.status", ref),
+        // What the machine gets, and what `client-grants` of its socket reads there.
+        grants: [...clientGrants(f.sql, loadGraph(f.sql), "box" as never, Date.now()).values()].flat(),
+      });
+      const before = await seen();
+      expect(before.status).toMatchObject({
+        state: "approved",
+        cardIds: ["home"],
+        endsAt: expect.any(Number),
+      });
+      expect(before.grants).toMatchObject([{ connectionId: ref.connectionId, endsAt: before.status.endsAt }]);
+
+      await f.turnOn();
+      expect(await f.status()).toMatchObject({ state: "on" });
+      expect(await seen()).toEqual(before);
+      expect(await f.set(false)).toMatchObject({ ok: true });
+      expect(await f.status()).toMatchObject({ state: "off" });
+      expect(await seen()).toEqual(before);
+      await f.turnOn();
+      expect(await seen()).toEqual(before);
+
+      expect(await plugin("client.disconnect", ref)).toMatchObject({ ok: true });
+      const after = await seen();
+      expect(after.status).toMatchObject({ state: "revoked", cardIds: [], endsAt: null });
+      expect(after.grants).toEqual([]);
+    },
+  );

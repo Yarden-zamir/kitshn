@@ -78,6 +78,7 @@ import type { Reviewed, Found } from "../plugins/contract.ts";
 import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
+import { clientStands } from "./client-grants.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -321,6 +322,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // The app that asks does not wait any more, or what it would get changed.
+      if (!started && spec.client && !clientStands(s.sql, graph, spec.client.id, s.now())) return null;
       // It deletes files, and another version is live now.
       if (!app && versionChanged(s.sql, spec)) return null;
       const gives = requestedGrant(spec);

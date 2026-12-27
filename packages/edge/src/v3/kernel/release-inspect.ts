@@ -25,7 +25,7 @@ import {
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
-import { dropMatches, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
+import { dropMatches, requestOfDrop, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
 
 type Query = { cardId?: CardId; requestId?: string };
 export function inspectReleases(
@@ -42,6 +42,20 @@ export function inspectReleases(
   const endedByPause = (id: AskId) => {
     const ask = getAsk(sql, id);
     return ask !== null && endOf(sql, graph, ask, decodeSpec(ask.spec), Date.now()) === "paused";
+  };
+  /** How the request that makes a page ended, or null while it is open or its approvals still count. */
+  const endOfRequest = (id: string): ReleaseProgress["state"] | "anew" | null => {
+    const [row] = sql
+      .exec<{ closed: string | null; ends: number }>(
+        "SELECT closed, expires_at AS ends FROM request_parents WHERE id=?",
+        id,
+      )
+      .toArray();
+    if (!row || (row.closed === null && row.ends <= Date.now()) || row.closed === "expired") return "expired";
+    if (row.closed === null) return null;
+    if (row.closed === "consumed") return config.combined?.()?.holds(allOf(id)) ? null : "changed";
+    // Something that it rests on changed, or kitshn paused. The same drop asks again.
+    return row.closed === "denied" ? "denied" : row.closed === "stale" ? "anew" : "changed";
   };
   /** `accepted`: a release already runs on this approval (`spendApproval`). */
   function approvalState(
@@ -130,10 +144,13 @@ export function inspectReleases(
       Date.now(),
     );
     // The ordinary rule leaves out the share that this release runs on.
-    const requests = plan?.combinedId ? config.combined?.() : null;
+    const asksSeveral = drop && !row ? requestOfDrop(sql, drop) : null;
+    const requests = plan?.combinedId || asksSeveral ? config.combined?.() : null;
     const holds = !!(row?.current
       ? requests?.readers(member, plan!.requirements)
-      : requests?.holds(allOf(plan!.combinedId!)));
+      : asksSeveral
+        ? requests?.readers(member, [{ ...target, level: "control" }])
+        : requests?.holds(allOf(plan!.combinedId!)));
     if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {
         if (input.requestId)
@@ -158,7 +175,8 @@ export function inspectReleases(
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
     const asked = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
     // Nothing started, so the same call with the same files asks anew.
-    const askId = asked && !row && endedByPause(asked) ? null : asked;
+    const ended = asksSeveral && endOfRequest(asksSeveral);
+    const askId = asked && !row && (endedByPause(asked) || ended === "anew") ? null : asked;
     if (plan?.cancelled) state = "changed";
     else if (row && !row.current && row.state !== "staging" && row.state !== "activating")
       state = "superseded";
@@ -174,7 +192,10 @@ export function inspectReleases(
       startEnds(row.revision) <= Date.now()
     )
       state = "expired";
-    else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
+    else if (askId && !row?.current)
+      state = asksSeveral
+        ? ((ended as typeof state | null) ?? state)
+        : approvalState(askId, state, row !== undefined);
     else if (
       cardId &&
       plan?.consentId &&
@@ -212,7 +233,8 @@ export function inspectReleases(
       requestId,
       revision: row?.revision ?? null,
       state,
-      askId,
+      // The page is there, so nobody waits for its request any more.
+      askId: asksSeveral && cardId ? null : askId,
       source:
         draft?.siteDrop.source ??
         (plan?.repoId ? "workflow" : plan?.placeId === PLACE_EDGE_ID ? "client" : "machine"),

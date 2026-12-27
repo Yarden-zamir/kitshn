@@ -70,7 +70,7 @@ import { filesProblem, EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite }
 import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
-import { releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
+import { releasePrincipal, dropMatches, findDrop, requestOfDrop, type Draft } from "./site-drop.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginCaller } from "../plugins/contract.ts";
 import {
@@ -797,10 +797,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
     const covered = () =>
       askableVerdict(graph, asker, plan.requirements, plan.askable ?? [], now).verdict !== "refuse" ||
-      // Its address is there now, and nobody has to lend it again.
+      // An approver lent the address of a new page. It is there now, and nobody has to lend it again.
       !!config
         .combined?.()
-        ?.readers(caller.memberId, plan.lent ? plan.requirements.slice(0, 1) : plan.requirements);
+        ?.readers(
+          caller.memberId,
+          plan.mapDrop
+            ? plan.requirements.filter(({ targetId }) => targetId === row.card_id)
+            : plan.lent
+              ? plan.requirements.slice(0, 1)
+              : plan.requirements,
+        );
     if (!(row.current ? covered() : holds(plan.combinedId!))) changed();
     return false;
   }
@@ -1033,7 +1040,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       throw new PluginError("passkey", "Confirm with your passkey.");
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
     // The ordinary rule leaves out a share that needs several approvals.
-    const several = (!caller.cause && !caller.preview && !drop && config.combined?.()) || null;
+    const several = (!caller.cause && !caller.preview && config.combined?.()) || null;
+    /** The request that made this page. Its approvals cover these first files too. */
+    const pageRequest = drop && several ? requestOfDrop(sql, drop) : null;
     await several?.prepare();
     // A Card that no share of the caller covers reads like one that does not exist.
     if (control.verdict === "refuse" && !several?.readers(caller.memberId, [need])) throw noCard(cardId);
@@ -1183,9 +1192,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       ruleWith(false).verdict === "ask" &&
       !askedBefore(sql, caller.memberId, OP, cardId) &&
       !covers();
-    const combined = rests.size > 0 || missing || asks ? several : null;
+    const combined = !pageRequest && (rests.size > 0 || missing || asks) ? several : null;
     // One approver of a page who can give its new address too is enough, so nobody of another share is asked.
-    const lent = page && asks && several ? lentBy(graph, caller.memberId, several, need, askable) : [];
+    const lent = page && asks && combined ? lentBy(graph, caller.memberId, combined, need, askable) : [];
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
     const brought =
       // The request of a release knows no login, so nobody can verify in it.
@@ -1337,7 +1346,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const after =
       retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
-      consentId || combined
+      consentId || combined || pageRequest
         ? {}
         : await gateDeployEnsure(
             storage,
@@ -1397,7 +1406,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     plan.approvalId = gateResult.approvalId ?? null;
     if (drop) {
       const current = findDrop(sql, caller.memberId, drop.request_id);
-      if (!current?.draft || (current.ask_id && current.ask_id !== plan.approvalId)) changed();
+      if (!current?.draft || (current.ask_id && current.ask_id !== (pageRequest ?? plan.approvalId)))
+        changed();
     }
     const revision =
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
@@ -1492,7 +1502,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         gated.use(Date.now());
         return begin(gated.id);
       });
-    } else staged = storage.transactionSync(() => begin());
+    } else
+      staged = storage.transactionSync(() => {
+        if (pageRequest && !holds(pageRequest)) changed();
+        return begin(pageRequest);
+      });
     if (staged.revision === revision) {
       const ends =
         plan.approvalId || plan.combinedId || leaves
@@ -1938,7 +1952,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
         throw new PluginError("passkey", "Confirm with your passkey.");
-      if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
+      const covered =
+        verdict.verdict !== "refuse" ||
+        !!config
+          .combined?.()
+          ?.readers(caller.memberId, [{ ...cardTarget(card.id), level: "control", op: OP }]);
+      if (!covered || !dropMatches(graph, drop, draft, key!, card)) changed();
       config.validateHostnames?.(card.id, hostnames, undefined, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
@@ -1950,6 +1969,18 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       if (pending) store.decideAsk(sql, ask.id, "denied");
       else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)
         sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", ask.id);
+      const request = requestOfDrop(sql, drop);
+      // Nothing happens if it is closed already.
+      if (request)
+        config.combined?.()?.takeBack(
+          {
+            memberId: caller.memberId,
+            passkey: caller.passkey ?? false,
+            plugin: null,
+            preview: caller.preview,
+          },
+          request,
+        );
       sql.exec(
         "UPDATE site_drops SET draft=NULL WHERE caller=? AND request_id=?",
         caller.memberId,

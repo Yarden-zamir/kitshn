@@ -36,6 +36,7 @@ import {
   NO_ASK_MESSAGE,
   OpFailure,
   pickApprover,
+  severalOf,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -271,10 +272,22 @@ function stateOf(
   if (c.expiresAt <= now) return "expired";
   if (c.askId) {
     const ask = store.getAsk(sql, c.askId);
-    if (!ask || askState(sql, graph, ask, now) === "expired") return "expired";
+    // One of combined approvals. The next look at it closes one that can connect nothing any more, and the app hears it now.
+    if (!ask)
+      return closedAs(sql, c.askId) ?? (proposalProblem(sql, graph, c, now) === null ? c.state : "expired");
+    if (askState(sql, graph, ask, now) === "expired") return "expired";
     if (ask.state !== "pending") return "denied";
   }
   return c.state;
+}
+
+/** How a request of combined approvals ended without a connection, in the words that the app knows. null: it is open. */
+function closedAs(sql: SqlStorage, id: string): "denied" | "expired" | null {
+  const [row] = sql
+    .exec<{ closed: string | null }>("SELECT closed FROM request_parents WHERE id=?", id)
+    .toArray();
+  if (!row) return "expired";
+  return row.closed === null ? null : ["denied", "cancelled"].includes(row.closed) ? "denied" : "expired";
 }
 
 // The graph identity changes on Wire and Member writes. Only approved connections can enter the lease.
@@ -460,23 +473,29 @@ function decide(
   c: Connection,
   caller: Caller,
   call: Extract<Call, { op: "client.preview" | "client.grant" }>,
+  plugins: PluginRun,
   hash: string,
   now: number,
 ): OpOutcome {
   const { sql } = storage;
   const { input } = call;
-  if (c.state !== "pending" || c.expiresAt <= now || !callback(sql, graph, c))
+  // kitshn sends the stored call after the last approval, for exactly this request.
+  const goesOn = c.state === "waiting" && caller.onlyOn !== undefined && caller.onlyOn === c.askId;
+  if ((c.state !== "pending" && !goesOn) || c.expiresAt <= now || !callback(sql, graph, c))
     throw refused("This request closed. Reload its current status.");
   const mode = c.request.modes.find((m) => m.op === input.op);
   const choices = eligible(graph, c, now);
   if (!mode || input.cardIds.some((id) => !choices.some((t) => t.cardId === id)))
-    throw refused("Choose an available mode and destination.");
+    throw refused(
+      "Choose an available mode and destination. A share that needs several approvals connects no app. An owner can connect it, or somebody whose share asks one person at most.",
+    );
   const window = lifetime[input.duration];
-  const endsAt = window === null ? null : now + window;
+  let endsAt = window === null ? null : now + window;
   const requirements = kernelRequirements(graph, {
     op: "client.grant",
     input: { ...input, review: "" },
   });
+  const chosen = c.selection;
   c.selection = {
     op: mode.op,
     memberId: crypto.randomUUID() as MemberId,
@@ -488,6 +507,12 @@ function decide(
       wireId: crypto.randomUUID() as WireId,
     })),
   };
+  // The people approved these, with this end.
+  if (goesOn && chosen) {
+    if (chosen.labels !== c.selection.labels) throw refused("This connection no longer matches the request.");
+    c.selection = chosen;
+    endsAt = chosen.endsAt;
+  }
   const proposed = wires(c);
   const check = (passkey: boolean) => {
     const verdict = evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now);
@@ -576,6 +601,44 @@ function decide(
         .filter((t) => input.cardIds.includes(t.cardId))
         .map((t) => "Give this connection access to " + showValue(t.name) + "."),
     ].map(line.change);
+    const after = { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } } as const;
+    const client = { id: idOf(c), expiresAt: c.expiresAt, wires: proposed };
+    // A share that needs a passkey besides goes the way from before: the stored call has no login that proved it.
+    const several = needsPasskey ? null : severalOf(sql, "client.grant", graph, caller, plugins);
+    // The request looks at what is chosen, from its first moment (`clientStands`).
+    if (several) save(sql, c);
+    const gated = several?.(
+      {
+        op: "client.grant",
+        text,
+        hash,
+        requirements,
+        lines: [
+          ...lines,
+          line.decides(
+            `The app waits until ${new Date(c.expiresAt).toISOString().slice(11, 16)} UTC. After that, it has to ask again.`,
+          ),
+        ],
+        headline,
+        after,
+        client,
+        starts: { op: "client.grant", input },
+      },
+      verdict,
+    );
+    if (gated?.kind === "ask") {
+      const asked = gated.outcome.result;
+      if (asked.ok || !("askId" in asked)) throw refused("No approval was recorded.");
+      c.state = "waiting";
+      c.askId = asked.askId;
+      save(sql, c);
+      return { result, events: gated.outcome.events };
+    }
+    if (gated) {
+      if (gated.id !== caller.onlyOn) throw refused("This connection no longer matches the request.");
+      gated.use(now);
+      return connect(storage, graph, c, caller, mode.op, now, result);
+    }
     const outcome = createAsk(
       storage,
       graph,
@@ -589,8 +652,8 @@ function decide(
         oneUse: true,
         lines,
         headline,
-        after: { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } },
-        client: { id: idOf(c), expiresAt: c.expiresAt, wires: proposed },
+        after,
+        client,
       },
       now,
     );
@@ -600,13 +663,25 @@ function decide(
     save(sql, c);
     return { result, events: outcome.events };
   }
+  return connect(storage, graph, c, caller, mode.op, now, result);
+}
+
+function connect(
+  { sql }: Storage,
+  graph: Graph,
+  c: Connection,
+  caller: Caller,
+  op: string,
+  now: number,
+  result: OpOutcome["result"],
+): OpOutcome {
   const writer = new Writer(sql);
   apply(sql, graph, c, writer, now);
   commit(
     sql,
     writer,
     caller.memberId,
-    "client.grant " + idOf(c) + " " + mode.op,
+    "client.grant " + idOf(c) + " " + op,
     now,
     null,
     "Withdraw the connection from its access page.",
@@ -620,6 +695,7 @@ function disconnect(
   c: Connection,
   caller: Caller,
   cardId: CardId | null,
+  plugins: PluginRun,
   now: number,
 ): OpOutcome {
   const writer = new Writer(sql);
@@ -629,6 +705,7 @@ function disconnect(
   if (c.state !== "approved" || !selected) {
     if (cardId !== null) throw refused("Cancel the entire pending request.");
     const ask = c.askId && store.getAsk(sql, c.askId);
+    if (c.askId && !ask && closedAs(sql, c.askId) === null) plugins.combined?.()?.end(c.askId);
     const events: OpOutcome["events"] =
       ask && ask.state === "pending" && store.decideAsk(sql, ask.id, "denied")
         ? [
@@ -714,9 +791,17 @@ export function clientOperation(
       events: [],
     };
   if (call.op === "client.preview" || call.op === "client.grant")
-    return decide(storage, graph, c, caller, call, hash, now);
+    return decide(storage, graph, c, caller, call, plugins, hash, now);
   if (call.op === "client.disconnect" || call.op === "client.revoke")
-    return disconnect(sql, graph, c, caller, call.op === "client.revoke" ? call.input.cardId : null, now);
+    return disconnect(
+      sql,
+      graph,
+      c,
+      caller,
+      call.op === "client.revoke" ? call.input.cardId : null,
+      plugins,
+      now,
+    );
   const state = stateOf(sql, graph, c, now);
   const active = state === "approved" ? live(graph, c, now).map((w) => w.targetId as CardId) : [];
   const selection = {
