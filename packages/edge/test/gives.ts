@@ -43,6 +43,8 @@ export interface State {
   readonly logins: ReadonlyMap<string, { readonly in: ReadonlySet<string>; readonly person: boolean }>;
   /** The Sites that `Anyone who signs in` can open. A share of that group does nothing anywhere else. */
   readonly sites: ReadonlySet<string>;
+  /** The machine that runs a card. Whoever may run commands there reaches the card. */
+  readonly machines: ReadonlyMap<string, string>;
   /** A card or Room, and all that it takes shares from. */
   readonly places: ReadonlyMap<string, readonly string[]>;
 }
@@ -67,6 +69,13 @@ export function read(sql: SqlStorage): State {
     wires: recorded,
     sites: new Set(cards.filter(isSite).map(({ id }) => "card:" + id)),
     everyone: new Set(holders(EVERYONE_MEMBER_ID)),
+    machines: new Map(
+      cards.flatMap(({ id, placeId }) =>
+        placeId === null || placeId === "place-edge" || placeId === id
+          ? []
+          : [["card:" + id, "card:" + placeId] as const],
+      ),
+    ),
     logins: new Map([
       // Somebody with a login and no Member.
       [ANYONE, { in: new Set([signedIn]), person: false }] as const,
@@ -117,8 +126,19 @@ function sharesOf(state: State, login: string, place: string): Row[] {
   const who = state.logins.get(login);
   const chain = state.places.get(place);
   if (!who || !chain) return [];
-  return state.wires.filter((wire) => {
-    if (!chain.includes(`${wire.targetKind}:${wire.targetId}`)) return false;
+  const machine = state.places.get(state.machines.get(place) ?? "") ?? [];
+  const commands = ({ level, ops }: Row) =>
+    level === "control" &&
+    (ops === null || ops.some((op) => /^(\*|exec\.(\*|run|ssh.*|forward)|events\.run|app\.run.*)$/.test(op)));
+  // Whoever runs code on the machine reaches all of the card, and not only the operation of their share.
+  const all = state.wires.flatMap((wire) => {
+    const on = `${wire.targetKind}:${wire.targetId}`;
+    if (wire.ops === null || chain.includes(on) || !machine.includes(on) || !commands(wire)) return [wire];
+    return [{ ...wire, ops: ["*"] }];
+  });
+  return all.filter((wire) => {
+    const on = `${wire.targetKind}:${wire.targetId}`;
+    if (!chain.includes(on) && !(machine.includes(on) && commands(wire))) return false;
     if (wire.who === KERNEL_SETS.signedIn.id && !state.sites.has(place)) return false;
     // Only a person verifies, and Everyone is no person.
     const verifies = needsOf(wire).some((row) => row.kind === "verification");
@@ -277,6 +297,15 @@ export const CALLS: Partial<Record<string, (turn: Turn) => object | null>> = {
     placeId: null,
     capabilities: {},
   }),
+  "card.set_place": ({ rng, sql }) => {
+    const all = ids(sql, "cards").map((id) => store.getCard(sql, id)!);
+    const isPlace = (card: store.Card) => card.capabilities["place"] !== undefined;
+    return {
+      cardId: rng.pick(all.filter((card) => !isPlace(card) && card.capabilities["workload"])).id,
+      placeId: rng.pick(all.filter((card) => isPlace(card) && (card.id !== "place-edge" || rng.chance(0.3))))
+        .id,
+    };
+  },
   "card.delete": ({ rng, sql }) => ({ cardId: rng.pick(ids(sql, "cards", "id<>'place-edge'")) }),
   "wire.set": (turn) => {
     if (turn.rng.chance(0.1)) return { wireId: null, who: KERNEL_SETS.signedIn.id, ...opensSite(turn) };
@@ -368,7 +397,6 @@ export const NO_ACCESS: ReadonlySet<string> = new Set([
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",
-  "card.set_place",
   "card.set_capability",
   "card.remove_capability",
   "place.set_ingress",

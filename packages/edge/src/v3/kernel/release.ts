@@ -35,6 +35,8 @@ import {
   workloadIngress,
   previewLink,
   previewOf,
+  type Refusal,
+  refusalSentence,
   roomTarget,
   showValue,
   siteFile,
@@ -101,7 +103,8 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { type DeployRequests, lender, lends } from "./operation-requests.ts";
 import { askState, replacedBy } from "./ask-state.ts";
-import { loadGraph, daemonCaller } from "./graph.ts";
+import { loadGraph, daemonCaller, withPlace } from "./graph.ts";
+import { approversOfGifts, type Giver, moreThanHeld } from "./gives.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -119,6 +122,8 @@ import {
   cardLabel,
   commit,
   askedBefore,
+  behindCode,
+  pickApprover,
   gateDeployEnsure,
   refusal,
   PAUSED_MESSAGE,
@@ -287,6 +292,7 @@ interface ReleaseConfig extends DeployPluginConfig {
   ) => Promise<number>;
 }
 
+const refusedFor = (why: Refusal) => new PluginError("refused", refusalSentence(why));
 function changed(): never {
   throw new PluginError("refused", RELEASE_CHANGED);
 }
@@ -490,6 +496,14 @@ const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirem
         },
         { ...roomTarget(card.roomId), level: "control", op: OP },
       ];
+
+/** Whether the people of the machine get more of the app than anybody behind the move holds. */
+const givesMore = (graph: Graph, card: Card, placeId: CardId, givers: readonly Giver[]) =>
+  moves(card, placeId) &&
+  moreThanHeld(graph, withPlace(graph, card, placeId), givers, false, Date.now()).length > 0;
+/** Whether the app goes to a machine where it is not yet. */
+const moves = (card: Pick<Card, "placeId">, placeId: CardId) =>
+  placeId !== PLACE_EDGE_ID && card.placeId !== placeId;
 
 async function predecessor(
   config: ReleaseConfig,
@@ -894,6 +908,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     }
     return needsProof;
   }
+  /** Whoever sent the release, and whoever approved it. */
+  const behindIt = ({ memberId, passkey = false }: PluginCaller, { approvalId, combinedId }: Plan) =>
+    behindCode(sql, { memberId, passkey }, combinedId ?? approvalId ?? undefined);
   /** The approval that a release started from. undefined: it needed none. */
   const approvalOf = ({ approvalId, consentId }: Plan) => {
     const id = approvalId ?? consentId;
@@ -1210,6 +1227,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       !askedBefore(sql, caller.memberId, OP, cardId) &&
       !covers();
     const combined = !pageRequest && (rests.size > 0 || missing || asks) ? several : null;
+    // Whoever controls the machine reaches the app there. So somebody has to hold that, before any file goes out.
+    const gives = (giver: Giver) =>
+      moves(card, placeId)
+        ? approversOfGifts(graph, withPlace(graph, card, placeId), giver, false, Date.now())
+        : null;
+    const approvers = gives({ memberId: caller.memberId, passkey: caller.passkey ?? false });
+    if (approvers && !combined) {
+      const one = rule.verdict === "ask" ? pickApprover(rule.pending) : null;
+      if (one === null && !gives({ memberId: caller.memberId, passkey: true }))
+        throw new PluginError("passkey", "Confirm with your passkey.");
+      if (one === null || !approvers.enough([one], requirements))
+        throw refusedFor({ reason: one === null ? "gives-more-than-held" : "approvers-hold-less" });
+    }
     // One approver of a page who can give its new address too is enough, so nobody of another share is asked.
     const lent = page && asks && combined ? lentBy(graph, caller.memberId, combined, need, askable) : [];
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
@@ -1492,6 +1522,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         hash,
         requirements: asked,
         deploys: { cardId, lent },
+        ...(approvers ? { approvers } : {}),
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
         ...(brought?.count ? { found: RUNS_STAY } : {}),
@@ -1594,6 +1625,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
+      const givers = behindIt(caller, plan);
+      if (givesMore(fresh.graph, fresh.card, placeId, givers))
+        throw givesMore(
+          fresh.graph,
+          fresh.card,
+          placeId,
+          givers.map((giver) => ({ ...giver, passkey: true })),
+        )
+          ? refusedFor({ reason: "gives-more-than-held" })
+          : new PluginError("passkey", "Confirm with your passkey.");
       if ((manifest.active || leaves) && config.changesTime(card.id))
         throw new PluginError("offline", CHANGES_TIME);
       return {
@@ -1745,7 +1786,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       commit(
         sql,
         writer,
-        caller.memberId,
+        { memberId: caller.memberId, gives: behindIt(caller, plan) },
         summary,
         now,
         null,
@@ -2109,7 +2150,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const row = findRow(cardId as CardId, revision);
       if (!row || row.current) return false;
       const { retire, placeId: to, before } = planOf(row);
-      return retire?.kind === "site" && to === placeId && before === now && holdsFor(row, false, true);
+      if (retire?.kind !== "site" || to !== placeId || before !== now) return false;
+      // Somebody can have got control of the machine since the copy began. It would stay there for a day.
+      const caller = { memberId: row.caller as MemberId, passkey: true } as PluginCaller;
+      return !givesMore(graph, card!, placeId, behindIt(caller, planOf(row))) && holdsFor(row, false, true);
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);

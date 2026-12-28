@@ -241,6 +241,20 @@ export function withMembers(graph: Graph, shown: (member: Member) => Member): Gr
   return copy;
 }
 
+/** The map with this card on another machine, for a move that comes later. It never decides who may call. */
+export function withPlace(graph: Graph, card: Card, placeId: CardId): Graph {
+  const review = reviewGraph(graph);
+  const next = buildGraph({
+    rooms: [...review.rooms.values()],
+    cards: [...review.cards.values()].map((each) => (each.id === card.id ? { ...each, placeId } : each)),
+    members: [...review.members.values()],
+    wires: [...review.wires.values()],
+  });
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(next, recorded);
+  return next;
+}
+
 /** The map with one more login in these groups or accounts, for what a code lets in later. It never decides who may call. */
 export function withLogin(graph: Graph, login: LeafMember, homes: readonly MemberId[]): Graph {
   const review = reviewGraph(graph);

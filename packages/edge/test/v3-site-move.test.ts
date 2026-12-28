@@ -554,6 +554,92 @@ describe("a live Site that gets runsOn", () => {
   });
 });
 
+describe("a machine that somebody else controls", () => {
+  const NO = "You can't give more access than you have. An owner can make this change.";
+  async function shared(name: string) {
+    const site = await live(name, null);
+    const box = await home(name + "-box");
+    box.serves(site.host);
+    const deployer = `${name}-deployer@example.com`;
+    const who = await person(deployer);
+    await wire(site.cardId, who, "control", ["*"]);
+    await wire(box.id, who, "control", ["card.set_place"]);
+    const neighbour = await person(`${name}-neighbour@example.com`);
+    const joins = () => wire(box.id, neighbour, "control");
+    const plan = () => site.plan("Two", [box.id], deployer);
+    return { site, box, deployer, joins, plan };
+  }
+  it("takes no Site from somebody who does not hold all of it, and hears so before any file goes out", async () => {
+    const { site, box, joins, plan } = await shared("mv-shared");
+    await joins();
+    const refused = await plan();
+    expect(refused["error"]?.message, JSON.stringify(refused)).toBe(NO);
+    expect(await releases(site.cardId)).toHaveLength(1);
+    // An owner holds it.
+    await site.confirmed(await planned(site, box), "Two", [box.id]);
+    expect(await site.place()).toBe(box.id);
+  });
+  it("takes none either when somebody gets control of it in the middle", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-later");
+    const staged = await plan();
+    expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(200);
+    await joins();
+    // It hands out nothing more either.
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(403);
+    const answer = await site.activate(staged["data"].revision, "Two", [box.id], deployer);
+    expect(answer["ok"], JSON.stringify(answer)).toBe(false);
+    expect(await site.place()).toBe("place-edge");
+    // The machine never heard that it should take over.
+    expect(box.got.map((each) => each.op)).not.toContain("site.activate_release");
+  });
+  it("asks nobody who holds too little of it themselves", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-weak");
+    const weak = await person("mv-weak-approver@example.com");
+    await wire(site.cardId, weak, "control", ["release.deploy", "site.configure"]);
+    await wire(box.id, weak, "control", ["card.set_place"]);
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE wires SET asks=? WHERE who=(SELECT id FROM members WHERE external_id=?)",
+        weak,
+        deployer,
+      ),
+    );
+    await joins();
+    const answer = await plan();
+    expect(answer["askId"], JSON.stringify(answer)).toBeUndefined();
+    expect(answer["error"]?.message).toContain("do not have all of the access that you want to give");
+  });
+  it("takes one that an owner approved for somebody who holds less", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-approved");
+    const { viewer } = await snapshot();
+    // The share of the deployer asks an owner for everything.
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE wires SET ops=NULL, asks=? WHERE who=(SELECT id FROM members WHERE external_id=?)",
+        viewer,
+        deployer,
+      ),
+    );
+    await joins();
+    const asked = await plan();
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    const once = { duration: "once", targetScope: "card", opScope: "op" };
+    await op("ask.answer", { askId: asked["askId"], answer: "approve", ...once });
+    const start = await plan();
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, data: { state: "staging" } });
+    await vi.waitFor(
+      async () => {
+        const { revision } = start["data"];
+        const answer = await site.activate(revision, "Two", [box.id], deployer);
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+      },
+      { timeout: 8_000, interval: 50 },
+    );
+    expect(await site.place()).toBe(box.id);
+  });
+});
+
 describe("a move that does not finish", () => {
   it("goes on at Cloudflare when the machine is off, says no, or gives another digest, and moves on the next try", async () => {
     const site = await live("mv-fails");
