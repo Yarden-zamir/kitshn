@@ -582,6 +582,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const until = opening(options.openingMs);
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
+    holder: (port, id) => host.portHolder(port, id),
     localService: (cardId) => host.localService(cardId),
     log,
     until,
@@ -1156,7 +1157,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
-      if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
+      // One that stays closed because its port belongs to another card is no failure of the policy.
+      if (lanDoors.list().some((door) => door.problem !== null && !door.held))
+        throw new Error("A LAN door did not open.");
       if (
         process.platform !== "win32" &&
         grants

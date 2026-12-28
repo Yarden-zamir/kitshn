@@ -52,6 +52,31 @@ describe("LAN doors", () => {
     expect(doors.list()).toEqual([]);
   });
 
+  it("opens no door on the port of another card, and opens it once the port is free (K-824)", async () => {
+    const logs: string[] = [];
+    let holder: ReturnType<typeof C> | null = C("notes");
+    const doors = new LanDoors({
+      host: "127.0.0.1",
+      log: (line) => logs.push(line),
+      localService: () => null,
+      holder: (asked, cardId) => (asked === port && cardId === "web" ? holder : null),
+    });
+    onTestFinished(() => doors.stop());
+    const port = await freePort();
+    const wanted = new Map([[C("web"), port]]);
+    for (let twice = 0; twice < 2; twice++) await doors.sync(wanted);
+    expect(doors.list()).toEqual([
+      { cardId: C("web"), port, problem: expect.stringContaining("belongs to notes"), held: true },
+    ]);
+    expect(logs).toHaveLength(1);
+    await expect(ask(port, "x")).rejects.toThrow();
+    holder = null;
+    await doors.sync(wanted);
+    expect(doors.list()).toEqual([{ cardId: C("web"), port, problem: null }]);
+    await doors.sync(new Map());
+    expect(doors.list()).toEqual([]);
+  });
+
   it("shows why a door cannot open, and drops a connection to a card that serves nothing", async () => {
     const taken = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     onTestFinished(() => taken.stop(true));
