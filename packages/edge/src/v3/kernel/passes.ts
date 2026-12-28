@@ -16,6 +16,7 @@ import {
   type SessionGrant,
   capabilityConfig,
   isRecord,
+  steersPrograms,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -110,6 +111,8 @@ const PassContext = Schema.Struct({
   ...SessionGate.fields,
   stores: Schema.Array(Schema.String),
   preview: Schema.Boolean,
+  /** `allowKeys` of `exec.run`. */
+  allowKeys: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PassContext = typeof PassContext.Type;
 
@@ -142,14 +145,24 @@ export interface StoreEnv {
 /**
  * The env of a process from its store values: an Action gets only store keys (A2), and a command's own variables win
  * over store keys of the same name. `secretKeys` names the keys that still hold a store secret, which the job-shim
- * masks in the output (K-1834); a key that the caller set itself is no secret of a store.
+ * masks in the output (K-1834); a key that the caller set itself is no secret of a store. A store sets no variable that
+ * changes how programs start (`steersPrograms`), unless the caller named it in `allowKeys`.
  */
 export function processEnv(
   spec: { readonly kind: "run" | "action"; readonly env: Readonly<Record<string, string>> },
   injected: StoreEnv,
+  allowKeys: readonly string[] = [],
 ): { readonly env: Readonly<Record<string, string>>; readonly secretKeys: readonly string[] } {
   const env = spec.kind === "action" ? actionEnv(injected.values) : { ...injected.values, ...spec.env };
   const own = spec.kind === "action" ? {} : spec.env;
+  const steering = Object.keys(injected.values).find(
+    (key) => steersPrograms(key) && !Object.hasOwn(own, key) && !allowKeys.includes(key),
+  );
+  if (steering !== undefined)
+    throw new OpFailure(
+      "invalid",
+      `The stores give ${steering}, which changes how programs start, so the command did not start. If you want that, run it with --allow ${steering} (allowKeys). Else give the key another name.`,
+    );
   return {
     env,
     secretKeys: injected.secretKeys.filter((key) => Object.hasOwn(env, key) && !Object.hasOwn(own, key)),
@@ -410,7 +423,7 @@ export async function redeemPass(
         { memberId: context.caller as MemberId, preview: context.preview },
         context.stores as CardId[],
       );
-      env = processEnv(spec, injected);
+      env = processEnv(spec, injected, context.allowKeys);
     } catch (storeError) {
       if (storeError instanceof OpFailure || storeError instanceof PluginError)
         return refuse(storeError.message);
@@ -426,7 +439,7 @@ export async function redeemPass(
     if (store.getPass(sql, hash) === null) return false;
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
     // All of the Pass that says who may, so a new part of it cannot get lost here.
-    const { stores: _stores, preview: _preview, ...gate } = context;
+    const { stores: _stores, preview: _preview, allowKeys: _allowKeys, ...gate } = context;
     gate satisfies SessionGate;
     const sessions = sessionsOf(job.progress);
     if (!sessions.some((each) => JSON.stringify(each) === JSON.stringify(gate)))

@@ -41,7 +41,7 @@ On Linux and macOS a command, an Action on the machine itself, a service and an 
 
 Right after a join, a machine is connected some seconds before Cloudflare has its address. `run`, `ssh`, `cp` and every other command that opens a Session then wait up to 30 seconds and say so once on stderr. When a connected machine does not answer for another reason, they wait up to 10 seconds. This wait counts for `--timeout`. Nothing starts twice: kitshn repeats only a connection that no machine answered.
 
-With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
+With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. As with [`vault run`](local-cli.md#keep-secrets-off-your-disk-kitshn-vault), a key that changes how programs start stops the command, unless you name it with `--allow`. Avoid secrets in arguments.
 
 `run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away, and goes on where it stopped. Without `--follow`, a machine that does not answer for 30 seconds ends the command with an error, and you can run it again. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.
 

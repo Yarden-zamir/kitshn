@@ -402,6 +402,7 @@ export async function syncRun(
       argv: wrapped,
       ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
       ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
+      ...(flags.allowKeys.length === 0 ? {} : { allowKeys: flags.allowKeys }),
       ...(flags.notify ? { notify: true } : {}),
       stdin: true,
       key: key.thumbprint,

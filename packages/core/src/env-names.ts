@@ -37,6 +37,10 @@ export function steersPrograms(name: string): boolean {
   return LOADER.test(upper) || !(CREDENTIAL.test(upper) || FACTS.has(upper));
 }
 
+/** For whoever sets such a key. Nothing refuses it. */
+export const steeringKeyNote = (name: string): string =>
+  `${name} changes how programs start. So whatever takes all keys of this store at once will not start with it.`;
+
 /** Why a handler of an event did not start. `store`: the card of the key, when known. */
 export const steeringKeyText = (name: string, store?: string): string =>
   `The key ${name}${store === undefined ? "" : ` of ${store}`} changes how programs start, so this run did not start. Give the key another name and set the variable in the command.`;

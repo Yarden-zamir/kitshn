@@ -810,7 +810,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [1, Infinity],
     passthrough: true,
     usage: [
-      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])",
+      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--allow <KEY>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])",
       "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)",
     ],
     args: ["machine"],
@@ -846,6 +846,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "cwd", value: "dir", completes: "text", about: "the folder on the machine" },
       { name: "env", value: "K=V", completes: "text", multiple: true, about: "an env value (repeat)" },
       SECRETS,
+      {
+        name: "allow",
+        value: "KEY",
+        completes: "text",
+        multiple: true,
+        about: "with --secrets: take this key although it changes how programs start, such as NODE_OPTIONS",
+      },
       DETACH,
       NOTIFY,
       { name: "json", about: "wait on kitshn and print the result, with no stdin" },

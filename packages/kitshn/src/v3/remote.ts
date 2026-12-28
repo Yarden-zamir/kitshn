@@ -820,6 +820,8 @@ export interface RunFlags {
   readonly cwd: string | null;
   readonly env: Readonly<Record<string, string>>;
   readonly secrets: readonly string[];
+  /** Keys of `secrets` that the command takes although they change how programs start. */
+  readonly allowKeys: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
   /** Nobody named it, so a command that waits for approvals runs without it, or not at all if it holds a file. */
@@ -923,6 +925,7 @@ async function runInput(flags: RunFlags) {
     ...(flags.cwd === null ? {} : { cwd: flags.cwd }),
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
+    ...(flags.allowKeys.length === 0 ? {} : { allowKeys: flags.allowKeys }),
     stdin: session && (flags.stdin || file !== null),
     ...(file
       ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }

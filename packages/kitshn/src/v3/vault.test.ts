@@ -382,6 +382,16 @@ describe("kitshn vault get, set and delete", () => {
     expect(ops()[0]?.input).toMatchObject({ value: "two\n\n" });
   });
 
+  it("set says when a key keeps whole-store runs from starting", async () => {
+    const answer = () => run({});
+    expect(await cli(["vault", "set", "personal", "NODE_OPTIONS"], answer, stdin("--trace"))).toBe(EXIT.ok);
+    expect(err.at(-1)).toContain("NODE_OPTIONS changes how programs start");
+    await server?.close();
+    err = [];
+    expect(await cli(["vault", "set", "personal", "GIT_TOKEN"], answer, stdin("x"))).toBe(EXIT.ok);
+    expect(err).toHaveLength(1);
+  });
+
   it("set refuses a value argument, a terminal stdin and an empty stdin, before any store op", async () => {
     const refused: Array<[string[], Partial<CliIo>, string]> = [
       [["vault", "set", "personal", "TOKEN", "s3cret"], stdin("x"), "takes no value argument"],

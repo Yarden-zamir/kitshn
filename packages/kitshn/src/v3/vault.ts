@@ -4,7 +4,7 @@
 // to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is unreachable; `set` and `delete`
 // drop that copy.
 import { isUnreachable } from "./client.ts";
-import { createSecretByteScrubber, secretValuesOf, steersPrograms } from "@kitshn/core";
+import { createSecretByteScrubber, secretValuesOf, steeringKeyNote, steersPrograms } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { Readable } from "node:stream";
@@ -320,6 +320,7 @@ export async function vault(
       await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
       remote.io.err(`kitshn: set ${name} in ${nameWithId(title, cardId)}.`);
+      if (steersPrograms(name)) remote.io.err(steeringKeyNote(name));
       return EXIT.ok;
     }
     case "delete": {
