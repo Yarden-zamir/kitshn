@@ -494,9 +494,12 @@ export const kernelOps = {
       targets: Schema.Array(Schema.Struct({ cardId: CardId, name: Schema.String, local: Schema.Boolean })),
       state: Schema.Literals([...ClientStates, "waiting"]),
       expiresAt: Time,
+      /** Where the app goes on: while its time lasts, and unless it gave up itself. */
       returnUrl: Schema.NullOr(Schema.String),
       askId: Schema.NullOr(AskId),
       paused: Schema.Boolean,
+      /** Who ended a denied request, if it was the person who asked or the app itself. Missing: somebody else said no. */
+      endedBy: Schema.optionalKey(Schema.Literals(["you", "app"])),
     }),
   }),
   "client.preview": defineOp({
