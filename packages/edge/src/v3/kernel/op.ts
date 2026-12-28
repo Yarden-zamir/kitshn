@@ -9,7 +9,8 @@ import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
-import { askPerson, isPerson } from "./person-gate.ts";
+import { type ChangedBy, type Gift, type Giver, approversOfGifts, moreThanHeld, OWN_RULES } from "./gives.ts";
+import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
 import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
@@ -280,6 +281,7 @@ import {
   type Classified,
   proposedEffects,
   COMPARES_MAP,
+  giftLines,
   type Proposal,
   fingerprint,
   readsAsk,
@@ -346,7 +348,14 @@ import { keepApprovals } from "./ask-keep.ts";
 import { endOpen, TURNED_OFF } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
-import { approversOf as whoApproved, endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
+import {
+  approversOf as whoApproved,
+  endStanding,
+  giversOf,
+  holdsNeed,
+  standingBy,
+  type Approved,
+} from "./standing.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -458,6 +467,7 @@ import {
   endCodes,
   newJoinCode,
   storeJoin,
+  withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -550,6 +560,8 @@ export interface Caller {
   readonly subscriber?: true;
   /** `PluginCaller.ownRepoId`. */
   readonly ownRepoId?: string;
+  /** What this call gives beyond what its caller holds, so an owner decides. `dispatch` found it at the first try. */
+  readonly over?: readonly Gift[];
 }
 
 /** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
@@ -586,6 +598,7 @@ const NARROWER = {
   subscriber: true,
   ownRepoId: true,
   from: false,
+  over: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -905,6 +918,12 @@ export class OpFailure extends Error {
   ) {
     super(message);
     this.code = code;
+  }
+}
+/** Somebody gives more than they hold. `dispatch` then asks an owner, where the call can ask. */
+export class MoreThanHeld extends OpFailure {
+  constructor(readonly gifts: readonly Gift[]) {
+    super("refused", refusalSentence({ reason: "gives-more-than-held" }));
   }
 }
 type Verifying = SeveralCall | readonly Requirement[] | "in person";
@@ -1396,6 +1415,14 @@ async function dispatch(
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
     if (error instanceof AskPendingSignal) return error.outcome;
+    // Everything of the first try is taken back. An owner can say yes to it.
+    if (
+      error instanceof MoreThanHeld &&
+      !caller.over &&
+      !notInPerson(caller) &&
+      caller.memberId !== EVERYONE_MEMBER_ID
+    )
+      return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
@@ -2037,7 +2064,13 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null, request: string | null = null, run = call): OpOutcome => {
+  const write = (
+    used: store.Ask | null,
+    request: string | null = null,
+    run = call,
+    /** It is taken back again. Whoever gives too much by it is asked about, and not refused. */
+    trial = false,
+  ): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
@@ -2066,6 +2099,7 @@ async function run(
       planned,
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
+      trial ? null : behind(sql, caller, used?.id ?? request),
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
@@ -2095,14 +2129,24 @@ async function run(
     !!pageShare?.requirements ||
     (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
+  let left: Graph | null = null;
   const attempt =
     isLocalCall(call) && !draft
       ? () =>
-          tryOut(storage, () => {
+          (left ??= tryOut(storage, () => {
             check(true);
-            return write(null, null, untaken(graph, caller, call, now));
-          })
+            return write(null, null, untaken(graph, caller, call, now), true);
+          }))
       : undefined;
+  /** The map as this leaves it, or null where it cannot work. The call itself says why, once its caller may know. */
+  const tried = () => {
+    try {
+      return attempt?.() ?? null;
+    } catch (error) {
+      if (error instanceof OpFailure) return null;
+      throw error;
+    }
+  };
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
@@ -2110,19 +2154,20 @@ async function run(
     ...request,
     ...(oneOnly ? { oneOnly } : {}),
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    ...(attempt && givesAccess(call.op)
+      ? { makes: { map: tried, back: undoes !== null, written: true as const } }
+      : {}),
+    ...(call.op === "machine.join" && call.input.placeId === undefined
+      ? { makes: { map: () => withMachine(graph, call.input.name) } }
+      : {}),
     ...(undoes ? { undoes } : {}),
     ...(people.length > 0 && attempt
       ? {
           subjects: people.map(({ id }) => id),
           lines: tokensBack(sql, graph, people),
           gains: () => {
-            try {
-              return undoGains(graph, attempt(), now);
-            } catch (error) {
-              // The call itself says why it cannot work, once its caller may know.
-              if (error instanceof OpFailure) return [];
-              throw error;
-            }
+            const next = tried();
+            return next === null ? [] : undoGains(graph, next, now);
           },
         }
       : {}),
@@ -2930,6 +2975,11 @@ function decideCall(
     joins?: () => readonly MemberId[];
     /** Who gets more by it, so they do not approve it. */
     gains?: () => readonly MemberId[];
+    /**
+     * The map as this call leaves it, or makes it later. `written`: `commit` checks it too, so a call that runs at once
+     * tries nothing out before.
+     */
+    makes?: { readonly map: () => Graph | null; readonly back?: boolean; readonly written?: true };
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
@@ -3047,15 +3097,42 @@ function decideCall(
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
   // Nobody is asked for what runs at once.
-  const gains = bare.verdict === "run" ? [] : (call.gains?.() ?? []);
+  const { makes } = call;
+  const giver = { memberId: caller.memberId, passkey: caller.passkey };
+  const back = makes?.back === true;
+  if (makes && !caller.over && bare.verdict === "run" && (!makes.written || command?.asked)) {
+    const next = makes.map();
+    if (next) giveNoMore(graph, next, [giver], back, now);
+  }
+  // The same call again, while its request is open, tries nothing out here either (`createAsk`).
+  const open =
+    makes && !caller.over && bare.verdict === "ask"
+      ? standingAsk(storage.sql, graph, caller, call, bare, now)
+      : null;
+  const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
+  const approvers = next && approversOfGifts(graph, next, giver, back, now);
+  // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
+  const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  const gains =
+    bare.verdict === "run"
+      ? []
+      : ((open?.gains as readonly MemberId[] | undefined) ?? [...(call.gains?.() ?? []), ...less]);
   const rule =
     gains.length === 0
       ? bare
       : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, gains);
-  const verifies = passkeyRuns(graph, asker.caller, rule, call, now);
+  if (next && less.length > 0 && bare.verdict === "ask" && rule.verdict === "refuse")
+    giveNoMore(graph, next, [giver], back, now);
+  /** The caller may do it, or ask for it, and gives too much by it. */
+  const owner =
+    (caller.over || open?.owner) && bare.verdict !== "refuse"
+      ? askOwner(graph, call.requirements, now)
+      : null;
+  if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
+  const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
-  const asked = personAsks ? askPerson(graph, call.requirements, now) : rule;
+  const asked = owner ?? (personAsks ? askPerson(graph, call.requirements, now) : rule);
   const gated =
     asked.verdict === "run" || verifies
       ? null
@@ -3064,13 +3141,16 @@ function decideCall(
             ...call,
             personPasskey: false,
             gaining: gains,
-            ...(personAsks ? { asksOwner: true as const } : {}),
+            ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
+            ...(personAsks || owner ? { asksOwner: true as const } : {}),
+            ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           asked,
         );
   if (gated) return gated;
-  if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
+  if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
+    throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
   if (noOne) throw noOne;
   // Each read asks with `card.look` (`lookFirst`), so what comes here is not part of it.
@@ -3085,10 +3165,11 @@ function decideCall(
     !ordinaryWaits(storage.sql, caller, { op: call.op })
   )
     throw refused({ reason: caller.siteButton ? "look-by-button" : "nothing-to-look-at" });
-  if (rule.verdict === "refuse") {
+  const ruled = owner ?? rule;
+  if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
-    const refused = refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
+    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
@@ -3108,7 +3189,7 @@ function decideCall(
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
-  const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
+  const verdict = personAsks ? askPerson(graph, call.requirements, now) : ruled;
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
     command?.requireExactAsk(undefined);
@@ -3149,12 +3230,31 @@ function decideCall(
     storage,
     graph,
     caller,
-    { ...call, needsPerson, personAsks, review },
+    { ...call, gains: () => gains, needsPerson, personAsks, byOwner: owner !== null, review },
     verdict,
     paused,
     now,
     command,
   );
+}
+
+/** What the open request of exactly this call says, where an answer of it still leads to the call. */
+function standingAsk(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  call: { readonly op: string; readonly hash: string },
+  verdict: AskVerdict,
+  now: number,
+): AskSpec | null {
+  const target = targetKey(verdict.pending[0]!.requirement);
+  const found = store.findPendingAsk(
+    sql,
+    { caller: caller.memberId, shape: call.op, target, argsHash: call.hash },
+    now,
+  );
+  const spec = found && decodeSpec(found.spec);
+  return spec && endOf(sql, graph, found, spec, now, true) === null ? spec : null;
 }
 
 /** The Ask of one person, or the approval that the call can use. `ended`: the one whose page no longer fits. */
@@ -3165,6 +3265,7 @@ function askOne(
   call: Parameters<typeof gate>[3] & {
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
+    readonly byOwner: boolean;
     readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
@@ -3249,6 +3350,7 @@ function askOne(
         ...(call.gains ? { gaining: call.gains() } : {}),
         personPasskey: needsPerson,
         personAsks,
+        ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
         ...(sources === undefined ? {} : { sources }),
@@ -3727,6 +3829,7 @@ async function runPrepared(
               : {}),
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
+            ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
@@ -4249,6 +4352,7 @@ export interface Describing {
   lasting?: true;
   personPasskey?: boolean;
   personAsks?: boolean;
+  owner?: true;
   after: Aftermath;
   /** Only redacted, server-computed effects. Never forward caller-provided text here. */
   lines?: readonly AskLine[];
@@ -4396,6 +4500,7 @@ export function describeAsk(
     ...(ask.lasting ? { lasting: true } : {}),
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.personAsks ? { personAsks: true } : {}),
+    ...(ask.owner ? { owner: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
     ...(release ? { release } : {}),
@@ -4459,7 +4564,7 @@ export function describeAsk(
               : shownGraph(next, readers, now)),
           allSee(graph, readers, now),
           approver === null,
-          next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,
+          saidBefore(caller.over, next && op === "change.undo" ? saysInRed(graph, next, now) : undefined),
         ));
   // Whoever does not read History keeps the plain title.
   const undoes =
@@ -4470,6 +4575,7 @@ export function describeAsk(
       : null;
   const lines = [
     ...(ask.lead ?? []),
+    ...(caller.over ? giftLines(graph, finished ?? graph, caller.over, caller.memberId, names) : []),
     ...(words !== null && words.text.length > 60 ? [line.detail(said`The change: ${words}`.text)] : []),
     ...(undoes
       ? [line.change(said`${nameOf(shown, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
@@ -4528,6 +4634,13 @@ export function describeAsk(
       : {}),
   };
 }
+/** Whether the lines about what the caller does not hold name this already. What opens to Everyone always has its own. */
+const saidBefore =
+  (over: readonly Gift[] = [], red: (grant: Grant) => boolean = () => false) =>
+  (grant: Grant): boolean =>
+    red(grant) ||
+    (grant.leafId !== EVERYONE_MEMBER_ID &&
+      over.some(({ wire, to }) => wire.id === grant.source.wireId && to.includes(grant.leafId)));
 /** What Undo sets back besides places and shares, in the words of the calls that would set it. */
 function settingsBack(before: Graph, after: Graph, names: AskNames): readonly AskLine[] {
   const same = (one: unknown, other: unknown) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
@@ -5260,8 +5373,15 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
     requestedGrant(spec),
     spec.gains as readonly MemberId[] | undefined,
   );
-  const verdict =
-    spec.personAsks && rule.verdict === "run"
+  const asker = { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
+  /** They may still do it, whoever of their approvers gives too little. */
+  const may = () =>
+    askableVerdict(graph, asker, spec.requirements, spec.askable ?? [], now).verdict !== "refuse";
+  const verdict = spec.owner
+    ? may()
+      ? askOwner(graph, spec.requirements, now)
+      : rule
+    : spec.personAsks && rule.verdict === "run"
       ? askPerson(graph, spec.requirements, now)
       : spec.newApp && rule.verdict === "refuse"
         ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
@@ -5855,7 +5975,7 @@ async function answer(
       commit(
         sql,
         writer,
-        caller.memberId,
+        { memberId: caller.memberId, gives: "ask.answer" },
         `ask.answer ${askId} ${input.duration}`,
         now,
         null,
@@ -6346,6 +6466,7 @@ function undo(
   changeId: ChangeId,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
+  givers: readonly Giver[] | null,
 ) {
   const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
@@ -6409,8 +6530,35 @@ function undo(
     throw cannot(
       `nobody could give every approval of the Wires ${lost.join(", ")}. Change their approvers or the Members of those approvers first.`,
     );
-  return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
+  const by = { memberId: caller, gives: givers };
+  return { changeId: commit(sql, writer, by, `change.undo ${changeId}`, now, change.id) };
 }
+
+/**
+ * Who stands behind a call, or a code that lets somebody in later: its caller, and whoever approved the request that it
+ * runs on, with the passkeys that they proved for it.
+ */
+export const behindCode = (sql: SqlStorage, caller: Giver, request: string | undefined): readonly Giver[] => {
+  if (request === undefined) return [caller];
+  const ask = store.getAsk(sql, request);
+  const answer = ask && decodeSpec(ask.spec).answer;
+  if (!ask) return giversOf(sql, request, caller);
+  return answer ? [caller, { memberId: answer.by as MemberId, passkey: answer.passkey === true }] : [caller];
+};
+const behind = (sql: SqlStorage, { memberId, passkey }: Caller, request: string | null) =>
+  behindCode(sql, { memberId, passkey }, request ?? undefined);
+/** Throws where a change gives more than anybody behind it holds. */
+function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back: boolean, now: number): void {
+  const gifts = moreThanHeld(before, after, givers, back, now);
+  if (gifts.length === 0) return;
+  const proved = givers.map((giver) => ({ ...giver, passkey: true }));
+  if (moreThanHeld(before, after, proved, back, now).length === 0)
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new MoreThanHeld(gifts);
+}
+/** The changes that can give somebody access. `commit` checks every change, so this only finds the right approver sooner. */
+const givesAccess = (op: string) =>
+  (COMPARES_MAP.has(op) || op === "member.set") && !Object.hasOwn(OWN_RULES, op);
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
@@ -6421,7 +6569,8 @@ function undo(
 export function commit(
   sql: SqlStorage,
   writer: Writer,
-  caller: MemberId,
+  /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
+  by: MemberId | ChangedBy,
   summary: string,
   now: number,
   undoes: number | null,
@@ -6429,6 +6578,8 @@ export function commit(
   /** The app whose connection this change makes (`checkOAuthChanges`). */
   connects?: MemberId,
 ): ChangeId {
+  const { memberId: caller, gives } =
+    typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
@@ -6436,6 +6587,8 @@ export function commit(
     const k105 = checkK105(each, now);
     if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
   }
+  if (writer.before && gives !== null && typeof gives !== "string")
+    giveNoMore(writer.before, graph, gives, undoes !== null, now);
   endAppsOfMovedLogins(sql, writer, caller, now);
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
@@ -6775,13 +6928,16 @@ function execute(
   /** What `writeShare` needs of the installation. */
   installation: { readonly host: string | null; readonly key: Uint8Array },
   approvalId?: AskId,
+  /** Who stands behind what it gives. null: a trial. */
+  givers: readonly Giver[] | null = [callerSession],
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
   const done = (summary: string) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-    return commit(sql, writer, caller, summary, now, null);
+    const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
+    return commit(sql, writer, { memberId: caller, gives }, summary, now, null);
   };
   switch (call.op) {
     case "organize.createRoomAndMove": {
@@ -7138,7 +7294,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
+      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor, givers);
     case "client.propose":
     case "client.status":
     case "client.disconnect":

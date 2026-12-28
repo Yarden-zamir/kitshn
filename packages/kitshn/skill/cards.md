@@ -48,6 +48,21 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+### You can give only what you have
+
+A share gives no more than you hold there yourself: not a higher level, not more operations, and no later end. If yours asks for a passkey or an approval, so does the one you give, unless you just confirmed with that passkey.
+
+The same holds for every other change that gives access:
+
+- **Move a Card or Room** to a Room that other people reach.
+- **Undo** a change that took access away.
+- **Change people:** add somebody to a group or an account, or give a Member another login.
+- **Let a device or a machine in,** which then gets what its group has.
+
+If you may make the change but do not hold what it gives, kitshn asks one owner. They read who gets what, and their yes counts for this one change. An Undo asks as a whole. An event, a Site button or a pull request run cannot ask, so kitshn refuses there. Whoever controls all of kitshn for good is never asked.
+
+An agent with every operation (`*`) on all of kitshn holds operations and not the full level. So it asks when it moves a Card into a Room that is shared with a person. It asks nobody when it makes a new Card there.
+
 ### When a public page closes
 
 Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.

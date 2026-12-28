@@ -1834,7 +1834,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
+            commit(
+              sql,
+              writer,
+              { memberId: caller.memberId, gives: "deploy.ensure_card" },
+              `${ENSURE_OP} ${cardId}`,
+              writeTime,
+              null,
+            );
             if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
             return placed;
           };
@@ -2409,7 +2416,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             commit(
               sql,
               writer,
-              context.caller.memberId,
+              { memberId: context.caller.memberId, gives: "deploy.preview_ensure" },
               `deploy.preview_ensure ${previewId}`,
               context.now,
               null,

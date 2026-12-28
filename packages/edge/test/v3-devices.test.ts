@@ -94,7 +94,7 @@ const call = (object: string, who: Identity | null, path: string, init: RequestI
       ...init,
       headers: {
         [TEST_OBJECT_HEADER]: object,
-        ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
+        ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...who }) }),
         ...Object.fromEntries(new Headers(init.headers)),
       },
     }),
@@ -160,6 +160,42 @@ describe("device invites (K-1601)", () => {
     );
     expect(rows.map((row) => row.key)).toEqual([await sha256Hex(made.code)]);
     expect(rows[0]?.text).not.toContain(made.code);
+  });
+
+  it("lets no device into a group that got more than whoever made the invite holds", async () => {
+    const object = await seed();
+    const holds = { targetId: KITSHN_ROOM_ID, who: "bob", level: "control", ops: ["device.invite"] } as const;
+    await inDb(object, (sql) => putWire(sql, wire("w-bob", holds)));
+    const code = async () => {
+      const made = await op(object, bob, "device.invite", { name: "Pixel", memberSetId: "guests" });
+      expect(made.status, JSON.stringify(made.body)).toBe(200);
+      return made.body.data!["code"] as string;
+    };
+    const [first, second] = [await code(), await code()];
+    expect((await redeem(object, { code: first })).status).toBe(200);
+    await inDb(object, (sql) => putWire(sql, wire("w-guests", { who: "guests" })));
+    const late = await redeem(object, { code: second });
+    expect([late.status, late.body["error"]]).toEqual([410, "This invite ended. Ask for a new one."]);
+  });
+
+  it("remembers whether whoever made the invite used their passkey", async () => {
+    const object = await seed();
+    const all = { targetId: KITSHN_ROOM_ID, who: "bob", level: "control" } as const;
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob", { ...all, ops: ["device.invite"] }));
+      putWire(sql, wire("w-bob-all", { ...all, needsPasskey: true }));
+    });
+    const code = async (passkey: boolean) => {
+      const invite = { name: "Pixel", memberSetId: "guests" };
+      const who = passkey ? { ...bob, passkeyApp: true } : bob;
+      const made = await op(object, who, (passkey ? "passkey/" : "") + "device.invite", invite);
+      expect(made.status, JSON.stringify(made.body)).toBe(200);
+      return made.body.data!["code"] as string;
+    };
+    const [without, proved] = [await code(false), await code(true)];
+    await inDb(object, (sql) => putWire(sql, wire("w-guests", { who: "guests" })));
+    expect((await redeem(object, { code: without })).status).toBe(410);
+    expect((await redeem(object, { code: proved })).status).toBe(200);
   });
 
   it("refuses an invite from a caller without control on admin, and a bad Member set", async () => {

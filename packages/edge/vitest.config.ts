@@ -108,6 +108,8 @@ export default defineConfig({
                 ACCESS_AGENT_AUD: "agent-aud",
                 DEV_IDENTITY: "owner@example.com",
                 DEV_DEMO: "1",
+                // A longer run of v3-gives-what-it-holds.test.ts: how many maps, and the seed.
+                GIVES: process.env.GIVES ?? "",
                 // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.
                 OWNER_EMAILS: "Owner@Example.com, second@example.com",
               },

@@ -547,7 +547,8 @@ describe("nobody approves what gives them more", () => {
     f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
     f.changed();
     const asked = await f.op("bot", "member.set", set("family", "Family", ["sam"]));
-    expect(asked.askId).toBeUndefined();
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
   scenario("an invite for a device of their own", async (f) => {
     setUp(f);
@@ -563,7 +564,8 @@ describe("nobody approves what gives them more", () => {
       name: "Pixel",
       memberSetId: "owners",
     });
-    expect(asked.askId, JSON.stringify(asked)).toBeUndefined();
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
 });
 
@@ -799,8 +801,8 @@ describe("an Undo", () => {
     f.changed();
     const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
     const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
-    expect(asked.askId).toBeUndefined();
-    expect(asked.error?.message).toContain("would get more by it themselves");
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
   scenario("of a change of two people names both", async (f) => {
     setUp(f);

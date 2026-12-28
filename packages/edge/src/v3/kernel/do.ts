@@ -7402,7 +7402,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       return {
         memberId: leafId,
-        changeId: commit(sql, writer, leafId, `member.repo ${externalId}`, Date.now(), null),
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: leafId, gives: "member.repo" },
+          `member.repo ${externalId}`,
+          Date.now(),
+          null,
+        ),
       };
     });
     if (created.changeId !== null) {
@@ -7489,7 +7496,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       const now = Date.now();
       const label = thread ? threadName(cardTitle(place), title) : name;
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
+      return {
+        memberId,
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: machineLeaf, gives: "member.attest" },
+          `member.attest ${label}`,
+          now,
+          null,
+        ),
+      };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);

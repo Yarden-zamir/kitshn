@@ -19,6 +19,7 @@ import {
   type CardAlone,
   type CardId,
   type Level,
+  type Graph,
   type MemberId,
   type OpError,
   type Requirement,
@@ -454,6 +455,8 @@ interface OpBase<I extends Schema.Top> {
   joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
   /** Who gets more by the call. They cannot approve it themselves. */
   gains?(input: I["Type"], memberId: MemberId): readonly MemberId[];
+  /** The map as this call makes it later, such as with a login that a code lets in. Nobody gives more than they hold by it. */
+  makes?(input: I["Type"], memberId: MemberId): Graph | null;
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.

@@ -449,7 +449,18 @@ export class AppConnections {
       keepName(sql, memberId, row.client_name, now);
       const summary = `oauth.connect ${memberId} ${choice.cardIds.length} ${row.client_name}`;
       if (writer.patch.length > 0)
-        changes.push(commit(sql, writer, person, summary, now, null, CONNECTED, memberId));
+        changes.push(
+          commit(
+            sql,
+            writer,
+            { memberId: person, gives: "oauth.connect" },
+            summary,
+            now,
+            null,
+            CONNECTED,
+            memberId,
+          ),
+        );
       if (known !== null) {
         endConnection(sql, known.id, "signed in again", now);
         sql.exec("UPDATE oauth_connections SET member_id = NULL WHERE id = ?", known.id);

@@ -1,0 +1,217 @@
+// Nobody gives more than they hold. `commit` compares the map before and after each change of History here, so no
+// operation has to think of it: whatever a login gets by a share, a group, an account, another address or another Room,
+// somebody behind the change holds it already. What never reaches `commit` is in a list of its own, with the reason
+// (`gives.test.ts`).
+import {
+  asTarget,
+  cardTarget,
+  coversGrant,
+  effectiveWires,
+  EVERYONE_MEMBER_ID,
+  type Graph,
+  inheritanceChain,
+  isActive,
+  isApprover,
+  isRestrictedVerifier,
+  KERNEL_SETS,
+  leavesOf,
+  loginAlone,
+  type MemberId,
+  normalizeWireRequirements,
+  preservesRequirements,
+  receivesWire,
+  type Requirement,
+  roomTarget,
+  type Target,
+  targetKey,
+  type Wire,
+} from "@kitshn/core";
+import { combinedRequirements, reviewGraph } from "./graph.ts";
+
+/** Somebody behind a change: its caller, or a person who approved it. `passkey`: they proved one for it. */
+export interface Giver {
+  readonly memberId: MemberId;
+  readonly passkey: boolean;
+}
+/** Access that nobody behind the change holds. */
+export interface Gift {
+  readonly wire: Wire;
+  readonly on: Target;
+  readonly to: readonly MemberId[];
+}
+
+/** What gives access by a rule of its own, with the reason. Anything else goes through `moreThanHeld`. */
+export const OWN_RULES = {
+  "wire.set": "compares the share itself with what its caller or its approver holds (`capWire`)",
+  "wire.share": "the same as wire.set",
+  "ask.answer": "the approver holds what the approval gives (`evaluateAnswer`)",
+  "client.grant":
+    "the person who connects the app, or whoever approves it, holds each of its grants (`client-grants.ts`)",
+  "oauth.connect": "the person holds what they give the app (`mayGive`)",
+  "deploy.ensure_card": "whoever approves a new app holds what it gets (`first-deploy.ts`)",
+  "deploy.preview_ensure": "a preview gives Everyone no more than its app, and a run only its own preview",
+  "app.builds": "whoever holds the machines and the keys approves them for the builds of an app",
+  "member.attest": "an owner shares with a group of a machine, and the machine names who is in it",
+  "member.repo": "an owner trusts the account of the repository, which comes here by its own login",
+} as const;
+export type OwnRule = keyof typeof OWN_RULES;
+/** Who makes a change, and who stands behind what it gives. */
+export interface ChangedBy {
+  readonly memberId: MemberId;
+  /** null: a trial, which is taken back again. */
+  readonly gives: readonly Giver[] | OwnRule | null;
+}
+
+type Conditions = Pick<Wire, "id" | "asks" | "needsPasskey" | "self">;
+const rowsOf = (graph: Graph, wire: Conditions) => ({
+  requirements:
+    combinedRequirements(graph, wire.id) ??
+    normalizeWireRequirements({
+      asks: wire.asks,
+      needsPasskey: wire.needsPasskey,
+      ...(wire.self === false && { self: false as const }),
+    }),
+});
+const exists = (graph: Graph, on: Target) =>
+  on.targetKind === "card" ? graph.cards.has(on.targetId) : graph.rooms.has(on.targetId);
+
+/** What a change of the map gives, and who holds that before it. Also of shares that only combined approvals check. */
+function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now: number) {
+  const [before, after] = [reviewGraph(ordinaryBefore), reviewGraph(ordinaryAfter)];
+  const holds = (who: MemberId, wire: Wire, on: Target, proved: boolean) =>
+    before.members.has(who) &&
+    coversGrant(
+      before,
+      who,
+      { ...on, level: wire.level, ops: wire.ops, endsAt: wire.endsAt },
+      now,
+      ({ source }) =>
+        preservesRequirements(
+          rowsOf(before, before.wires.get(source.wireId)!),
+          rowsOf(after, wire),
+          () => proved,
+        ),
+    );
+  /** Another address or kind of login is somebody else, under the same Member. */
+  const same = (id: MemberId) => {
+    const [was, is] = [before.members.get(id), after.members.get(id)];
+    return (
+      was?.kind === "leaf" &&
+      is?.kind === "leaf" &&
+      was.verifier === is.verifier &&
+      was.externalId === is.externalId
+    );
+  };
+  const changed = new Set([...after.members.keys()].filter((id) => !same(id)));
+  // `Anyone who signs in` holds nobody, and still opens a Site to each login that has no Member (`signedInLevel`).
+  const signedIn = KERNEL_SETS.signedIn.id;
+  const reached = (graph: Graph, who: MemberId): ReadonlySet<MemberId> =>
+    who === signedIn ? new Set([who]) : leavesOf(graph, who);
+  const receivers = (wire: Wire) =>
+    [...reached(after, wire.who)].filter((id) => {
+      if (id === signedIn) return true;
+      const leaf = after.members.get(id);
+      return (
+        leaf?.kind === "leaf" && !isRestrictedVerifier(leaf.verifier) && receivesWire(wire, leaf.verifier)
+      );
+    });
+  const gifts: (Gift & { readonly at: Target })[] = [];
+  const give = (wire: Wire, on: Target, to: readonly MemberId[]) => {
+    if (to.length === 0 || !isActive(wire, now)) return;
+    // Nobody held anything of what is new. What comes back was somebody's, so there the Room counts in which it lands.
+    const at = exists(before, on)
+      ? on
+      : back
+        ? inheritanceChain(after, on).find((each) => exists(before, each))
+        : undefined;
+    if (at === undefined) return;
+    const gets = to.filter(
+      (id) => !holds(changed.has(id) || id === signedIn ? EVERYONE_MEMBER_ID : id, wire, at, false),
+    );
+    if (gets.length > 0) gifts.push({ wire, on, to: gets, at });
+  };
+  const terms = (graph: Graph, wire: Wire) => JSON.stringify([wire, rowsOf(graph, wire)]);
+  for (const wire of after.wires.values()) {
+    const old = before.wires.get(wire.id);
+    const had =
+      old && terms(before, old) === terms(after, wire) ? reached(before, wire.who) : new Set<MemberId>();
+    give(
+      wire,
+      asTarget(wire),
+      receivers(wire).filter((id) => !had.has(id) || (changed.has(id) && id !== signedIn)),
+    );
+  }
+  const moved: Target[] = [
+    ...[...after.cards.values()].flatMap(({ id, roomId }) =>
+      (before.cards.get(id)?.roomId ?? roomId) === roomId ? [] : [cardTarget(id)],
+    ),
+    ...[...after.rooms.values()].flatMap(({ id, parentRoomId }) =>
+      (before.rooms.get(id) ?? { parentRoomId }).parentRoomId === parentRoomId ? [] : [roomTarget(id)],
+    ),
+  ];
+  for (const on of moved) {
+    // Its own shares went with it, and it had those of the Rooms above it before too.
+    const had = new Set(inheritanceChain(before, on).map(targetKey));
+    for (const wire of effectiveWires(after, on))
+      if (!had.has(targetKey(wire))) give(wire, on, receivers(wire));
+  }
+  return { gifts, holds };
+}
+
+/** What this change gives that none of `givers` holds. `back`: an Undo, which brings back what was there once. */
+export function moreThanHeld(
+  before: Graph,
+  after: Graph,
+  givers: readonly Giver[],
+  back: boolean,
+  now: number,
+): readonly Gift[] {
+  const { gifts, holds } = compare(before, after, back, now);
+  return gifts.filter(
+    ({ wire, at }) => !givers.some(({ memberId, passkey }) => holds(memberId, wire, at, passkey)),
+  );
+}
+
+/** What has to be true of the people who approve a change that gives more than its caller holds. */
+export interface Approvers {
+  /** The logins that hold too little of it. Another login of the same person can hold it (`loginAlone`). */
+  readonly tooLittle: readonly MemberId[];
+  /**
+   * Whether these Members together always hold it, whoever of them says yes. One person has to hold each part, as
+   * `commit` checks it in the end.
+   */
+  readonly enough: (asked: readonly MemberId[], needs: readonly Requirement[]) => boolean;
+}
+/** null: its caller holds all that it gives. */
+export function approversOfGifts(
+  before: Graph,
+  after: Graph,
+  caller: Giver,
+  back: boolean,
+  now: number,
+): Approvers | null {
+  const { gifts, holds } = compare(before, after, back, now);
+  const open = gifts.filter(({ wire, at }) => !holds(caller.memberId, wire, at, caller.passkey));
+  if (open.length === 0) return null;
+  const logins = [...before.members.values()].flatMap(({ kind, id }) => (kind === "leaf" ? [id] : []));
+  /** Whoever holds nothing of what the call needs cannot say yes to any of it. */
+  const answers = (id: MemberId, needs: readonly Requirement[]) =>
+    needs.some(({ level, op, ...on }) =>
+      coversGrant(before, id, { ...on, level, ops: op === null ? null : [op], endsAt: now }, now, () => true),
+    );
+  return {
+    tooLittle: logins
+      .filter((id) => !open.every(({ wire, at }) => holds(id, wire, at, true)))
+      .map(loginAlone),
+    enough: (asked, needs) => {
+      const groups = [...new Set(asked)].map((id) =>
+        [...leavesOf(before, id)].filter(
+          (leaf) => isApprover(before, leaf, id, caller.memberId, true) && answers(leaf, needs),
+        ),
+      );
+      return open.every(({ wire, at }) =>
+        groups.some((group) => group.length > 0 && group.every((id) => holds(id, wire, at, true))),
+      );
+    },
+  };
+}

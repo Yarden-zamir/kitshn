@@ -13,6 +13,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type LeafMember,
   type Member,
   type MemberId,
   type Room,
@@ -238,6 +239,31 @@ export function withMembers(graph: Graph, shown: (member: Member) => Member): Gr
   const review = reviewGraph(graph);
   if (review !== graph) reviews.set(copy, withMembers(review, shown));
   return copy;
+}
+
+/** The map with one more login in these groups or accounts, for what a code lets in later. It never decides who may call. */
+export function withLogin(graph: Graph, login: LeafMember, homes: readonly MemberId[]): Graph {
+  const review = reviewGraph(graph);
+  const joins = homes.map((id) => review.members.get(id)!);
+  const next = buildGraph({
+    rooms: [...review.rooms.values()],
+    cards: [...review.cards.values()],
+    members: [
+      ...[...review.members.values()].filter((member) => !joins.includes(member)),
+      login,
+      ...joins.map((home): Member =>
+        home.kind === "set"
+          ? { ...home, memberIds: [...home.memberIds, login.id] }
+          : home.kind === "identity"
+            ? { ...home, leafIds: [...home.leafIds, login.id] }
+            : home,
+      ),
+    ],
+    wires: [...review.wires.values()],
+  });
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(next, recorded);
+  return next;
 }
 
 /**
