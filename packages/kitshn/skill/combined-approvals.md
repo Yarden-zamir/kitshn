@@ -1,34 +1,28 @@
-# Turn on combined approvals
+# Combined approvals
 
-With combined approvals on, a share can need several approvals, a recent passkey check, or both. People can also approve from a device that they trust. This is off until an owner turns it on.
+A share can need several approvals, a recent passkey check, or both. People can also approve from a device that they trust.
 
 This guide is for everybody who asks or approves. [What each approval covers](approval-details.md) has the details for commands, deploys, Actions, Sites, machines and people.
 
-<!-- The move to one approval system takes away everything from here to the next comment. -->
+## How kitshn changes over
 
-## Before you start
+You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself, about a day after the update:
 
-- Update kitshn and connect your machines, so that they run the current daemon.
-- Resume kitshn if it is paused.
-- Decide whether you may need an older release. After the first start, this kitshn cannot go back to a release from before combined approvals. You can still turn the feature off.
+1. It checks that the machines run a current daemon, that the passkey login has the right settings, and that one person controls all of kitshn without an approval.
+2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
+3. It starts. About two minutes later the machines use the new rules, and a line on the map says so once.
 
-## Turn it on
+If something is missing, **Health** says what to do, and kitshn tries again the next day. It does not wait for a machine that is offline: its old rules end, and it gets the new ones when it connects.
 
-1. Open **Settings → Combined approvals & trusted devices** on the map as an owner.
-2. Fix anything that the section lists, then select **Check again**.
-3. Select **Turn on…**, confirm, and use your passkey.
-4. Wait about two minutes. Your machines switch to the new rules first. You can cancel until then.
-5. When the section says that it is on, select **Access rules changed** at the bottom of the page. This reloads the tab. Other open tabs show the same button. A tab that nobody uses for two minutes reloads by itself. One with unfinished work waits for you.
+**What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
 
-If a machine is offline when you start, kitshn asks before it continues. That machine may keep its current rules until it reconnects. A machine that goes offline while you wait does not stop the start, because its old rules end within the two minutes. A machine that connects with an older daemon gets no rules until you update it.
+**What changes for good:** this kitshn cannot go back to a release from before combined approvals, even after you turn them off.
 
-If a check fails while you wait, kitshn stops the start and leaves everything as it was. The History names the reason.
-
-To check it, share a Room with control and two approvals. Ask the recipient to rename the Room. The request should stay open until both people approve, and the Room should then get its new name once.
+An open tab shows **Access rules changed** at the bottom. One that nobody uses for two minutes reloads by itself. One with unfinished work waits for you.
 
 ## Turn it off
 
-Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Before you confirm, the section names what ends, and `identity.status` lists the same as `offEnds`:
+Open **Settings → Combined approvals & trusted devices** on the map as an owner and select **Turn off…**. It takes effect at once and also works while kitshn is paused. Before you confirm, the section names what ends, and `identity.status` lists the same as `offEnds`:
 
 - Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
 - Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.
@@ -41,24 +35,20 @@ If the map does not open, turn it off with the installer. It says what ends and 
 curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
 ```
 
+**kitshn does not turn them on again by itself then,** also not after you cancel a start. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
+
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
+Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
 
 ```sh
 kitshn op identity.status
 kitshn op identity.set '{"enabled":true}'
 ```
 
-To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. A machine that drops later needs its own consent. After a start, read `identity.status` until `state` is `on`.
+To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. After a start, read `identity.status` until `state` is `on`.
 
-## Shares that ask one person
-
-A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start. A request from before keeps its page. What [the next section](combined-approvals.md#what-a-share-can-do-then) lists as refused, or as something for an owner, still asks one person as before.
-
-<!-- The move ends here. -->
-
-## What a share can do then
+## What a share can do
 
 These requirements limit what a share does:
 

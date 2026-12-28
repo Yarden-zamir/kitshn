@@ -11,7 +11,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0, offEnds: [] };
+const off: IdentityStatus = {
+  state: "off",
+  readyAt: null,
+  blockers: [],
+  suspendedWires: 0,
+  moves: false,
+  offEnds: [],
+};
 
 function open(first: IdentityStatus, marked = false) {
   const server = { status: first };
@@ -37,6 +44,22 @@ describe("IdentitySwitch", () => {
     await userEvent.click(await button("Cancel"));
     expect(await button("Turn on…")).toBeTruthy();
     expect(set).toHaveBeenLastCalledWith(false, []);
+  });
+
+  it("offers nothing to press while kitshn turns it on by itself, and names what it waits for", async () => {
+    const message = "Update these machines first: pi.";
+    const blockers = [
+      { code: "old-machines", message },
+      { code: "offline-machines", message: "These machines are offline: attic.", machines: ["attic"] },
+    ];
+    open({ ...off, moves: true, blockers });
+    expect(await screen.findByText("kitshn turns this on by itself once this is done:")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(/attic/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+    open({ ...off, moves: true, blockers: blockers.slice(1) });
+    expect(await screen.findByText(/You have nothing to do/)).toBeTruthy();
   });
 
   it("names what stops the start and offers no way around it", async () => {

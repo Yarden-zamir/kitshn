@@ -57,6 +57,11 @@ export const moveNever = (sql: SqlStorage) => write(sql, { never: true });
 /** A new kitshn got its first owner, so it does not wait a day. */
 export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: now, fresh: true });
 
+/** Whether kitshn moves by itself. Not once somebody turned it off. */
+export function movesByItself(sql: SqlStorage): boolean {
+  const move = read(sql);
+  return move === null || !("never" in move);
+}
 /** When the next step is due. null: there is none. */
 export const moveDue = (sql: SqlStorage): number | null =>
   identitySwitchState(sql) === "off" ? dueOfMove(sql) : null;

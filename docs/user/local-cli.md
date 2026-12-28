@@ -124,7 +124,7 @@ On older installations, remove `--preview` to submit one change. A new grant cre
 
 ## Verify and answer requests
 
-An owner turns this on under **Settings → Combined approvals & trusted devices** on the map. See [Turn on combined approvals](combined-approvals.md). Once it is on, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it asks you to verify, open the printed link on any device where you are signed in as the same person. Check the installation, operation, effects and verification lifetime. Only verify a request that you started.
+This works once kitshn has [changed over to combined approvals](combined-approvals.md#how-kitshn-changes-over). Then run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it asks you to verify, open the printed link on any device where you are signed in as the same person. Check the installation, operation, effects and verification lifetime. Only verify a request that you started.
 
 The command prints the link and ends with exit 3. Run it again after the approval, or [let it wait](#wait-for-an-approval). It repeats the exact operation once under the same login. If you change logins, stop waiting or lose the reply, check the request and target before running anything again. Stopping a wait does not undo an accepted change.
 

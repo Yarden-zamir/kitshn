@@ -314,12 +314,20 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     readyAt: null,
     blockers: [],
     offEnds: [],
+    moves: true,
     suspendedWires: 0,
   });
   const started = await f.set(true);
   expect(started).toEqual({
     ok: true,
-    data: { state: "starting", readyAt: expect.any(Number), blockers: [], offEnds: [], suspendedWires: 0 },
+    data: {
+      state: "starting",
+      readyAt: expect.any(Number),
+      blockers: [],
+      offEnds: [],
+      moves: false,
+      suspendedWires: 0,
+    },
   });
   const readyAt = started.ok ? started.data.readyAt! : 0;
   // A retry keeps the deadline.
@@ -2237,6 +2245,7 @@ describe("kitshn moves over by itself", () => {
     await alarm(f);
     await alarm(f, DAY - 60_000);
     expect([await state(f), kept.mock.calls.length]).toEqual(["off", 0]);
+    expect((await f.status()).moves).toBe(true);
     kept.mockImplementation(async () => expect(identitySwitchState(f.sql)).toBe("off"));
     await alarm(f, 2 * 60_000);
     expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 1]);
@@ -2305,6 +2314,7 @@ describe("kitshn moves over by itself", () => {
     expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
     for (let day = 0; day < 3; day++) await alarm(f, DAY);
     expect([await state(f), moveDue(f.sql), waits(f)]).toEqual(["off", null, null]);
+    expect((await f.status()).moves).toBe(false);
     // A person still can.
     await f.turnOn();
     expect(await state(f)).toBe("on");

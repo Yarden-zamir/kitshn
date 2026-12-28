@@ -562,7 +562,7 @@ describe("over the Worker", () => {
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
       "POST /op/identity.status": {
         ok: true,
-        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0 },
+        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0, moves: false },
       },
       "GET /api/plugins": {
         ...pluginsBody,

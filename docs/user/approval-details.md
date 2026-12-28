@@ -1,6 +1,6 @@
 # What each approval covers
 
-This is for shares that need [several approvals](combined-approvals.md) or one of [the other requirements that limit a share](combined-approvals.md#what-a-share-can-do-then). The request itself says what it covers. This guide says what comes after it: how long it counts, what ends it, and what needs approvals of its own.
+This is for shares that need [several approvals](combined-approvals.md) or one of [the other requirements that limit a share](combined-approvals.md#what-a-share-can-do). The request itself says what it covers. This guide says what comes after it: how long it counts, what ends it, and what needs approvals of its own.
 
 ## What ends an approval
 

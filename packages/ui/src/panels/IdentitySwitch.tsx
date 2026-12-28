@@ -77,7 +77,7 @@ export function IdentitySwitch({
           </div>
         </>
       );
-    const { state, blockers, readyAt, suspendedWires, offEnds } = data;
+    const { state, blockers, readyAt, suspendedWires, offEnds, moves } = data;
     if (state === "starting")
       return (
         <>
@@ -125,6 +125,24 @@ export function IdentitySwitch({
           )}
         </>
       );
+    if (moves) {
+      // An offline machine stops nothing: its rules end while kitshn waits.
+      const missing = blockers.filter(({ code }) => code !== OFFLINE);
+      return (
+        <>
+          <p role="status">
+            {missing.length > 0
+              ? "kitshn turns this on by itself once this is done:"
+              : "kitshn turns this on by itself, about a day after an update. You have nothing to do."}
+          </p>
+          {missing.map(({ message }) => (
+            <p className="panel-note" key={message}>
+              {message}
+            </p>
+          ))}
+        </>
+      );
+    }
     const offline = blockers.find(({ code }) => code === OFFLINE)?.machines ?? [];
     const blocked = blockers.some(({ code }) => code !== OFFLINE);
     return (
