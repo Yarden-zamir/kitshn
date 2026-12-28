@@ -1,7 +1,14 @@
 // Going back in time with a Site takes data away. So each approver is a person who verifies with a passkey for this one
 // request, and the request ends with any other change of the time.
 import { describe, expect } from "vitest";
-import { putCard, putPluginKv } from "../src/v3/db/store.ts";
+import {
+  addMemberEdge,
+  putCard,
+  putMember,
+  putPluginKv,
+  putWire,
+  removeMemberEdge,
+} from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { accessToken } from "./access.ts";
 import { type Answer, type Fixture, TWO, origin, scenario } from "./two-approvals.ts";
@@ -65,7 +72,7 @@ const record = (f: Fixture) => {
   return row ? JSON.parse(new TextDecoder().decode(row.blob)) : null;
 };
 /** Another change of the time that ended, such as one that somebody else started. */
-const other = (f: Fixture, state: string) =>
+const other = (f: Fixture, state: string, more: object = {}) =>
   putPluginKv(
     f.sql,
     "site-go-back",
@@ -83,6 +90,7 @@ const other = (f: Fixture, state: string) =>
         before: null,
         stuck: null,
         retryAt: null,
+        ...more,
       }),
     ).buffer as ArrayBuffer,
   );
@@ -291,4 +299,115 @@ scenario("with combined approvals off, one person answers on the old page", asyn
   f.changed();
   expect((await back(f, at)).askId).toBe(askId);
   expect(f.requests()).toEqual([]);
+});
+
+describe("whose yes counts, and for how long", () => {
+  scenario("an agent in the group of the owners asks the other people of it", async (f) => {
+    app(f);
+    f.unshare();
+    putMember(f.sql, { kind: "set", id: "admins", body: { name: "Admins" } } as never);
+    for (const who of ["owner", "jo", "bot"]) addMemberEdge(f.sql, "admins", who);
+    f.sql.exec("DELETE FROM wires");
+    const top = { targetKind: "room", targetId: "kitshn", level: "control", ops: null, asks: null };
+    putWire(f.sql, { ...top, id: "top", who: "admins", needsPasskey: false, endsAt: null } as never);
+    f.changed();
+    const at = to();
+    const id = asked(await back(f, at));
+    for (const who of ["owner", "jo"]) expect(await (await browser(f, who)).may(id)).toBe(true);
+    await says(f, "jo", id);
+    expect(await back(f, at)).toMatchObject({ ok: true });
+  });
+  for (const [what, end, stands] of [
+    ["signed out everywhere", (f) => f.post("owner", "/api/sessions/sign-out-all", "{}"), false],
+    ["the login ended", (f) => f.sql.exec("DELETE FROM auth_sessions"), true],
+    ["left the group", (f) => removeMemberEdge(f.sql, "team", "jo"), false],
+  ] as const satisfies readonly (readonly [string, (f: Fixture) => unknown, boolean])[])
+    scenario(`a yes ${stands ? "stands" : "ends"} after: ${what}`, async (f) => {
+      app(f);
+      f.unshare();
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } } as never);
+      for (const who of ["jo", "kim"]) addMemberEdge(f.sql, "team", who);
+      f.grant("garden", "bot", { id: "one", asks: "team" });
+      f.changed();
+      const at = to();
+      const id = asked(await back(f, at));
+      await says(f, "jo", id);
+      f.advance(2000);
+      await end(f);
+      f.advance(2000);
+      f.changed();
+      expect((await back(f, at)).ok).toBe(stands);
+      expect(record(f) !== null).toBe(stands);
+    });
+  scenario("after everybody was signed out, the same person says yes again on the same page", async (f) => {
+    app(f);
+    f.share(TWO);
+    f.changed();
+    const at = to();
+    const id = asked(await back(f, at));
+    await says(f, "jo", id);
+    f.advance(2000);
+    await f.post("owner", "/api/sessions/sign-out-all", "{}");
+    f.advance(2000);
+    f.newLogin("jo");
+    const row = (await f.view("jo", id))!.rows.find(({ again }) => again);
+    expect(row).toMatchObject({ answered: false, again: true });
+    await says(f, "jo", id);
+    expect((await f.view("jo", id))!.rows.some(({ again }) => again)).toBe(false);
+    await says(f, "owner", id);
+    expect(await back(f, at)).toMatchObject({ ok: true });
+  });
+  // A shorter time needs a trusted device, which is another way to verify.
+  for (const [maxAgeMs, times] of [
+    [null, 1],
+    [HOUR, 2],
+  ] as const)
+    scenario(`an approver whose share takes a passkey (${maxAgeMs}) verifies ${times} times`, async (f) => {
+      app(f);
+      f.share(TWO);
+      f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      f.shareAll([
+        { id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO },
+        {
+          id: "jos",
+          targetKind: "room",
+          targetId: "garden",
+          who: "jo",
+          requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs }],
+        },
+      ]);
+      f.changed();
+      const at = to();
+      const id = asked(await back(f, at));
+      const page = await browser(f, "jo");
+      for (let i = 0; i < times; i++) {
+        expect(await page.answer(id)).not.toMatchObject({ accepted: true });
+        await page.verify(id);
+      }
+      expect(await page.answer(id)).toMatchObject({ accepted: true });
+      f.advance((maxAgeMs ?? 600_000) - 60_000);
+      expect((await f.view("owner", id))!.rows.filter(({ answered }) => answered)).toHaveLength(1);
+      // Their own share still says how long their yes counts.
+      f.advance(61_000);
+      await says(f, "owner", id).catch(() => {});
+      expect((await back(f, at)).ok).toBe(false);
+      expect(record(f)).toBeNull();
+    });
+  for (const [left, says_] of [
+    [HOUR, true],
+    [48 * HOUR, false],
+  ] as const)
+    scenario(`the page of an Undo ${says_ ? "names" : "leaves out"} its end`, async (f) => {
+      app(f);
+      f.share(TWO);
+      f.changed();
+      const until = Date.now() + left;
+      other(f, "open", { undo: { at: 5, until }, endedAt: until - 30 * 24 * HOUR });
+      const undo = () => f.op("bot", "site.undo_go_back", { cardId: "notes", change: 7 });
+      const id = asked(await undo());
+      const page = JSON.stringify(await f.view("jo", id));
+      expect(page.includes("This Undo works until")).toBe(says_);
+      f.advance(25 * HOUR - 1);
+      expect((await undo()).askId).not.toBe(id);
+    });
 });

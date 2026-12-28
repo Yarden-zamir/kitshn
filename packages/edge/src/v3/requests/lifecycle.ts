@@ -28,6 +28,8 @@ type Snapshot = { review: Review; closed: Closed | null; closedAt: number | null
 type Proof = Pick<Answer, "evidenceRef" | "validUntil">;
 type Login = Pick<Attempt, "sessionRef" | "device">;
 
+/** Whoever verified does it again without a word. A person who said yes reads why it does not count. */
+const again = (row: Row) => (row.kind === "approval" ? { again: true as const } : {});
 const complete = (row: Row) => row.answer !== null;
 const verifies = (row: Row) => row.kind === "verification";
 const state = ({ review, closed }: Snapshot) => closed ?? (review.rows.every(complete) ? "ready" : "pending");
@@ -388,6 +390,7 @@ export class Requests {
     for (const row of review.rows) {
       const answer = row.answer;
       if (verifies(row) && session === "ended") reset.push(row.id);
+      else if (answer && this.authority.takenBack?.(review, answer)) reset.push(row.id);
       else if (
         answer &&
         (!(answer.validUntil > review.now) || this.authority.valid(review, row, answer) !== true)
@@ -400,14 +403,17 @@ export class Requests {
       review = {
         ...review,
         attempt: session === "ended" ? null : review.attempt,
-        rows: review.rows.map((row) => (reset.includes(row.id) ? { ...row, answer: null } : row)),
+        rows: review.rows.map((row) =>
+          reset.includes(row.id) ? { ...row, answer: null, ...again(row) } : row,
+        ),
       };
     else if (reset.length) {
       for (const rowId of reset) {
         this.sql.exec("DELETE FROM request_answers WHERE parent=? AND row_id=?", review.id, rowId);
         this.sql.exec(
-          "UPDATE request_rows SET nonce=? WHERE parent=? AND id=?",
+          "UPDATE request_rows SET nonce=?, requirement=json_patch(requirement,?) WHERE parent=? AND id=?",
           crypto.randomUUID(),
+          JSON.stringify(again(review.rows.find(({ id }) => id === rowId)!)),
           review.id,
           rowId,
         );
@@ -472,6 +478,7 @@ export class Requests {
           actions: choices,
           nonce: choices.length ? row.nonce : null,
           ...(row.answer?.without && { without: row.answer.without }),
+          ...(row.again && !complete(row) && !closed && { again: true as const }),
         };
       });
       // The lines are for whoever decides. The caller of an ordinary request does not read them either.
@@ -550,6 +557,7 @@ export class Requests {
         evidenceRef: proof.evidenceRef,
         validUntil: Math.min(review.expiresAt, proof.validUntil),
         ...(holder && { holder }),
+        at: now,
         ...(response.without && { without: response.without }),
       };
       if (

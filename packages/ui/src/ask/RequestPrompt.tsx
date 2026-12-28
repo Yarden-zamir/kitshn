@@ -481,7 +481,19 @@ function Review(props: RequestPromptProps) {
               ? { key: "busy", content: "Checking your response…" }
               : null
       }
-      below={props.below}
+      below={
+        rows.some((row) => row.again && row.choices.includes("approve")) ? (
+          <>
+            <p>
+              Everybody was signed out, so the yes from before does not count any more. Say it again to
+              approve.
+            </p>
+            {props.below}
+          </>
+        ) : (
+          props.below
+        )
+      }
       actions={rows.flatMap((row) => [
         ...row.choices.map((action) => ({
           label:

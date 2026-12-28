@@ -101,6 +101,7 @@ function request(value: unknown, installation: string): value is RequestView {
         typeof row.answered === "boolean" &&
         (row.validUntil === null || time(row.validUntil)) &&
         (row.nonce === null || string(row.nonce)) &&
+        (row.again === undefined || row.again === true) &&
         Array.isArray(row.actions) &&
         row.actions.every((action) => ["approve", "deny", "verify", "attest"].includes(action)),
     ) &&

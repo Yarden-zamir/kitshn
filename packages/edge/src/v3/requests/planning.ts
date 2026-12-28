@@ -227,8 +227,15 @@ export function index(source: Source, trustVersion: string) {
         .map(({ who }) => who),
     ),
   ];
-  /** Every share but those that the caller has. */
-  const othersOf = (caller: MemberId) => input.wires.filter((wire) => !leavesOf(graph, wire.who).has(caller));
+  /** Every share but those that the caller has. What a group has with the caller in it stays for its other people. */
+  const othersOf = (caller: MemberId) =>
+    input.wires.flatMap((wire) => {
+      const leaves = leavesOf(graph, wire.who);
+      if (!leaves.has(caller)) return [wire];
+      return [...leaves]
+        .filter((leaf) => leaf !== caller)
+        .map((leaf) => ({ ...wire, id: `${wire.id}:${leaf}` as WireId, who: leaf }));
+    });
   /**
    * How the caller has to verify, by their own shares for these needs. An owner takes the place of whom these shares ask,
    * and never of this. It is read anew at each look, so a share that changes meanwhile ends the request.
