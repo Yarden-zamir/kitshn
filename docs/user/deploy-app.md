@@ -195,7 +195,7 @@ The setting needs a card that is linked to the repository, and the link needs th
 1. On the map, open a card, such as the one of the app, and choose **Add capability → GitHub repository**. kitshn then takes the default branch that the repository has at GitHub, also if it is `master` or has another name.
 2. In the row **Repository** you see **Branches and tags that deploy**. Choose **Change** and write one name on each line, such as `main`, `release/*` or `tag v*`.
 
-You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again.
+You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
 
 `kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
 

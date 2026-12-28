@@ -12,8 +12,9 @@ import type { Deployment } from "../src/v3/kernel/introspect.ts";
 import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { placeMachines } from "../src/v3/kernel/connect.ts";
+import { NotInstalled } from "../src/v3/plugins/github-app.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { linkedRepos } from "../src/v3/kernel/repo-settings.ts";
+import { linkedFor } from "../src/v3/kernel/state.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
@@ -529,11 +530,15 @@ export class TestKitshnV3 extends KitshnV3 {
             this.githubCalls.push(`resolve ${repo}`);
             return Promise.resolve({ repo, repoId: "777", private: true, defaultBranch: "trunk" });
           },
+          repoOfId: (repoId) =>
+            repoId === "777"
+              ? Promise.resolve({ repo: "acme/shop", repoId, defaultBranch: "trunk" })
+              : Promise.reject(new NotInstalled("gone")),
           setCheckRun: unused,
           deleteRunLogs: unused,
         },
         runs: { allow: () => {} },
-        linked: () => linkedRepos(loadGraph(sql).cards.values()),
+        linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
         linkRepo: (id, repo, memberId) => this.linkRepo(id, repo, memberId),
         verifierOf: () => null,
         recordChange: () => "",

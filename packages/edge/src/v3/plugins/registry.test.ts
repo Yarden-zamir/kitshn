@@ -148,6 +148,7 @@ describe("createRegistry", () => {
           mintToken: async () => ({ token: "", expiresAt: "", repo: "", defaultBranch: "" }),
           rerun: async () => {},
           resolveRepo: async () => ({ repo: "", repoId: "", private: false, defaultBranch: "" }),
+          repoOfId: async (repoId) => ({ repo: "", repoId, defaultBranch: "" }),
           setCheckRun: async () => ({ checkRunId: 1, url: "" }),
           dispatch: async () => ({ repo: "", branch: "", url: "" }),
           deleteRunLogs: async () => "",

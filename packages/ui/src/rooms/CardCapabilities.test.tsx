@@ -97,7 +97,10 @@ describe("card capabilities", () => {
   it("shows the branches and tags that deploy, also when nobody set them, and changes them", async () => {
     const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
     const card = graph.cards.get("riffle-gh" as CardId)!;
-    const old = { ...card, capabilities: { repo: { version: 1, config: { repo: "a/b" }, grantedBy: null } } };
+    const old = {
+      ...card,
+      capabilities: { repo: { version: 1, config: { repo: "a/b", repoId: "9" }, grantedBy: null } },
+    };
     const { section } = renderCard("riffle-gh", {}, old);
     expect(within(section).getByText("main")).toBeTruthy();
     await userEvent.click(within(section).getByRole("button", { name: /^Change branches and tags/ }));
@@ -110,7 +113,7 @@ describe("card capabilities", () => {
     await userEvent.clear(box);
     await userEvent.type(box, "main{Enter}tag v*");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", ["refs/heads/main", "refs/tags/v*"]);
+    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", ["refs/heads/main", "refs/tags/v*"], "9");
     link.mockRestore();
     cleanup();
     // Whoever cannot change it still sees it.
@@ -121,10 +124,29 @@ describe("card capabilities", () => {
     expect(within(other.section).queryByRole("button", { name: /^Change branches/ })).toBeNull();
   });
 
+  it("offers to link a card again whose link has no number, in place of a value that counts for nothing", async () => {
+    const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const config = { repo: "a/b", trustedRefs: ["refs/heads/live"] };
+    const { section } = renderCard(
+      "riffle-gh",
+      {},
+      {
+        ...card,
+        capabilities: { repo: { version: 1, config, grantedBy: null } },
+      },
+    );
+    expect(section.textContent).not.toMatch(/live|that deploy/);
+    await userEvent.click(within(section).getByRole("button", { name: "Link it again" }));
+    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", undefined, undefined);
+    link.mockRestore();
+  });
+
   it("says when the cards of a repository differ, and what the Worker sets besides", () => {
     const card = graph.cards.get("riffle-gh" as CardId)!;
     const config = {
       repo: "a/b",
+      repoId: "9",
       previewTrust: "strict",
       trustedActors: ["bob"],
       blockedActors: ["eve"],

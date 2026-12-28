@@ -152,4 +152,52 @@ describe("one setting for each repository", () => {
       "No other card has this repository, so its settings go too. Then only main deploys, and previews deploy without a question for everyone who can push to the repository.",
     );
   });
+
+  it("keeps the settings when whoever only controls the last card deletes it", async () => {
+    const strict = { trustedRefs: ["refs/heads/release"], previewTrust: "strict", blockedActors: ["eve"] };
+    for (const id of ["one", "two"]) {
+      await put(id, strict);
+      await inDb(object, (sql) =>
+        putWire(sql, wire(`w-${id}`, { who: "bob", targetKind: "card", targetId: id, level: "control" })),
+      );
+    }
+    const remove = (cardId: string, who: object) => op(object, who, "card.delete", { cardId });
+    expect(await remove("two", bob)).toMatchObject({ ok: true });
+    expect((await remove("one", bob)).error?.message).toContain("Ask an owner to remove the repository");
+    expect(await kept("one")).toEqual(strict);
+    expect(await remove("one", ana)).toMatchObject({ ok: true });
+    // Nothing gets looser without a card that only says what holds anyway.
+    await put("plain", { trustedRefs: [MAIN], previewTrust: "same-repo", trustedActors: [] });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-plain", { who: "bob", targetKind: "card", targetId: "plain", level: "control" })),
+    );
+    expect(await remove("plain", bob)).toMatchObject({ ok: true });
+  });
+
+  it("lets nobody take the settings away by undoing the card itself", async () => {
+    await inDb(object, (sql) => putWire(sql, wire("w-team", { who: "bob", targetId: "team" })));
+    const made = await op(object, bob, "card.create", {
+      name: "Shop",
+      roomId: "team",
+      placeId: null,
+      capabilities: {},
+    });
+    const { cardId, changeId } = made.data as { cardId: string; changeId: string };
+    expect(await link(cardId, { trustedRefs: [MAIN], previewTrust: "strict" })).toMatchObject({ ok: true });
+    expect((await op(object, bob, "change.undo", { changeId })).error?.message).toContain(
+      "Ask an owner to remove",
+    );
+    expect(await kept(cardId)).toEqual({ trustedRefs: [MAIN], previewTrust: "strict" });
+    expect(await op(object, ana, "change.undo", { changeId })).toMatchObject({ ok: true });
+  });
+
+  it("says what goes when the last card of a repository takes another one", async () => {
+    await put("one", { repo: "acme/old", repoId: "555", trustedRefs: [MAIN], previewTrust: "strict" });
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-one", { who: "bob", targetKind: "card", targetId: "one", level: "control" }));
+      putWire(sql, wire("w-top", { who: "bob", targetId: "kitshn", ops: ["github.link_repo"], asks: "ana" }));
+    });
+    const { askId } = await link("one", {}, bob);
+    expect(shown((await view(object, askId!))!).join("\n")).toContain("No other card has acme/old");
+  });
 });
