@@ -6,6 +6,7 @@ import {
   buildGraph,
   buildWirePolicy,
   canonicalJson,
+  covers,
   effectiveAudience,
   getLeaf,
   EVERYONE_MEMBER_ID,
@@ -18,6 +19,7 @@ import {
   principalOf,
   requirementKey,
   supportsVerification,
+  unionRequirements,
   type MemberId,
   type PolicyCall,
   type PolicyDecision,
@@ -220,6 +222,24 @@ export function index(source: Source, trustVersion: string) {
     ),
   ];
   /**
+   * How the caller has to verify, by their own shares for these needs. An owner takes the place of whom these shares ask,
+   * and never of this. It is read anew at each look, so a share that changes meanwhile ends the request.
+   */
+  const ownProofs = (caller: MemberId, needs: readonly PolicyRequirement[], now: number) =>
+    needs.flatMap((need) => {
+      const shares = effectiveAudience(graph, need, now)
+        .grants.filter((grant) => grant.leafId === caller && covers(grant, need, true))
+        .flatMap(({ source }) => input.wires.filter(({ id }) => id === source.wireId))
+        .map(conditions)
+        // Only a share that asks one person at most can lead to an owner in their place.
+        .filter((rows) => rows.filter(({ kind }) => kind !== "verification").length <= 1);
+      const proofs = (rows: readonly WireRequirement[]) => rows.filter(({ kind }) => kind === "verification");
+      // One share is enough, so what another one asks besides is not needed.
+      return shares.some((rows) => proofs(rows).length === 0)
+        ? []
+        : proofs(shares.toSorted((a, b) => a.length - b.length)[0] ?? []);
+    });
+  /**
    * The rule for one request that asks somebody as if a share of the caller said so (`Instead`), for the operations of
    * this request. It lives only in the answer of this function. No list, no map and no check of another call sees it.
    * null: this Member is no owner any more.
@@ -255,6 +275,7 @@ export function index(source: Source, trustVersion: string) {
     const all = instead.needs
       ? instead.needs.map((need) => ({ need, ops: need.op === null ? null : [need.op] }))
       : [{ need: { ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }, ops: whole }];
+    const proofs = instead.verifies && !instead.needs ? ownProofs(caller, needs, now) : [];
     const wires = all.map(({ need, ops }, at) => ({
       ...asTarget(need),
       id: `as-if:${request}:${at}` as WireId,
@@ -262,7 +283,7 @@ export function index(source: Source, trustVersion: string) {
       level: need.level,
       ops,
       endsAt: null,
-      requirements: [{ kind: "approval" as const, memberId: who, self }],
+      requirements: unionRequirements([...proofs, { kind: "approval" as const, memberId: who, self }]),
     }));
     return buildWirePolicy({ ...input, wires: [...input.wires, ...wires] }, settings);
   }
