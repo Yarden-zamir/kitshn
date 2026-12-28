@@ -57,7 +57,7 @@ Run the example with `kitshn do nas backup`. Use `kitshn op actions.schedules '{
 | `trigger` | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
 | `concurrency` | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first. |
 | `timeoutMs` | Stops the program after this long, from 1 s to 1 day: TERM, then KILL. |
-| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
+| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. The same Action that keeps failing by itself rings once in the quiet time of each person, 6 hours unless they change it in **Settings → Notifications**. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
 | `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
 | `hidden` | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key. |

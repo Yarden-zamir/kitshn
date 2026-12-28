@@ -1,6 +1,7 @@
 import { copiedRows } from "./copy.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
 import { publishSeed, usualPreviews } from "./kernel.ts";
+import type { TestKitshnV3 } from "./v3-kernel-worker.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -9195,6 +9196,10 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     });
     expect(response.status).toBe(200);
   };
+  const quiet = async (object: string, who: Who, hours: number) => {
+    const init = { method: "POST", body: JSON.stringify({ hours }) };
+    return (await request(object, who, "/api/notifications/quiet", init)).status;
+  };
   /** The pushes since the last call, as `<device> <title>`, in order of the device. */
   const takePushes = (object: string) =>
     runInDurableObject(stub(object), (instance) =>
@@ -9214,6 +9219,8 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes a failed job to the unmuted people who see it, and drops a device that is gone", async () => {
     const object = await seedPush();
+    // Who hears of what. The quiet time has a test of its own.
+    for (const who of ["ana", "stranger", "bob"] as const) await quiet(object, who, 0);
     // The stranger sees the machine `vps`, but snoozed its jobs.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
@@ -9233,6 +9240,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       (sql) => sql.exec<{ id: string }>("SELECT id FROM jobs WHERE state = 'failed'").one().id,
     );
     // No summary: it can hold daemon output, and a push shows on a lock screen.
+    // ana started it herself, so it rings in any case and under a tag of its own.
     const message = {
       id: `job:${jobId}`,
       tag: `job:${jobId}`,
@@ -9317,6 +9325,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes the Job of an agent to the person who joined its machine, once, and names only what they see", async () => {
     const object = await seedPush();
+    for (const who of ["ana", "stranger", "bob"] as const) await quiet(object, who, 0);
     const joined = (joinedBy: string | null) =>
       inDb(object, (sql) =>
         putCard(
@@ -9386,6 +9395,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes a machine that stays offline for the grace time, once per episode", async () => {
     const object = await seedPush();
+    for (const who of ["ana", "stranger"] as const) await quiet(object, who, 0);
     const GRACE = MACHINE_OFFLINE_GRACE_MS;
     const wentOffline = (at: number) =>
       runInDurableObject(stub(object), (instance) => instance.machineWentOffline("vps" as CardId, at));
@@ -9410,6 +9420,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       title: "vps is offline",
       body: "",
       path: "/",
+      renotify: true,
     });
     expect(await takePushes(object)).toEqual([
       "ana-gone vps is offline",
@@ -9455,6 +9466,165 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'vps'"));
     await alarmRuns(t0 + 14 * GRACE);
     expect(await takePushes(object)).toEqual([]);
+  });
+
+  describe("the quiet time (notifications/quiet)", () => {
+    const MINUTE = 60_000;
+    const kernelOf = <R>(object: string, body: (instance: TestKitshnV3) => R) =>
+      runInDurableObject(stub(object), (instance) => body(instance as never));
+    /** The pushes to ana since the last call: title, and what the body adds. */
+    const heard = (object: string) =>
+      kernelOf(object, (instance) =>
+        instance.pushes
+          .splice(0)
+          .filter(({ endpoint }) => endpoint.endsWith("/ana-phone"))
+          .map(({ message }) => {
+            const { title, body } = message as { title: string; body: string };
+            return body === "" ? title : `${title} | ${body}`;
+          }),
+      );
+    /** The machine goes offline at this time, stays so for the grace time, and comes back unless `stays`. */
+    const offline = async (object: string, at: number, ids = ["vps"], stays = false) => {
+      for (const id of ids) await kernelOf(object, (instance) => void instance.online.delete(id as never));
+      for (const [n, id] of ids.entries())
+        await kernelOf(object, (instance) => instance.machineWentOffline(id as CardId, at + n * MINUTE));
+      const end = at + (ids.length - 1) * MINUTE + MACHINE_OFFLINE_GRACE_MS;
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(end));
+      if (!stays)
+        for (const id of ids) await kernelOf(object, (instance) => void instance.online.add(id as never));
+      return heard(object);
+    };
+    const remind = async (object: string, at: number) => {
+      await kernelOf(object, (instance) => instance.remindOfPushes(at));
+      return heard(object);
+    };
+    const t0 = Date.now();
+
+    it("rings once for a machine that comes and goes, and says next time how often", async () => {
+      const object = await seedPush();
+      expect(await offline(object, t0)).toEqual(["vps is offline"]);
+      for (const hour of [1, 2, 3]) expect(await offline(object, t0 + hour * HOUR)).toEqual([]);
+      // It is online at the end of the quiet time, so nobody hears anything.
+      expect(await remind(object, t0 + 7 * HOUR)).toEqual([]);
+      expect(await offline(object, t0 + 8 * HOUR)).toEqual(["vps is offline | 5 times in 8 hours"]);
+      // The next count starts there. A day without anything ends it.
+      expect(await remind(object, t0 + 15 * HOUR)).toEqual([]);
+      expect(await offline(object, t0 + 60 * HOUR)).toEqual(["vps is offline"]);
+    });
+
+    it("reminds once of what is still bad, and then waits until it was good again", async () => {
+      const object = await seedPush();
+      await offline(object, t0);
+      expect(await offline(object, t0 + 2 * HOUR, ["vps"], true)).toEqual([]);
+      const end = t0 + 6 * HOUR + MACHINE_OFFLINE_GRACE_MS;
+      expect(await remind(object, end - 1)).toEqual([]);
+      expect(await remind(object, end)).toEqual(["vps is still offline | 2 times in 6 hours"]);
+      for (const hour of [12, 18, 48]) expect(await remind(object, t0 + hour * HOUR)).toEqual([]);
+      // It was online and goes again.
+      expect(await offline(object, t0 + 49 * HOUR)).toEqual(["vps is offline"]);
+    });
+
+    it("makes one push of machines that go in the same minutes, with only those that a person sees", async () => {
+      const object = await seedPush();
+      await inDb(object, (sql) => {
+        for (const id of ["attic", "pi"])
+          putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
+      });
+      await kernelOf(object, (instance) => instance.machineWentOffline("vps" as CardId, t0));
+      // The first one waits for the others, so nothing goes out at the end of its own grace time.
+      await kernelOf(object, (instance) => instance.machineWentOffline("attic" as CardId, t0 + 2 * MINUTE));
+      await kernelOf(object, (instance) => instance.machineWentOffline("pi" as CardId, t0 + 9 * MINUTE));
+      const grace = MACHINE_OFFLINE_GRACE_MS;
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + grace));
+      expect(await heard(object)).toEqual([]);
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + 2 * MINUTE + grace));
+      const strangers = await kernelOf(object, (instance) =>
+        instance.pushes
+          .filter(({ endpoint }) => endpoint.endsWith("/stranger-phone"))
+          .map(({ message }) => (message as { title: string }).title),
+      );
+      expect(strangers).toEqual(["vps is offline"]);
+      expect(await heard(object)).toEqual(["2 machines are offline | vps, attic"]);
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + 9 * MINUTE + grace));
+      expect(await heard(object)).toEqual(["pi is offline"]);
+    });
+
+    it("holds back a job that keeps failing for somebody else, and never one that a person started", async () => {
+      const object = await seedPush();
+      const fails = async (
+        caller: string,
+        state: Job["state"] = "failed",
+        progress: Job["progress"] = null,
+      ) => {
+        const id = crypto.randomUUID();
+        await runInDurableObject(stub(object), (instance, durable) => {
+          const job = { id, placeId: "vps", cardId: "worker", kind: "backup", caller, state } as const;
+          const at = Date.now();
+          putJob(durable.storage.sql, { ...job, progress, summary: null, createdAt: at, endedAt: at });
+          const event = { type: "job.updated", jobId: id, state, cardId: "worker", kind: "backup" } as const;
+          instance.publish([{ event: { ...event, progress: null }, to: "all" }]);
+          return instance.backgroundDone();
+        });
+        return heard(object);
+      };
+      expect(await fails("ci")).toEqual(["backup of worker failed"]);
+      expect(await fails("ci")).toEqual([]);
+      expect(await fails("ana")).toEqual(["backup of worker failed"]);
+      // Her schedule repeats by itself, also when it says that it tells her.
+      expect(await fails("ana", "failed", { origin: "schedule", notify: "on-fail" })).toEqual([]);
+      expect(await remind(object, Date.now() + 6 * HOUR)).toEqual([
+        "backup of worker still fails | 3 times in 6 hours",
+      ]);
+      // The next one goes well, so there is nothing to remind of.
+      expect(await fails("ci")).toEqual([]);
+      expect(await fails("ci", "succeeded")).toEqual([]);
+      expect(await remind(object, Date.now() + 20 * HOUR)).toEqual([]);
+    });
+
+    it("is a setting of each person, with 6 hours until they say something else", async () => {
+      const object = await seedPush();
+      const shown = async (who: Who) =>
+        ((await (await request(object, who, "/api/notifications")).json()) as { quietHours: number })
+          .quietHours;
+      expect(await shown("ana")).toBe(6);
+      expect(await quiet(object, "ana", 5)).toBe(400);
+      await offline(object, t0);
+      expect(await quiet(object, "ana", 1)).toBe(200);
+      expect([await shown("ana"), await shown("stranger")]).toEqual([1, 6]);
+      expect(await offline(object, t0 + 2 * HOUR)).toEqual(["vps is offline | 2 times in 2 hours"]);
+      // Each time: nothing is held back, and nothing is kept for this person.
+      expect(await quiet(object, "ana", 0)).toBe(200);
+      for (const hour of [3, 4]) expect(await offline(object, t0 + hour * HOUR)).toEqual(["vps is offline"]);
+      const row = await inDb(object, (sql) => getMeta(sql, "notify_quiet"));
+      expect(Object.keys(JSON.parse(row!) as object)).toEqual(["stranger"]);
+      // A mute goes before it.
+      await mute(object, "ana", "machine", "forever");
+      expect(await offline(object, t0 + 5 * HOUR)).toEqual([]);
+    });
+
+    it("costs one row for a long offline time, for all people together, and none for a short one", async () => {
+      const vps = "vps" as CardId;
+      /** The rows of an offline time, long or short. `hours`: the quiet time of ana and the stranger. */
+      const rows = async (hours: number, long: boolean) => {
+        const object = await seedPush();
+        await inDb(object, (sql) => writeDevices(sql, "ana", [device("ana-phone")]));
+        for (const who of ["ana", "stranger"] as const) await quiet(object, who, hours);
+        return runInDurableObject(stub(object), async (instance, state) => {
+          const count = () => state.storage.sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+          const before = count();
+          const alarms = vi.spyOn(state.storage, "setAlarm");
+          instance.machineWentOffline(vps, t0);
+          if (!long) instance.online.add("vps");
+          await instance.pushOfflineMachines(t0 + MACHINE_OFFLINE_GRACE_MS);
+          await instance.backgroundDone();
+          // A time for the alarm is a row too. The reminder needs one only while nothing earlier is planned.
+          return count() - before - alarms.mock.calls.length;
+        });
+      };
+      // With "each time" kitshn does what it did before.
+      expect((await rows(6, true)) - (await rows(0, true))).toBe(1);
+      expect((await rows(6, false)) - (await rows(0, false))).toBe(0);
+    });
   });
 });
 

@@ -12,6 +12,8 @@ import {
   cardLook,
   isMachineCard,
   type Member,
+  QUIET_DEFAULT_HOURS,
+  type QuietHours,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -372,6 +374,7 @@ export function demoPanelsSource({
     },
   ];
   let mutes: NotificationFeed["mutes"] = {};
+  let quietHours: QuietHours = QUIET_DEFAULT_HOURS;
   let runs: WaitingRun[] = [
     {
       cardId: "riffle-gh" as CardId,
@@ -764,7 +767,12 @@ export function demoPanelsSource({
           },
         ],
         mutes,
+        quietHours,
       };
+    },
+    async quiet(hours) {
+      await wait();
+      quietHours = hours;
     },
     async mute(kind, until: MuteUntil | null) {
       await wait();
