@@ -10,8 +10,6 @@ const CASES: Readonly<Record<string, (made: Made, by: By) => boolean>> = {
     newApp !== undefined,
   "a preview of a pull request: how often may it ask?": ({ op }, { preview }) =>
     preview || op.startsWith("deploy.preview_"),
-  "going back in time with a Site: each approver has to verify": ({ op }) =>
-    op === "site.go_back" || op === "site.undo_go_back",
   "turning combined approvals on or off: goes with the move": ({ op }) => op === "identity.set",
 };
 

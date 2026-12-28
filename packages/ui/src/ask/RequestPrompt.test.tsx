@@ -1,5 +1,5 @@
 import { endText, line, type RequestView } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
@@ -81,6 +81,20 @@ it("takes a request back for the one who asked, at once while nobody approved", 
   click("Take back");
   await screen.findByText("It was taken back, so nothing happened.");
   expect(source.takeBack).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("says that signing everybody out took a yes back, only to those who can say it again", async () => {
+  const { source } = fixture();
+  const again = { ...approval, again: true as const };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [again] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  expect(await screen.findByText(/^Everybody was signed out, so the yes from before/)).toBeTruthy();
+  cleanup();
+  const waits = { ...again, actions: [], nonce: null };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [waits] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Requirements", { exact: false }).catch(() => null);
+  expect(screen.queryByText(/^Everybody was signed out/)).toBeNull();
 });
 
 it("tells the one who asked to do it again, once everybody approved", async () => {

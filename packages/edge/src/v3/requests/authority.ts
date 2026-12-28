@@ -61,9 +61,16 @@ export type Answer = {
   readonly validUntil: number;
   /** Who had this Member then (`Sessions.holder`). An older answer has none, and so has one of no person. */
   readonly holder?: string;
+  /** The moment of the answer. An older one has none. */
+  readonly at?: number;
   readonly without?: "shares";
 };
-export type Row = Requirement & { readonly nonce: string; readonly answer: Answer | null };
+export type Row = Requirement & {
+  readonly nonce: string;
+  readonly answer: Answer | null;
+  /** A yes of before does not count any more, because everybody was signed out (`takenBack`). */
+  readonly again?: true;
+};
 export type Attempt = {
   readonly sessionRef: string;
   readonly attemptId: string;
@@ -98,6 +105,8 @@ export interface RequestAuthority {
   session(review: Review, sessionRef: string): "live" | "ended";
   /** Check every held grant, proof, expiry and provider against the frozen row. */
   valid(review: Review, row: Row, answer: Answer): boolean;
+  /** Whether signing out everywhere took this yes back. The same person can say it again. */
+  takenBack?(review: Review, answer: Answer): boolean;
   /** Match the remaining rows with the supplied reservations fixed. */
   feasible(review: Review): boolean;
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */

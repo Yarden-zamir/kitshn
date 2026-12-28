@@ -40,9 +40,8 @@ it("names only what the share covers", () => {
     "With these requirements, kitshn refuses this without asking anyone: previews.",
   );
   // A pattern that is wider or narrower than the one of the list.
-  expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain(
-    "going back in time with the data of a Site",
-  );
+  expect(limit(TWO, { level: "control", ops: ["cf-app.*"] })).toContain("the live logs of a Worker");
+  expect(limit(TWO, { level: "control", ops: ["site.*"] })).toBeNull();
   expect(limit(TWO, { level: "view", ops: null })).toBeNull();
 });
 
