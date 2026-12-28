@@ -33,8 +33,8 @@ const ask = async <K extends keyof Answers>(client: OpClient, name: K, input: ob
   (await callData(client, name, input)) as Answers[K];
 
 /** What a person has to do, for a terminal. */
-export const stepLines = ({ what, where, then }: NextStep): readonly string[] =>
-  [what, `Where: ${where}`, `Then: ${then}`].map(safeText);
+export const stepLines = ({ what, where, next }: NextStep): readonly string[] =>
+  [what, `Where: ${where}`, `Then: ${next}`].map(safeText);
 
 /** Until when whoever asked may use the domain. */
 const useText = (domain: string, until: unknown) =>
@@ -52,10 +52,10 @@ export function withDomains<R extends Remote>(remote: R): R {
   const call = async (name: string, input: unknown, options?: CallOptions): Promise<OpAnswer> => {
     const answer = await client.call(name, input, options);
     if (answer.ok || !("error" in answer)) return answer;
-    const next = answer.error.needs?.call;
-    if (next?.op !== ADD) return answer;
+    const add = answer.error.needs?.call;
+    if (add?.op !== ADD) return answer;
     io.err(`kitshn: ${safeText(answer.error.needs!.what)}`);
-    const added = dataOf(client, ADD, await adding.call(ADD, next.input, options));
+    const added = dataOf(client, ADD, await adding.call(ADD, add.input, options));
     if (isRecord(added))
       io.err(
         `kitshn: added the domain ${safeText(String(added["name"]))}.${useText(safeText(String(added["name"])), added["until"])}`,

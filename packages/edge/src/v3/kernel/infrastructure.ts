@@ -429,7 +429,7 @@ export class InfrastructureManager {
               const needs = error.needs ?? {
                 what: error.message,
                 where: "https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/infrastructure.md",
-                then: "Choose another domain.",
+                next: "Choose another domain.",
               };
               return { name, state: "blocked" as const, needs };
             }

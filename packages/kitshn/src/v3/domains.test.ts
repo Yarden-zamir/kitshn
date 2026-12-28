@@ -6,7 +6,7 @@ import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./tes
 const NEEDS = {
   what: "The Cloudflare account of this kitshn has no domain for app.garden.example. Buy one.",
   where: "https://dash.cloudflare.com/?to=/:account/domains",
-  then: "Wait until it is active. Then make the same call again.",
+  next: "Wait until it is active. Then make the same call again.",
 };
 const missing = (hostname: string): Reply => ({
   status: 403,
@@ -18,7 +18,7 @@ const missing = (hostname: string): Reply => ({
       needs: {
         what: `kitshn does not publish at the domain of ${hostname} yet.`,
         where: "https://home.example.com/",
-        then: "Once the domain is there, make the same call again.",
+        next: "Once the domain is there, make the same call again.",
         call: { op: "domains.add", input: { hostname } },
       },
     },
@@ -88,13 +88,13 @@ describe("kitshn domains", () => {
 
   it("says what a person has to do and where, and fails", async () => {
     expect(await cli("domains", "check", "app.garden.example")).toBe(EXIT.failed);
-    expect(out).toEqual([NEEDS.what, `Where: ${NEEDS.where}`, `Then: ${NEEDS.then}`]);
+    expect(out).toEqual([NEEDS.what, `Where: ${NEEDS.where}`, `Then: ${NEEDS.next}`]);
     add = () => ({
       status: 404,
       json: { ok: false, error: { code: "not-found", message: NEEDS.what, needs: NEEDS } },
     });
     expect(await cli("domains", "add", "app.garden.example")).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain(`Where: ${NEEDS.where}\nThen: ${NEEDS.then}`);
+    expect(err.join("\n")).toContain(`Where: ${NEEDS.where}\nThen: ${NEEDS.next}`);
   });
 
   it("adds a domain by an address in it, says until when it may be used, and removes it", async () => {

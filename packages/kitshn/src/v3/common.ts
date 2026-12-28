@@ -181,7 +181,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
     answer.error.code === "passkey"
       ? "\nSign in with your passkey, then run the same command again with --passkey:\n  kitshn login --passkey"
       : answer.error.needs
-        ? `\nWhere: ${safeText(answer.error.needs.where)}\nThen: ${safeText(answer.error.needs.then)}`
+        ? `\nWhere: ${safeText(answer.error.needs.where)}\nThen: ${safeText(answer.error.needs.next)}`
         : "";
   throw new OpFailedError(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`, answer.error);
 }

@@ -137,7 +137,7 @@ describe.each([
       expect(answer.askId).toBeUndefined();
       expect(needs(answer)).toMatchObject({
         what: expect.stringContaining("Buy one"),
-        then: expect.any(String),
+        next: expect.any(String),
       });
     }));
 

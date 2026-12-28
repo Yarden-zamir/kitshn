@@ -12,7 +12,7 @@ afterEach(() => {
 const NEEDS = {
   what: "Cloudflare waits for the name servers of garden.example.",
   where: "https://dash.cloudflare.com/?to=/:account/garden.example",
-  then: "Then make the same call again.",
+  next: "Then make the same call again.",
 };
 /** A primary domain as a live installation has it: dozens of addresses and the reasons without one. */
 const busyZone = {
@@ -98,7 +98,7 @@ it("says what a person has to do and where, and keeps the text that they typed",
   expect(screen.getByRole("link", { name: /Open dash.cloudflare.com/ }).getAttribute("href")).toBe(
     NEEDS.where,
   );
-  expect(screen.getByText(NEEDS.then)).toBeTruthy();
+  expect(screen.getByText(NEEDS.next)).toBeTruthy();
   expect(field.value).toBe("garden.example");
 });
 

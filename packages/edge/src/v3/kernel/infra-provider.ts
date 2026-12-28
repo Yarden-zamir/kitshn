@@ -32,12 +32,12 @@ export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({
     ? `Cloudflare waits for the name servers of ${name}. Set the two that it names where the domain was bought. That can take some hours.`
     : `The Cloudflare account of this kitshn has no domain for ${name}. Buy one, or add one that you have, and set the name servers that Cloudflare names.`,
   where: dashboard(there ? encodeURIComponent(name) : "domains"),
-  then: "Wait until Cloudflare shows the domain as active. " + AGAIN,
+  next: "Wait until Cloudflare shows the domain as active. " + AGAIN,
 });
 export const CONNECT_BUCKET: NextStep = {
   what: "The Worker kitshn is not connected to the bucket. Add an R2 bucket binding with the variable name BUCKET and the bucket kitshn, and deploy only that change.",
   where: dashboard("workers/services/view/kitshn/production/bindings"),
-  then: "Test it with storage.test.",
+  next: "Test it with storage.test.",
 };
 
 /** What a person has to do at Cloudflare, or elsewhere, before kitshn can go on. */
@@ -47,31 +47,31 @@ export function nextStep(why: StorageState | "partial", name = "the domain"): Ne
       return {
         what: "The Cloudflare token of this kitshn lacks a permission, or it ended. It needs Workers Scripts Read, Workers R2 Storage Edit, Zone Read, DNS Edit and Workers Routes Edit. Edit the token that is there.",
         where: dashboard("api-tokens"),
-        then: AGAIN,
+        next: AGAIN,
       };
     case "opt-in":
       return {
         what: "R2 is off in this Cloudflare account. Read its prices and turn it on.",
         where: dashboard("r2/overview"),
-        then: AGAIN,
+        next: AGAIN,
       };
     case "conflict":
       return {
         what: `Something at Cloudflare does not fit: a Worker already has a route or an address in ${name}, or a deploy of kitshn goes on. kitshn takes nothing away from another Worker.`,
         where: dashboard("workers-and-pages"),
-        then: "Remove that route or address if nobody needs it, or wait for the deploy. " + AGAIN,
+        next: "Remove that route or address if nobody needs it, or wait for the deploy. " + AGAIN,
       };
     case "unsupported":
       return {
         what: "This kitshn does not manage Cloudflare, so it cannot do this.",
         where: "https://kitshn.com/install/",
-        then: "Run the installer again with a token that may do it. " + AGAIN,
+        next: "Run the installer again with a token that may do it. " + AGAIN,
       };
     case "missing":
       return {
         what: "The bucket kitshn is missing. storage.create_bucket creates an empty one. If you expected files, look for a backup first.",
         where: dashboard("r2/overview"),
-        then: "Check again with storage.check.",
+        next: "Check again with storage.check.",
       };
     case "unbound":
       return CONNECT_BUCKET;
@@ -79,13 +79,13 @@ export function nextStep(why: StorageState | "partial", name = "the domain"): Ne
       return {
         what: "The running Worker and Cloudflare disagree about the bucket. A deploy may still go on.",
         where: dashboard("workers/services/view/kitshn/production/deployments"),
-        then: "Wait a minute and check again with storage.check.",
+        next: "Wait a minute and check again with storage.check.",
       };
     default:
       return {
         what: "Cloudflare gave no clear answer.",
         where: "https://www.cloudflarestatus.com/",
-        then: "Wait a minute. " + AGAIN,
+        next: "Wait a minute. " + AGAIN,
       };
   }
 }

@@ -1111,7 +1111,7 @@ export const NextStepSchema = Schema.Struct({
   /** A link to the place where they do it. */
   where: Schema.String,
   /** How it goes on after that. */
-  then: Schema.String,
+  next: Schema.String,
   /** The operation that does it, or asks somebody who can. */
   call: Schema.optionalKey(
     Schema.Struct({ op: Schema.String, input: Schema.Record(Schema.String, Schema.String) }),

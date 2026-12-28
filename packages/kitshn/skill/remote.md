@@ -132,7 +132,7 @@ The command changes the page once, also after an approval for a longer time. If 
 
 It refuses these before anybody is asked:
 
-- **An address that another Card has,** or one outside the domains of your kitshn.
+- **An address that another Card has.** For one outside the domains of your kitshn, it [asks for the domain](infrastructure.md#add-a-publishing-domain) first.
 - **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
 - **A page whose last version still connects.** Try again in a minute. If it stays like this, look at Health on the map.
 - **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.

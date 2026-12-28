@@ -57,7 +57,7 @@ const Step = ({ needs }: { readonly needs: NextStep }) => (
         Open {new URL(needs.where).hostname} ↗
       </a>
     </p>
-    <p className="muted">{needs.then}</p>
+    <p className="muted">{needs.next}</p>
   </div>
 );
 
@@ -284,7 +284,7 @@ function Domains({
         <div className="infra-sub">
           <h4>Available in Cloudflare</h4>
           <p className="muted">
-            Adding one makes a Domain Card in Private. People need Use on that Card for a new address. This
+            Adding one makes a Zone Card in Private. People need Use on that Card for a new address. This
             changes no DNS records.
           </p>
           <ul className="ops-list" aria-label="Available in Cloudflare">

@@ -307,7 +307,7 @@ it("says what a person has to do, always in the same fields", () =>
       expect(error?.needs).toEqual({
         what: expect.stringContaining(what),
         where: expect.stringMatching(/^https:\/\//),
-        then: expect.stringMatching(/\.$/),
+        next: expect.stringMatching(/\.$/),
       });
       expect(error!.message).toBe(error!.needs!.what);
       const checked = await op("owner", "domains.check", input);

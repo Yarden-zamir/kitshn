@@ -3033,7 +3033,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       {
         what,
         where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
-        then: "Once the domain is there, make the same call again.",
+        next: "Once the domain is there, make the same call again.",
         call: { op: ADD_OP, input: { hostname: host } },
       },
     );

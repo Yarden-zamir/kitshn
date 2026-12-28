@@ -28,13 +28,13 @@ export const failed = (code: string, message = code, needs?: object) => ({
 export function fakeOps(answers: Record<string, Result>) {
   const calls: { op: string; passkey: boolean; noAsk: boolean; input: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    const path = String(url);
+    const path = url as string;
     const op = path.slice(path.lastIndexOf("/") + 1);
     calls.push({
       op,
       passkey: path.startsWith("/op/passkey/"),
       noAsk: new Headers(init?.headers).has("x-kitshn-no-ask"),
-      input: JSON.parse(String(init?.body ?? "null")),
+      input: JSON.parse((init?.body as string | undefined) ?? "null"),
     });
     const answer = answers[op];
     if (answer === undefined) throw new Error("Unexpected " + path);

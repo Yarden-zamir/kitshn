@@ -1,8 +1,24 @@
 # Publishing domains and Site storage
 
-Open **Settings → Infrastructure**. From a blocked drop, choose **Review Site storage**. Keep that tab open while you work. **Keep draft** takes you back with the same files, Room, title and address. Reloading the page can lose local files.
+Open **Settings → Infrastructure**, run `kitshn domains`, or call the operations. All three do the same, so an agent can do everything here too. From a blocked drop, choose **Review Site storage**. Keep that tab open while you work. **Keep draft** takes you back with the same files, Room, title and address. Reloading the page can lose local files.
 
-An owner with permanent control of the top Room can make changes with a fresh passkey while Pause is off. Other Members can ask an owner to check storage or add a domain. No one needs to send credentials.
+| Operation | What it does |
+| --- | --- |
+| `domains.list` | Lists the domains of kitshn, what uses each one, and the other domains of the Cloudflare account |
+| `domains.check` | Says whether kitshn can add a domain, and changes nothing |
+| `domains.add` | Adds a domain. Give its `name`, or the `hostname` that you need |
+| `domains.remove` | Removes a domain that nothing uses |
+| `storage.check` | Checks the bucket, its connection and the last test upload |
+| `storage.create_bucket` | Creates the empty bucket. [R2 can cost money](https://developers.cloudflare.com/r2/pricing/). Free each month: 10 GB, 1 million writes and 10 million reads |
+| `storage.test` | Writes, reads and deletes one small object |
+
+**Who may do it.** Whoever controls all of kitshn. To let an agent do one of them without a question, give it a share of the Room `kitshn` with `control` and only that operation. The share can also ask for an approval or a passkey.
+
+**Without such a share the call asks an owner.** That holds for people, agents, connected apps and production runs of a repository. The page says what the domain is and what kitshn changes. After the yes, make the same call again, or add `--wait-for-approval`. A guest, a visitor, a button of a Site and a pull request run cannot ask.
+
+**What only a person can do** comes back as `needs`, always with the same fields: `what` to do, `where` (a link) and `next`. Examples are to buy a domain, to set its name servers, to turn R2 on or to add a permission to the token. An agent shows it to a person and goes on after that. If one call makes the next one possible, `needs.call` holds it.
+
+No one needs to send credentials.
 
 ## Publish without a domain
 
@@ -22,19 +38,29 @@ Cloudflare means these addresses for [personal projects](https://developers.clou
 
 ## Add a publishing domain
 
-Choose **Check** beside an active zone in the same Cloudflare account. This read needs no change approval. Kitshn checks the zone, DNS read access, Worker routes and custom domains. An overlapping zone, existing Worker route or custom domain blocks attachment. The map lists up to 50 visible active zones. A scope-limited token can hide others.
+The domain must be active in the same Cloudflare account. If it is not there yet, buy it or add it at Cloudflare, and set the name servers that Cloudflare names.
 
-**Add** creates its Zone Card in Private. A Member needs Use on that Card to claim a new address. Adding a domain changes no DNS records. The map URL, passkeys, machine Session hosts and existing addresses stay where they are. A map without a primary zone still has no machine Session hosts or legacy pages and files hosts. Attaching a publishing domain does not move the map.
+```sh
+kitshn domains add app.example.com --wait-for-approval 600
+```
 
-The installer owns installed zones. For a domain added here, move listed addresses and wait for outstanding routes to settle before detaching. Remove direct Wires and return the Zone Card to its original state. **Detach** removes only the unused Zone Card and publishing configuration.
+kitshn finds the domain of the address. It checks that the domain is active, that it may read the DNS records, and that no Worker has a route or an address there. It checks again after the yes.
+
+Adding a domain creates its Zone Card in Private and changes nothing at Cloudflare. Later, kitshn makes records only for the addresses that apps get. A record that kitshn did not make stays as it is. The map URL, passkeys, machine Session hosts and existing addresses stay where they are. A map without a primary zone still has no machine Session hosts or legacy pages and files hosts.
+
+**Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day. It is an ordinary share on the Zone Card, so you can remove it or make another one. They can take any address in the domain on that day, and what they took stays.
+
+**You rarely need to add a domain first.** `kitshn deploy`, `publish`, `address` and `share` ask for a missing domain by themselves and go on after the yes. If a new app needs an approval anyway, its page names the new domain too. Then one yes covers the app, its addresses and the domain, and no share is made for the domain. A preview gets no new domain.
+
+**Remove a domain** with **Remove** or `kitshn domains remove example.com`. It works only while nothing uses the domain, so no app loses an address. First give its apps another address, wait until their old routes are gone, and take the shares of the Zone Card away. The domain stays at Cloudflare. A domain of the installer stays too. The map lists up to 50 domains of the account. Type the name of any other one.
 
 ## Repair storage
 
 1. If Cloudflare asks you to enable R2, review billing and enable it there. Return to the map. It checks again when the window regains focus. If permissions are missing, expand **Review token permissions** and edit the existing token in Cloudflare.
-2. Use only the dedicated `kitshn` bucket. If it is missing, create it in Infrastructure. Creating an empty bucket cannot restore previous files. Stop and check backups first if you expected data.
+2. Use only the dedicated `kitshn` bucket. If it is missing, create it in Infrastructure or with `storage.create_bucket`. Creating an empty bucket cannot restore previous files. Stop and check backups first if you expected data.
 3. If the Worker lacks `BUCKET`, save the version shown for rollback. Stop if a deployment is in progress or Cloudflare shows a different version. Ask whoever manages deployments to resolve any pending upload or split deployment first.
-4. Choose **Open Worker bindings**. In Cloudflare, go to **Workers & Pages → kitshn → Bindings → Add binding → R2 bucket**. Set the variable name to `BUCKET`, select the `kitshn` bucket and deploy only this change. Use your Cloudflare account. The map never needs a deployment credential for this step.
-5. Return to the map and choose **Test upload**. This writes, reads and removes one small object. **Return to draft** keeps the original selection. Review the Room and audience again before publishing.
+4. This step is only for a person. Choose **Open Worker bindings**. In Cloudflare, go to **Workers & Pages → kitshn → Bindings → Add binding → R2 bucket**. Set the variable name to `BUCKET`, select the `kitshn` bucket and deploy only this change. Use your Cloudflare account. The map never needs a deployment credential for this step.
+5. Return to the map and choose **Test upload** or call `storage.test`. This writes, reads and removes one small object. **Return to draft** keeps the original selection. Review the Room and audience again before publishing.
 
 If the result is unclear, choose **Check again** before repeating a change. If the map stops working, open **Workers & Pages → kitshn → Deployments** in Cloudflare. From the saved version’s menu choose **Rollback**. Keep the bucket and its data. [Cloudflare’s rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#limits) apply.
 

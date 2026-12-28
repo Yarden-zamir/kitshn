@@ -1304,7 +1304,7 @@ export type AdapterOperations = {
       readonly needs: {
         readonly what: string;
         readonly where: string;
-        readonly then: string;
+        readonly next: string;
         readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
       } | null;
     };
@@ -1324,7 +1324,7 @@ export type AdapterOperations = {
       readonly needs: {
         readonly what: string;
         readonly where: string;
-        readonly then: string;
+        readonly next: string;
         readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
       } | null;
     };
@@ -4285,7 +4285,7 @@ export type AdapterOperations = {
       readonly needs: {
         readonly what: string;
         readonly where: string;
-        readonly then: string;
+        readonly next: string;
         readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
       } | null;
     };
@@ -4298,7 +4298,7 @@ export type AdapterOperations = {
       readonly needs: {
         readonly what: string;
         readonly where: string;
-        readonly then: string;
+        readonly next: string;
         readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
       } | null;
     };
