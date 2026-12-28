@@ -64,11 +64,12 @@ describe("what a card says", () => {
 
   it("shows a waiting move where the card is and where it goes, with the request behind both", async () => {
     await renderApp();
-    const games = within(await room("Games"));
-    expect(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }).textContent).toContain(
-      "Sites",
-    );
-    await userEvent.click(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }));
+    const request = /^Moves to Sites.*: open the request$/;
+    // The requests of the viewer load after the Rooms.
+    const sticker = await within(await room("Games")).findByRole("button", { name: request });
+    expect(sticker.textContent).toContain("Sites");
+    expect(await within(await room("Sites")).findByRole("button", { name: request })).toBeTruthy();
+    await userEvent.click(sticker);
     expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
   });
 });
