@@ -143,7 +143,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
         env: {},
         build: false,
         hostname: "app.example.com",
-        port: await recipePort(data),
+        port: null,
         dump: null,
         strategy: "recreate",
       }),
