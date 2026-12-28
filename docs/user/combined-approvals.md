@@ -8,7 +8,7 @@ This guide is for everybody who asks or approves. [What each approval covers](ap
 
 You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself, about a day after the update. **Settings → Combined approvals & trusted devices** says when.
 
-**If you do not want it yet,** select **Not now, I turn it on myself** there, or **Cancel** during the two minutes of the start. Then it stays off until a person turns it on. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), the day begins when an owner presses Resume.
+**If you do not want it yet,** select **Not now, I turn it on myself** there, or **Cancel** during the two minutes of the start. Then it stays off until a person turns it on. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), the day begins when an owner presses Resume. If the copy brought shares that need several approvals, they give nothing, and kitshn does not start them by itself. **Health** says how many there are. Look at them, then select **Turn on…** in the same section.
 
 This is what kitshn does:
 

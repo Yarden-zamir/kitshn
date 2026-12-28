@@ -13,6 +13,7 @@ import {
   identitySwitchedOn,
   identitySwitchState,
   moveBlockers,
+  namesOfShares,
   offBefore,
   startNow,
   turnedOnByPerson,
@@ -40,7 +41,11 @@ export const MOVE_DAY_MS = 24 * HOUR;
 const SILENT_MS = 2 * MOVE_DAY_MS;
 const BY = "kitshn" as MemberId;
 
-type Missing = { readonly code: Blocker["code"] | "copy"; readonly message: string; readonly since: number };
+type Missing = {
+  readonly code: Blocker["code"] | "copy" | "shares";
+  readonly message: string;
+  readonly since: number;
+};
 type Move =
   /** `fresh`: when a new kitshn began. For a day it has nothing to lose, so it needs no copy. */
   { readonly due: number; readonly missing?: Missing; readonly fresh?: number } | { readonly never: true };
@@ -188,6 +193,13 @@ export async function moveByItself(
       missing: { code, message, since: had?.code === code ? had.since : now },
     });
 
+  // Only a copy that came back brings such shares here. Nothing that stood still starts without a person.
+  const shares = namesOfShares(sql);
+  if (shares !== null)
+    return void wait(
+      "shares",
+      `These shares came back with a copy, need several approvals and give nothing now: ${shares}. kitshn does not start them by itself. If they are right, turn on combined approvals in Settings.`,
+    );
   const [stops] = moveBlockers(source, now, await source.passkeyPolicy());
   // A Pause ends soon, and says enough about itself.
   if (stops?.code === "paused") {

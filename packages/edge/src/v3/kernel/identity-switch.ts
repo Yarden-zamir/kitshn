@@ -176,13 +176,14 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
   const { sql } = source.storage;
   const current = stored(sql);
   const blockers = [...localBlockers(source, now), ...(policy === null ? [] : [policy])];
+  const moves = current.state === "off" && movesByItself(sql) && namesOfShares(sql) === null;
   return {
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
     offEnds: current.state === "on" ? whatEnds(sql) : [],
-    moves: current.state === "off" && movesByItself(sql),
-    movesAt: current.state === "off" && movesByItself(sql) ? dueOfMove(sql) : null,
+    moves,
+    movesAt: moves ? dueOfMove(sql) : null,
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
   };
 }
@@ -370,8 +371,8 @@ export const OFF_ENDS = [
 ];
 /** How many names stand in one line. */
 const NAMED = 10;
-/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
-function whatEnds(sql: SqlStorage): string[] {
+/** The shares that give access only while it is on, by name. null: there are none. */
+export function namesOfShares(sql: SqlStorage): string | null {
   const graph = loadGraph(sql);
   const name = (wire: Wire) => {
     // Whoever reads the status may not read the address that a Member has as their name.
@@ -384,13 +385,13 @@ function whatEnds(sql: SqlStorage): string[] {
   };
   const shares = sharesToResume(sql).map(name).sort();
   const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
+  return shares.length === 0 ? null : said`${shares.slice(0, NAMED)}`.text + more;
+}
+/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
+function whatEnds(sql: SqlStorage): string[] {
+  const shares = namesOfShares(sql);
   return [
-    ...(shares.length === 0
-      ? []
-      : [
-          said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
-            `${more}.`,
-        ]),
+    ...(shares === null ? [] : [`These shares give no access until this is on again: ${shares}.`]),
     ...OFF_ENDS,
   ];
 }

@@ -2850,6 +2850,58 @@ describe("around the move", () => {
         expect(await joins(f)).toMatchObject({ ok: true });
         expect(inCrew(f)).toBe(true);
       });
+    scenario("a repeated call with one request ID finds its request before and after it", async (f) => {
+      crew(f);
+      await almost(f);
+      const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+      const send = async (id: string) =>
+        (
+          await f.fetchAs("sam", "/op/member.set", {
+            method: "POST",
+            body: JSON.stringify(input),
+            headers: { "x-kitshn-request-id": id },
+          })
+        ).json<Answer>();
+      const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
+      const asked = await send(one);
+      const { askId } = approve(asked);
+      expect(await send(one)).toMatchObject({ ok: false, askId });
+      await goesOver(f);
+      expect(await send(one)).toMatchObject({ ok: false, askId });
+      expect(await send(two)).toMatchObject({ ok: false, askId });
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      expect(await send(one)).toMatchObject({ ok: true });
+      // It ran once, and its repeat reads the same answer.
+      expect(await send(one)).toMatchObject({ ok: true });
+      expect(f.history().filter((each) => each.startsWith("member.set"))).toHaveLength(1);
+    });
+    scenario(
+      "a repeated call goes on with the new request, where the older one ended after it",
+      async (f) => {
+        crew(f);
+        await almost(f);
+        const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+        const id = crypto.randomUUID();
+        const send = async () =>
+          (
+            await f.fetchAs("sam", "/op/member.set", {
+              method: "POST",
+              body: JSON.stringify(input),
+              headers: { "x-kitshn-request-id": id },
+            })
+          ).json<Answer>();
+        const old = approve(await send()).askId;
+        await goesOver(f);
+        more(f);
+        const next = await send();
+        expect(approve(next).askId).not.toBe(old);
+        expect(await send()).toMatchObject({ ok: false, askId: approve(next).askId });
+        expect(await f.op("ask.answer", approve(next))).toMatchObject({ ok: true });
+        expect(await send()).toMatchObject({ ok: true });
+        expect(await send()).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      },
+    );
     scenario("an off after it ends a request to an owner", async (f) => {
       crew(f);
       await moves(f);
@@ -2879,24 +2931,41 @@ describe("around the move", () => {
       expect(await undo()).toMatchObject({ ok: true });
       expect(inCrew(f)).toBe(true);
     });
-    scenario("a share that several people approve counts for a group before it already", async (f) => {
-      crew(f);
-      person(f, "lee");
-      await f.turnOn();
-      f.share(combined(["owner", "lee"], { id: "pair", who: "crew", level: "control", targetId: "garden" }));
-      deleteWire(f.sql, "crew");
-      // As after a copy came back: the share is there, and nobody turned anything off.
-      f.sql.exec("DELETE FROM changes");
-      deleteMeta(f.sql, IDENTITY_SWITCH_KEY);
-      deleteMeta(f.sql, "identity-stays-off");
-      deleteMeta(f.sql, MOVE_KEY);
-      f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
-      expect(await f.status()).toMatchObject({ state: "off", moves: true, suspendedWires: 1 });
-      const asked = await joins(f);
-      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
-      await moves(f);
-      expect(inCrew(f)).toBe(false);
-    });
+    scenario(
+      "a share that several people approve counts before it already, and kitshn does not start it by itself",
+      async (f) => {
+        crew(f);
+        person(f, "lee");
+        await f.turnOn();
+        f.share(
+          combined(["owner", "lee"], { id: "pair", who: "crew", level: "control", targetId: "garden" }),
+        );
+        deleteWire(f.sql, "crew");
+        // As after a copy came back: the share is there, and nobody turned anything off.
+        f.sql.exec("DELETE FROM changes");
+        deleteMeta(f.sql, IDENTITY_SWITCH_KEY);
+        deleteMeta(f.sql, "identity-stays-off");
+        deleteMeta(f.sql, MOVE_KEY);
+        f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
+        expect(await f.status()).toMatchObject({ state: "off", moves: false, suspendedWires: 1 });
+        const asked = await joins(f);
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(inCrew(f)).toBe(false);
+        // And kitshn never starts such a share by itself. A person does.
+        await step(f);
+        for (let day = 0; day < 3; day++) {
+          await step(f, DAY);
+          await step(f, DRAIN_MS);
+        }
+        expect(identitySwitchState(f.sql)).toBe("off");
+        expect(moveWaits(f.sql, Date.now())).toEqual({
+          stops: true,
+          text: 'These shares came back with a copy, need several approvals and give nothing now: "Crew in Garden". kitshn does not start them by itself. If they are right, turn on combined approvals in Settings.',
+        });
+        await f.turnOn();
+        expect(await f.status()).toMatchObject({ state: "on" });
+      },
+    );
   });
 });
 describe("what nobody expects", () => {
