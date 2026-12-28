@@ -809,7 +809,7 @@ function planCloudflare(
         },
       });
     };
-    // The plain app's cookie covers the host, so the Worker reads it on every `/_kitshn/*` route.
+    // The cookie of the plain app covers the host. The Worker keeps the login in a cookie of its own (K-415).
     if (logins.plain !== null)
       loginApp(LOGIN_PATH, logins.plain, "login-", projection ? PASSKEY_LOGIN_MS : SESSION_MS, false);
     // The passkey app keeps its cookie on its path, so it never replaces the host app's cookie of a private site;

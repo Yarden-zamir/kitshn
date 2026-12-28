@@ -3627,7 +3627,10 @@ describe("keys of Cloudflare Access that do not load", () => {
       const open = async (path: string) =>
         worker.fetch(
           new Request(`https://${crypto.randomUUID()}.example.com${path}`, {
-            headers: { accept: "text/html", cookie: `CF_Authorization=${await signed("site-aud", owner)}` },
+            headers: {
+              accept: "text/html",
+              cookie: `__Host-kitshn-login-token=${await signed("site-aud", owner)}`,
+            },
           }),
           env,
         );

@@ -124,7 +124,7 @@ async function fixture(openAssets?: () => Promise<Cache>) {
     now += ms;
   };
   const headers = {
-    cookie: "CF_Authorization=" + (await accessToken("site-aud", { email: "partner@example.com" })),
+    cookie: "__Host-kitshn-login-token=" + (await accessToken("site-aud", { email: "partner@example.com" })),
   };
   return { hostname, request, headers, change, put, get, head, site, rpc, match, store, flush, advance, ctx };
 }
@@ -507,7 +507,7 @@ it("opens a private Site without visitor data to a passkey share, after one pass
   );
   const proved = (email: string) => accessToken("step-aud", { email });
   const login = async (email: string, path = `${passkeyPath}?next=/a`) =>
-    request(path, { headers: { cookie: "CF_Authorization=" + (await proved(email)) } });
+    request(path, { headers: { cookie: "__Host-kitshn-login-token=" + (await proved(email)) } });
   const back = await login("partner@example.com");
   expect(at(back)).toEqual([302, "/a"]);
   const cookie = back.headers.get("set-cookie")!;

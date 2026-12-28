@@ -83,7 +83,7 @@ async function site(name: string, active: object) {
       origin: `https://${host}`,
       "x-kitshn-requested": "1",
       "content-type": "application/json",
-      ...(login === null ? {} : { cookie: `CF_Authorization=${login}` }),
+      ...(login === null ? {} : { cookie: `__Host-kitshn-login-token=${login}` }),
     };
     const passed: SiteCall = { cardId, url: `https://${host}/_kitshn/${path}`, method, headers };
     const response = await from.send("/connect/site", {

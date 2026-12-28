@@ -135,7 +135,7 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
         origin: "https://board.example.com",
         "x-kitshn-requested": "1",
         "content-type": "application/json",
-        cookie: `theme=dark${login === null ? "" : `; CF_Authorization=${login}`}`,
+        cookie: `theme=dark${login === null ? "" : `; __Host-kitshn-login-token=${login}`}`,
         ...(init.headers as Record<string, string>),
       },
       unix: siteSocketOf(data, id),
@@ -167,6 +167,13 @@ describe("a Site on a machine and its kitshn", () => {
     expect(await name()).toBe("laptop");
   });
 
+  it("passes on no cookie whose name only looks like the one of a login", async () => {
+    const site = await board(() => answered({ status: "delivered" }));
+    const cookie = `\u00a0__Host-kitshn-login-token=${await token("laptop@x.io")}; \t__Host-kitshn-passkey-token=mine`;
+    await site.post("hook/go", null, { a: 1 }, { cookie });
+    expect(callOf(site.sent.at(-1)!.request).headers["cookie"]).toBe("__Host-kitshn-passkey-token=mine");
+  });
+
   it("passes on a hook with the login alone, and keeps rows, keys and cookies here", async () => {
     const site = await board(() =>
       answered({ status: "delivered" }, 200, {
@@ -190,7 +197,7 @@ describe("a Site on a machine and its kitshn", () => {
       cardId: "board",
       url: "https://board.example.com/_kitshn/hook/go",
       method: "POST",
-      headers: { cookie: `CF_Authorization=${login}`, origin: "https://board.example.com" },
+      headers: { cookie: `__Host-kitshn-login-token=${login}`, origin: "https://board.example.com" },
     });
     expect(JSON.stringify(passed)).not.toContain("theme");
     // Which recovery it is decides where it goes.
@@ -297,7 +304,7 @@ describe("a Site on a machine and its kitshn", () => {
     const old = { plain: await token("laptop@x.io"), passkey: await token("laptop@x.io", "aud-passkey") };
     const note = async (login: string) => (await site.post("data/notes", login, {})).status;
     const origin = "http://board.example.com";
-    const headers = { host: "board.example.com", origin, cookie: `CF_Authorization=${old.plain}` };
+    const headers = { host: "board.example.com", origin, cookie: `__Host-kitshn-login-token=${old.plain}` };
     const live = new WebSocket(`ws+unix://${siteSocketOf(site.data, site.id)}:/_kitshn/live`, {
       headers,
     } as never);
@@ -319,7 +326,7 @@ describe("a Site on a machine and its kitshn", () => {
 
   it("ends a live page when somebody loses the Site, and not when only its address changes", async () => {
     const site = await board();
-    const cookie = `CF_Authorization=${await token("laptop@x.io")}`;
+    const cookie = `__Host-kitshn-login-token=${await token("laptop@x.io")}`;
     const headers = { host: "board.example.com", origin: "http://board.example.com", cookie };
     const live = new WebSocket(`ws+unix://${siteSocketOf(site.data, site.id)}:/_kitshn/live`, {
       headers,
