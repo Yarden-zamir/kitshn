@@ -1,5 +1,5 @@
 // The public contract for built-in machine calls. Service source uses a direct Session.
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import {
   composeOps,
   execOps,
@@ -32,6 +32,7 @@ import {
   targetOf,
   type CardAlone,
   type Place,
+  type PortOfCard,
   type Shows,
 } from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
@@ -51,13 +52,18 @@ import {
 /** How a Compose app switches to a new release when the call does not say it. */
 export const DEFAULT_STRATEGY = "recreate" satisfies typeof DeployStrategy.Type;
 const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
-const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
+/** Marks an input that acts on the machine itself. A contract that has one says what it does there (`OnHost`). */
+export const ON_HOST = "kitshn/onHost";
+const Command = Schema.Array(Text)
+  .check(Schema.isMinLength(1), Schema.isMaxLength(256))
+  .annotate({ [ON_HOST]: "command" });
+const HostPort = Port.annotate({ [ON_HOST]: "port" });
 export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
 const ServiceFields = {
   command: Command,
   restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
   /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
-  port: Schema.optionalKey(Port),
+  port: Schema.optionalKey(HostPort),
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
   recipeKey: Schema.optionalKey(Schema.String),
   environment: Schema.optionalKey(Schema.String),
@@ -96,7 +102,7 @@ export const SignInput = Schema.Struct({
 });
 export const SetInput = Schema.Struct({
   hostname: Hostname,
-  port: Port,
+  port: HostPort,
   protocol: Schema.Literals(["tcp", "udp"]),
   /** The SRV service name, such as `minecraft`; null for no SRV record. */
   srv: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
@@ -115,7 +121,7 @@ export const SetInput = Schema.Struct({
 /** A door stays open this long after a person opened it. */
 export const DOOR_SECONDS = 12 * 3600;
 export const DoorInput = Schema.Struct({ ip: Text });
-export const ShareInput = Schema.Struct({ hostname: Hostname, port: Port });
+export const ShareInput = Schema.Struct({ hostname: Hostname, port: HostPort });
 /** What the machine gets. `approved`: the request that several people approved, and its end. No caller sends it. */
 export const MachineShareInput = Schema.Struct({
   ...ShareInput.fields,
@@ -177,6 +183,16 @@ const stream = <F extends Schema.Struct.Fields>(
   after,
   lowersAccess: false,
 });
+
+/**
+ * What a call does on the machine itself. It needs the right for that there too: `exec.run` for a command or a folder
+ * of the caller's choice, and `exec.forward` for a port that its card does not have yet.
+ */
+export interface OnHost {
+  readonly command: boolean;
+  readonly port?: PortOfCard;
+}
+const RUNS_COMMAND = { onHost: { command: true } as OnHost };
 
 /** These say that they need only their card (`CardAlone`). One with an address needs the domain too. */
 const ALONE: { readonly cardAlone: CardAlone } = { cardAlone: true };
@@ -334,22 +350,26 @@ export const machineOps = {
       BY_CALL,
     ),
     level: "control",
+    ...RUNS_COMMAND,
   },
-  "service.apply": call(
-    "control",
-    ApplyInput,
-    serviceChange,
-    "Configure and start a service.",
-    {
-      ...serviceShows,
-      cwd: decides("Folder", (cwd: string | undefined) =>
-        cwd === undefined ? said`the folder of the app` : said`${cwd}`,
-      ),
-      env: decides.allNames("Variables"),
-      secretKeys: MASKS,
-    },
-    BY_CALL,
-  ),
+  "service.apply": {
+    ...call(
+      "control",
+      ApplyInput,
+      serviceChange,
+      "Configure and start a service.",
+      {
+        ...serviceShows,
+        cwd: decides("Folder", (cwd: string | undefined) =>
+          cwd === undefined ? said`the folder of the app` : said`${cwd}`,
+        ),
+        env: decides.allNames("Variables"),
+        secretKeys: MASKS,
+      },
+      BY_CALL,
+    ),
+    ...RUNS_COMMAND,
+  },
   "service.start": callAlone("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
   "service.stop": callAlone(
     "control",
@@ -418,23 +438,35 @@ export const machineOps = {
     lost("Undo in History does not bring the files of the Site back."),
     true,
   ),
-  "localhost.share": call(
-    "control",
-    ShareInput,
-    Schema.Struct({ online: Schema.Boolean }),
-    "Expose a local port.",
-    { port: decides("Port of the machine"), hostname: addresses },
-    { undo: "call", access: "forever" },
-  ),
+  "localhost.share": {
+    ...call(
+      "control",
+      ShareInput,
+      Schema.Struct({ online: Schema.Boolean }),
+      "Expose a local port.",
+      { port: decides("Port of the machine"), hostname: addresses },
+      { undo: "call", access: "forever" },
+    ),
+    onHost: ({ port }: typeof ShareInput.Type): OnHost => ({
+      command: false,
+      port: { port, protocol: "tcp" },
+    }),
+  },
   "localhost.stop": callAlone("control", empty, Schema.Null, "Stop a local port share.", {}, BY_CALL),
-  "ports.set": call(
-    "control",
-    SetInput,
-    Schema.Struct({ records: Schema.Array(DnsRecord) }),
-    "Configure a port and its DNS records.",
-    portShows,
-    { undo: "call", access: "forever" },
-  ),
+  "ports.set": {
+    ...call(
+      "control",
+      SetInput,
+      Schema.Struct({ records: Schema.Array(DnsRecord) }),
+      "Configure a port and its DNS records.",
+      portShows,
+      { undo: "call", access: "forever" },
+    ),
+    onHost: ({ backup, port, protocol }: typeof SetInput.Type): OnHost => ({
+      command: backup !== null,
+      port: { port, protocol },
+    }),
+  },
   "ports.open_door": callAlone(
     "use",
     DoorInput,
@@ -492,6 +524,17 @@ export const machineOps = {
     lost("A signature cannot be taken back."),
   ),
 } as const;
+
+/** What this call does on the machine itself, or null. Input that does not fit counts as all that the op can do. */
+export function onHostOf(name: string, input: unknown): OnHost | "anything" | null {
+  if (!Object.hasOwn(machineOps, name)) return null;
+  const contract = machineOps[name as keyof typeof machineOps];
+  if (!("onHost" in contract)) return null;
+  const { onHost } = contract;
+  if (typeof onHost !== "function") return onHost;
+  const given = Schema.decodeUnknownOption(contract.input as Schema.Decoder<unknown>)(input);
+  return Option.isNone(given) ? "anything" : onHost(given.value as never);
+}
 
 /** Only the release coordinator can dispatch these calls. Keep them outside the public machine ops. */
 export const RELEASE_CALLS: ReadonlySet<string> = new Set([

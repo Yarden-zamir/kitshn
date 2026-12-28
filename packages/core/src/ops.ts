@@ -324,7 +324,7 @@ const changedAddresses = ({ cardId, capability, config }: SetCapability, names: 
   addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
 function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
-  const { hostname: _, hostnames: _all, lanPort, ...rest } = config;
+  const { hostname: _, hostnames: _all, lanPort, port, protocol, script, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
@@ -334,6 +334,14 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
     ...stopsAt(gone),
     ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
+    ...words(port).map((each) =>
+      deciding(
+        typeof protocol === "string"
+          ? said`Port of the machine: ${each} over ${protocol.toUpperCase()}`
+          : said`Port of the machine: ${each}`,
+      ),
+    ),
+    ...words(script).map((name) => deciding(said`Worker: ${name}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
   ];
