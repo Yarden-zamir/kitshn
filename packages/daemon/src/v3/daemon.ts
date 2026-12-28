@@ -129,7 +129,13 @@ import {
   servePlugins,
   socketAccess,
 } from "./socket.ts";
-import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
+import {
+  PLUGIN_NAME,
+  SESSION_EXPOSURE_PLUGIN,
+  type Service,
+  type UpdateCommand,
+  V3_PROTOCOL,
+} from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import { TlsHelper } from "./tls-helper.ts";
@@ -139,13 +145,13 @@ import { UpdateHub, type UpdateSessions, UpdateWatch, nodeUpdateIo, selfUpdater 
 export function jobRunner(
   host: PluginHost,
   env: BackupEnv,
-  update: (version: string) => Promise<{ ok: boolean; output: string }>,
+  update: (version: string, sums: UpdateCommand["sums"]) => Promise<{ ok: boolean; output: string }>,
 ): JobRunner {
   return {
     async run(command) {
       switch (command.kind) {
         case "update":
-          return update(command.version);
+          return update(command.version, command.sums);
         case "backup": {
           const report = await backup(env, command, await host.backupHook(command.cardId));
           return {
@@ -167,7 +173,11 @@ export interface DaemonOptions {
   /** The private data folder of the daemon (mode 0700). */
   readonly data: string;
   readonly publicAddresses: () => Promise<PublicAddresses>;
-  readonly update: (version: string, sessions: UpdateSessions) => Promise<{ ok: boolean; output: string }>;
+  readonly update: (
+    version: string,
+    sessions: UpdateSessions,
+    sums?: UpdateCommand["sums"],
+  ) => Promise<{ ok: boolean; output: string }>;
   /** Resolves once the last update counts (`UpdateWatch`). Missing: none waits for that. */
   readonly updateConfirmed?: Promise<void>;
   readonly log: (text: string) => void;
@@ -1233,7 +1243,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       access,
       states,
       exposures,
-      jobs: jobRunner(host, env, (version) => options.update(version, updates.admission())),
+      jobs: jobRunner(host, env, (version, sums) => options.update(version, updates.admission(), sums)),
       jobHub: updates,
       acknowledge: (id) => jobs.acknowledge(id),
       policy,

@@ -32,6 +32,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - run: pnpm install --frozen-lockfile
       - name: Names of another machine for this test
         run: |

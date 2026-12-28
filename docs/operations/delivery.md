@@ -83,20 +83,33 @@ Changes to secrets and repository variables are invisible to fingerprints. For a
 
 Only a push or manual dispatch on the default branch can publish. `build-release` collects the five daemons, the Worker bundle, the CLI, its package, both installers and `release.json`. It requires each file to be present, valid and non-empty before it writes `SHA256SUMS`. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
 
-Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. It moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and moves its `edge` at once. If only some of them are missing, the job fails and `edge` stays.
+That job also lets GitHub [sign the files](https://docs.github.com/en/actions/concepts/security/artifact-attestations): this workflow made them, on the default branch, from this commit. The files of a pull request get no signature. Whatever takes a release later asks for it, and asks that `github-actions[bot]` made the release and each file:
+
+| Who takes it | What must hold | If GitHub does not answer |
+| --- | --- | --- |
+| The plan, which compares with the last release | The signature of `edge` and of the release of its daemons | It builds everything anew. |
+| A build that keeps the daemons, a second run of `publish`, and `promote` | The signature of that release | The job stops after three tries, and the retry workflow starts it again once. What runs stays. |
+| A machine that joins or updates | The SHA-256 that its kitshn names | It tries for 10 minutes, and keeps its version. The next connection tries again. |
+| The deploy of an app | The SHA-256 of `kitshn.mjs` that its kitshn names | The deploy fails before it starts. The app runs on. |
+
+The Worker holds these checksums. `build-release` puts them in after the daemons and the CLI are there. So one signature stands for the Worker, and the Worker for everything that machines and deploys download. A kitshn from before this names none. Then a machine and an app deploy use the `SHA256SUMS` of the release, and the deploy also asks who made it.
+
+GitHub signs for public repositories on every plan, and for private ones only on some. A private copy of this repository on another plan cannot publish.
+
+Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. Its installer checks no signature. To check it yourself, run `gh attestation verify SHA256SUMS -R Yarden-zamir/kitshn --cert-identity https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main`, and compare the other files with it. `edge` moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and moves its `edge` at once. If only some of them are missing, the job fails and `edge` stays.
 
 | Release state | Publication | Deployment |
 | --- | --- | --- |
 | New version | Publish the checked files under the version tag. | Install the Worker from publication. |
-| Same version and revision | Verify the original files against their `SHA256SUMS` and check the bundled version. Deploy those files and use them for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
-| Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
+| Same version and revision | Ask GitHub for the signature, verify the original files against their `SHA256SUMS` and check the bundled version. Deploy those files and use them for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
+| Wrong version tag, incomplete files, invalid checksums or no signature | Stop before promotion. Investigate the original release. | Stop. |
 | A newer commit has a release | Leave `edge` alone. | Refuse, also when `edge` does not name the newer release yet. |
 
 If only network steps failed on the default branch, such as an artifact upload, the [retry workflow](../../.github/workflows/edge-retry.yml) starts the failed jobs again once. Finished jobs keep their results. It never retries a test, another check or a version that failed its check. A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason. To continue by hand, use `gh run rerun <run> --failed`.
 
 If the rolling upload fails, start the job `promote` again. Do not replace files under a version tag. Before each install attempt, the deploy job checks the version tag and looks for releases of newer commits. If a lookup fails, it installs nothing.
 
-`/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both.
+`/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both. With `?sums`, both also name the SHA-256 of the files to download, one line for each.
 
 The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public rolling release before deploying the installation guide. The downloaded installer must match the checkout, and both the installer and Worker bundle must match the same published checksum file. A site-only change can reuse the existing release. Pull request previews and their cleanup run independently. If publication fails or the new version goes back, `edge` keeps the previous installer and the site workflow stops. Release a version that works before you run it again.
 
