@@ -287,6 +287,22 @@ describe("recipe constructors (K-801, K-804)", () => {
     site({ output: "d", collections: { a: { rules: { read: "everyone" } } } });
   });
 
+  it("puts the view of an app beside its plugin, so each app with a page can bring one", () => {
+    const view = { name: "Machines", shows: ["Home lab"], loads: ["cdn.example.com"] };
+    const apps = defineApps({
+      page: site({ output: "dist", view }),
+      worker: cfApp({ main: "w.ts", compatibilityDate: "2026-12-01", hostname: true, view }),
+      stack: compose({ file: "c.yml", view }),
+      tool: service({ command: ["tool"], port: 8080, view }),
+      gone: site({ output: "old", view: false }),
+    });
+    const compiled = compile(apps) as Record<string, { view: unknown }>;
+    expect(Object.values(compiled).map((each) => each.view)).toEqual([view, view, view, view, false]);
+    expect(validateRecipe(compiled)).toEqual([]);
+    // @ts-expect-error: a view says what it may read.
+    site({ output: "d", view: { name: "Machines" } });
+  });
+
   it("refuses a needs of another recipe, the same app twice, and needs in defineApp", () => {
     const other = site({ output: "x" });
     expect(() => compile(defineApps({ a: site({ output: "d", needs: [other] }) }))).toThrow(
