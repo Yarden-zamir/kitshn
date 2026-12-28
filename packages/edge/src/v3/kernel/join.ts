@@ -1,6 +1,8 @@
 // K-602, K-1706: machine joins. The op `machine.join` (op.ts) makes a one-time code, for a new machine or to connect an
 // existing one again. The machine trades it on a public route below the `/join` Access path, where the code itself is
 // the secret. `kitshn join` (packages/daemon/src/v3/setup-cli.ts) sends the request and reads `{ error }` on a refusal.
+import { MAX_JOIN_BYTES, memoryText } from "@kitshn/core/client";
+import { limitedRequest } from "../shared/read-limited.ts";
 import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -615,7 +617,7 @@ export async function tradeOnce(
 export async function exchangeJoin(request: Request, context: JoinContext): Promise<JoinAnswer> {
   const { storage, account } = context;
   const sql = storage.sql;
-  const input = await readBody(request, ExchangeInput);
+  const input = await readBody(request, ExchangeInput, MAX_JOIN_BYTES);
   if (Option.isNone(input)) return answer(refuse(400, "Send the join code."));
   const publicKey = parsePublicKey(input.value.publicKey);
   if (publicKey === null)
@@ -915,8 +917,15 @@ export function routeJoin(
   stub: { publicJoin(request: Request): Promise<Response> },
 ): Promise<Response> | null {
   const path = new URL(request.url).pathname;
-  if (path === DEVICE_JOIN_PATH) return request.method === "POST" ? stub.publicJoin(request) : null;
+  if (path === DEVICE_JOIN_PATH) return request.method === "POST" ? join(request, stub) : null;
   if (path !== JOIN_EXCHANGE_PATH) return null;
   if (request.method !== "POST") return Promise.resolve(refuse(405, "Send the code with POST."));
-  return stub.publicJoin(request);
+  return join(request, stub);
+}
+/** The Worker reads the body, so the kernel gets no more than a code needs. */
+async function join(request: Request, stub: { publicJoin(request: Request): Promise<Response> }) {
+  const small = await limitedRequest(request, MAX_JOIN_BYTES);
+  return small
+    ? stub.publicJoin(small)
+    : refuse(413, `A join code and its key have at most ${memoryText(MAX_JOIN_BYTES)}.`);
 }
