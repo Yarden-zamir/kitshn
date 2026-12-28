@@ -22,7 +22,17 @@ const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
   it("keeps the full counts in the accessible names when the badges reach 99+", () => {
-    render(<ViewNav current="map" onSelect={vi.fn()} inbox={100} health={1200} disabled={false} />);
+    const map = { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } };
+    render(
+      <ViewNav
+        rooms={{ views: [map], current: map, choose: vi.fn() }}
+        current="map"
+        onSelect={vi.fn()}
+        inbox={100}
+        health={1200}
+        disabled={false}
+      />,
+    );
     for (const name of ["Inbox, 100 waiting", "Health, 1200 need attention"])
       expect(within(within(nav()).getByRole("button", { name })).getByText("99+")).toBeTruthy();
   });
