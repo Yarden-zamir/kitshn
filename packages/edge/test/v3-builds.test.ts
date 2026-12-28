@@ -711,6 +711,21 @@ describe("its own repository", () => {
     expect(await page("read")).not.toContain("starts commands");
   });
 
+  it("names no machine on the page of a token that its approver does not see", async () => {
+    await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
+    const dana = { verifier: "person", externalId: "dana@example.com" };
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "dana", kind: "leaf", ...dana, body: { name: "The dana" } });
+      putWire(sql, wire("w-dana", { who: "dana", targetKind: "card", targetId: CARD }));
+      putWire(sql, wire("w-bob", { who: "bob", targetKind: "card", targetId: CARD, asks: "dana" }));
+    });
+    await sync(object, run(2), [build({ secrets: undefined, runOn: "m-a" })]);
+    const { askId } = await op(object, bob, "github.mint_token", { cardId: CARD, permission: "write" });
+    const page = shown((await view(object, askId!, dana))!).join("\n");
+    expect(page).toContain("starts commands on: 1 machine that you do not see.");
+    expect(page).not.toContain("m-a");
+  });
+
   it("lets only a deploy say which repository an app belongs to", async () => {
     await inDb(object, (sql) => putWire(sql, wire("w-team", { who: "bob", targetId: "team", ops: null })));
     const create = (capabilities: object) =>

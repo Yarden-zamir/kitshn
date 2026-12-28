@@ -455,7 +455,11 @@ function plainNames(
         const found = authorizedPlaces(graph, sub.owner, sub.spec, now, approvedOf(sql, sub));
         for (const place of "places" in found ? found.places : []) places.add(place);
       }
-      return [...places].map((id) => card(id) ?? said`${id}`);
+      const seen = [...places].flatMap((id) => card(id) ?? []);
+      const hidden = places.size - seen.length;
+      return hidden === 0
+        ? seen
+        : [...seen, said`${hidden} ${hidden === 1 ? "machine" : "machines"} that you do not see`];
     },
     repository(cardId, repo) {
       const linked = linkedRepos(graph.cards.values());
