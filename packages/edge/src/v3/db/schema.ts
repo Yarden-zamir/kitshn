@@ -743,11 +743,11 @@ const VIEW_ADDITIONS = [
   `CREATE TRIGGER IF NOT EXISTS card_view_member_DELETE AFTER DELETE ON card_capabilities
     WHEN OLD.capability = '${STORED_VIEW}'
     BEGIN DELETE FROM members WHERE id = ${VIEW_MEMBER} || OLD.card_id; END`,
-  // The Member of a view goes once its capability is gone, and no other automated set does.
+  // The Member of a view goes with its capability, and no other automated set does. It names no other table: an update
+  // rebuilds `card_capabilities`, and a trigger that reads it would stop that. `member.delete` refuses it by itself.
   "DROP TRIGGER IF EXISTS members_managed_delete",
-  `CREATE TRIGGER IF NOT EXISTS members_managed_stay BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
-      AND (OLD.id NOT GLOB ${VIEW_MEMBER} || '*' OR EXISTS (SELECT 1 FROM card_capabilities
-        WHERE card_id = substr(OLD.id, length(${VIEW_MEMBER}) + 1) AND capability = '${STORED_VIEW}'))
+  `CREATE TRIGGER IF NOT EXISTS members_managed_stay BEFORE DELETE ON members
+    WHEN OLD.managed_by IS NOT NULL AND OLD.id NOT GLOB ${VIEW_MEMBER} || '*'
     BEGIN ${fail("an automated set stays")}; END`,
 ];
 
@@ -1036,7 +1036,6 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
-  ...VIEW_ADDITIONS,
   // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
   // kitshn that comes back widens the table again by itself.
   {
@@ -1054,6 +1053,8 @@ export const ADDITIONS: readonly Addition[] = [
     ],
   },
   ...ACCOUNTS_LEAVE,
+  // After the table of the capabilities is made anew, because its triggers go with it.
+  ...VIEW_ADDITIONS,
   // Earlier preview databases have route cleanup triggers without review invalidation.
   // Replace them once, in the same transaction that installs the new guards.
   {
