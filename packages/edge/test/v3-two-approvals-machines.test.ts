@@ -3295,6 +3295,22 @@ describe("one exact thing on a machine", () => {
       expect(await page(f, asked.askId)).toContain("Port of the machine: 5174");
     });
 
+    scenario("a move to another machine names the port that it opens there", async (f) => {
+      ready(f);
+      putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+      putCard(
+        f.sql,
+        card("dev", {
+          roomId: "garden",
+          placeId: "box",
+          capabilities: { workload: { driver: "local-port", hostname: at.hostname, port: 5174 } } as never,
+        }),
+      );
+      f.changed();
+      const asked = await f.op("bot", "card.set_place", { cardId: "dev", placeId: "box2" });
+      expect(await page(f, asked.askId)).toContain("Port of the machine: 5174");
+    });
+
     scenario("says what it opens, and the machine gets the end with it", async (f) => {
       ready(f);
       const asked = await call(f);

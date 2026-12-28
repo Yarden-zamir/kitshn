@@ -115,7 +115,8 @@ export interface PortOfCard {
   readonly port: number;
   readonly protocol: string;
 }
-const portOf = (workload: JsonObject | null | undefined): PortOfCard | null => {
+/** The port that these settings of a workload open. */
+export const portOf = (workload: JsonObject | null | undefined): PortOfCard | null => {
   const { driver, port, protocol } = workload ?? {};
   return (driver === "port" || driver === "local-port") && typeof port === "number"
     ? { port, protocol: typeof protocol === "string" ? protocol : "tcp" }

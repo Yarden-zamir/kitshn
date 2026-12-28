@@ -933,6 +933,93 @@ describe("/connect", () => {
     }
   });
 
+  it("brings no port back to a machine through Undo without the right there (K-2006)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await seedWithMachine();
+    const wire =
+      (id: string, targetKind: "room" | "card", targetId: string, ops: string[] | null) =>
+      (sql: SqlStorage) =>
+        putWire(sql, {
+          id,
+          targetKind,
+          targetId,
+          who: "partner",
+          level: "control",
+          ops,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        });
+    const write = (work: (sql: SqlStorage) => unknown) =>
+      runInDurableObject(object, (_, { storage }) => void work(storage.sql));
+    let roomId = "";
+    await write((sql) => {
+      const card = storeCard("mc", {
+        placeId: "vps-1",
+        capabilities: { workload: { driver: "port", port: 22, protocol: "tcp" } },
+      });
+      roomId = "undo-room";
+      putRoom(sql, { id: "undo-room", parentRoomId: null, name: "Undo" });
+      putCard(sql, { ...card, roomId });
+    });
+    await write(wire("w-room", "room", roomId, null));
+    // The owner takes the port away with its card.
+    const gone = await op("owner", "card.delete", { cardId: "mc" });
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    const create = await op("partner", "card.create", {
+      name: "x",
+      roomId,
+      placeId: "vps-1",
+      capabilities: { workload: { driver: "port", port: 22, protocol: "tcp" } },
+    });
+    const undo = await op("partner", "change.undo", {
+      changeId: (gone.body.data as { changeId: string }).changeId,
+    });
+    // Undo of a move back to a machine where the caller may only place cards.
+    await write((sql) => {
+      const vps = getCard(sql, "vps-1")!;
+      putCard(sql, {
+        ...vps,
+        id: "vps-r",
+        capabilities: { place: { version: 1, config: {}, grantedBy: null } },
+      });
+      const card = storeCard("mv", {
+        placeId: "vps-1",
+        capabilities: { workload: { driver: "port", port: 25565, protocol: "tcp" } },
+      });
+      putCard(sql, { ...card, roomId });
+    });
+    await write(wire("w-place", "card", "vps-1", ["card.set_place", "change.undo"]));
+    await write(wire("w-there", "card", "vps-r", null));
+    const moved = await op("owner", "card.set_place", { cardId: "mv", placeId: "vps-r" });
+    const port = await op("partner", "card.set_capability", {
+      cardId: "mv",
+      capability: "workload",
+      config: { driver: "port", port: 22, protocol: "tcp" },
+    });
+    const back = await op("partner", "card.set_place", { cardId: "mv", placeId: "vps-1" });
+    const undone = await op("partner", "change.undo", {
+      changeId: (moved.body.data as { changeId: string }).changeId,
+    });
+    expect(create.status).toBe(403);
+    expect(undo.status).toBe(403);
+    expect(undone.status).toBe(403);
+    expect([port.status, back.status]).toEqual([200, 403]);
+    // With the right to open a port there it comes back.
+    await write(wire("w-place", "card", "vps-1", ["card.set_place", "change.undo", "exec.forward"]));
+    const again = await op("partner", "change.undo", {
+      changeId: (moved.body.data as { changeId: string }).changeId,
+    });
+    expect(again.status).toBe(200);
+    await write((sql) => {
+      sql.exec("DELETE FROM wires WHERE id IN ('w-room','w-place','w-there')");
+      sql.exec("DELETE FROM cards WHERE id IN ('mc','mv')");
+      sql.exec("DELETE FROM cards WHERE id='vps-r'");
+      sql.exec("DELETE FROM rooms WHERE id='undo-room'");
+      sql.exec("DELETE FROM changes");
+    });
+  });
+
   it("deploys a service from one scoped production ref without a GitHub App or owner grant", async () => {
     const key = await seedWithMachine();
     const object = v3Env.KITSHN.getByName("kitshn");

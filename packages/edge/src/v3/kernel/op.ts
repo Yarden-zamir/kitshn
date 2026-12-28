@@ -156,7 +156,10 @@ import {
   kernelOps,
   kernelAskContext,
   getWire,
+  cardPort,
   kernelRequirements,
+  portOf,
+  portRequires,
   lookOps,
   lookLevel,
   isLook,
@@ -6247,6 +6250,16 @@ function undoRequirements(
         // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
+          // K-2006: a port that comes back to a machine needs there what a new one needs.
+          const placeId = entry.before.placeId as CardId | null;
+          if (placeId !== null && currentCard?.placeId !== placeId && graph.cards.has(placeId)) {
+            const kept = change.patch.find(
+              (row) =>
+                row.table === "card_capabilities" && row.cardId === entry.id && row.capability === "workload",
+            );
+            const back = kept?.table === "card_capabilities" ? kept.before?.config : undefined;
+            again.push(...portRequires(placeId, currentCard ? cardPort(currentCard) : portOf(back), []));
+          }
           if (
             currentCard !== undefined &&
             entry.before.placeId !== null &&
