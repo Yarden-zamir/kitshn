@@ -299,9 +299,9 @@ const MAP: typeof BOTH = {
     // The new page has the new rules.
     world.rules = false;
     await pass(IDLE_MS);
+    await prompt.waitFor({ state: "detached" });
     await build();
     assert.equal(loads(), 2);
-    assert.equal(await prompt.count(), 0);
   },
   async "a draft survives the deploy, two idle minutes and a hidden tab, and the tab reloads after it"(tab) {
     const { page, show, deploy, build, loads, pass } = tab;
