@@ -161,7 +161,11 @@ export function processEnv(
   if (steering !== undefined)
     throw new OpFailure(
       "invalid",
-      `The stores give ${steering}, which changes how programs start, so the command did not start. If you want that, run it with --allow ${steering} (allowKeys). Else give the key another name.`,
+      `The stores give ${steering}, which changes how programs start, so the command did not start. ${
+        spec.kind === "action"
+          ? "Give the key another name."
+          : `If you want that, run it with --allow ${steering} (allowKeys). If your kitshn command does not know --allow, update it first. Else give the key another name.`
+      }`,
     );
   return {
     env,

@@ -8416,6 +8416,23 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         400,
         expect.stringContaining("LD_PRELOAD"),
       ]);
+      // `kitshn do` has no --allow, so the refusal does not send anybody there.
+      await op("owner", "secrets.delete", { cardId: "action-store", key: "LD_PRELOAD", preview: false });
+      const editor = { cardId: "action-store", key: "EDITOR", preview: false };
+      await op("owner", "secrets.set", { ...editor, value: "vi" });
+      const refused = await op("owner", "action.restart", {
+        cardId: "groceries",
+        secrets: ["action-store"],
+        wait: true,
+      });
+      expect(JSON.stringify(refused.body)).toMatch(/EDITOR, which changes(?!.*--allow)/);
+      await op("owner", "secrets.delete", editor);
+      await op("owner", "secrets.set", {
+        cardId: "action-store",
+        key: "LD_PRELOAD",
+        value: "/x.so",
+        preview: false,
+      });
       const { pair, thumbprint } = await sessionKey();
       const grant = (
         await op("owner", "action.restart", {
