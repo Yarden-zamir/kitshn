@@ -220,6 +220,70 @@ describe("a new app that somebody asked for before the start", () => {
   });
 });
 
+describe("a repeated call whose older request ended with the start", () => {
+  const bundle = {
+    file: "compose.yaml",
+    port: null,
+    environment: "production",
+    recipeKey: "app",
+    dump: null,
+    files: { count: 1, digest: "a".repeat(64) },
+    envNames: ["TOKEN"],
+  };
+  const CALLS: Record<string, object> = {
+    "deploy.ensure_card": {
+      cardId: "web",
+      key: "app",
+      driver: "site",
+      hostnames: [],
+      suggest: { room: "Garden" },
+    },
+    "deploy.start": { cardId: "app", hostnames: ["app.example.com"], bundle },
+  };
+  for (const [op, input] of Object.entries(CALLS))
+    scenario(`${op}: finds the one new request, runs after its yes, and may be sent again`, async (f) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      f.grant("shed", "bot", { id: "machine", asks: "owner" });
+      turn(f, false);
+      const key = f.thumbprint;
+      const id = crypto.randomUUID();
+      const send = async () =>
+        (
+          await f.post(
+            "bot",
+            "/op/" + op,
+            JSON.stringify(op === "deploy.start" ? { ...input, key } : input),
+            {
+              "x-kitshn-request-id": id,
+            },
+          )
+        ).json<Answer>();
+      const old = await send();
+      expect(old.askId, JSON.stringify(old)).toBeDefined();
+      expect((await send()).askId).toBe(old.askId);
+      turn(f, true);
+      expect((await send()).askId).toBe(old.askId);
+      // Something that the older request names is another one now.
+      await f.op("owner", "card.set_data", { cardId: "app", name: "Other" });
+      f.grant("garden", "kim", { id: "kims", level: "view" });
+      f.changed();
+      const next = await send();
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(next.askId).not.toBe(old.askId);
+      expect((await send()).askId).toBe(next.askId);
+      const open = () =>
+        f.sql.exec("SELECT id FROM request_parents").toArray().length +
+        f.sql.exec("SELECT id FROM asks WHERE state='pending'").toArray().length;
+      expect(open()).toBe(1);
+      expect(await yes(f, "owner", next.askId)).toMatchObject({ ok: true });
+      const ran = await send();
+      expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+      const again = await send();
+      expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+      expect(open()).toBe(1);
+    });
+});
 describe("a request from before, and a newer push", () => {
   const TWO_FILES = { "index.html": "two" };
   const worker = async (f: Fixture, id: string, files = FILES) =>
