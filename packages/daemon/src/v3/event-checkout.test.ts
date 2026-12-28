@@ -1,5 +1,5 @@
 // The code of a private repo, from real Git: what a build can do to the next one, and what is left when a run stops or a
-// daemon dies. Each fetch over HTTP starts Git about seven times more, so only a test about the token, the address or a
+// daemon dies. Each fetch over HTTP starts Git about six times more, so only a test about the token, the address or a
 // fetch that takes long has the `git http-backend` that wants the token.
 import { execFileSync } from "node:child_process";
 import {
