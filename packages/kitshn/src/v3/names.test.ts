@@ -118,6 +118,7 @@ const LINES: Readonly<Record<string, string>> = {
   "limits 0": "limits @ --per-day 5",
   "publish --to": "publish page.html --to @",
   "publish --room": "publish page.html --room @",
+  "publish --shows": "publish page.html --room r-1 --view Table --shows @",
   "share --machine": "share 3000 --machine @",
   "share --room": "share 3000 --machine p-1 --room @",
   "share --card": "share localhost:3000 --hostname h.example.com --card @",
