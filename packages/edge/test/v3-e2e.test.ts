@@ -3627,7 +3627,10 @@ describe("keys of Cloudflare Access that do not load", () => {
       const open = async (path: string) =>
         worker.fetch(
           new Request(`https://${crypto.randomUUID()}.example.com${path}`, {
-            headers: { accept: "text/html", cookie: `CF_Authorization=${await signed("site-aud", owner)}` },
+            headers: {
+              accept: "text/html",
+              cookie: `__Host-kitshn-login-token=${await signed("site-aud", owner)}`,
+            },
           }),
           env,
         );
@@ -7677,7 +7680,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     ).toBe(200);
     try {
       const { pair, thumbprint } = await sessionKey();
-      const call = async () =>
+      const call = async (more: object = {}) =>
         (
           await op("partner", "exec.run", {
             cardId: "vps-1",
@@ -7685,6 +7688,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             env: { A: "1" },
             secrets: ["my-secrets"],
             key: thumbprint,
+            ...more,
           })
         ).body.data as Grant;
       // The store keys join the caller's own variables at the redeem, never before.
@@ -7693,6 +7697,22 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ok: true,
         job: { spec: { env: { DB_URL: "postgres://db", A: "1" } } },
       });
+      // A store says nothing about how programs start, unless the caller names the key or sets the variable.
+      const steering = { cardId: "my-secrets", key: "NODE_OPTIONS", preview: false };
+      expect((await op("owner", "secrets.set", { ...steering, value: "--trace" })).status).toBe(200);
+      expect(await redeem(daemon, await call(), pair, "s1")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("The stores give NODE_OPTIONS, which changes how programs start"),
+      });
+      expect(await redeem(daemon, await call({ allowKeys: ["NODE_OPTIONS"] }), pair, "s2")).toMatchObject({
+        ok: true,
+        job: { spec: { env: { NODE_OPTIONS: "--trace", A: "1" } } },
+      });
+      expect(await redeem(daemon, await call({ env: { NODE_OPTIONS: "" } }), pair, "s3")).toMatchObject({
+        ok: true,
+        job: { spec: { env: { NODE_OPTIONS: "" } } },
+      });
+      expect((await op("owner", "secrets.delete", steering)).status).toBe(200);
       // Another machine gets the answer of an unknown Pass.
       const other = await call();
       expect(
@@ -8434,6 +8454,23 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         400,
         expect.stringContaining("LD_PRELOAD"),
       ]);
+      // `kitshn do` has no --allow, so the refusal does not send anybody there.
+      await op("owner", "secrets.delete", { cardId: "action-store", key: "LD_PRELOAD", preview: false });
+      const editor = { cardId: "action-store", key: "EDITOR", preview: false };
+      await op("owner", "secrets.set", { ...editor, value: "vi" });
+      const refused = await op("owner", "action.restart", {
+        cardId: "groceries",
+        secrets: ["action-store"],
+        wait: true,
+      });
+      expect(JSON.stringify(refused.body)).toMatch(/EDITOR, which changes(?!.*--allow)/);
+      await op("owner", "secrets.delete", editor);
+      await op("owner", "secrets.set", {
+        cardId: "action-store",
+        key: "LD_PRELOAD",
+        value: "/x.so",
+        preview: false,
+      });
       const { pair, thumbprint } = await sessionKey();
       const grant = (
         await op("owner", "action.restart", {

@@ -8,6 +8,8 @@ import {
   SECRET_KEY_PATTERN,
   namesCommit,
   secretValuesOf,
+  steeringKeyText,
+  steersPrograms,
 } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
@@ -103,7 +105,8 @@ interface Commit {
 /**
  * The variables of one handler run: the secrets of its subscription, then the event (`KITSHN_EVENT_JSON`, the
  * delivery, the attempt, the checkpoint as JSON and the path of its file, each empty when none). A secret never replaces a `KITSHN_*` variable.
- * A key that is no variable name fails, which a vault card never holds (`SECRET_KEY_PATTERN`).
+ * A key that is no variable name fails, which a vault card never holds (`SECRET_KEY_PATTERN`), and so does one that
+ * steers programs (`steersPrograms`).
  */
 export function eventVars(
   secrets: Readonly<Record<string, string>>,
@@ -119,6 +122,8 @@ export function eventVars(
   for (const key of Object.keys(secrets))
     if (!SECRET_KEY_PATTERN.test(key))
       throw new Error(`kitshn sent a secret whose key ${key} is no variable name`);
+    // kitshn refuses it already. An older one does not.
+    else if (steersPrograms(key)) throw new Error(steeringKeyText(key));
   const { sha = "", branch = "", tag = "", pr = "" } = run.commit ?? {};
   return {
     ...secrets,

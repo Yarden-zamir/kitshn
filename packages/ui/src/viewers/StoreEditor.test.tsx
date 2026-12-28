@@ -284,6 +284,17 @@ describe("What somebody typed", () => {
     return { save, wait };
   };
 
+  it("says at once that a key which steers programs keeps whole-store runs from starting", async () => {
+    renderStore("secrets");
+    await key("API_KEY").catch(() => null);
+    await typeNew("GIT_TOKEN", "x");
+    expect(adding().queryByRole("note")).toBeNull();
+    await userEvent.clear(adding().getByLabelText("Key"));
+    await typeNew("BASH_ENV", "x");
+    expect(adding().getByRole("note").textContent).toContain("BASH_ENV changes how programs start");
+    expect(adding().getByRole("button", { name: "Add key" })).toHaveProperty("disabled", false);
+  });
+
   it("never replaces a key that is there: the form leads to Edit, with the value", async () => {
     const { set } = renderStore("secrets");
     await key("CF_API_TOKEN");

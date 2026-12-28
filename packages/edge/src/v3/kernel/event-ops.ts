@@ -46,6 +46,8 @@ import {
   type DeliveryView,
   namesCommit,
   type Printed,
+  steeringKeyText,
+  steersPrograms,
 } from "@kitshn/core";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { checkView } from "./commit-checks.ts";
@@ -611,6 +613,7 @@ async function credentials(
       readonly secretKeys: readonly string[];
     };
     for (const [key, value] of Object.entries(data.values)) {
+      if (steersPrograms(key)) throw refused(steeringKeyText(key, cardId));
       secrets[key] = value;
       secretKeys.delete(key);
     }

@@ -1,3 +1,4 @@
+import { cookieParts } from "../shared/content-login.ts";
 import { MAX_INPUT_DEPTH, nestsDeeper } from "@kitshn/core/active-site";
 import { dailyLimit } from "../plan-limit.ts";
 import { offer } from "./offer.ts";
@@ -56,10 +57,7 @@ async function payload(request: Request): Promise<Body> {
   return body as Body;
 }
 function loginCookies(h: Headers) {
-  return (h.get("cookie") ?? "")
-    .split(";")
-    .map((x) => x.trim())
-    .filter((x) => x.startsWith(cookie + "="));
+  return cookieParts(h.get("cookie")).filter((x) => x.startsWith(cookie + "="));
 }
 export function hasLoginCookie(h: Headers) {
   return loginCookies(h).length !== 0;
