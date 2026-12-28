@@ -287,6 +287,7 @@ function whatEnds(sql: SqlStorage): string[] {
         ]),
     "Every open request ends. Whoever asked can ask again.",
     "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+    "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
     "Shares that ask nobody or one person go on.",
   ];
 }

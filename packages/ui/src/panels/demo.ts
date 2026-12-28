@@ -54,6 +54,7 @@ const DEMO_OFF_ENDS = [
   "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
   "Every open request ends. Whoever asked can ask again.",
   "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+  "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
   "Shares that ask nobody or one person go on.",
 ];
 const DEMO_IDENTITY_START_MS = 8000;

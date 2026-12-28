@@ -33,6 +33,7 @@ Select **Turn off…** in the same section. It takes effect at once and also wor
 - Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
 - Every open request ends. Whoever asked can ask again.
 - What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
+- A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 
 ## Use the CLI
 

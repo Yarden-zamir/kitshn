@@ -124,4 +124,62 @@ describe("off", () => {
       suspendedWires: 1,
     });
   });
+  scenario("stops a deploy that runs on several approvals, until it is on again", async (f) => {
+    f.share(TWO);
+    f.changed();
+    await f.approved();
+    const { revision } = (await f.deploy()).data;
+    await off(f);
+    expect((await f.activate(revision)).ok).toBe(false);
+    expect(f.live()).not.toBe(revision);
+    await on(f);
+    await f.upload(revision);
+    expect(await f.activate(revision)).toMatchObject({ ok: true });
+  });
+});
+
+/** What somebody has open at the moment when combined approvals come on. */
+describe("from before the start", () => {
+  const before = async (f: Fixture) => {
+    await off(f);
+    f.unshare();
+    f.grant("garden", "bot", { id: "one", asks: "jo" });
+    f.changed();
+  };
+  const yes = (f: Fixture, askId: string | undefined) =>
+    f.op("jo", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+  scenario("a request to one person waits, takes its answer and runs once", async (f) => {
+    await before(f);
+    const { askId } = await rename(f);
+    await on(f);
+    expect((await rename(f)).askId).toBe(askId);
+    expect(await yes(f, askId)).toMatchObject({ ok: true });
+    expect(await rename(f)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual([]);
+    // The next one is a new request.
+    expect(await rename(f, "Other")).toMatchObject({ ok: false, askId: expect.any(String) });
+  });
+  scenario("an approval that nobody used yet counts", async (f) => {
+    await before(f);
+    const { askId } = await rename(f);
+    expect(await yes(f, askId)).toMatchObject({ ok: true });
+    await on(f);
+    expect(await rename(f)).toMatchObject({ ok: true });
+  });
+  scenario("a deploy that started goes live", async (f) => {
+    await before(f);
+    const { askId } = await f.deploy();
+    expect(await yes(f, askId)).toMatchObject({ ok: true });
+    const { revision } = (await f.deploy()).data;
+    await on(f);
+    await f.upload(revision);
+    expect(await f.activate(revision)).toMatchObject({ ok: true });
+    expect(f.live()).toBe(revision);
+  });
 });

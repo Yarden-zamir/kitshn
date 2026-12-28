@@ -1334,6 +1334,9 @@ scenario(
         line.change(
           "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
         ),
+        line.change(
+          "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+        ),
         line.change("Shares that ask nobody or one person go on."),
         line.decides(says("off")),
       ],
