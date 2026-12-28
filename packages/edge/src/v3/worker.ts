@@ -95,6 +95,7 @@ import {
   ACTIVE_PREFIX,
   SDK_PATH,
   SITE_ANSWER_HEADER,
+  OLD_SITE_CALL_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
   SITE_FILE_KEY,
@@ -1652,7 +1653,8 @@ async function handleMachineSite(
 ): Promise<Response> {
   const identity = await verify(request);
   if (identity?.verifier !== "token") return text("Only a machine's service token calls for a Site.", 403);
-  const header = Buffer.from(request.headers.get(SITE_CALL_HEADER) ?? "", "base64").toString();
+  const sent = request.headers.get(SITE_CALL_HEADER) ?? request.headers.get(OLD_SITE_CALL_HEADER) ?? "";
+  const header = Buffer.from(sent, "base64").toString();
   const call = Option.getOrNull(decodeSiteCall(header));
   if (request.method !== "POST" || call === null) return text("POST the call of a visitor.", 400);
   const { cardId, method, headers } = call;

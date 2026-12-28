@@ -561,6 +561,7 @@ import {
   startGoesOn,
   ownRepoOf,
   noAsk,
+  isRemovedAgent,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -5729,13 +5730,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const leaf = await this.attestedLeaf(payload, false);
     if (leaf === "paused") return null;
     if (leaf !== null) return { graph, memberId: leaf };
-    if (payload.group === undefined) return null;
+    const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    if (payload.group === undefined || isRemovedAgent(this.ctx.storage.sql, externalId)) return null;
     const groupId = await attestedGroupId(payload.placeId, payload.plugin, payload.group);
-    return withVirtualLeaf(
-      graph,
-      groupId,
-      attestedExternalId(payload.placeId, payload.plugin, payload.subject),
-    );
+    return withVirtualLeaf(graph, groupId, externalId);
   }
 
   /**
@@ -7422,9 +7420,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
    * the Who panel name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
-   * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
-   * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an
-   * owner deletes it like any other Member.
+   * an owner took out of the set stays out, and so does one that somebody deleted (`isRemovedAgent`). A read (`create`
+   * false) makes no leaf and gets null; a pause makes none either (K-1504), as a new Member can raise access. Known
+   * limit: the leaf stays after its last token expires; an owner deletes it like any other Member.
    */
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
@@ -7477,7 +7475,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         memberIds: [],
       });
-      if (found === null && groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined && !isRemovedAgent(sql, externalId)) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
