@@ -206,16 +206,73 @@ it("stays on management and revokes one target with proof, then all, without ret
 });
 
 it.each(["pending", "waiting"] as const)("allows cancellation while paused and %s", async (state) => {
-  await mount({ ...pending, state, paused: true });
+  const paused = { ...pending, state, paused: true };
+  await mount(paused);
   if (state === "pending") select();
   await tick();
   expect(fetch).not.toHaveBeenCalled();
-  fetch.mockResolvedValueOnce(ok({ ok: true })).mockResolvedValueOnce(ok({ ...pending, state: "denied" }));
+  fetch
+    .mockResolvedValueOnce(ok({ ok: true }))
+    .mockResolvedValueOnce(ok({ ...paused, state: "denied", endedBy: "you", returnUrl: approved.returnUrl }));
   await click(state === "waiting" ? "Cancel request" : "Deny");
   expect(requests()[0]).toEqual(["/op/client.revoke", { connectionId, cardId: null }]);
-  expect(screen.getByText("Request denied")).toBeTruthy();
+  expect(screen.getByText("You cancelled this request")).toBeTruthy();
   await tick(3100);
   expect(fetch).toHaveBeenCalledTimes(2);
+  // The app cannot go on while kitshn is paused.
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+const { returnUrl } = approved;
+const ends = [
+  ["Request denied", { state: "denied", returnUrl }],
+  ["You cancelled this request", { state: "denied", endedBy: "you", returnUrl }],
+  ["Access request expired", { state: "expired", returnUrl }],
+] as const;
+it.each(ends)("goes back to the app once from the page that waits: %s", async (title, end) => {
+  await mount({ ...pending, state: "waiting", returnUrl });
+  // The app would send the browser back here while the request is open.
+  await tick(3000);
+  expect(navigate).not.toHaveBeenCalled();
+  fetch.mockImplementation(async () => ok({ ...pending, ...end }));
+  await tick(3000);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
+  await tick(9000);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(returnUrl);
+});
+it.each(ends)("stays on a page that somebody opens later: %s", async (title, end) => {
+  await mount({ ...pending, ...end });
+  await tick(9000);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
+  expect(screen.queryAllByRole("button")).toEqual([]);
+  expect(navigate).not.toHaveBeenCalled();
+});
+it.each(["pending", "waiting"] as const)("goes back once after a double press while %s", async (state) => {
+  await mount({ ...pending, state, returnUrl });
+  const stored = Promise.withResolvers<Response>();
+  fetch
+    .mockReturnValueOnce(stored.promise)
+    .mockResolvedValueOnce(ok({ ...pending, state: "denied", endedBy: "you", returnUrl }));
+  const name = state === "waiting" ? "Cancel request" : "Deny";
+  await click(name);
+  await click(name);
+  expect(navigate).not.toHaveBeenCalled();
+  await act(async () => stored.resolve(ok({ ok: true })));
+  await tick(3100);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(returnUrl);
+});
+it.each([
+  ["The app stopped waiting", "Start a new request in the app", { state: "denied", endedBy: "app" }],
+  ["Access request expired", "Its time is over. Start the sign-in in the app again.", { state: "expired" }],
+  ["Request denied", "Start a new request in the app", { state: "denied", returnUrl: "invalid://example" }],
+] as const)("stays without an address to go to: %s, %s", async (title, text, end) => {
+  await mount({ ...pending, state: "waiting" });
+  fetch.mockImplementation(async () => ok({ ...pending, expiresAt: Date.now(), ...end }));
+  await tick(3000);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title);
+  expect(document.body.textContent).toContain(text);
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 it("checks for Resume when the consent page opens during Pause", async () => {
@@ -226,16 +283,13 @@ it("checks for Resume when the consent page opens during Pause", async () => {
   expect(screen.queryByText(/Kitshn is paused/)).toBeNull();
 });
 
-it.each(["denied", "expired", "revoked"] as const)(
-  "stops at %s even with a return address",
-  async (state) => {
-    await mount({ ...pending, ...approved, state });
-    await tick(3100);
-    expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(navigate).not.toHaveBeenCalled();
-  },
-);
+it("stops at revoked even with a return address", async () => {
+  await mount({ ...pending, ...approved, state: "revoked" });
+  await tick(3100);
+  expect(screen.queryAllByRole("button")).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+});
 
 it("blocks refused grants and reports failed previews without granting", async () => {
   await mount();
