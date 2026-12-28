@@ -1,7 +1,9 @@
 // The preview of a pull request whose app needs approvals, with combined approvals on. One yes covers the pull request, and
 // "once" covers one push.
 import { describe, expect } from "vitest";
+import { evaluateRule, type CardId, type MemberId } from "@kitshn/core";
 import { putWire } from "../src/v3/db/store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Answer, type Fixture, REPO, TWO, approval, scenario } from "./two-approvals.ts";
 
 const HOUR = 3_600_000;
@@ -115,3 +117,64 @@ for (const requirements of [TWO, [approval("jo")]])
       expect((await ensure(f, push(3))).ok).toBe(false);
     });
   });
+
+/** The owner shares the app with the repository as the guide says, for its previews and nothing else. */
+const only = (f: Fixture, endsAt: number | null) => {
+  f.grant("site", "shop", {
+    id: "previews",
+    targetKind: "card",
+    ops: ["deploy.preview_ensure"],
+    asks: null,
+    endsAt,
+  });
+  f.changed();
+};
+const may = (f: Fixture, op: string) => {
+  const need = { targetKind: "card", targetId: "site" as CardId, level: "control", op } as const;
+  const call = { caller: "shop" as MemberId, passkey: false, requirements: [need] };
+  return evaluateRule(loadGraph(f.sql), call, Date.now()).verdict === "run";
+};
+describe("other terms, by a share for this one operation", () => {
+  for (const [what, ends] of [
+    ["for a while", true],
+    ["for good", false],
+  ] as const)
+    scenario(`all pull requests, ${what}`, async (f) => {
+      start(f);
+      only(f, ends ? Date.now() + 24 * HOUR : null);
+      expect(await ensure(f)).toMatchObject({ ok: true });
+      expect(await ensure(f, push(2))).toMatchObject({ ok: true });
+      const six = { pr: 6, hostname: "site-pr-6.example.com" };
+      expect(await ensure(f, push(3, 6), six)).toMatchObject({ ok: true });
+      expect((await inspects(f, push(2))).ok).toBe(true);
+      expect(f.requests()).toEqual([]);
+      expect(["release.deploy", "secrets.read.KEY", "wire.set"].filter((op) => may(f, op))).toEqual([]);
+      f.advance(25 * HOUR);
+      expect((await ensure(f, push(4))).ok).toBe(!ends);
+    });
+  scenario("the third request of a week offers it, and it gives nothing but previews", async (f) => {
+    start(f, [approval("jo")]);
+    const offer = async (request: string | undefined) =>
+      (
+        await f.identity<{ offer: null | { scope: { ops: string[]; targetId: string } } }>("jo", "offer", {
+          installation: "home",
+          viewer: "jo",
+          request,
+        })
+      ).offer;
+    for (const pr of [5, 6]) {
+      const at = { pr, hostname: `site-pr-${pr}.example.com` };
+      const { askId } = await ensure(f, push(pr, pr), at);
+      expect(await offer(askId)).toBeNull();
+      await f.approve("jo", askId);
+      expect(await ensure(f, push(pr, pr), at)).toMatchObject({ ok: true });
+    }
+    const { askId } = await ensure(f, push(7, 7), { pr: 7, hostname: "site-pr-7.example.com" });
+    expect((await offer(askId))?.scope).toMatchObject({
+      who: "shop",
+      targetKind: "card",
+      targetId: "site",
+      ops: ["deploy.preview_ensure"],
+    });
+  });
+});
