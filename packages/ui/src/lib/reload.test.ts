@@ -322,6 +322,7 @@ const NO_HOLD = {
     "rooms/CapabilityPicker.tsx",
     "rooms/CardIconPicker.tsx",
     "rooms/CardJobs.tsx",
+    "rooms/DeployRefs.tsx",
     "rooms/MemberEditor.tsx",
     "rooms/NewCardDialog.tsx",
     "rooms/NewMemberWizard.tsx",
