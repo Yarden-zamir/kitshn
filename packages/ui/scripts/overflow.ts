@@ -516,7 +516,8 @@ function folderLabels(): string[] {
 }
 
 /**
- * Runs in the page. The parts of the tiles that move when the names turn into lines. Folder tiles are left out: a name in
+ * Runs in the page. The parts of the tiles that move when the names turn into lines, compared with the names as they stand
+ * at the threshold. Further out only the dot grows. Folder tiles are left out: a name in
  * them that does not fit is cut at a letter as text, and at the edge as a line.
  */
 function movedByLines(): string[] {
@@ -528,10 +529,16 @@ function movedByLines(): string[] {
   ];
   const places = () => parts.map((el) => el.getBoundingClientRect());
   const lines = places();
+  const { style } = document.querySelector<HTMLElement>(".world")!;
+  const small = style.getPropertyValue("--text-min");
+  const further = small !== style.getPropertyValue("--tile-text");
   map.removeAttribute("data-overview");
+  style.setProperty("--text-min", style.getPropertyValue("--tile-text"));
   const text = places();
+  style.setProperty("--text-min", small);
   map.setAttribute("data-overview", "");
   return parts.flatMap((el, i) =>
+    !(further && el.matches(".dot")) &&
     (["left", "top", "width", "height"] as const).some(
       (side) => Math.abs(lines[i]![side] - text[i]![side]) > 0.1,
     )
@@ -549,19 +556,29 @@ async function overviewBelow(page: Page, zoom: number) {
   await page.reload();
 }
 
-/** Names show as lines below 65% on a desktop and never on a phone, and the tiles keep their layout at the threshold. */
+/**
+ * Names show as lines below 65%, on a phone also only further out than its view of the Room that the pager names, and the
+ * tiles keep their layout at the threshold.
+ */
 async function linesBelowThreshold(page: Page) {
   const phone = page.viewportSize()!.width < 700;
   const map = page.locator(".map");
   let entered = false;
+  const linesNow = async () => (await map.getAttribute("data-overview")) !== null;
+  let oneRoom = 100;
+  if (phone) {
+    await page.locator(".world .tile").first().waitFor();
+    oneRoom = Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+    if (await linesNow()) throw new Error("A phone shows the names of its first Room as lines.");
+  }
   await readableAtEveryZoom(page, async (zoom) => {
-    const lines = (await map.getAttribute("data-overview")) !== null;
-    if (lines !== (!phone && zoom < 65)) return [`names ${lines ? "are" : "are not"} lines`];
+    const lines = await linesNow();
+    if (lines !== zoom < Math.min(65, oneRoom * 0.9)) return [`names ${lines ? "are" : "are not"} lines`];
     if (!lines || entered) return [];
     entered = true;
     return page.evaluate(movedByLines);
   });
-  if (!phone && !entered) throw new Error("The map never showed the names as lines.");
+  if (!entered) throw new Error("The map never showed the names as lines.");
 }
 
 /**

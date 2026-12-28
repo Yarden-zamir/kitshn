@@ -47,7 +47,8 @@ it("opens the card at the form for the first key, and leaves the plain address b
   await waitFor(() => expect(document.activeElement).toBe(field("Value")));
   expect([field("Key").value, field("Value").type]).toEqual(["STRIPE_KEY", "password"]);
   expect(window.location.hash).toBe("#card/wiki");
-  expect(window.history.length).toBe(before);
+  // The entry of the open panel alone, so Back closes it. The link itself adds none.
+  expect(window.history.length).toBe(before + 1);
   expect(set).not.toHaveBeenCalled();
   await userEvent.type(field("Value"), "sk{Enter}");
   await waitFor(() => expect([field("Key").value, field("Value").type]).toEqual(["SITE_URL", "text"]));

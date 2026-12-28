@@ -25,6 +25,7 @@ import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
+import { cardFace } from "./face.ts";
 import { kernelGate, worstGate } from "./impact.ts";
 import { emptiedFolders } from "./model.ts";
 import {
@@ -256,6 +257,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
+  /** The changes that the last batch made, which one Undo beside its message takes back together. */
+  const lastBatch = useRef<readonly ChangeId[]>([]);
   const [notice, rawSetNotice] = useState<string | UploadNotice | null>(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
@@ -621,6 +624,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                 reloaded.failure ??
                   (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
               );
+            if (calls[0]?.name !== "change.undo")
+              lastBatch.current = results.flatMap((result) =>
+                result.ok ? (changeIdOf(result.data) ?? []) : [],
+              );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
@@ -774,6 +781,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (changeId !== undefined) void run("change.undo", { changeId });
   };
 
+  /** Takes back all that the last batch did, such as the moves of several cards. */
+  const undoBatch = () => {
+    const changes = lastBatch.current.filter((changeId) => undo.includes(changeId)).toReversed();
+    if (changes.length > 0)
+      void runBatch(
+        changes.map((changeId) => ({ name: "change.undo", input: { changeId } })),
+        { click: true },
+      );
+  };
+
   /**
    * Runs a change of several batches as one pending action, such as a grant on several cards: the map
    * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
@@ -873,6 +890,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     runCall,
     runBatch,
     undo: undoLast,
+    undoBatch,
     canUndo: undo.length > 0,
     notice,
     setNotice,
@@ -905,6 +923,9 @@ export interface RoomsStore {
   readonly setNotice: (notice: string | null) => void;
   readonly trackAction: TrackAction;
 }
+
+/** Where app.css hides the Undo button of the topbar. */
+const NO_TOP_UNDO = "(max-width: 899px)";
 
 /** The `card.move` of each card that is not in `toRoomId` yet. */
 export const moveCalls = (cards: readonly Card[], toRoomId: RoomId): Call[] =>
@@ -942,6 +963,14 @@ export async function moveCards(
   if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
+  // A phone has no Undo button in its topbar, so the message brings one (App.tsx).
+  const [moved] = cards.filter((card) => card.roomId !== toRoomId);
+  if (moved && gone.length === 0 && window.matchMedia(NO_TOP_UNDO).matches) {
+    const what = moves.length === 1 ? cardFace(moved).title : `${moves.length} cards`;
+    store.setNotice(
+      `Moved ${what} to ${graph.rooms.get(toRoomId)?.name ?? toRoomId}. Undo brings ${moves.length === 1 ? "it" : "them"} back.`,
+    );
+  }
   if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
   if (gone.length > 1)
     store.setNotice(`Folders ${names} were empty, so they are gone. Undo brings them back.`);

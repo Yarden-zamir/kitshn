@@ -102,7 +102,7 @@ import {
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
-import { lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
+import { lodStep, lodText, lodWords, phoneOverviewBelow, resolveLiveZoom } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
   aimFromRect,
@@ -812,6 +812,7 @@ function MapView(props: MapViewProps) {
     : new Set([...pickedRooms].filter((id) => graph.rooms.has(id)));
   /** The room that the phone pager names: the last room that a jump showed. */
   const [jump, setJump] = useState(0);
+  const jumpBoxRef = useRef<RoomBox | undefined>(undefined);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
   const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
   const uiPrefs = useUiPrefs();
@@ -1218,13 +1219,21 @@ function MapView(props: MapViewProps) {
     [syncMatrixDom],
   );
 
+  /** The zoom below which names are lines now. */
+  const overviewZoom = useCallback(() => {
+    const [below, box, rect] = [overviewBelowRef.current, jumpBoxRef.current, viewportRectRef.current];
+    return phoneRef.current && box && rect
+      ? phoneOverviewBelow(below, mobileSnapView(box, rect.width).s)
+      : below;
+  }, []);
+
   /**
    * Sizes the text, drops the parts of the tiles and turns names into lines for the zoom (lod.ts). This restyles every
    * tile, so a wheel or pinch zoom does it once, when it ends and the map repaints sharp anyway.
    */
   const syncLod = useCallback(() => {
     const step = lodStep(viewRef.current.s);
-    const below = overviewBelowRef.current;
+    const below = overviewZoom();
     const overview = viewRef.current.s < below;
     const key = `${step} ${overview && below}`;
     if (key === lodRef.current || !viewport.current || !worldRef.current) return;
@@ -1236,7 +1245,7 @@ function MapView(props: MapViewProps) {
     viewport.current.dataset.tileLod = lodWords(tileStep);
     worldRef.current.style.setProperty("--tile-text", lodText(tileStep));
     worldRef.current.style.setProperty("--text-min", lodText(step));
-  }, []);
+  }, [overviewZoom]);
 
   const syncViewDom = useCallback(
     (next: View) => {
@@ -1264,7 +1273,7 @@ function MapView(props: MapViewProps) {
         }
       }
       // Live previews never mount in Overview mode.
-      const liveAbove = Math.max(liveAboveRef.current, overviewBelowRef.current);
+      const liveAbove = Math.max(liveAboveRef.current, overviewZoom());
       const live = resolveLiveZoom(next.s, liveAbove, liveZoomRef.current);
       if (live !== liveZoomRef.current) {
         liveZoomRef.current = live;
@@ -1272,7 +1281,7 @@ function MapView(props: MapViewProps) {
       }
       syncMatrixDom(next);
     },
-    [syncMatrixDom, syncLod],
+    [syncMatrixDom, syncLod, overviewZoom],
   );
 
   const applyView = useCallback(
@@ -1389,18 +1398,20 @@ function MapView(props: MapViewProps) {
     if (rect) glideTo(zoomAt(viewRef.current, factor, rect.width / 2, rect.height / 2));
   };
 
+  const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   useLayoutEffect(() => {
     boxesRef.current = boxes;
+    jumpBoxRef.current = jumpBox;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
     snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
     liveAboveRef.current = uiPrefs.livePreviewsAbove;
-    // A phone snaps to one Room, often below the threshold of a desktop, so it always shows the names.
-    overviewBelowRef.current = phone ? 0 : uiPrefs.overviewBelow;
+    overviewBelowRef.current = uiPrefs.overviewBelow;
     if (!fitted.current) openView();
     syncViewDom(viewRef.current);
   }, [
     boxes,
+    jumpBox,
     phone,
     matrixAnchor,
     matrixKey,
@@ -1411,7 +1422,6 @@ function MapView(props: MapViewProps) {
     syncViewDom,
   ]);
 
-  const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   const step = (delta: number) => {
     const box = boxes[(Math.min(jump, boxes.length - 1) + delta + boxes.length) % boxes.length];
     if (box) focusRoom(box);
