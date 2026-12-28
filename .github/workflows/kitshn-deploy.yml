@@ -127,11 +127,20 @@ jobs:
           SERVER: ${{ inputs.server }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(curl -fsSL "$SERVER/deploy/version")
+          release=$(curl -fsSL "$SERVER/deploy/version?sums")
+          version=$(head -n 1 <<< "$release")
           [[ "$version" =~ ^[0-9a-f]{12}$ ]] || { echo "kitshn: $SERVER names no release ($version)."; exit 1; }
           cd "$RUNNER_TEMP"
-          gh release download "edge-$version" -R Yarden-zamir/kitshn -p kitshn.mjs -p SHA256SUMS --clobber
-          grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+          if ! sum=$(grep ' kitshn.mjs$' <<< "$release"); then
+            # A kitshn from before it named checksums. Then those of the release, if the workflow of kitshn made it.
+            who=$(gh api "repos/Yarden-zamir/kitshn/releases/tags/edge-$version" \
+              --jq '[.author.login, .assets[].uploader.login] | unique | join(" ")')
+            [ "$who" = "github-actions[bot]" ] || { echo "kitshn: the workflow of kitshn did not make edge-$version."; exit 1; }
+            gh release download "edge-$version" -R Yarden-zamir/kitshn -p SHA256SUMS --clobber
+            sum=$(grep ' kitshn.mjs$' SHA256SUMS)
+          fi
+          gh release download "edge-$version" -R Yarden-zamir/kitshn -p kitshn.mjs --clobber
+          sha256sum -c - <<< "$sum"
       # The CLI masks the secrets (`::add-mask::` on stderr) before the recipe or a build runs.
       - name: kitshn deploy
         env:

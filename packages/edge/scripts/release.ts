@@ -2,10 +2,20 @@
 // size and content type of each asset, the Worker and daemon versions, and the oldest reader of its data (schema.ts).
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, relative } from "node:path";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, extname, join, relative } from "node:path";
 
-import { DAEMON_STAMP } from "../src/v3/daemon-version.ts";
+import { DAEMON_STAMP, SUMS_STAMP } from "../src/v3/daemon-version.ts";
 import { NEEDS_READER } from "../src/v3/db/schema.ts";
 
 const TYPES: Record<string, string> = {
@@ -66,12 +76,30 @@ export function packRelease({ worker, assets, out, tarball }: Release): void {
 
 export function stampRelease(out: string, tarball: string, version: string, daemon: string) {
   if (!/^[0-9a-f]{12}$/.test(daemon)) throw new Error("Invalid daemon version");
+  stamp(out, DAEMON_STAMP, daemon, "daemon stamp");
+  archive(out, tarball, version, daemon);
+}
+
+/** Puts the SHA-256 of `files` into the Worker of a packed release, so what machines and deploys take is known to it. */
+export function stampSums(tarball: string, files: readonly string[]) {
+  const out = mkdtempSync(join(tmpdir(), "kitshn-sums-"));
+  try {
+    execFileSync("tar", ["-xzf", tarball, "-C", out]);
+    const sums = files.map(
+      (file) => `${createHash("sha256").update(readFileSync(file)).digest("hex")} ${basename(file)}`,
+    );
+    stamp(out, SUMS_STAMP, sums.join(","), "stamp for checksums");
+    execFileSync("tar", ["-czf", tarball, "-C", out, "."]);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
+
+function stamp(out: string, mark: string, text: string, what: string) {
   const path = join(out, "worker.js");
   const source = readFileSync(path, "utf8");
-  if (source.split(DAEMON_STAMP).length !== 2)
-    throw new Error("Expected exactly one daemon stamp in worker.js");
-  writeFileSync(path, source.replace(DAEMON_STAMP, daemon));
-  archive(out, tarball, version, daemon);
+  if (source.split(mark).length !== 2) throw new Error(`Expected exactly one ${what} in worker.js`);
+  writeFileSync(path, source.replace(mark, text));
 }
 
 function archive(out: string, tarball: string, version: string, daemon: string) {

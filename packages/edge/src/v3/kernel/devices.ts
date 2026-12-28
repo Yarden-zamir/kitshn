@@ -1,6 +1,7 @@
 // K-1601, K-1617: phone and desktop app invites. An owner makes a one-time code with `device.invite`. The app trades
 // it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, an
 // identity or both, so the Wires of those Members reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
+import { MAX_JOIN_BYTES } from "@kitshn/core/client";
 import {
   roomTarget,
   KITSHN_ROOM_ID,
@@ -529,7 +530,7 @@ function homesNow(graph: Graph, { identityId, memberSetId }: InviteRecord): read
 export async function exchangeDevice(request: Request, context: DeviceExchangeContext): Promise<JoinAnswer> {
   const { storage, now, account, holds } = context;
   const sql = storage.sql;
-  const input = await readBody(request, ExchangeInput);
+  const input = await readBody(request, ExchangeInput, MAX_JOIN_BYTES);
   const code = Option.isSome(input) ? input.value.code.trim().toLowerCase() : "";
   if (!CODE_PATTERN.test(code)) return answer(refuse(400, "This is not a kitshn invite code."));
   const said =
