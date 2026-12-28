@@ -11,6 +11,13 @@ import {
 type Web = Extract<GatewayClaim, { kind: "http" }>;
 type Listener = { hostname: string; port: number; tls: GatewayConfig["https"]; routes: Web[] };
 
+/**
+ * Where a Site reads the address of a visitor, for its limits (`visitorLimits`). Cloudflare sets it on the way through the
+ * tunnel. In the local network the gateway does, in place of whatever the visitor sent. Nothing else reaches the socket
+ * of a Site from outside.
+ */
+const VISITOR_ADDRESS = "CF-Connecting-IP";
+
 const targetAddress = ({ target }: GatewayClaim) => target.host + ":" + target.port;
 const prefix = (route: Web) => route.pathPrefix ?? "/";
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -49,6 +56,7 @@ function nginxLocations(route: Web, address: typeof targetAddress) {
       "    proxy_set_header Host $http_host;",
       "    proxy_set_header X-Forwarded-Proto $scheme;",
       "    proxy_set_header X-Forwarded-For $remote_addr;",
+      "    proxy_set_header " + VISITOR_ADDRESS + " $remote_addr;",
       ...(route.streaming
         ? [
             "    proxy_set_header Upgrade $http_upgrade;",
@@ -105,6 +113,8 @@ function caddySite(bind: string, { hostname, port, tls, routes }: Listener, addr
         "    handle " + (path === "/" ? "" : matcher + " ") + "{",
         ...(route.stripPrefix ? ["      uri strip_prefix " + path] : []),
         "      reverse_proxy " + address(route) + " {",
+        "        header_up X-Forwarded-For {remote_host}",
+        "        header_up " + VISITOR_ADDRESS + " {remote_host}",
         ...(route.streaming ? ["        flush_interval -1"] : []),
         "      }",
         "    }",

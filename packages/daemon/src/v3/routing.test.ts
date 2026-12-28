@@ -102,3 +102,21 @@ it("only nginx with an allocated TCP listener emits a stream fragment", () => {
   expect(() => renderGateway({ ...scope, provider: "caddy" }, [tcp])).toThrow(/TCP/);
   expect(() => renderGateway({ ...scope, httpPort: 2345 }, [tcp])).toThrow(/listener/);
 });
+
+it("names the address of the visitor itself, in place of what the visitor sent", () => {
+  for (const [provider, line, seen] of [
+    ["nginx", "proxy_set_header", "$remote_addr;"],
+    ["caddy", "header_up", "{remote_host}"],
+  ] as const) {
+    const { http } = renderGateway({ ...config, provider }, [pages, api, nested]);
+    const routes = http.match(/proxy_pass |reverse_proxy /g)!.length;
+    for (const name of ["CF-Connecting-IP", "X-Forwarded-For"]) {
+      const lines = http.split("\n").filter((each) => each.includes(name));
+      expect(lines.map((each) => each.trim())).toEqual(
+        Array.from({ length: routes }, () => `${line} ${name} ${seen}`),
+      );
+    }
+    // No line hands on or adds to what came in.
+    expect(http).not.toMatch(/proxy_add_x_forwarded_for|\$http_(x_|cf_)|header_up \+/);
+  }
+});

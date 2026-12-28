@@ -9,7 +9,6 @@ import {
   MAX_VISITOR_LIMIT,
   noDayLimit,
   VISITOR_LIMITS,
-  VISITORS_TOGETHER,
   machinePlace,
   type BuiltinOutput,
   type Card,
@@ -244,9 +243,8 @@ function Limits({
     <section className="as-group" aria-label="Writes of visitors">
       <div className="label">Writes of visitors</div>
       <p className="muted as-hint">
-        How much people who are no Members can write, with or without a login. An empty field sets no limit.
-        All visitors together get {VISITORS_TOGETHER} times the number for a minute. A day ends at midnight
-        UTC.
+        How much people who are no Members can write, with or without a login. An empty field sets no limit. A
+        day ends at midnight UTC.
       </p>
       <form
         className="as-row"

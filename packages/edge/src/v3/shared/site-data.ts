@@ -213,8 +213,11 @@ const MAX_STAGED_PER_VISITOR = 4;
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** How far ahead of the clock a burst of new rows may date itself (`#createdAt`). */
 const MAX_CREATED_AHEAD_MS = 1000;
-/** The visitors of one day that a Site counts one by one. */
-export const MAX_DAY_VISITORS = 20_000;
+/**
+ * The visitors of one day that a Site counts one by one. Each counted write reads and writes their row again, which this
+ * keeps below 300 KB (`v3-visitor-limits.test.ts`), whatever `perDay` is.
+ */
+export const MAX_DAY_VISITORS = 5_000;
 /**
  * The name of a visitor in the counter of a day. The ID of a login names nobody already. An address becomes a hash, and
  * the next day has another secret, so nobody can follow it from day to day.

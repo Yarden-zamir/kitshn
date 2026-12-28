@@ -1351,8 +1351,9 @@ async function limitVisitor(
   const { perMinute, perDay, perVisitorPerDay } = visitorLimitsOf(site.config);
   const visitor = visitorOf(request, site);
   if (perMinute !== false && !limitsItself(site, request.method, path)) {
-    const buckets = rateBuckets(`!visitor:${writeBucket(path)}`, visitor, perMinute);
-    if (!(await data.rateLimit(buckets, 60))) return refuseVisitor("perMinute", perMinute, 60);
+    // `perDay` limits all of them together.
+    const own = { key: `!visitor:${writeBucket(path)}\n${visitor}`, max: perMinute };
+    if (!(await data.rateLimit([own], 60))) return refuseVisitor("perMinute", perMinute, 60);
   }
   // These steps change no row. The write that follows them counts.
   if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();

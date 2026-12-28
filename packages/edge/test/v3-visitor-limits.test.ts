@@ -146,11 +146,10 @@ describe("the limits of a Site for visitors", () => {
     expect((await own.day()).writes).toBe(3);
   });
 
-  it("hold for all visitors together at ten times the number for a minute", async () => {
-    const { adds } = await open("visitors-together", { visitorLimits: { perMinute: 1 } });
-    const seen: number[] = [];
-    for (let i = 1; i <= 11; i++) seen.push(...(await adds(`198.51.100.${i}`, 1)));
-    expect(seen).toEqual([...Array.from({ length: 10 }, () => 201), 429]);
+  it("hold for a minute for each visitor alone, whatever the others write", async () => {
+    const { adds } = await open("visitors-alone", { visitorLimits: { perMinute: 1 } });
+    for (let i = 1; i <= 15; i++) expect(await adds(`198.51.100.${i}`, 1), String(i)).toEqual([201]);
+    expect(await adds("198.51.100.1", 1)).toEqual([429]);
   });
 });
 
@@ -173,8 +172,9 @@ describe("the count of a day", () => {
   it("stays one small row however many visitors come", async () => {
     const { add, day, cardId } = await open("visitors-many", { visitorLimits: { perDay: false } });
     await add(HERE);
+    // As long as the ID of a login, which is the longest name.
     const many = Object.fromEntries(
-      Array.from({ length: MAX_DAY_VISITORS }, (_, i) => [`ip-${String(i).padStart(16, "0")}`, 1]),
+      Array.from({ length: MAX_DAY_VISITORS }, (_, i) => [`visitor-${String(i).padStart(40, "0")}`, 100]),
     );
     await sqlOf(cardId, (sql) =>
       sql.exec("UPDATE site_receipts_signed_in SET people = ?", JSON.stringify(many)).toArray(),
@@ -182,6 +182,7 @@ describe("the count of a day", () => {
     expect((await add(THERE)).status).toBe(201);
     const { writes, people } = await day();
     expect([writes, Object.keys(JSON.parse(people)).length]).toEqual([2, MAX_DAY_VISITORS]);
+    expect(people.length).toBeLessThan(300_000);
   });
 
   it("costs one written row for each write, and a refused one costs none", async () => {

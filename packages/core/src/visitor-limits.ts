@@ -22,8 +22,6 @@ export type VisitorLimit = keyof VisitorLimits;
 export const DEFAULT_VISITOR_LIMITS: VisitorLimits = { perMinute: 30, perDay: 2_000, perVisitorPerDay: 200 };
 export const VISITOR_LIMITS = Object.keys(DEFAULT_VISITOR_LIMITS) as readonly VisitorLimit[];
 export const MAX_VISITOR_LIMIT = 1_000_000;
-/** All visitors together may make this many times `perMinute`, so changing addresses cannot flood one kind of write. */
-export const VISITORS_TOGETHER = 10;
 
 export const visitorLimitsOf = (config: Pick<ActiveConfig, "visitorLimits">): VisitorLimits => ({
   ...DEFAULT_VISITOR_LIMITS,
@@ -53,7 +51,7 @@ export const noDayLimit = said`Visitors can use up the writes that Cloudflare gi
 export const visitorLimitText = (which: VisitorLimit, limit: number): string => {
   const n = limit.toLocaleString("en-US");
   return which === "perMinute"
-    ? `This Site takes ${n} writes a minute from one visitor and ${count(limit * VISITORS_TOGETHER)} from all of them (visitorLimits.perMinute). Try again in a minute.`
+    ? `This Site takes ${n} writes a minute from one visitor (visitorLimits.perMinute). Try again in a minute.`
     : which === "perDay"
       ? `This Site takes ${n} writes a day from visitors (visitorLimits.perDay). Try again tomorrow (UTC).`
       : `This Site takes ${n} writes a day from one visitor (visitorLimits.perVisitorPerDay). Try again tomorrow (UTC).`;
