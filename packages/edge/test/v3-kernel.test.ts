@@ -10183,14 +10183,16 @@ describe("zone cards", () => {
     ).toBe("invalid");
   });
 
-  it("needs use on the zone card for a new hostname, never for one that the card holds", async () => {
+  it("asks for a new hostname without use on the zone card, never for one that the card holds", async () => {
     const object = await seed();
     await withZones(object, ["example.com"]);
     // ci controls team, and the file app holds app.example.com.
     expect((await setConfig(object, "ci", "app", { hostname: "app.example.com" })).status).toBe(200);
     const fresh = await setConfig(object, "ci", "app", { hostname: "new.example.com" });
-    expect(fresh.status).toBe(403);
-    expect(fresh.body.error?.message).toContain(ZONE);
+    expect(fresh.status).toBe(202);
+    expect((await inDb(object, (sql) => getCard(sql, "app")))?.capabilities.workload?.config).toMatchObject({
+      hostname: "app.example.com",
+    });
     // Hostnames outside every zone card stay as they were.
     expect((await setConfig(object, "ci", "app", { address: "app.elsewhere.net" })).status).toBe(200);
     // An owner holds control on every zone card through kitshn.

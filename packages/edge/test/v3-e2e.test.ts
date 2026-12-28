@@ -7151,7 +7151,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     });
 
     it.each(["deploy.start", "service.apply", "service.publish"] as const)(
-      "needs use on the zone card for a new address of %s, asks for it, and needs nothing for a held one",
+      "asks for a new address of %s without use on the zone card, also through a share, and needs nothing for a held one",
       async (name) => {
         const { daemon, pair, deploy, reached, close } = await deploys();
         const id = name === "deploy.start" ? "app" : "svc";
@@ -7160,8 +7160,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           await wireOf("card", id);
           await wireOf("machine", "vps-1", { ops: ["exec.run"] });
           const before = await reached();
-          const refused = await deploy[name]("partner", ["free.example.com"]);
-          expect([refused.status, text(refused)]).toEqual([403, expect.stringContaining(zone)]);
+          expect((await deploy[name]("partner", ["other.example.com"])).status).toBe(202);
           expect(await reached()).toEqual(before);
           expect((await deploy[name]("partner", [`${id}.example.com`])).status).toBe(200);
 
