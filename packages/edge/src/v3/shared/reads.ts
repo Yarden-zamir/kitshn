@@ -6,6 +6,7 @@ import {
   LEVELS,
   LINK_RELATIONS,
   LOCAL_ROUTE_STATES,
+  NextStepSchema,
   OPEN_WORK,
   PAUSE_MODES,
   PROBLEM_EFFECTS,
@@ -534,25 +535,53 @@ export const RecipeList = Schema.Struct({
 });
 export type RecipeList = typeof RecipeList.Type;
 
-/** Owner-only, on demand. The map never receives the provider credential or raw responses. */
-export type ProviderProblem = "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict";
-export type StorageState = ProviderProblem | "missing" | "unbound" | "readable" | "verified" | "pending";
-export interface Infrastructure {
-  checked: number;
-  verifiedAt: number | null;
-  paused: boolean;
-  revision: string;
-  account: string;
-  worker: ProviderProblem | "readable";
-  storage: StorageState;
-  bucket: ProviderProblem | "present" | "missing";
-  zones: { name: string; installed: boolean; observed: boolean | null; dependents: string[] }[];
-  available: { name: string; id: string }[];
-  zoneProblem: ProviderProblem | "partial" | null;
-  affected: string[];
-  bindingVersion: string | null;
-  zoneCheck?: { id: string; problem: ProviderProblem | null };
-}
+const PROVIDER_PROBLEMS = ["permission", "unavailable", "unsupported", "opt-in", "conflict"] as const;
+export type ProviderProblem = (typeof PROVIDER_PROBLEMS)[number];
+export const isProviderProblem = (value: string): value is ProviderProblem =>
+  (PROVIDER_PROBLEMS as readonly string[]).includes(value);
+const Storage = Schema.Literals([
+  ...PROVIDER_PROBLEMS,
+  "missing",
+  "unbound",
+  "readable",
+  "verified",
+  "pending",
+]);
+export type StorageState = typeof Storage.Type;
+const NextSteps = Schema.NullOr(NextStepSchema);
+
+/** The answer of `domains.list`. Nobody gets the Cloudflare credential or a raw answer of Cloudflare. */
+export const DomainList = Schema.Struct({
+  domains: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      /** It came with the installer, so only the installer takes it away. */
+      installed: Schema.Boolean,
+      /** Whether Cloudflare shows it as active. null: nobody knows now. */
+      observed: Schema.NullOr(Schema.Boolean),
+      /** The addresses in it, and what else uses it. */
+      dependents: Schema.Array(Schema.String),
+    }),
+  ),
+  available: Schema.Array(Schema.Struct({ name: Schema.String, active: Schema.Boolean })),
+  /** `partial`: the account has more domains than this names. */
+  problem: Schema.NullOr(Schema.Literals([...PROVIDER_PROBLEMS, "partial"])),
+  needs: NextSteps,
+});
+export type DomainList = typeof DomainList.Type;
+/** The answer of `storage.check`. */
+export const StorageCheck = Schema.Struct({
+  storage: Storage,
+  bucket: Schema.Literals([...PROVIDER_PROBLEMS, "present", "missing"]),
+  worker: Schema.Literals([...PROVIDER_PROBLEMS, "readable"]),
+  verifiedAt: Schema.NullOr(Schema.Number),
+  /** The version to go back to, while the Worker needs a new binding. */
+  bindingVersion: Schema.NullOr(Schema.String),
+  /** The names of the Sites that need the bucket. */
+  affected: Schema.Array(Schema.String),
+  needs: NextSteps,
+});
+export type StorageCheck = typeof StorageCheck.Type;
 
 /** One entry of `GET /api/library`: a `site` card that the viewer reaches. */
 export interface LibraryItem {

@@ -1,33 +1,82 @@
+// The publishing domains and the Site storage of kitshn, as ordinary operations: a share allows them, and a caller whom
+// no share serves asks an owner (`OpBase.asksOwner`). What kitshn cannot do itself is a `NextStep` with its link.
 import {
+  BY_CALL,
+  EVERYONE_MEMBER_ID,
+  HOSTNAME,
+  NextStepSchema,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  READS,
+  always,
+  cardTarget,
   checkK105,
+  decides,
+  evaluateRule,
+  isGuest,
   isIncluded,
   isZoneCard,
-  PRIVATE_ROOM_ID,
-  workloadDriver,
+  leftOut,
+  line,
   machinePlace,
+  roomTarget,
+  said,
+  workloadDriver,
   zoneCardId,
+  type AskLine,
+  type CardId,
+  type Graph,
   type MemberId,
+  type Requirement,
 } from "@kitshn/core";
-import type { Infrastructure, StorageState } from "../shared/reads.ts";
+import { Schema } from "effect";
+import {
+  callOp,
+  PluginError,
+  stillAllowed,
+  UnconfirmedCall,
+  type Need,
+  type OpContext,
+  type OperationGroup,
+} from "../plugins/contract.ts";
+import { DomainList, StorageCheck, type StorageState } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
+import { Writer } from "./changes.ts";
 import { claimedHostnames, type Zone } from "./hosts.ts";
 import { loadGraph } from "./graph.ts";
+import {
+  ADD_DOMAIN,
+  CONNECT_BUCKET,
+  nextStep,
+  Problem,
+  provider,
+  reason,
+  validZone,
+  type Installation,
+} from "./infra-provider.ts";
+import { commit } from "./op.ts";
+import { onTopRoom, holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { syncZoneCards } from "./zones.ts";
-import { pauseModeOf } from "./op.ts";
-import { provider, Problem, reason, validZone, type Installation } from "./infra-provider.ts";
-import { topRoomGrants } from "./state.ts";
 
 const ZONES = "publishing_zones";
-const CHANGE = "infrastructure_change";
 const VERIFIED = "storage_check";
 const PROBE = "storage_probe";
-type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
+const VERIFIED_MS = 5 * 60_000;
+/** One answer of Cloudflare serves every caller for this long, so repeated calls cannot use up the limit of the token. */
+const LIST_MS = 60_000;
+/** Shorter, because a call that changes something relies on it. */
+const CHECK_MS = 10_000;
+/** How long whoever asked for a domain alone may use it. */
+export const DOMAIN_USE_MS = 24 * 60 * 60_000;
+export const ADD_OP = "domains.add";
+
 export function runtimeZones(sql: SqlStorage): Zone[] {
   return JSON.parse(store.getMeta(sql, ZONES) ?? "[]");
 }
+export const within = (host: string, name: string) => host === name || host.endsWith("." + name);
+export const domainNeed: Requirement = onTopRoom(ADD_OP);
 
-const within = (host: string, name: string) => host === name || host.endsWith("." + name);
-
+/** What still uses a domain. Only somebody who reads the whole map may see it. */
 function dependents(
   sql: SqlStorage,
   name: string,
@@ -87,51 +136,6 @@ function dependents(
   return used;
 }
 
-interface Change {
-  operation: string;
-  action: "attach" | "detach" | "prepare" | "test";
-  revision: string;
-  create?: boolean;
-  name?: string;
-  id?: string;
-}
-function parse(input: unknown): Change {
-  const c = input as Change;
-  if (
-    !c ||
-    !["attach", "detach", "prepare", "test"].includes(c.action) ||
-    typeof c.operation !== "string" ||
-    !/^[\da-f-]{36}$/.test(c.operation) ||
-    typeof c.revision !== "string" ||
-    c.revision.length > 36
-  )
-    throw new Problem("conflict");
-  if (
-    (c.action === "attach" || c.action === "detach") &&
-    (typeof c.name !== "string" ||
-      !validZone(c.name) ||
-      (c.action === "attach" && (typeof c.id !== "string" || !/^[a-f0-9]{32}$/.test(c.id))))
-  )
-    throw new Problem("conflict");
-  return {
-    operation: c.operation,
-    action: c.action,
-    revision: c.revision,
-    ...(c.action === "prepare" ? { create: c.create === true } : {}),
-    ...(c.action === "attach" || c.action === "detach" ? { name: c.name! } : {}),
-    ...(c.action === "attach" ? { id: c.id! } : {}),
-  };
-}
-
-interface Receipt {
-  intent: Change;
-  actor: MemberId;
-
-  done: boolean;
-}
-const last = (sql: SqlStorage): Receipt | null => JSON.parse(store.getMeta(sql, CHANGE) ?? "null");
-const revision = (sql: SqlStorage) => last(sql)?.intent.operation ?? "initial";
-
 async function checkBucket(bucket: R2Bucket | undefined): Promise<StorageState> {
   if (!bucket) return "pending";
   try {
@@ -142,223 +146,613 @@ async function checkBucket(bucket: R2Bucket | undefined): Promise<StorageState> 
   }
 }
 
-async function inventory(
-  sql: SqlStorage,
-  installation: Installation,
-  check: string | null,
-): Promise<Infrastructure> {
-  const cf = provider(installation);
-  const [binding, bucket, zones] = await Promise.all([
-    cf.worker().catch(reason),
-    cf.bucketState().catch(reason),
-    cf.available().catch((e) => ({ available: [], zoneProblem: reason(e) })),
-  ]);
+const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
+/** `name`: the domain. `hostname`: the address that the caller needs, and kitshn finds its domain. */
+const Wanted = Schema.Struct({
+  name: Schema.optionalKey(Hostname),
+  hostname: Schema.optionalKey(Hostname),
+}).check(
+  Schema.makeFilter(({ name, hostname }) =>
+    name === undefined && hostname === undefined
+      ? "Give the name of the domain, or the hostname that you need."
+      : name !== undefined && hostname !== undefined && !within(hostname.toLowerCase(), name.toLowerCase())
+        ? "The hostname is not in this domain."
+        : undefined,
+  ),
+);
+type Wanted = typeof Wanted.Type;
+const Step = Schema.NullOr(NextStepSchema);
 
-  const storage =
-    typeof binding !== "boolean"
-      ? binding
-      : bucket !== "present"
-        ? bucket
-        : binding
-          ? await checkBucket(installation.bucket)
-          : installation.bucket
-            ? "pending"
-            : "unbound";
-  const bindingVersion = storage === "unbound" ? await cf.bindingVersion().catch(() => null) : null;
-  const candidate = zones.available.find((z) => z.id === check);
-  const zoneCheck = candidate
-    ? { id: candidate.id, problem: await cf.validate(candidate).then(() => null, reason) }
-    : undefined;
-  const graph = loadGraph(sql);
-  const claimed = claimedHostnames(sql, graph);
-  const installed = installation.installed;
-  const domains = [...new Set([...installed, ...runtimeZones(sql).map((z) => z.name)])];
-  const verified = store.getMeta(sql, VERIFIED);
-  const verifiedAt = verified ? Number(verified) : null;
-  return {
-    bindingVersion,
-    ...(zoneCheck ? { zoneCheck } : {}),
-    account: installation.account,
-    checked: Date.now(),
-    paused: pauseModeOf(sql) !== "off",
-    revision: revision(sql),
-    storage:
-      storage === "readable" && verifiedAt !== null && Date.now() - verifiedAt < 300000
-        ? "verified"
-        : storage,
-    verifiedAt,
-    bucket,
-    worker: typeof binding === "boolean" ? "readable" : binding,
-    zones: domains.map((name) => ({
-      name,
-      installed: installed.includes(name),
-      dependents: dependents(sql, name, graph, claimed),
-      observed:
-        isIncluded(name) || zones.available.some((z) => z.name === name)
-          ? true
-          : zones.zoneProblem
-            ? null
-            : false,
-    })),
-    zoneProblem: installation.enabled ? zones.zoneProblem : "unsupported",
-    available: !installation.enabled
-      ? []
-      : zones.available.filter(
-          (z) => !domains.some((domain) => within(z.name, domain) || within(domain, z.name)),
-        ),
-    affected: [...graph.cards.values()]
-      .filter((card) => workloadDriver(card) === "site" && machinePlace(card) === null)
-      .map((card) => card.name),
-  };
+/** Whoever may do it on all of kitshn. Anybody else asks an owner. */
+const TOP = {
+  level: "control" as const,
+  requires: (): readonly Need[] => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" }],
+  asksOwner: true as const,
+};
+
+const COSTS =
+  "Cloudflare R2 can cost money. Free each month: 10 GB of storage, 1 million writes and 10 million reads. Prices: https://developers.cloudflare.com/r2/pricing/";
+
+/** What the page of a request says about a new domain, alone or as a part of a new app. */
+export const newDomainLines = (name: string): AskLine[] => [
+  line.power(said`Adds the domain ${name} to this kitshn. Until now, nothing here publishes at it.`.text),
+  line.change(
+    said`Adding it changes nothing at Cloudflare. Later, kitshn makes records there only for the addresses in ${name} that apps get. A record that kitshn did not make stays as it is.`
+      .text,
+  ),
+];
+
+export interface InfrastructureSource {
+  readonly storage: DurableObjectStorage;
+  /** null: this kitshn does not run at Cloudflare, or knows no account. */
+  installation(): Installation | null;
+  /** The zones are other ones now. */
+  changed(): void;
 }
 
 export class InfrastructureManager {
   private busy = false;
-  async serve(
-    storage: Storage,
-    installation: Installation,
-    actor: MemberId,
-    passkey: boolean,
-    input: unknown,
-    signedIn: () => boolean,
-    changed: () => void,
-    check: string | null,
-  ) {
-    const { sql } = storage;
-    const authorize = () => {
-      const graph = loadGraph(sql);
-      const owners = checkK105(graph, Date.now());
-      return (
-        signedIn() &&
-        owners.ok &&
-        owners.owners.includes(actor) &&
-        topRoomGrants(graph, actor, "infrastructure.manage", Date.now()).some(
-          (grant) => passkey || !grant.needsPasskey,
-        )
+  private listed: {
+    readonly at: number;
+    readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
+  } | null = null;
+  private readonly checked = new Map<string, { readonly at: number; readonly answer: Promise<void> }>();
+  /** The domain of each call that looked, for its page and its run. */
+  private readonly found = new Map<string, Zone>();
+  constructor(private readonly source: InfrastructureSource) {}
+
+  private get sql() {
+    return this.source.storage.sql;
+  }
+  private installation(): Installation {
+    const installation = this.source.installation();
+    if (!installation) throw this.stopped(new Problem("unsupported"));
+    return installation;
+  }
+  /** The names that kitshn publishes at, with the installed ones. */
+  private names(installed: readonly string[]) {
+    return [...new Set([...installed, ...runtimeZones(this.sql).map(({ name }) => name)])];
+  }
+
+  private zones(installation: Installation) {
+    const at = Date.now();
+    if (this.listed && at - this.listed.at < LIST_MS) return this.listed.answer;
+    const answer = provider(installation).zones();
+    this.listed = { at, answer };
+    // A failure is no answer for anybody else.
+    answer.catch(() => {
+      if (this.listed?.answer === answer) this.listed = null;
+    });
+    return answer;
+  }
+  private validate(installation: Installation, zone: Zone) {
+    const at = Date.now();
+    const last = this.checked.get(zone.id);
+    if (last && at - last.at < CHECK_MS) return last.answer;
+    if (this.checked.size > 50) this.checked.clear();
+    const cf = provider(installation);
+    const answer = (async () => {
+      const before = await cf.deployed();
+      await cf.worker();
+      await cf.validate(zone);
+      if ((await cf.deployed()) !== before) throw new Problem("conflict");
+    })();
+    this.checked.set(zone.id, { at, answer });
+    return answer;
+  }
+
+  private stopped(error: unknown, name?: string): PluginError {
+    if (error instanceof PluginError) return error;
+    const why = reason(error);
+    const step = nextStep(why, name);
+    return new PluginError(why === "unavailable" ? "offline" : "refused", step.what, undefined, step);
+  }
+
+  /** The domain that a call means, checked at Cloudflare. It throws why kitshn cannot add it, with the next step. */
+  private async look(wanted: Wanted): Promise<Zone> {
+    const installation = this.installation();
+    const name = (wanted.name ?? wanted.hostname!).toLowerCase();
+    try {
+      if (!installation.enabled) throw new Problem("unsupported");
+      const { zones, partial } = await this.zones(installation);
+      const fits = (each: { readonly name: string }) =>
+        wanted.name === undefined ? within(name, each.name) : each.name === name;
+      const longest = (all: typeof zones) =>
+        all.filter(fits).toSorted((a, b) => b.name.length - a.name.length)[0];
+      const zone =
+        longest(zones) ?? (partial ? longest(await provider(installation).zonesOf(name)) : undefined);
+      if (!zone || !validZone(zone.name)) {
+        const step = ADD_DOMAIN(name, false);
+        throw new PluginError("not-found", step.what, undefined, step);
+      }
+      if (!zone.active) {
+        const step = ADD_DOMAIN(zone.name, true);
+        throw new PluginError("refused", step.what, undefined, step);
+      }
+      if (this.names(installation.installed).some((own) => within(own, zone.name)))
+        throw new PluginError(
+          "refused",
+          `kitshn already publishes at a domain inside ${zone.name}, and the two would overlap.`,
+        );
+      await this.validate(installation, zone);
+      return { name: zone.name, id: zone.id };
+    } catch (error) {
+      throw this.stopped(error, name);
+    }
+  }
+
+  /** The domains that a new app needs and kitshn does not have. It throws why one of them cannot be added. */
+  async missing(hostnames: readonly string[]): Promise<Zone[]> {
+    const installation = this.source.installation();
+    if (!installation?.enabled) return [];
+    const names = this.names(installation.installed);
+    const found = new Map<string, Zone>();
+    for (const host of hostnames.map((each) => each.toLowerCase()))
+      if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
+        const zone = await this.look({ hostname: host });
+        found.set(zone.name, zone);
+      }
+    return [...found.values()];
+  }
+
+  /** Writes a checked domain with its card, inside the transaction of the call. */
+  attach(zone: Zone): void {
+    const { sql } = this;
+    const id = zoneCardId(zone.name)!;
+    const zones = runtimeZones(sql);
+    if (zones.some(({ name }) => name === zone.name)) return;
+    if (
+      zones.some(
+        (each) => within(zone.name, each.name) || within(each.name, zone.name) || each.id === zone.id,
+      ) ||
+      store.getCard(sql, id) !== null ||
+      dependents(sql, zone.name).length > 0
+    )
+      throw new PluginError(
+        "refused",
+        `Something here uses ${zone.name} already. An owner can look at it on the map.`,
       );
-    };
-    const reply = (data: unknown, status = 200) =>
-      Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-    const refusal = () => {
-      const owners = checkK105(loadGraph(sql), Date.now());
-      if (owners.ok && owners.owners.includes(actor)) return reply({ problem: "passkey" }, 403);
-      // This is the same prerequisite shown in /api/state, not a recent upload claim.
-      return reply({ problem: "owner", bound: Boolean(installation.bucket) }, 403);
-    };
-    if (!authorize()) return refusal();
-    const read = async () => {
-      const state = await inventory(sql, installation, check);
-      return authorize() ? reply(state) : refusal();
-    };
-    if (input === undefined) return read();
-    if (!passkey) return reply({ problem: "passkey" }, 403);
-    if (pauseModeOf(sql) !== "off") return reply({ problem: "paused" }, 403);
-    if (this.busy) return reply({ problem: "busy" }, 409);
+    syncZoneCards(sql, [zone.name]);
+    store.putMeta(sql, ZONES, JSON.stringify([...zones, zone]));
+  }
+  /** After the transaction of `attach`. */
+  attached(): void {
+    this.source.changed();
+  }
+
+  private async alone<T>(work: () => Promise<T>): Promise<T> {
+    if (this.busy) throw new PluginError("refused", "Another change goes on. Try again in a minute.");
     this.busy = true;
     try {
-      const intent = parse(input);
-      const prior = last(sql);
-      if (prior?.intent.operation === intent.operation) {
-        if (prior.actor !== actor || JSON.stringify(prior.intent) !== JSON.stringify(intent))
-          throw new Problem("conflict");
-        if (prior.done) return await read();
-      } else if (intent.revision !== revision(sql)) throw new Problem("conflict");
-      const expected = revision(sql);
-      const record = (done: boolean) => store.putMeta(sql, CHANGE, JSON.stringify({ intent, actor, done }));
-      let started = false;
-      const guard = () => {
-        if (!authorize()) throw new Problem("conflict");
-        if (pauseModeOf(sql) !== "off" || revision(sql) !== (started ? intent.operation : expected))
-          throw new Problem("conflict");
-      };
-      // Reserve the revision only after validation, just before the first external write.
-      const begin = () => {
-        guard();
-        record(false);
-        started = true;
-        store.deleteMeta(sql, VERIFIED);
-      };
-      const cf = provider(installation);
-
-      if (intent.action === "attach" || intent.action === "detach") {
-        const name = intent.name!;
-        const id = zoneCardId(name)!;
-        const zones = runtimeZones(sql);
-        const zone = { name, id: intent.id ?? "" };
-        if (installation.installed.some((d) => within(name, d) || within(d, name)))
-          throw new Problem("conflict");
-        if (intent.action === "attach") {
-          if (zones.some((z) => within(name, z.name) || within(z.name, name) || z.id === zone.id))
-            throw new Problem("conflict");
-          const before = await cf.deployed();
-          await cf.worker();
-          await cf.validate(zone);
-          if ((await cf.deployed()) !== before) throw new Problem("conflict");
-        } else if (!zones.some((z) => z.name === name)) throw new Problem("conflict");
-        storage.transactionSync(() => {
-          guard();
-          if (dependents(sql, name).length) throw new Problem("conflict");
-          if (intent.action === "attach") {
-            if (store.getCard(sql, id) !== null) throw new Problem("conflict");
-            syncZoneCards(sql, [name]);
-            store.putMeta(sql, ZONES, JSON.stringify([...zones, zone]));
-          } else {
-            const holders = store.holdersOfCard(sql, id);
-            store.deleteCard(sql, id);
-            store.dropGuestsWithoutShare(sql, holders);
-            store.putMeta(sql, ZONES, JSON.stringify(zones.filter((z) => z.name !== name)));
-          }
-          if (!checkK105(loadGraph(sql), Date.now()).ok) throw new Problem("conflict");
-          record(true);
-        });
-        changed();
-      } else if (intent.action === "prepare") {
-        const previous = await cf.deployed();
-        const bound = await cf.worker();
-        if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
-        if ((await cf.bucketState()) === "missing") {
-          if (!intent.create || (await cf.deployed()) !== previous) throw new Problem("conflict");
-          begin();
-          await cf.createBucket();
-        }
-        if (
-          (await cf.bucketState()) !== "present" ||
-          (await cf.worker()) !== bound ||
-          (await cf.deployed()) !== previous
-        )
-          throw new Problem("conflict");
-        guard();
-        record(true);
-      } else {
-        const bucket = installation.bucket;
-        if (!bucket || !(await cf.worker()) || (await cf.bucketState()) !== "present")
-          throw new Problem("conflict");
-        // An interruption after put must leave a recoverable, server-chosen key.
-        begin();
-        const probe = store.getMeta(sql, PROBE) ?? crypto.randomUUID();
-        store.putMeta(sql, PROBE, probe);
-        const key = "kitshn-check/" + probe;
-        const existing = await bucket.get(key);
-        guard();
-        if (existing === null) await bucket.put(key, probe, { onlyIf: { etagDoesNotMatch: "*" } });
-        const object = existing ?? (await bucket.get(key));
-        if (!object || object.size !== probe.length || (await object.text()) !== probe)
-          throw new Problem("conflict");
-        guard();
-        await bucket.delete(key);
-        if ((await bucket.head(key)) !== null) throw new Problem("unavailable");
-        guard();
-        store.deleteMeta(sql, PROBE);
-        store.putMeta(sql, VERIFIED, String(Date.now()));
-        record(true);
-      }
-      return await read();
-    } catch (e) {
-      if (!authorize()) return refusal();
-      if (pauseModeOf(sql) !== "off") return reply({ problem: "paused" }, 403);
-      return reply({ problem: reason(e) }, 409);
+      return await work();
+    } catch (error) {
+      throw this.stopped(error);
     } finally {
       this.busy = false;
     }
+  }
+
+  private usable(graph: Graph, id: CardId, { memberId, passkey = false }: OpContext["caller"], now: number) {
+    const need = { ...cardTarget(id), level: "use", op: null } as const;
+    return evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now).verdict === "run";
+  }
+
+  private add(context: OpContext, zone: Zone, hostname: string | undefined): number | null {
+    const { sql } = this;
+    const { caller } = context;
+    const now = Date.now();
+    const until = this.source.storage.transactionSync(() => {
+      stillAllowed(context);
+      this.attach(zone);
+      const writer = new Writer(sql);
+      const id = zoneCardId(zone.name)! as CardId;
+      const lends = hostname !== undefined && !this.usable(loadGraph(sql), id, caller, now);
+      const endsAt = now + DOMAIN_USE_MS;
+      if (lends) {
+        const wire = crypto.randomUUID();
+        writer.wire(wire, {
+          id: wire,
+          ...cardTarget(id),
+          who: caller.memberId,
+          level: "use",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt,
+        });
+      }
+      commit(
+        sql,
+        writer,
+        { memberId: caller.memberId, gives: ADD_OP },
+        `${ADD_OP} ${zone.name}`,
+        now,
+        null,
+        "Remove the domain with domains.remove instead.",
+      );
+      return lends ? endsAt : null;
+    });
+    this.attached();
+    return until;
+  }
+
+  private key = ({ name, hostname }: Wanted) => `${name ?? ""} ${hostname ?? ""}`.toLowerCase();
+  /** Whoever cannot ask here learns nothing of the account, and costs no call. */
+  private mayAsk({ memberId, preview }: OpContext["caller"]) {
+    return !preview && memberId !== EVERYONE_MEMBER_ID && !isGuest(loadGraph(this.sql).members.get(memberId));
+  }
+  private own(wanted: Wanted): string | undefined {
+    const name = (wanted.name ?? wanted.hostname!).toLowerCase();
+    return this.names(this.source.installation()?.installed ?? []).find((own) => within(name, own));
+  }
+
+  readonly domains = (): OperationGroup => {
+    return {
+      kind: "domains",
+      ops: {
+        list: callOp({
+          description:
+            "List the domains that this kitshn publishes at, what uses each one, and the other domains of its Cloudflare account that it could add. needs says what a person has to do at Cloudflare, or null.",
+          input: Schema.Struct({}),
+          output: DomainList,
+          ...TOP,
+          read: "rule",
+          ask: {
+            text: "list the domains of this kitshn and of its Cloudflare account, with every address in them",
+          },
+          shows: {},
+          after: READS,
+          run: async () => this.list(),
+        }),
+        check: callOp({
+          description:
+            "Check whether kitshn can add a domain. Give its name, or the hostname that you need. It changes nothing. needs says what a person has to do first, or null.",
+          input: Wanted,
+          output: Schema.Struct({
+            name: Schema.String,
+            state: Schema.Literals(["ready", "added", "blocked"]),
+            needs: Step,
+          }),
+          ...TOP,
+          read: "rule",
+          ask: { text: "check whether kitshn can add a domain" },
+          shows: { name: decides("The domain"), hostname: decides("The address that it needs") },
+          after: READS,
+          run: async (_context, input) => {
+            const own = this.own(input);
+            if (own) return { name: own, state: "added" as const, needs: null };
+            const name = (input.name ?? input.hostname!).toLowerCase();
+            try {
+              return { name: (await this.look(input)).name, state: "ready" as const, needs: null };
+            } catch (error) {
+              if (!(error instanceof PluginError)) throw error;
+              const needs = error.needs ?? {
+                what: error.message,
+                where: "https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/infrastructure.md",
+                then: "Choose another domain.",
+              };
+              return { name, state: "blocked" as const, needs };
+            }
+          },
+        }),
+        add: callOp({
+          description:
+            "Add a domain of the Cloudflare account of this kitshn, so that apps and pages can have addresses in it. Give its name, or the hostname that you need: then you may use the domain for a day. It changes nothing at Cloudflare. If kitshn cannot do it, needs of the error says what a person has to do and where.",
+          input: Wanted,
+          output: Schema.Struct({
+            name: Schema.String,
+            state: Schema.Literals(["added", "already"]),
+            until: Schema.NullOr(Schema.Number),
+          }),
+          ...TOP,
+          already: (input, memberId) => {
+            const own = memberId === EVERYONE_MEMBER_ID ? undefined : this.own(input);
+            return own ? { name: own, state: "already" as const, until: null } : null;
+          },
+          ready: async (input, caller) => {
+            if (!this.mayAsk(caller)) return;
+            this.found.delete(this.key(input));
+            const zone = await this.look(input);
+            if (this.found.size > 50) this.found.clear();
+            this.found.set(this.key(input), zone);
+          },
+          headline: ({ name, hostname }) =>
+            `Add ${name ? `the domain ${name}` : `the domain of ${hostname}`}`,
+          ask: { text: "add a domain to this kitshn" },
+          shows: {
+            name: leftOut("A line of its own names the domain that kitshn found."),
+            hostname: decides("The address that it is for"),
+          },
+          after: ({ hostname }) => ({ undo: "call", access: hostname ? { ms: DOMAIN_USE_MS } : "none" }),
+          oneTimeReview: (input) => {
+            const zone = this.found.get(this.key(input));
+            if (!zone) throw this.stopped(new Problem("unavailable"));
+            return [
+              ...newDomainLines(zone.name),
+              ...(input.hostname === undefined
+                ? []
+                : [
+                    line.power(
+                      said`Whoever asks for this can then take any address in ${zone.name}, not only this one. That ends one day after the domain is added. An address that they took stays.`
+                        .text,
+                    ),
+                  ]),
+            ];
+          },
+          run: (context, input) =>
+            this.alone(async () => {
+              const zone = await this.look(input);
+              // Another domain than the page named asks anew.
+              const seen = this.found.get(this.key(input));
+              if (seen && seen.id !== zone.id) throw new Problem("conflict");
+              return {
+                name: zone.name,
+                state: "added" as const,
+                until: this.add(context, zone, input.hostname),
+              };
+            }),
+        }),
+        remove: callOp({
+          description:
+            "Stop publishing at a domain that somebody added. It works only while nothing uses the domain, so no app loses an address. The domain stays at Cloudflare. A domain of the installer stays too.",
+          input: Schema.Struct({ name: Hostname }),
+          output: Schema.Struct({ name: Schema.String }),
+          ...TOP,
+          ready: async ({ name }, { memberId }) => this.removable(name.toLowerCase(), memberId),
+          ask: { text: "stop publishing at the domain {name}" },
+          shows: {
+            name: always(
+              decides.line(
+                (name: string) =>
+                  said`Nothing here uses ${name}, so no app loses an address. It stays at Cloudflare as it is.`,
+              ),
+            ),
+          },
+          after: BY_CALL,
+          run: (context, input) =>
+            this.alone(async () => {
+              const { sql } = this;
+              const name = input.name.toLowerCase();
+              this.source.storage.transactionSync(() => {
+                stillAllowed(context);
+                this.removable(name, context.caller.memberId);
+                const id = zoneCardId(name)!;
+                const holders = store.holdersOfCard(sql, id);
+                store.deleteCard(sql, id);
+                store.dropGuestsWithoutShare(sql, holders);
+                store.putMeta(
+                  sql,
+                  ZONES,
+                  JSON.stringify(runtimeZones(sql).filter((zone) => zone.name !== name)),
+                );
+                if (!checkK105(loadGraph(sql), Date.now()).ok) throw new Problem("conflict");
+                commit(
+                  sql,
+                  new Writer(sql),
+                  context.caller.memberId,
+                  `domains.remove ${name}`,
+                  Date.now(),
+                  null,
+                  "Add the domain again with domains.add instead.",
+                );
+              });
+              this.source.changed();
+              return { name };
+            }),
+        }),
+      },
+    };
+  };
+
+  /** Throws why a domain stays. */
+  private removable(name: string, viewer: MemberId): void {
+    const { sql } = this;
+    const installed = this.source.installation()?.installed ?? [];
+    if (installed.includes(name))
+      throw new PluginError(
+        "refused",
+        `${name} came with the installer, so it stays. Run the installer to change it.`,
+      );
+    if (!runtimeZones(sql).some((zone) => zone.name === name))
+      throw new PluginError("not-found", `kitshn does not publish at ${name}.`);
+    const used = dependents(sql, name);
+    if (used.length === 0) return;
+    const graph = loadGraph(sql);
+    const all = holdsTopRoom(graph, viewer, READ_MAP, Date.now());
+    const some = used.slice(0, 5).join(", ") + (used.length > 5 ? ` and ${used.length - 5} more` : "");
+    throw new PluginError(
+      "refused",
+      `Something still uses ${name}, so it stays${all ? `: ${some}` : ""}. Give those apps another address first, and take shares of its card away.`,
+    );
+  }
+
+  private async list(): Promise<typeof DomainList.Type> {
+    const { sql } = this;
+    const installation = this.installation();
+    const answer = await this.zones(installation).catch(reason);
+    const { zones, partial } = typeof answer === "string" ? { zones: [], partial: false } : answer;
+    const problem = !installation.enabled
+      ? "unsupported"
+      : typeof answer === "string"
+        ? answer
+        : partial
+          ? "partial"
+          : null;
+    const graph = loadGraph(sql);
+    const claimed = claimedHostnames(sql, graph);
+    const names = this.names(installation.installed);
+    return {
+      domains: names.map((name) => ({
+        name,
+        installed: installation.installed.includes(name),
+        dependents: dependents(sql, name, graph, claimed),
+        observed:
+          isIncluded(name) || zones.some((zone) => zone.name === name && zone.active)
+            ? true
+            : problem
+              ? null
+              : false,
+      })),
+      available: !installation.enabled
+        ? []
+        : zones
+            .filter(
+              ({ name }) => validZone(name) && !names.some((own) => within(name, own) || within(own, name)),
+            )
+            .map(({ name, active }) => ({ name, active })),
+      problem,
+      needs: problem === null || problem === "partial" ? null : nextStep(problem),
+    };
+  }
+
+  readonly siteStorage = (): OperationGroup => {
+    return {
+      kind: "storage",
+      ops: {
+        check: callOp({
+          description:
+            "Check the storage of the Sites: the R2 bucket, its connection to the Worker and the last test upload. It changes nothing. needs says what a person has to do at Cloudflare, or null.",
+          input: Schema.Struct({}),
+          output: StorageCheck,
+          ...TOP,
+          read: "rule",
+          ask: { text: "check the storage of the Sites, with the names of the apps that use it" },
+          shows: {},
+          after: READS,
+          run: async () => this.storageCheck(),
+        }),
+        create_bucket: callOp({
+          description:
+            "Create the empty R2 bucket kitshn for Sites, files and backups. R2 can cost money, and the answer says what is free. If the bucket is there, nothing changes. needs says what a person has to do next, or null.",
+          input: Schema.Struct({}),
+          output: Schema.Struct({
+            state: Schema.Literals(["created", "already"]),
+            costs: Schema.String,
+            needs: Step,
+          }),
+          ...TOP,
+          ready: async (_input, caller) => {
+            if (!this.mayAsk(caller)) return;
+            const cf = provider(this.installation());
+            await Promise.all([cf.worker(), cf.bucketState()]).catch((error: unknown) => {
+              throw this.stopped(error);
+            });
+          },
+          ask: { text: "create the storage bucket of this kitshn at Cloudflare" },
+          oneTimeReview: () => [
+            line.power(COSTS),
+            line.change("The bucket is empty and gets the name kitshn. It brings no lost files back."),
+            line.change("Sites, files and the backups of kitshn use it once the Worker is connected to it."),
+          ],
+          shows: {},
+          after: { undo: { lost: "Only a person can delete the bucket, at Cloudflare." }, access: "none" },
+          run: (context) =>
+            this.alone(async () => {
+              const installation = this.installation();
+              const cf = provider(installation);
+              const before = await cf.deployed();
+              const bound = await cf.worker();
+              if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
+              const missing = (await cf.bucketState()) === "missing";
+              if (missing) {
+                if ((await cf.deployed()) !== before) throw new Problem("conflict");
+                stillAllowed(context);
+                store.deleteMeta(this.sql, VERIFIED);
+                const state = await cf
+                  .createBucket()
+                  .then(() => cf.bucketState())
+                  .catch(() => "unknown");
+                if (state !== "present")
+                  throw new UnconfirmedCall(
+                    "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
+                  );
+              }
+              return {
+                state: missing ? ("created" as const) : ("already" as const),
+                costs: COSTS,
+                needs: bound ? null : CONNECT_BUCKET,
+              };
+            }),
+        }),
+        test: callOp({
+          description:
+            "Test the storage of the Sites: write, read and delete one small object. needs of the error says what is missing.",
+          input: Schema.Struct({}),
+          output: Schema.Struct({ verifiedAt: Schema.Number }),
+          ...TOP,
+          ask: { text: "test the storage of the Sites" },
+          oneTimeReview: () => [
+            line.change("It writes, reads and deletes one small object of its own. Normal R2 rates apply."),
+          ],
+          shows: {},
+          after: BY_CALL,
+          run: (context) => this.alone(() => this.test(context)),
+        }),
+      },
+    };
+  };
+
+  private async test(context: OpContext) {
+    const { sql } = this;
+    const installation = this.installation();
+    const { bucket } = installation;
+    const cf = provider(installation);
+    if ((await cf.bucketState()) !== "present") throw this.stopped(new Problem("missing"));
+    if (!bucket || !(await cf.worker()))
+      throw new PluginError("refused", CONNECT_BUCKET.what, undefined, CONNECT_BUCKET);
+    stillAllowed(context);
+    store.deleteMeta(sql, VERIFIED);
+    // An interruption after put must leave a recoverable, server-chosen key.
+    const probe = store.getMeta(sql, PROBE) ?? crypto.randomUUID();
+    store.putMeta(sql, PROBE, probe);
+    const key = "kitshn-check/" + probe;
+    const existing = await bucket.get(key);
+    stillAllowed(context);
+    if (existing === null) await bucket.put(key, probe, { onlyIf: { etagDoesNotMatch: "*" } });
+    const object = existing ?? (await bucket.get(key));
+    if (!object || object.size !== probe.length || (await object.text()) !== probe)
+      throw new Problem("conflict");
+    stillAllowed(context);
+    await bucket.delete(key);
+    if ((await bucket.head(key)) !== null) throw new Problem("unavailable");
+    store.deleteMeta(sql, PROBE);
+    const verifiedAt = Date.now();
+    store.putMeta(sql, VERIFIED, String(verifiedAt));
+    return { verifiedAt };
+  }
+
+  private async storageCheck(): Promise<typeof StorageCheck.Type> {
+    const { sql } = this;
+    const installation = this.installation();
+    const cf = provider(installation);
+    const [binding, bucket] = await Promise.all([cf.worker().catch(reason), cf.bucketState().catch(reason)]);
+    const state: StorageState =
+      typeof binding !== "boolean"
+        ? binding
+        : bucket !== "present"
+          ? bucket
+          : binding
+            ? await checkBucket(installation.bucket)
+            : installation.bucket
+              ? "pending"
+              : "unbound";
+    const bindingVersion = state === "unbound" ? await cf.bindingVersion().catch(() => null) : null;
+    const verified = store.getMeta(sql, VERIFIED);
+    const verifiedAt = verified ? Number(verified) : null;
+    const storage =
+      state === "readable" && verifiedAt !== null && Date.now() - verifiedAt < VERIFIED_MS
+        ? "verified"
+        : state;
+    return {
+      storage,
+      bucket,
+      worker: typeof binding === "boolean" ? "readable" : binding,
+      verifiedAt,
+      bindingVersion,
+      affected: [...loadGraph(sql).cards.values()]
+        .filter((card) => workloadDriver(card) === "site" && machinePlace(card) === null)
+        .map((card) => card.name),
+      needs: storage === "readable" || storage === "verified" ? null : nextStep(storage),
+    };
   }
 }

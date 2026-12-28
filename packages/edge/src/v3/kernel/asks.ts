@@ -255,6 +255,8 @@ const AskSpec = Schema.Struct({
   personAsks: Schema.optionalKey(Schema.Boolean),
   /** The caller could do it alone, but gives more by it than they hold (`moreThanHeld`), so one owner decides. */
   owner: Schema.optionalKey(Schema.Literal(true)),
+  /** No share of the caller covers the call, so one owner decides (`OpBase.asksOwner`). */
+  unserved: Schema.optionalKey(Schema.Literal(true)),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */
@@ -1165,7 +1167,11 @@ export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: nu
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
   if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
-  if (approvers.has(viewer)) return isPerson(graph, viewer) || !decodeSpec(ask.spec).newApp?.owner;
+  if (approvers.has(viewer)) {
+    if (isPerson(graph, viewer)) return true;
+    const { newApp, unserved } = decodeSpec(ask.spec);
+    return !newApp?.owner && !unserved;
+  }
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
   const { requirements } = decodeSpec(ask.spec);
   const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };

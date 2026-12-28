@@ -157,6 +157,7 @@ import {
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
+import { domainNeed, newDomainLines, type InfrastructureManager } from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -571,7 +572,13 @@ export interface DeployPluginConfig {
     viewer?: MemberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
+    /** Domains that this call adds itself. */
+    adds?: readonly string[],
   ) => void;
+  /** Adds the domain of a new app together with the app. */
+  readonly domains?: Pick<InfrastructureManager, "missing" | "attach" | "attached">;
+  /** The refusal of an address whose domain kitshn does not have. */
+  readonly unknownDomain?: (hostname: string) => PluginError;
   /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
   readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
   /** The zones and the trusted GitHub owners of this kitshn, for `deploy.context`. */
@@ -1237,6 +1244,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           roomId: Schema.NullOr(Schema.String),
           /** The parts of the suggestion that kitshn did not make, and why. */
           skipped: Schema.Array(Schema.String),
+          /** The domains that kitshn did not have before this app. */
+          domains: Schema.optionalKey(Schema.Array(Schema.String)),
           /**
            * A pull request run of a recipe that moves its card to a site, which only the merge does: the driver that the
            * card still runs, and why the run has no preview.
@@ -1401,7 +1410,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
           const edge = onEdgeFirst && input.driver === "site";
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge);
+          const newDomains = lan ? [] : ((await config.domains?.missing(input.hostnames)) ?? []);
+          const adds = newDomains.map(({ name }) => name);
+          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
           const suggestion = resolveSuggest(
@@ -1467,12 +1478,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const text =
             `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
-            (containmentText === "" ? "" : `; ${containmentText}`);
+            (containmentText === "" ? "" : `; ${containmentText}`) +
+            (adds.length === 0 ? "" : `; adds the domain ${adds.join(", ")}`);
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
-          const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
+          const zoneNeeds = [
+            ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
+            ...(adds.length > 0 ? [domainNeed] : []),
+          ];
+          const domainLines = adds.flatMap(newDomainLines);
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
           const { releaseDigest: _release, builds: sent, ...rest } = input;
           // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
@@ -1572,6 +1588,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...zoneNeeds,
             ...(askedPlace === null ? [] : [placeNeed(askedPlace.id)]),
           ];
+          // Nobody has to approve the app itself, so only the domain is asked for.
+          if (
+            adds.length > 0 &&
+            runs(graph, caller, domainNeed, now).verdict !== "run" &&
+            runs(graph, caller, roomNeed, now).verdict === "run" &&
+            (onEdge || direct !== null)
+          )
+            throw config.unknownDomain!(
+              hostnames.find((host) => adds.some((name) => host === name || host.endsWith("." + name)))!,
+            );
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
@@ -1786,7 +1812,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const chosen = placeId === null ? undefined : current.cards.get(placeId);
             if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
               throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge);
+            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge, adds);
+            for (const domain of newDomains) config.domains!.attach(domain);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
             const workload: JsonObject = {
@@ -1867,11 +1894,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return placed;
           };
           const done = async (finalRoomId: RoomId, placeId: CardId | null, skipped: readonly string[]) => {
+            if (adds.length > 0) config.domains!.attached();
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             await config.scheduleReconcile();
             return {
               cardId,
               created: true,
+              ...(adds.length > 0 ? { domains: adds } : {}),
               placeId,
               roomId: finalRoomId,
               skipped,
@@ -2018,6 +2047,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               inputs: (names) => [
                 line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
                 line.decides(said`Its Room: ${names.room(roomId)}`.text),
+                ...domainLines,
                 ...(known ? [known] : []),
                 ...settledAppLines(
                   {
@@ -2101,7 +2131,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               first: { cardId, placeId: PLACE_EDGE_ID },
               ...(app ? { app } : {}),
               bind,
-              ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
+              lines: [...domainLines, ...(suggestsSignedIn(suggestion.wires) ? [SIGNED_IN_LINE] : [])],
+              ...(adds.length > 0 ? { once: true } : {}),
               ...suggestedUploads,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -2125,7 +2156,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askable: zoneNeeds,
               placeCriteria: criteria,
               ...suggestedUploads,
-              ...(input.driver === "site" && !lan ? { lines: [line.decides(MACHINE_VISITORS)] } : {}),
+              lines: [
+                ...domainLines,
+                ...(input.driver === "site" && !lan ? [line.decides(MACHINE_VISITORS)] : []),
+              ],
+              ...(adds.length > 0 ? { once: true } : {}),
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {

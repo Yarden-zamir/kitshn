@@ -6,7 +6,7 @@ import { keepsSettings } from "./repo-settings.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour } from "@kitshn/core";
+import { type NextStep, lastsAnHour } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { type ChangedBy, type Gift, type Giver, approversOfGifts, moreThanHeld, OWN_RULES } from "./gives.ts";
@@ -916,6 +916,8 @@ export class OpFailure extends Error {
     code: OpError["code"],
     message: string,
     readonly verify?: Verifying,
+    /** `OpError.needs` */
+    readonly needs?: NextStep,
   ) {
     super(message);
     this.code = code;
@@ -970,7 +972,11 @@ export function toOpError(error: unknown): OpError {
   if (error instanceof UnconfirmedCall)
     return { code: error.code, message: error.message, unconfirmed: true };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
-    return { code: error.code, message: error.message };
+    return {
+      code: error.code,
+      message: error.message,
+      ...("needs" in error && error.needs ? { needs: error.needs } : {}),
+    };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
@@ -3017,6 +3023,8 @@ function decideCall(
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
+    /** The op's `asksOwner`. */
+    ownerDecides?: true | undefined;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
     /**
@@ -3171,6 +3179,14 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
+  const unserved =
+    call.ownerDecides === true &&
+    bare.verdict === "refuse" &&
+    bare.reason === "missing" &&
+    !bare.passkeyHelps &&
+    caller.memberId !== EVERYONE_MEMBER_ID &&
+    !notInPerson(caller) &&
+    !caller.wrongRef;
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
@@ -3196,6 +3212,12 @@ function decideCall(
           asked,
         );
   if (gated) return gated;
+  // Whoever a share serves asks the people of that share, so this comes after it.
+  if (unserved) {
+    if (isGuest(graph.members.get(caller.memberId))) throw refused({ reason: "guest-asks-nobody" });
+    const { ownerDecides: _, ...own } = call;
+    return askAnOwner(storage, graph, caller, own, paused, now, command, several);
+  }
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
@@ -3285,6 +3307,46 @@ function decideCall(
   );
 }
 
+/** Asks one owner for a caller whom no share serves (`OpBase.asksOwner`), or runs on what an owner approved. */
+function askAnOwner(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: Parameters<typeof decideCall>[3],
+  paused: boolean,
+  now: number,
+  command: Command | undefined,
+  several: ReturnType<typeof severalOf> | undefined,
+): Gated {
+  const verdict = askOwner(graph, call.requirements, now);
+  if (pickApprover(verdict.pending) === null) throw refused({ reason: "approvals-missing" });
+  const lines = [NO_SHARE_LINE, ...(call.lines ?? [])];
+  const asked = { ...call, lines };
+  const gated = several?.({ ...asked, personPasskey: false, asksOwner: true, unserved: true }, verdict);
+  if (gated) return gated;
+  call.beforeAsk?.(true);
+  if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
+  if (caller.ask.repeats) throw new OpFailure("approval", GONE_MESSAGE);
+  return askOne(
+    storage,
+    graph,
+    caller,
+    {
+      ...asked,
+      needsPerson: false,
+      personAsks: false,
+      byOwner: true,
+      unserved: true,
+      review: call.oneTimeReview?.(),
+    },
+    verdict,
+    paused,
+    now,
+    command,
+  );
+}
+const NO_SHARE_LINE = line.change("An owner decides, because no share lets whoever asks do this.");
+
 /** What the open request of exactly this call says, where an answer of it still leads to the call. */
 function standingAsk(
   sql: SqlStorage,
@@ -3313,6 +3375,8 @@ function askOne(
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
     readonly byOwner: boolean;
+    /** No share of the caller covers it (`askAnOwner`). */
+    readonly unserved?: true;
     readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
@@ -3398,6 +3462,7 @@ function askOne(
         personPasskey: needsPerson,
         personAsks,
         ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
+        ...(call.unserved ? { unserved: true as const } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
         ...(sources === undefined ? {} : { sources }),
@@ -3882,6 +3947,7 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
+            ...(call.op.asksOwner ? { ownerDecides: true as const } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
@@ -4407,6 +4473,7 @@ export interface Describing {
   personAsks?: boolean;
   asksPerson?: readonly Requirement[] | undefined;
   owner?: true;
+  unserved?: true;
   after: Aftermath;
   /** Only redacted, server-computed effects. Never forward caller-provided text here. */
   lines?: readonly AskLine[];
@@ -4556,6 +4623,7 @@ export function describeAsk(
     ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.asksPerson ? { approverHolds: [...ask.asksPerson] } : {}),
     ...(ask.owner ? { owner: true } : {}),
+    ...(ask.unserved ? { unserved: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
     ...(release ? { release } : {}),
@@ -5129,6 +5197,8 @@ export async function gateDeployEnsure(
     readonly headline?: string;
     /** `AskSpec.lasting` */
     readonly lasting?: true;
+    /** Its yes counts for this call alone. */
+    readonly once?: true;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -5253,6 +5323,7 @@ export async function gateDeployEnsure(
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: !options.lasting } : {}),
+      ...(options.once ? { oneUse: true } : {}),
       ...(options.lasting ? { lasting: true } : {}),
       ...(options.headline ? { headline: options.headline } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
@@ -5433,7 +5504,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
   const may = () =>
     askableVerdict(graph, asker, spec.requirements, spec.askable ?? [], now).verdict !== "refuse";
   const verdict = spec.owner
-    ? may()
+    ? spec.unserved || may()
       ? askOwner(graph, spec.requirements, now)
       : rule
     : spec.personAsks && rule.verdict === "run"
@@ -5762,7 +5833,7 @@ async function answer(
     );
   if (spec.lasting && (input.duration === "once" || input.targetScope !== "card" || input.opScope !== "op"))
     throw invalid("This request gives lasting access to exactly what it names. Choose how long it lasts.");
-  if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
+  if ((spec.personPasskey || spec.newApp?.owner || spec.unserved) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if (spec.personPasskey && !caller.passkey)
     throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");

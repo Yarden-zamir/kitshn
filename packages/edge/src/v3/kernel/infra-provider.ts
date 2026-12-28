@@ -1,5 +1,5 @@
-import { HOSTNAME, zoneCardId } from "@kitshn/core";
-import type { Infrastructure, ProviderProblem } from "../shared/reads.ts";
+import { HOSTNAME, zoneCardId, type NextStep } from "@kitshn/core";
+import { isProviderProblem, type ProviderProblem, type StorageState } from "../shared/reads.ts";
 import type { Zone } from "./hosts.ts";
 
 export interface Installation {
@@ -13,13 +13,81 @@ export interface Installation {
 }
 
 export class Problem extends Error {
-  constructor(readonly reason: ProviderProblem) {
+  constructor(readonly reason: StorageState) {
     super(reason);
   }
 }
 
 export function reason(e: unknown): ProviderProblem {
-  return e instanceof Problem ? e.reason : "unavailable";
+  return e instanceof Problem && isProviderProblem(e.reason) ? e.reason : "unavailable";
+}
+
+/** A page of the Cloudflare dashboard. Cloudflare fills in the account of whoever opens it. */
+const dashboard = (path: string) => "https://dash.cloudflare.com/?to=/:account/" + path;
+const AGAIN = "Then make the same call again.";
+
+/** `there`: Cloudflare knows the domain, and waits for its name servers. */
+export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({
+  what: there
+    ? `Cloudflare waits for the name servers of ${name}. Set the two that it names where the domain was bought. That can take some hours.`
+    : `The Cloudflare account of this kitshn has no domain for ${name}. Buy one, or add one that you have, and set the name servers that Cloudflare names.`,
+  where: dashboard(there ? encodeURIComponent(name) : "domains"),
+  then: "Wait until Cloudflare shows the domain as active. " + AGAIN,
+});
+export const CONNECT_BUCKET: NextStep = {
+  what: "The Worker kitshn is not connected to the bucket. Add an R2 bucket binding with the variable name BUCKET and the bucket kitshn, and deploy only that change.",
+  where: dashboard("workers/services/view/kitshn/production/bindings"),
+  then: "Test it with storage.test.",
+};
+
+/** What a person has to do at Cloudflare, or elsewhere, before kitshn can go on. */
+export function nextStep(why: StorageState | "partial", name = "the domain"): NextStep {
+  switch (why) {
+    case "permission":
+      return {
+        what: "The Cloudflare token of this kitshn lacks a permission, or it ended. It needs Workers Scripts Read, Workers R2 Storage Edit, Zone Read, DNS Edit and Workers Routes Edit. Edit the token that is there.",
+        where: dashboard("api-tokens"),
+        then: AGAIN,
+      };
+    case "opt-in":
+      return {
+        what: "R2 is off in this Cloudflare account. Read its prices and turn it on.",
+        where: dashboard("r2/overview"),
+        then: AGAIN,
+      };
+    case "conflict":
+      return {
+        what: `Something at Cloudflare does not fit: a Worker already has a route or an address in ${name}, or a deploy of kitshn goes on. kitshn takes nothing away from another Worker.`,
+        where: dashboard("workers-and-pages"),
+        then: "Remove that route or address if nobody needs it, or wait for the deploy. " + AGAIN,
+      };
+    case "unsupported":
+      return {
+        what: "This kitshn does not manage Cloudflare, so it cannot do this.",
+        where: "https://kitshn.com/install/",
+        then: "Run the installer again with a token that may do it. " + AGAIN,
+      };
+    case "missing":
+      return {
+        what: "The bucket kitshn is missing. storage.create_bucket creates an empty one. If you expected files, look for a backup first.",
+        where: dashboard("r2/overview"),
+        then: "Check again with storage.check.",
+      };
+    case "unbound":
+      return CONNECT_BUCKET;
+    case "pending":
+      return {
+        what: "The running Worker and Cloudflare disagree about the bucket. A deploy may still go on.",
+        where: dashboard("workers/services/view/kitshn/production/deployments"),
+        then: "Wait a minute and check again with storage.check.",
+      };
+    default:
+      return {
+        what: "Cloudflare gave no clear answer.",
+        where: "https://www.cloudflarestatus.com/",
+        then: "Wait a minute. " + AGAIN,
+      };
+  }
 }
 
 const validId = /^[a-f0-9]{32}$/;
@@ -126,19 +194,27 @@ export function provider(installation: Installation) {
     if (info.result.name !== "kitshn") throw new Problem("conflict");
     return "present";
   };
-  const available = async (): Promise<Pick<Infrastructure, "available" | "zoneProblem">> => {
+  /** Zones of the account, also those that wait for their name servers. `partial`: the account has more. */
+  const zones = async (named = "") => {
     const response = await request<{ id: string; name: string; status: string; account: { id: string } }[]>(
-      "/zones?account.id=" + account + "&status=active&per_page=50",
+      "/zones?account.id=" + account + named + "&per_page=50",
     );
     if (!response) throw new Problem("unavailable");
     return {
-      available: response.result
-        .filter(
-          (z) => z.account.id === account && z.status === "active" && validZone(z.name) && validId.test(z.id),
-        )
-        .map(({ name, id }) => ({ name, id })),
-      zoneProblem: (response.result_info?.total_pages ?? 1) > 1 ? "partial" : null,
+      zones: response.result
+        .filter((z) => z.account.id === account && validId.test(z.id))
+        .map(({ name, id, status }) => ({ name, id, active: status === "active" })),
+      partial: (response.result_info?.total_pages ?? 1) > 1,
     };
+  };
+  /** The zones that can hold this address, where the list of all is not whole. */
+  const zonesOf = async (host: string) => {
+    const labels = host.split(".");
+    const names = labels.slice(0, -1).map((_, index) => labels.slice(index).join("."));
+    const found = await Promise.all(
+      names.slice(-4).map((name) => zones("&name=" + encodeURIComponent(name))),
+    );
+    return found.flatMap((each) => each.zones);
   };
   const validate = async (zone: Zone) => {
     if (!validId.test(zone.id) || !validZone(zone.name) || !installation.enabled)
@@ -154,5 +230,5 @@ export function provider(installation: Installation) {
     await request(path + "/dns_records?per_page=1");
   };
   const createBucket = () => request(root + "/r2/buckets", { name: "kitshn" });
-  return { worker, deployed, bindingVersion, available, validate, bucketState, createBucket };
+  return { worker, deployed, bindingVersion, zones, zonesOf, validate, bucketState, createBucket };
 }

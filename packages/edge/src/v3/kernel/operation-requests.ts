@@ -509,6 +509,8 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
+  /** No share of the caller covers it (`OpBase.asksOwner`). */
+  readonly unserved?: true | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
