@@ -26,6 +26,34 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
   }, 60_000);
 
+  it("starts nothing from the image of another app without an approval (K-824)", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
+    const deploy = async (name: string, service: string) => {
+      const at = (input: unknown) => ({ cardId: C(name), caller: owner, input });
+      onTestFinished(
+        async () => void (await host.call("compose.remove", at({ volumes: true })).catch(() => {})),
+      );
+      return deployApp(
+        host,
+        at({
+          compose: `services: { web: { ${service}, init: true, command: [/busybox, sleep, "600"] } }`,
+          files: { Dockerfile: `FROM ${IMAGE}\n` },
+          env: {},
+          build: true,
+          hostname: `${name}.example.com`,
+          port: null,
+          dump: null,
+          strategy: "recreate",
+        }),
+      );
+    };
+    await deploy("kitshn-test-maker", "build: .");
+    await expect(deploy("kitshn-test-other", "image: kitshn-test-maker-web")).rejects.toThrow(
+      "image:kitshn-test-maker-web",
+    );
+  }, 60_000);
+
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {
     const data = tempFolder();
     const plugin = composePlugin({ data, runner: bunRunner });

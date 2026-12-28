@@ -45,11 +45,21 @@ const CONFIG = {
   },
 };
 
+/** The first service publishes the port that the app gets, as an app with a port does. */
+const withPort = (config: typeof CONFIG, call: Call) => {
+  const published = call.options?.env?.["KITSHN_PORT"];
+  const ports = [{ host_ip: "127.0.0.1", target: 80, published }];
+  const { web } = config.services;
+  return published === undefined
+    ? config
+    : { ...config, services: { ...config.services, web: { ...web, ports } } };
+};
+
 /** A fake runner that answers `docker compose config` with `CONFIG`. */
 function composeRunner(answer: (command: string, call: Call) => Partial<Ran> | void = () => {}) {
   return fakeRunner((command, call) =>
     command.includes(" config ") && command.endsWith("--format json")
-      ? { stdout: JSON.stringify(CONFIG) }
+      ? { stdout: JSON.stringify(withPort(CONFIG, call)) }
       : answer(command, call),
   );
 }
@@ -1282,6 +1292,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       meshProxies: () => [],
       bridge: () => null,
       places: () => false,
+      portHolder: () => null,
     });
     onTestFinished(drop);
     await start(web("./media:/m", "./uploads:/u"));
@@ -1321,6 +1332,7 @@ describe("the data and the source of a Compose app (#868)", () => {
         meshProxies: () => [],
         bridge: () => null,
         places: () => false,
+        portHolder: () => null,
       }),
     );
     await start("./media.v1:/m");
@@ -1519,6 +1531,7 @@ configs: { extra: { file: conf/app.conf } }
         meshProxies: () => [],
         bridge: () => null,
         places: () => false,
+        portHolder: () => null,
       });
     const drop = allow(risks);
     for (let count = 0; count < 2; count++) expect(await start(outside)).toMatchObject({ code: 0 });

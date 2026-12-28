@@ -422,6 +422,40 @@ function ownPort(entry: unknown, ownPorts: readonly number[]): boolean {
   );
 }
 
+/** Whether a service of this app publishes the port on the machine, or is in the network of the machine itself. */
+export function publishesPort(rawConfig: unknown, port: number): boolean {
+  const has = (published: unknown) => {
+    const [first = NaN, last = first] = String(published).split("-").map(Number);
+    return first <= port && port <= last;
+  };
+  return Object.values(record(record(unescapeComposeConfig(rawConfig))["services"])).some((service) => {
+    const { network_mode: mode, ports } = record(service);
+    return (
+      mode === "host" ||
+      list(ports).some((entry) =>
+        typeof entry === "string"
+          ? has(entry.split("/")[0]!.split(":").at(-2))
+          : has(record(entry)["published"]),
+      )
+    );
+  });
+}
+
+/** The images that an app starts without building them, and its volumes, by the names that Docker knows. */
+export function namesInDocker(rawConfig: unknown, project: string) {
+  const config = record(unescapeComposeConfig(rawConfig));
+  const text = (value: unknown) => (typeof value === "string" ? [value] : []);
+  return {
+    images: Object.values(record(config["services"])).flatMap((service) =>
+      record(service)["build"] === undefined ? text(record(service)["image"]) : [],
+    ),
+    volumes: Object.entries(record(config["volumes"])).flatMap(([key, volume]) => {
+      const { name } = record(volume);
+      return text(name ?? `${project}_${key}`);
+    }),
+  };
+}
+
 /**
  * K-818: the settings of a Compose app that need an allowance. `config` is `docker compose config --format json`,
  * interpolated, so a store value such as `${HOST_PATH}` shows as the path that it names. `projects` are the Compose

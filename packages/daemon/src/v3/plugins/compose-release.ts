@@ -56,7 +56,13 @@ import { inPath } from "../backup.ts";
 import { holdPorts, withLastingPort } from "../lasting-port.ts";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
-import { CARD_BUSY, type DeployReport, type Healthcheck, type Service } from "../protocol.ts";
+import {
+  CARD_BUSY,
+  type DeployReport,
+  type Healthcheck,
+  type Service,
+  actionEnvProblem,
+} from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
 import {
@@ -71,6 +77,8 @@ import {
   unapproved,
   under,
   withKitshnVars,
+  namesInDocker,
+  publishesPort,
 } from "./compose-guard.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
@@ -163,6 +171,8 @@ export interface ComposeContainment {
   readonly meshProxies: (cardId: CardId) => readonly MeshProxyTarget[];
   /** How the containers of the card reach its proxies (`CardMeshSockets.bridgeInfo`). */
   readonly bridge: (cardId: CardId) => BridgeInfo | null;
+  /** Another card that has this port of the machine, or null. */
+  readonly portHolder: (port: number, cardId: CardId) => CardId | null;
   /** Whether kitshn places a card with this id on this machine, also one with no record here (`projectHolder`). */
   readonly places: (cardId: CardId) => boolean;
   /** The OS of the Docker host; `process.platform` when missing (tests). */
@@ -281,9 +291,76 @@ export class ContainmentRefused extends Error {
     super(
       preview
         ? `kitshn refused to start ${cardId}: a pull request preview never gets host access (K-830), and its Compose settings need ${risks.join(", ")}.`
-        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`,
+        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.${risks.some((risk) => risk.startsWith("port:")) ? " A port is its own when one of its services publishes it on 127.0.0.1 and no other card has it." : ""}`,
     );
   }
+}
+
+/**
+ * K-824: what this app would take from another one on the machine. Each needs an approval, as the settings of the guard
+ * do. `port:<port>`: another card has it, or no container of this app would. `image:<name>` and `volume:<name>`:
+ * Compose made it for another app. The port that the app has already stays, also when another card has it too.
+ */
+async function foreignRisks(
+  runner: Runner,
+  cardId: CardId,
+  config: unknown,
+  project: string,
+  port: { readonly asked: number | null; readonly listens: number | null; readonly has: number | null },
+  portHolder: ComposeContainment["portHolder"] | undefined,
+): Promise<string[]> {
+  const risks: string[] = [];
+  if (
+    port.asked !== null &&
+    port.listens !== null &&
+    (!publishesPort(config, port.listens) ||
+      (port.asked !== port.has && portHolder !== undefined && portHolder(port.asked, cardId) !== null))
+  )
+    risks.push(`port:${port.asked}`);
+  const own = allProjects(cardId);
+  const names = namesInDocker(config, project);
+  for (const [kind, format] of [
+    ["image", "{{json .Config.Labels}}"],
+    ["volume", "{{json .Labels}}"],
+  ] as const)
+    for (const name of new Set(names[`${kind}s`])) {
+      const found = await runner.run(["docker", kind, "inspect", "--format", format, name]);
+      if (found.code !== 0) {
+        if (/no such/i.test(found.stderr)) continue;
+        throw new Error(`kitshn cannot look at the Docker ${kind} ${name}: ${found.stderr.trim()}`);
+      }
+      const labels = JSON.parse(found.stdout.trim() || "null") as Record<string, string> | null;
+      const maker = labels?.["com.docker.compose.project"];
+      if (maker !== undefined && !own.includes(maker)) risks.push(`${kind}:${name}`);
+    }
+  return risks;
+}
+
+/**
+ * The variables of the app that would also change how the Docker program itself runs, such as `HTTPS_PROXY`, stay in the
+ * settings: each service or build that names one gets its value there, and the program does not see it.
+ */
+export function apartFromDocker(settings: string, env: Readonly<Record<string, string>>) {
+  const own = Object.keys(env).filter(
+    (name) => !name.startsWith("KITSHN_") && actionEnvProblem(name) !== null,
+  );
+  const config = JSON.parse(settings) as {
+    services?: Record<string, { environment?: unknown; build?: { args?: unknown } | string }>;
+  };
+  const fill = (values: unknown) => {
+    if (typeof values !== "object" || values === null || Array.isArray(values)) return;
+    const map = values as Record<string, unknown>;
+    // Compose reads `$$` as one `$`.
+    for (const name of own) if (map[name] === null) map[name] = env[name]!.replaceAll("$", "$$$$");
+  };
+  for (const service of Object.values(config.services ?? {})) {
+    fill(service.environment);
+    if (typeof service.build === "object" && service.build !== null) fill(service.build.args);
+  }
+  return {
+    stdin: own.length === 0 ? settings : JSON.stringify(config),
+    env: Object.fromEntries(Object.entries(env).filter(([name]) => !own.includes(name))),
+  };
 }
 
 /** What the guard of one rollout reads. */
@@ -1137,6 +1214,16 @@ async function rolloutIn(
   });
   const refused = unapproved(risks, allowed);
   if (refused.length > 0) throw new ContainmentRefused(cardId, refused, previewGroup !== null);
+  const foreign = await foreignRisks(
+    runner,
+    cardId,
+    interpolated,
+    project,
+    { asked: plan.port, listens: slotPort, has: previous?.port ?? null },
+    containment?.portHolder,
+  );
+  const taken = unapproved(foreign, allowed);
+  if (taken.length > 0) throw new ContainmentRefused(cardId, taken, previewGroup !== null);
 
   // The proxy bridge of the card (mesh.ts), in memory only.
   const proxies = containment?.meshProxies(cardId) ?? [];
@@ -1203,7 +1290,7 @@ async function rolloutIn(
     ],
     (chunk) => emit(decoder.decode(chunk, { stream: true })),
     hour,
-    { cwd: source.cwd, env, stdin: config },
+    { cwd: source.cwd, ...apartFromDocker(config, env) },
   );
   const tail = decoder.decode();
   if (tail) emit(tail);

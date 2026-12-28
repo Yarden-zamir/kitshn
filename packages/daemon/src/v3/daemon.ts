@@ -1099,6 +1099,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
     meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
+    portHolder: (port, cardId) => host.portHolder(port, cardId),
     places: (cardId) => grants.has(cardId),
   });
   const gate = await tunnelGate(
