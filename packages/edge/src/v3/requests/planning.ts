@@ -9,6 +9,7 @@ import {
   covers,
   effectiveAudience,
   getLeaf,
+  isApprover,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   roomTarget,
@@ -230,14 +231,25 @@ export function index(source: Source, trustVersion: string) {
       const shares = effectiveAudience(graph, need, now)
         .grants.filter((grant) => grant.leafId === caller && covers(grant, need, true))
         .flatMap(({ source }) => input.wires.filter(({ id }) => id === source.wireId))
-        .map(conditions)
+        .map((wire) => ({
+          proofs: conditions(wire).filter(({ kind }) => kind === "verification"),
+          rest: conditions(wire).filter(({ kind }) => kind !== "verification"),
+        }))
         // Only a share that asks one person at most can lead to an owner in their place.
-        .filter((rows) => rows.filter(({ kind }) => kind !== "verification").length <= 1);
-      const proofs = (rows: readonly WireRequirement[]) => rows.filter(({ kind }) => kind === "verification");
+        .filter(({ rest }) => rest.length <= 1);
+      // A signed check never leads there, nor a share that nobody can approve.
+      const leading = shares.filter(({ rest }) =>
+        rest.every(
+          (row) =>
+            row.kind === "approval" &&
+            [...graph.members.values()].some(
+              ({ id, kind }) => kind === "leaf" && isApprover(graph, id, row.memberId, caller, row.self),
+            ),
+        ),
+      );
+      if (leading.length === 0) return shares.flatMap(({ proofs }) => proofs);
       // One share is enough, so what another one asks besides is not needed.
-      return shares.some((rows) => proofs(rows).length === 0)
-        ? []
-        : proofs(shares.toSorted((a, b) => a.length - b.length)[0] ?? []);
+      return leading.toSorted((a, b) => a.proofs.length - b.proofs.length)[0]!.proofs;
     });
   /**
    * The rule for one request that asks somebody as if a share of the caller said so (`Instead`), for the operations of
