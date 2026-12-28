@@ -3,6 +3,7 @@ import { endReturn, putReturned } from "../src/v3/kernel/closed.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
+import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -2666,6 +2667,179 @@ describe("around the move", () => {
     expect(identitySwitchState(f.sql)).toBe("off");
     await step(f, 2 * MINUTE);
     expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  describe("with a request that is open", () => {
+    const person = (f: F, id: string) =>
+      putMember(f.sql, {
+        kind: "leaf",
+        id,
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id },
+      });
+    /** Sam manages the groups, and sees nothing of the garden. Kim is in no group yet. */
+    const crew = (f: F) => {
+      person(f, "kim");
+      putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putCard(f.sql, card("menu", { roomId: "garden" }));
+      const wire = (id: string, more: object) => putWire(f.sql, { ...admin, id, ...more } as never);
+      wire("manages", { who: "sam", ops: ["member.set", "change.undo"] });
+      wire("crew", { who: "crew", targetId: "garden", level: "view" });
+    };
+    const joins = (f: F, memberIds = ["kim"]) =>
+      f.op(
+        "member.set",
+        { kind: "set", memberId: "crew", name: "Crew", memberIds },
+        { person: "sam", passkey: false },
+      );
+    /** Five minutes before the move. A request ends after a day. */
+    const almost = async (f: F) => {
+      await step(f);
+      await step(f, DAY - 5 * MINUTE);
+    };
+    const goesOver = async (f: F) => {
+      await step(f, 5 * MINUTE);
+      await step(f, DRAIN_MS);
+      expect(identitySwitchState(f.sql)).toBe("on");
+    };
+    const inCrew = (f: F) =>
+      loadGraph(f.sql)
+        .leavesOf.get("crew" as MemberId)!
+        .has("kim" as MemberId);
+
+    scenario("an owner says yes after it to somebody who gives more than they hold", async (f) => {
+      crew(f);
+      await almost(f);
+      const { askId } = approve(await joins(f));
+      await goesOver(f);
+      expect(await joins(f)).toMatchObject({ ok: false, askId });
+      expect(inCrew(f)).toBe(false);
+      expect(await f.op("ask.answer", approve({ ok: false, askId }))).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    scenario("an owner said yes before it, and the change runs after it", async (f) => {
+      crew(f);
+      await almost(f);
+      const asked = await joins(f);
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      await goesOver(f);
+      expect(inCrew(f)).toBe(false);
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+      // The yes was for one time.
+      expect(await joins(f, [])).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: false, askId: expect.any(String) });
+    });
+    for (const first of ["before", "after"])
+      scenario(`a person says yes ${first} it to the address of a preview`, async (f) => {
+        crew(f);
+        putMember(f.sql, {
+          kind: "leaf",
+          id: "shop",
+          verifier: "repo",
+          externalId: "acme/shop",
+          body: { name: "acme/shop", repoId: "777" },
+        });
+        const wire = { id: "shop", who: "shop", targetKind: "card", targetId: "site" };
+        putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+        putWire(f.sql, { ...admin, ...wire } as never);
+        await almost(f);
+        putWire(f.sql, {
+          ...admin,
+          ...wire,
+          id: "zone",
+          targetId: "zone-example_com",
+          level: "use",
+        } as never);
+        const push = async (run: number, pr = 5) => {
+          const caller = {
+            verifier: "repo",
+            externalId: "acme/shop",
+            preview: false,
+            passkey: false,
+            oidcRepoId: "777",
+            oidcActor: "owner",
+            oidcOwner: "acme",
+            oidcHeadRef: "feat/a",
+            oidcEvent: "pull_request",
+            oidcRef: `refs/pull/${pr}/merge`,
+            oidcPr: pr,
+            oidcRunId: String(run),
+            oidcRunAttempt: "1",
+          };
+          const sent = await f.map.fetch(
+            new Request(origin + "/op/deploy.preview_ensure", {
+              method: "POST",
+              headers: { "content-type": "application/json", [CALLER_HEADER]: JSON.stringify(caller) },
+              body: JSON.stringify({ cardId: "site", pr, hostname: `cart-${pr}.example.com` }),
+            }),
+          );
+          return sent.json<Answer>();
+        };
+        const asked = await push(1);
+        const yes = async () =>
+          expect(await f.op("ask.answer", approve(asked)), JSON.stringify(asked)).toMatchObject({ ok: true });
+        if (first === "before") await yes();
+        await goesOver(f);
+        if (first === "after") {
+          expect(await push(1)).toMatchObject({ ok: false, askId: approve(asked).askId });
+          await yes();
+        }
+        expect(await push(1)).toMatchObject({ ok: true });
+        // It holds for each push until the pull request closes, and for no other one.
+        expect(await push(2)).toMatchObject({ ok: true });
+        expect(await push(3)).toMatchObject({ ok: true });
+        expect(await push(4, 6)).toMatchObject({ ok: false, askId: expect.any(String) });
+      });
+    scenario("an off after it ends a request to an owner", async (f) => {
+      crew(f);
+      await moves(f);
+      const { askId } = approve(await joins(f));
+      expect(await f.set(false)).toMatchObject({ ok: true });
+      const read = await f.op("ask.read", { askId }, { person: "sam", passkey: false });
+      expect(read).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Somebody turned combined approvals off") },
+      });
+      expect(approve(await joins(f)).askId).not.toBe(askId);
+      expect(inCrew(f)).toBe(false);
+    });
+    scenario("the Undo of a change from before it asks an owner where the change itself would", async (f) => {
+      crew(f);
+      expect(
+        await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] }),
+      ).toMatchObject({ ok: true });
+      const gone = (await joins(f, [])) as unknown as { data: { changeId: string } };
+      await moves(f);
+      const undo = () =>
+        f.op("change.undo", { changeId: gone.data.changeId }, { person: "sam", passkey: false });
+      const asked = await undo();
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(inCrew(f)).toBe(false);
+      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+      expect(await undo()).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    scenario("a share that several people approve counts for a group before it already", async (f) => {
+      crew(f);
+      person(f, "lee");
+      await f.turnOn();
+      f.share(combined(["owner", "lee"], { id: "pair", who: "crew", level: "control", targetId: "garden" }));
+      deleteWire(f.sql, "crew");
+      // As after a copy came back: the share is there, and nobody turned anything off.
+      f.sql.exec("DELETE FROM changes");
+      deleteMeta(f.sql, IDENTITY_SWITCH_KEY);
+      deleteMeta(f.sql, "identity-stays-off");
+      deleteMeta(f.sql, MOVE_KEY);
+      f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
+      expect(await f.status()).toMatchObject({ state: "off", moves: true, suspendedWires: 1 });
+      const asked = await joins(f);
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+      await moves(f);
+      expect(inCrew(f)).toBe(false);
+    });
   });
 });
 describe("what nobody expects", () => {
