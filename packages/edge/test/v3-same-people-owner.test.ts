@@ -1,6 +1,8 @@
 // Random shares, one that asks several people beside one that asks one, and the rule without combined approvals as the
 // judge: whom does kitshn ask, and does an owner ever take the place of people who can give it?
 import { describe, expect, it } from "vitest";
+import { evaluateRule } from "@kitshn/core";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { operationSource } from "../src/v3/kernel/operation-requests.ts";
 import { requestedGrant } from "../src/v3/kernel/asks.ts";
@@ -124,6 +126,25 @@ const readersOf = (f: Fixture) => {
     ...new Set(readers("bot" as never, needs as never, Date.now(), gains as never, gives as never) ?? []),
   ];
 };
+/**
+ * Whether the caller, or one person whom they may ask, can say yes to the start of a service on any machine. Nobody lends
+ * that, so without it no owner is asked either. The rule without combined approvals does not look at it.
+ */
+const mayStart = (f: Fixture) =>
+  ["attic", "zoo"].some((targetId) => {
+    const need = { targetKind: "card", targetId, level: "control", op: "exec.run" };
+    const rule = { caller: "bot", passkey: false, requirements: [need] };
+    return evaluateRule(loadGraph(f.sql), rule as never, Date.now()).verdict !== "refuse";
+  });
+/** Whom kitshn asks without the shares that ask one person: then it never asks an owner. */
+const onlySeveral = (f: Fixture, call: Call) => {
+  f.sql.exec(
+    `DELETE FROM wires WHERE id LIKE 'b-%' AND (asks IS NOT NULL OR requirements_id IN
+      (SELECT wire_id FROM wire_requirements WHERE json_array_length(conditions)=1))`,
+  );
+  f.changed();
+  return call(0);
+};
 const specOf = (f: Fixture, id: string) =>
   JSON.parse(
     f.sql.exec<{ p: string }>("SELECT projection p FROM request_operation_refs WHERE parent=?", id).one().p,
@@ -176,10 +197,14 @@ async function round(
     if (
       old.askId !== undefined &&
       !now.ok &&
-      !now.error?.message.startsWith("Refused: needs control on card:")
+      (!now.error?.message.startsWith("Refused: needs control on card:") || mayStart(f))
     )
       tell("NOBODY NOW, SOMEBODY TODAY", now.error);
     if (old.ok !== now.ok) tell("OTHER RESULT", [old, now]);
+    if (kind === "app" && !now.ok) {
+      const several = await onlySeveral(f, call);
+      if (several.askId) tell("REFUSED WHERE THEY CAN TOGETHER", several);
+    }
     return { out, owner: false };
   }
   if (!now.identityRequest) {
@@ -207,12 +232,7 @@ async function round(
       // 4 of 2000 sets it is not so, and none is here: one person can give the Room, and only a second share names somebody
       // with them who could lend the rest (`giveTogether`).
       await f.op("bot", "ask.cancel", { askId: now.askId });
-      f.sql.exec(
-        `DELETE FROM wires WHERE id LIKE 'b-%' AND (asks IS NOT NULL OR requirements_id IN
-          (SELECT wire_id FROM wire_requirements WHERE json_array_length(conditions)=1))`,
-      );
-      f.changed();
-      const several = await call(0);
+      const several = await onlySeveral(f, call);
       if (several.askId) tell("OWNER WHERE THEY CAN LEND TOGETHER", several);
       return { out, owner: isOwner };
     }
@@ -234,7 +254,7 @@ describe.each(["share", "app"] as const)("random shares: %s", (kind) => {
   // The last ones are rare: several people can give a part of it together, and nobody all of it.
   for (const part of [
     ...Array.from({ length: N }, (_, at) => at),
-    ...(kind === "app" ? [340, 370, 1166] : [342]),
+    ...(kind === "app" ? [340, 370, 716, 1166] : [342]),
   ])
     scenario(`${kind} ${part}`, async (f) => {
       const w: World =

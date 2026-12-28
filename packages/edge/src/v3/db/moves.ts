@@ -158,6 +158,7 @@ export const META_FATES = {
   v3_cf_access_apps: "again",
   v3_cf_fresh_passkey: "again",
   v3_cf_admin: "again",
+  v3_cf_waits: "again",
   v3_cf_apps: "again",
 
   /** The keys that kitshn made for itself. */
