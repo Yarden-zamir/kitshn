@@ -140,7 +140,7 @@ export function beginProjectionDrain(
   sql: SqlStorage,
   now: number,
   unleasedRetired: boolean,
-  waits: typeof DRAIN_MS | 0 = DRAIN_MS,
+  waits = DRAIN_MS,
 ) {
   if (
     unleasedRetired !== true ||

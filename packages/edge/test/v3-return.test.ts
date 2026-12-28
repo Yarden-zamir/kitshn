@@ -7,11 +7,12 @@ import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { openCopy } from "../src/v3/kernel/copy.ts";
-import { moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
+import { moveAgain, moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, wholeGraph } from "../src/v3/kernel/graph.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
-import { Returns, type Asked, type ImportStatus } from "../src/v3/kernel/return.ts";
+import { holdsData, Returns, type Asked, type ImportStatus } from "../src/v3/kernel/return.ts";
 import type { ReturnedCopy } from "@kitshn/core/client";
 import { copyOf, ORIGIN, RECOVERY_KEY } from "./copy.ts";
 import { fillInstallation, OLD, rights, SECRET, tablesOf } from "./installation.ts";
@@ -934,7 +935,7 @@ describe("a kitshn with data", () => {
     ["keeps the no of the copy", () => {}, moveNever, false],
     [
       "forgets the no of the copy where somebody turned them on since",
-      (sql) => store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" })),
+      (sql) => (moveAgain(sql), store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" }))),
       moveNever,
       true,
     ],
@@ -952,6 +953,57 @@ describe("a kitshn with data", () => {
       expect(await status(object)).toEqual(DONE);
       expect(await inside(object, movesByItself)).toBe(moves);
     });
+  const bare = (sql: SqlStorage) =>
+    sql.exec("DELETE FROM meta WHERE key IN ('identity-switch', 'identity-move', 'identity-stays-off')");
+  const on = (sql: SqlStorage, member: string) => {
+    store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" }));
+    store.addChange(sql, {
+      at: Date.now(),
+      member,
+      summary: "Turned on combined approvals and trusted devices",
+      patch: [],
+      undoes: null,
+      undoBlocked: null,
+    });
+  };
+  const goesBack = async (object: string, zoom: number, change: (sql: SqlStorage) => void) => {
+    const { bytes } = await fullCopy(true, undefined, (sql) => {
+      store.putLayout(sql, "map", { zoom });
+      bare(sql);
+      change(sql);
+    });
+    await install(bytes, { replace: true });
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+  };
+  it("keeps the no of a copy where only kitshn itself turned them on", async () => {
+    const { object } = await running();
+    await inside(object, (sql) => (bare(sql), on(sql, "kitshn")));
+    await goesBack(object, 11, moveNever);
+    expect(await inside(object, movesByItself)).toBe(false);
+  });
+  it("keeps the yes of a person through two returns in a row", async () => {
+    const { object } = await running();
+    await inside(object, (sql) => (bare(sql), moveAgain(sql), on(sql, "ana")));
+    await goesBack(object, 12, moveNever);
+    expect(await inside(object, movesByItself)).toBe(true);
+    await goesBack(object, 13, moveNever);
+    expect(await inside(object, movesByItself)).toBe(true);
+  });
+  it("keeps the yes of a person whose start still waits or ended without success", async () => {
+    const { object } = await running();
+    await inside(object, (sql) => (bare(sql), moveAgain(sql)));
+    await goesBack(object, 14, moveNever);
+    expect(await inside(object, movesByItself)).toBe(true);
+  });
+  it("keeps a no through two returns in a row", async () => {
+    const { object } = await running();
+    await inside(object, (sql) => (bare(sql), moveNever(sql)));
+    await goesBack(object, 15, () => {});
+    await goesBack(object, 16, moveAgain);
+    expect(await inside(object, movesByItself)).toBe(false);
+  });
   it("goes back to its own copy as a whole, and keeps the state of before", async () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {
@@ -1488,6 +1540,55 @@ describe("a kitshn in which nobody did anything yet", () => {
     );
   });
 
+  /** What a new kitshn does by itself within minutes (`identity-move.ts`). */
+  const movedOver = (object: string) =>
+    runInDurableObject(stub(object), (_, { storage }) => {
+      const { sql } = storage;
+      store.putMeta(sql, "identity-move", JSON.stringify({ due: Date.now(), fresh: true }));
+      for (const summary of ["Started turning on", "Turned on"])
+        store.addChange(sql, {
+          at: Date.now(),
+          member: "kitshn",
+          summary: summary + " combined approvals and trusted devices",
+          patch: [],
+          undoes: null,
+          undoBlocked: null,
+        });
+      migrateV3(storage, "activate-identity");
+      store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on", since: Date.now() }));
+    });
+  for (const [what, account, key] of [
+    ["of the same account", ORIGIN.account, "given"],
+    ["of another account", "account-of-before", "given"],
+    ["without its recovery key", ORIGIN.account, "lost"],
+  ] as const)
+    it(`takes a copy ${what} after it changed over by itself, with the no in it`, async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const object = await visited();
+      await movedOver(object);
+      const copy = await fullCopy(false, account, (sql) => {
+        sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'");
+        moveNever(sql);
+      });
+      await install(copy.bytes, { key });
+      await evictDurableObject(stub(object));
+      expect(await status(object)).toEqual(DONE);
+      expect(await inside(object, movesByItself)).toBe(false);
+    });
+
+  it("still holds nothing after four days of its own alarms", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const object = await visited();
+    const clock = Date.now.bind(Date);
+    let days = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock() + days * 24 * 60 * 60_000);
+    for (; days < 4; days++)
+      await runInDurableObject(stub(object), async (instance) => {
+        await instance.alarm();
+        await instance.backgroundDone();
+      });
+    expect(await inside(object, holdsData)).toBe(false);
+  });
   it("keeps a copy of what it replaces, because a setting can be overlooked", async () => {
     const object = await visited();
     await inside(object, (sql) => store.putLayout(sql, "map", { zoom: 7 }));

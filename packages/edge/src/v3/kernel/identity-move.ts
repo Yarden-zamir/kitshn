@@ -15,12 +15,13 @@ import {
   moveBlockers,
   offBefore,
   startNow,
+  turnedOnByPerson,
   type Blocker,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
 
 export const MOVE_KEY = "identity-move";
-/** Somebody said no. It also goes into a copy, so a kitshn that comes back from one does not ask for it again. */
+/** The last word of a person: `1` for a no, `0` for a yes. It also goes into a copy, so it holds after a return too. */
 export const NO_MOVE_KEY = "identity-stays-off";
 /**
  * The point in the history of Cloudflare right before the start, `{ at, bookmark }`. A last resort: nothing uses it, and
@@ -46,7 +47,7 @@ type Move =
 
 /** null: this version runs here for the first time, or cannot read it. Then the next alarm begins the day, whatever it came for. */
 function read(sql: SqlStorage): Move | null {
-  if (getMeta(sql, NO_MOVE_KEY) !== null) return { never: true };
+  if (getMeta(sql, NO_MOVE_KEY) === "1") return { never: true };
   try {
     const value: unknown = JSON.parse(getMeta(sql, MOVE_KEY) ?? "null");
     return isRecord(value) && (value["never"] === true || typeof value["due"] === "number")
@@ -60,16 +61,19 @@ const write = (sql: SqlStorage, move: Move) => putMeta(sql, MOVE_KEY, JSON.strin
 
 /** Somebody turned them off, so kitshn does not turn them on again. Runs in the transaction of that. */
 export const moveNever = (sql: SqlStorage) => putMeta(sql, NO_MOVE_KEY, "1");
-/** What a kitshn knows of this that goes back to a copy of its own, also one from before somebody said it. */
-export const wordOnMove = (sql: SqlStorage): "no" | "on" | null =>
-  identitySwitchedOn(sql) ? "on" : movesByItself(sql) ? null : "no";
+/** The last word of a person here. It counts for more than the one of an older copy. null: nobody said any. */
+export function wordOnMove(sql: SqlStorage): "no" | "yes" | null {
+  const on = identitySwitchedOn(sql);
+  if (!on && !movesByItself(sql)) return "no";
+  // An older version keeps only in History that somebody turned them on.
+  return getMeta(sql, NO_MOVE_KEY) !== null || (on && turnedOnByPerson(sql)) ? "yes" : null;
+}
 export function keepWord(sql: SqlStorage, word: ReturnType<typeof wordOnMove>): void {
   if (word === "no") moveNever(sql);
-  // They came on after the "no" of the copy.
-  else if (word === "on") moveAgain(sql);
+  else if (word === "yes") moveAgain(sql);
 }
 /** A person turned them on by hand, so their earlier no is over. */
-export const moveAgain = (sql: SqlStorage) => deleteMeta(sql, NO_MOVE_KEY);
+export const moveAgain = (sql: SqlStorage) => putMeta(sql, NO_MOVE_KEY, "0");
 /** A start of kitshn itself ended without success. */
 export function moveFailed(sql: SqlStorage, { code, message }: Blocker, now: number): void {
   const move = read(sql);

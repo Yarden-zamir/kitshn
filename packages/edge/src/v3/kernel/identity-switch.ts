@@ -246,6 +246,16 @@ export function offBefore(sql: SqlStorage): boolean {
     : last === TURNED_OFF || last === CANCELLED;
 }
 
+/** Whether a person was the last to turn it on, as far as History knows. */
+export const turnedOnByPerson = (sql: SqlStorage): boolean => {
+  const [last] = sql
+    .exec<{ member: string }>(
+      "SELECT member FROM changes WHERE summary=? ORDER BY id DESC LIMIT 1",
+      TURNED_ON,
+    )
+    .toArray();
+  return last !== undefined && last.member !== "kitshn";
+};
 export const identitySwitchState = (sql: SqlStorage) => stored(sql).state;
 /** What stops a start. `acceptOffline: null`: an offline machine does not, because its rules end while kitshn waits. */
 export const moveBlockers = (

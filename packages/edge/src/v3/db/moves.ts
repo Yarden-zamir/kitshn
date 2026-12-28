@@ -106,7 +106,7 @@ export const META_FATES = {
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
-  /** Only a "no": somebody turned combined approvals off, so kitshn does not turn them on by itself. */
+  /** What a person said last: a "no" keeps kitshn from turning combined approvals on by itself. */
   "identity-stays-off": "moves",
   recovery_key_seen: "moves",
   /**

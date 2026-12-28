@@ -2517,7 +2517,7 @@ describe("kitshn never moves where a person said off", () => {
     await f.set(true);
     await f.set(false);
     await f.turnOn();
-    expect(getMeta(f.sql, "identity-stays-off")).toBeNull();
+    expect(getMeta(f.sql, "identity-stays-off")).toBe("0");
   });
 });
 describe("around the move", () => {
