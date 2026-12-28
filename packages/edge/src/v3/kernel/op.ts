@@ -2521,7 +2521,7 @@ const notInPerson = (caller: Caller) =>
 const SIGNS_FOR: ReadonlySet<string> = new Set(["git", "file"]);
 /**
  * A signature on the approvals of `exec.ssh_key`: with the key and for the purpose of their page. The machine refuses
- * data that is something else. Nobody is asked for a single signature, because the other side does not wait that long.
+ * data that is something else. Nobody, one person or several, is asked for a single signature, because the other side does not wait that long.
  */
 function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): Gated | null {
   const { cardId, purpose, fingerprint, data } = isRecord(input) ? input : {};
@@ -3546,7 +3546,10 @@ async function runPrepared(
           now,
           plugins.command,
           name === SSH_SIGN_OP
-            ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
+            ? (asked, rule) =>
+                rule.verdict === "run" || (rule.verdict === "ask" && ordinaryWaits(sql, caller, asked))
+                  ? null
+                  : signsWithKey(caller, rawInput, plugins)
             : !call.op.starts || deploy?.plan
               ? withPage(
                   severalOf(sql, name, graph, caller, plugins),

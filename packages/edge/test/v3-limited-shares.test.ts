@@ -796,7 +796,6 @@ const OLD_WAY: Record<string, string> = {
   "cf-app.logs_live": "nobody could close them for hours",
   "site.go_back": "each approver would have to verify",
   "site.undo_go_back": "each approver would have to verify",
-  "ssh-agent.sign": "it works only on the approvals of exec.ssh_key",
   "deploy.preview_ensure": "how often a preview asks is not decided",
   "identity.set": "it turns the new way on or off",
 };
@@ -810,6 +809,7 @@ const NOT_REACHED = [
   "wire.set",
   "exec.ssh",
   "exec.ssh_key",
+  "ssh-agent.sign",
   "action.run",
   "ports.connect",
   "jobs.attach",
@@ -852,7 +852,8 @@ for (const by of ["an agent", "a person"] as const)
       Object.keys(after).filter((name) => Object.hasOwn(OLD_WAY, name)),
     );
     expect(Object.keys(OLD_WAY).filter((name) => after[name] !== "old: owner")).toEqual([]);
-    expect(Object.keys(before).filter((name) => !Object.hasOwn(after, name))).toEqual([]);
+    // The key is asked for once (`exec.ssh_key`), and no signature by itself.
+    expect(Object.keys(before).filter((name) => !Object.hasOwn(after, name))).toEqual(["ssh-agent.sign"]);
     expect(
       Object.keys(after)
         .filter((name) => !Object.hasOwn(before, name))

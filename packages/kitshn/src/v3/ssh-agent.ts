@@ -157,7 +157,7 @@ export function purposeOf(named: string | undefined, command: readonly string[])
 }
 
 /**
- * With several approvals, kitshn asks before SSH starts, because the other side waits only a moment. Answers the one key
+ * With combined approvals, kitshn asks before SSH starts, because the other side waits only a moment. Answers the one key
  * that they opened, or null for anybody who signs without them: then each signature goes its own way, as ever.
  */
 async function approvedKey(remote: Remote, machine: Place, { purpose, key }: ServeOptions) {
