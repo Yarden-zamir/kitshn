@@ -1,7 +1,7 @@
 name: kitshn v3
 
 # On main, publish changed inputs as edge-<sha12> and deploy that Worker through packages/edge/public/install in the
-# kitshn-edge environment. Only then move the rolling release "edge", which every other installation takes (K-1203).
+# kitshn-edge environment. Only then mark that release as the latest, which every other installation takes (K-1203).
 on:
   pull_request:
   push:
@@ -736,7 +736,7 @@ jobs:
             echo "The kitshn-edge environment holds nothing, so this repository deploys nothing."
             exit 0
           fi
-          # One that is lost must not let edge move without a check.
+          # One that is lost must not let a release become the latest without a check.
           for name in CLOUDFLARE_API_TOKEN KITSHN_HOST KITSHN_OWNER_EMAILS; do
             if [ -z "${!name}" ]; then echo "The kitshn-edge environment has no $name."; exit 1; fi
           done
@@ -745,7 +745,7 @@ jobs:
           expected="${KITSHN_SHA:0:12}"
           # Pass credentials only to the command that needs them.
           export -n GH_TOKEN CLOUDFLARE_API_TOKEN KITSHN_OWNER_EMAILS
-          # A second run of an old release must not replace a newer one, which `edge` may not name yet.
+          # A second run of an old release must not replace a newer one, which may not be the latest yet.
           newest() {
             local actual newer tags
             actual=$(GH_TOKEN="$GH_TOKEN" gh api "repos/$GH_REPO/git/ref/tags/edge-$expected" --jq .object.sha)
@@ -774,7 +774,7 @@ jobs:
           done
           exit "$code"
       # A step of its own: edge-retry.yml starts "Deploy v3 Worker" again, and never this.
-      - name: The new version failed its check, so edge stays
+      - name: The new version failed its check, so the latest release stays
         if: steps.install.outputs.check
         shell: bash
         env:
@@ -784,12 +784,12 @@ jobs:
             3) what="kitshn went back. The previous version runs again." ;;
             *) what="kitshn did not go back, so look at the version that runs." ;;
           esac
-          echo "$what The step before this one says what failed. \`edge\` stays, so no other installation gets this version." |
+          echo "$what The step before this one says what failed. The latest release stays, so no other installation gets this version." |
             tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
 
-  # Every other installation takes `edge`, so it moves only after this version works in ours. A repository
-  # without any deployment setting, such as a fork, deploys nothing and moves `edge` at once.
+  # Every other installation takes the latest release, so this one becomes it only after it works in ours. A repository
+  # without any deployment setting, such as a fork, deploys nothing and marks its release at once.
   promote:
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&
@@ -803,7 +803,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - name: Move edge to this release
+      - name: Mark this release as the latest
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -829,18 +829,33 @@ jobs:
           # Never follow paths from the checksum file with a write token.
           assets=(kitshn* release.json)
           sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
-          files=("${assets[@]}" SHA256SUMS)
           bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
           test "$bundled" = "$version"
           verify_tag "edge-$version"
-          notes="kitshn v3 release manifest, Worker bundle, daemons and CLI for $KITSHN_SHA."
-          if gh release view edge >/dev/null 2>&1; then
-            # Editing release metadata leaves the Git tag in place. Refuse a stale rerun before it replaces assets.
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$KITSHN_SHA" -F force=false --silent
-            gh release upload edge "${files[@]}" --clobber
-            gh release edit edge --target "$KITSHN_SHA" --notes "$notes"
+          # Never back to an older release. A repository without any latest release has nothing to compare with.
+          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>refused); then
+            order=$(gh api "repos/$GH_REPO/compare/$latest...$KITSHN_SHA" --jq .status)
+            if [[ "$order" != ahead && "$order" != identical ]]; then
+              echo "::error::The latest release $latest is not older than this one, so it stays."
+              exit 1
+            fi
           else
-            gh release create edge "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "kitshn v3 edge" --notes "$notes"
+            grep -q 'HTTP 404' refused
           fi
-          verify_tag edge
+          gh release edit "edge-$version" --prerelease=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "edge-$version"
+
+  # The site serves the installer of this commit, which has to fit the latest release. So it goes out after that release,
+  # or at once if this commit needs none.
+  site:
+    if: >-
+      !cancelled() && vars.KITSHN_SERVER != '' && needs.check.result == 'success' &&
+      (needs.promote.result == 'success' || needs.plan.outputs.release == 'false') &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check, plan, promote]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/kitshn-deploy.yml
+    secrets: inherit
