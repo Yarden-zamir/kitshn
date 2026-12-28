@@ -3,6 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { deleteCard, deleteWire, getCfObject, putCfObject, putWire } from "../src/v3/db/store.ts";
+import { endCfWaits } from "../src/v3/kernel/cloudflare.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { ADMIN_PEOPLE_NAME } from "../src/v3/reconcile/admin.ts";
 import { FRESH_PASSKEY_NAME, PUBLIC_OP_KEY } from "../src/v3/reconcile/plan.ts";
@@ -130,7 +131,15 @@ describe("workers.dev map", () => {
       );
       cf.take();
       cf.heal();
-      await map.alarm();
+      const wake = async () => {
+        await map["scheduleAlarm"](Date.now());
+        await map.alarm();
+      };
+      // The failure waits, also in a run that comes for something else (`waits.ts`).
+      await wake();
+      expect(cf.take()).toEqual([]);
+      expect(endCfWaits(sql, Date.now())).toBe(true);
+      await wake();
       expect(cf.calls).toEqual([expect.objectContaining({ op: "put", id: "people" })]);
       cf.take();
       putWire(sql, {

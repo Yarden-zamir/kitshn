@@ -271,7 +271,8 @@ scenario("lets every other change of Access go first, but not for ever", async (
   expect(await wake()).toEqual({ reconciler: true, apps: false });
   // It comes back at once for the addresses, and then never sooner than for any other retry.
   expect(await f.state.storage.getAlarm()).toBeLessThanOrEqual(Date.now());
-  expect(await wake()).toEqual({ reconciler: true, apps: false });
+  // What just failed waits its minute, and the addresses still let it go first.
+  expect(await wake()).toEqual({ reconciler: false, apps: false });
   expect(await f.state.storage.getAlarm()).toBeGreaterThan(Date.now() + 1000);
   f.advance(61_000);
   expect(await wake()).toEqual({ reconciler: false, apps: true });

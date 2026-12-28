@@ -1546,7 +1546,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const places = onEdge
               ? [PLACE_EDGE_ID]
               : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id);
-            const usable = places.filter((id) => runsThere(id).every((need) => verdict(need) !== "refuse"));
+            const usable = places.filter((id) =>
+              runsThere(id).every((need) => verdict(need) !== "refuse" || names([need]).length > 0),
+            );
             if (places.length > 0 && usable.length === 0) throw lacks(runsThere(places[0]!));
             const options = usable.flatMap((placeId) => {
               const own = [roomNeed, ...zoneNeeds];
@@ -1563,7 +1565,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
               together ||= giveTogether(names, graph, caller.memberId, [...app, ...there], now);
-              if (from.length === 0) return [];
+              // Only several people can say yes to what the service starts, so nobody alone takes their place.
+              if (from.length === 0 || there.some((need) => verdict(need) === "refuse")) return [];
               let who = others.length > 0 ? null : one;
               // What their shares say comes first. The rest is as if a share said so.
               for (const need of asks)
@@ -1575,6 +1578,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               );
               return [{ placeId, needs: [...app, ...there], who, gaps }];
             });
+            // Nobody can give it, so the refusal names the machine where the caller may start nothing alone.
+            const stuck = places.find((id) => runsThere(id).some((need) => verdict(need) === "refuse"));
+            if (options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
             return requests.asksOne(caller.memberId, options, !together);
           };
           const one = several && (await asksOne()) ? sole(several) : null;
@@ -1717,17 +1723,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const shared = () => {
               let placeId: CardId = PLACE_EDGE_ID;
               if (!onEdge) {
-                const may = mayGive(needs);
                 const allowed = candidates.filter(
                   ({ id }) =>
-                    (covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now)) &&
-                    runsThere(id).every(covered),
+                    runsThere(id).every(covered) &&
+                    (covered(placeNeed(id)) ||
+                      // Whoever says yes to what the service starts can lend its machine too (`giveTogether`).
+                      lends(mayGive([...needs, ...runsThere(id)]), graph, placeNeed(id), now)),
                 );
                 // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
                 const asked = combined.askedPlace(caller.memberId, cardId);
                 const place =
                   allowed.find(({ id }) => id === asked) ??
-                  direct ??
+                  allowed.find(({ id }) => id === direct?.id) ??
                   allowed.find(({ online }) => online) ??
                   allowed[0] ??
                   candidates[0];
@@ -1735,7 +1742,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 placeId = place.id;
                 needs.push(placeNeed(placeId));
               }
-              const may = mayGive(needs);
+              const may = mayGive([...needs, ...runsThere(placeId)]);
               // Nobody lends the Room, as with one approver: whoever may not ask for it there asks nobody.
               const lent = needs.filter(
                 (need) => need !== roomNeed && !covered(need) && lends(may, graph, need, now),
@@ -2215,11 +2222,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
-          const holders = store.holdersOfCard(sql, previewId);
-          trackSiteCard(sql, previewId, existing, null, Date.now());
-          store.deleteCard(sql, previewId);
-          store.dropGuestsWithoutShare(sql, holders);
-          deleteCardSiteMeta(sql, previewId);
+          storage.transactionSync(() => {
+            const holders = store.holdersOfCard(sql, previewId);
+            trackSiteCard(sql, previewId, existing, null, Date.now());
+            store.deleteCard(sql, previewId);
+            store.dropGuestsWithoutShare(sql, holders);
+            deleteCardSiteMeta(sql, previewId);
+          });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
           return { removed: true, cardId: previewId };
