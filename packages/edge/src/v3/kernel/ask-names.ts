@@ -52,6 +52,7 @@ import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
+import { linkedRepos, settingsOf, type LinkedRepo } from "./repo-settings.ts";
 import { actionsOf } from "./exec.ts";
 import { approvedOf, manages, readsCommand, visitorHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
@@ -429,6 +430,20 @@ function plainNames(
         : proxyLinks(graph, card)
             .map((link) => link.toCardId)
             .sort();
+    },
+    repository(cardId, repo) {
+      const linked = linkedRepos(graph.cards.values());
+      const own = (each: LinkedRepo) =>
+        repo === "" ? each.cardId === cardId : each.repo.toLowerCase() === repo;
+      const repoId = linked.find(own)?.repoId;
+      const cards = linked.filter((each) => each.repoId === repoId);
+      const others = cards.filter((each) => each.cardId !== cardId);
+      const also = others.flatMap((each) => card(each.cardId) ?? []);
+      return {
+        settings: cards.length === 0 ? null : { ...settingsOf(cards.map(({ policy }) => policy)).policy },
+        also,
+        hidden: others.length - also.length,
+      };
     },
     previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
     held(cardId, key, use) {

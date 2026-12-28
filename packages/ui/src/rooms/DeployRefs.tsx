@@ -5,6 +5,7 @@ import {
   capabilityConfig,
   cardTarget,
   deployRefs,
+  isJsonObject,
   refName,
   refNames,
   refsOf,
@@ -21,7 +22,16 @@ const OP = "github.link_repo";
 
 export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilitiesProps) {
   const config = capabilityConfig(card, "repo") ?? {};
+  // The Worker sends the setting that counts for the repository (`showsRepos`).
   const refs = deployRefs(config);
+  const names = (key: string) => {
+    const logins = config[key];
+    return Array.isArray(logins) ? logins.join(", ") : "";
+  };
+  const also = names("trustedActors");
+  const blocked = names("blockedActors");
+  const worker = isJsonObject(config["worker"]) ? config["worker"] : {};
+  const { ref: workerRef, environment } = worker;
   const repo = typeof config["repo"] === "string" ? config["repo"] : "";
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -70,6 +80,27 @@ export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilities
           </Button>
         )}
       </div>
+      {config["previewTrust"] !== undefined && (
+        <div className="capability-head">
+          <span className="muted">Previews without a question for</span>
+          <span className="capability-sum">
+            {config["previewTrust"] === "strict" ? "the owner" : "everyone who can push"}
+            {also !== "" && `, ${also}`}
+            {blocked !== "" && `, but not ${blocked}`}
+          </span>
+        </div>
+      )}
+      {config["differ"] === true && (
+        <p className="capability-sum" role="status">
+          Cards of this repository differ. Until somebody saves the setting once, only what all of them allow
+          counts, as it is here.
+        </p>
+      )}
+      {typeof workerRef === "string" && typeof environment === "string" && (
+        <p className="muted capability-sum">
+          {`Set on the Worker (DEPLOY_REPOSITORIES): ${refName(workerRef)}, environment ${environment}`}
+        </p>
+      )}
       <Dialog
         open={text !== null}
         onClose={close}
@@ -93,7 +124,8 @@ export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilities
         >
           <p>
             Only workflows on these deploy the apps of <strong>{repo}</strong>. Everyone who can push to them
-            decides what runs. Pull requests can still make previews.
+            decides what runs. Pull requests can still make previews. The setting belongs to the repository,
+            so each card that is linked to it changes too.
           </p>
           <label className="label" htmlFor={`${id}-refs`}>
             One name on each line

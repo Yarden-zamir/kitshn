@@ -13,6 +13,7 @@ import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { placeMachines } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { linkedRepos } from "../src/v3/kernel/repo-settings.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
@@ -524,12 +525,16 @@ export class TestKitshnV3 extends KitshnV3 {
             });
           },
           rerun: unused,
-          resolveRepo: unused,
+          resolveRepo: (repo) => {
+            this.githubCalls.push(`resolve ${repo}`);
+            return Promise.resolve({ repo, repoId: "777", private: true, defaultBranch: "trunk" });
+          },
           setCheckRun: unused,
           deleteRunLogs: unused,
         },
         runs: { allow: () => {} },
-        linkRepo: unused,
+        linked: () => linkedRepos(loadGraph(sql).cards.values()),
+        linkRepo: (id, repo, memberId) => this.linkRepo(id, repo, memberId),
         verifierOf: () => null,
         recordChange: () => "",
       }),

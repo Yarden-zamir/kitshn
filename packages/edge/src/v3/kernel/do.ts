@@ -491,6 +491,7 @@ import {
   type LiveEvent,
 } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
@@ -1608,8 +1609,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   trusted: pullRequestTrusted(
                     fact,
                     this.authorTrust(),
-                    repoPolicyFromBody(capabilityConfig(card, "repo"), repo) ??
-                      this.repoPolicy(this.ctx.storage.sql, repo),
+                    this.repoPolicy(this.ctx.storage.sql, repo),
                   ),
                 },
                 null,
@@ -2743,6 +2743,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             { repo: caller.externalId, eventName: event, ref: ref ?? "" },
             deploysFrom,
             policy !== null,
+            caller.oidcScopedRef,
           );
     const admitted: AdmittedCaller =
       event == null
@@ -2833,11 +2834,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The preview policy of the `repo` card of a GitHub repository (`repoPolicyFromBody`), or null with none. */
+  /** The settings of a GitHub repository from its cards (`settingsOf`), or null with no card. */
   private repoPolicy(
     sql: SqlStorage,
     repo: { readonly repoId: string; readonly repo: string },
   ): RepoPreviewPolicy | null {
+    const numbered: RepoPreviewPolicy[] = [];
+    let unnumbered: RepoPreviewPolicy | null = null;
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -2848,9 +2851,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       const found = repoPolicyFromBody(parsed, repo);
-      if (found !== null) return found;
+      if (found === null) continue;
+      if (isRecord(parsed) && parsed["repoId"] !== undefined) numbered.push(found);
+      else unnumbered = found;
     }
-    return null;
+    return numbered.length > 0 ? settingsOf(numbered).policy : unnumbered;
   }
 
   /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
@@ -3890,6 +3895,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private introspectSource(): IntrospectSource {
     return {
+      repos: () => this.repoDefaults(),
       sql: this.ctx.storage.sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -5392,7 +5398,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return changeId;
   }
 
-  /** `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. */
+  /** What `DEPLOY_REPOSITORIES` names. */
+  protected workerEntries(): readonly WorkerEntry[] {
+    return [];
+  }
+  private repoDefaults(): RepoDefaults {
+    return { previewTrust: this.authorTrust()?.defaultTrust ?? "same-repo", entries: this.workerEntries() };
+  }
+
+  /**
+   * `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. Its settings belong to
+   * the repository, so each other card of the repository gets them in the same change. Whoever may call this holds
+   * `control` of the top Room for it, and so of each card.
+   */
   protected async linkRepo(cardId: CardId, repo: RepoData | null, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() => {
@@ -5403,7 +5421,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (card.capabilities.repo === undefined)
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
-      } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      } else {
+        const others = linkedRepos(loadGraph(sql).cards.values()).filter(
+          (each) => each.repoId === repo.repoId && each.cardId !== cardId,
+        );
+        for (const id of [cardId, ...others.map((each) => each.cardId)])
+          setCapability(sql, writer, id, "repo", { config: repo as JsonObject, grantedBy: null });
+      }
       if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
@@ -6199,6 +6223,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         (placeId) => bridge?.live(placeId) ?? null,
         map,
+        this.repoDefaults(),
       );
       return json({
         ...state,

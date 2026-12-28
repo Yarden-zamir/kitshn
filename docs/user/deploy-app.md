@@ -190,18 +190,24 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 Only `main` deploys, until you say something else. Everyone who can push there decides what runs. A workflow on another branch or on a tag changes no card, and its refusal names this setting and its value. Pull requests still get previews.
 
-The setting belongs to the repository, so it needs a card for it. The kitshn GitHub App must be installed on the repository.
+The setting needs a card that is linked to the repository, and the link needs the kitshn GitHub App on it. Without the App nobody can change the setting, so only `main` deploys.
 
 1. On the map, open a card, such as the one of the app, and choose **Add capability → GitHub repository**. kitshn then takes the default branch that the repository has at GitHub, also if it is `master` or has another name.
 2. In the row **Repository** you see **Branches and tags that deploy**. Choose **Change** and write one name on each line, such as `main`, `release/*` or `tag v*`.
 
-You need `control` of the card and of the top Room for both. `kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
+You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again.
+
+`kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
 
 ```sh
 kitshn op github.link_repo '{"cardId":"shop","repo":"acme/shop","trustedRefs":["refs/heads/main","refs/tags/v*"]}'
 ```
 
 The recipe can narrow this further: a push deploys an app only from its `branch`, which is the default branch unless the recipe names one. A pushed tag deploys only from a workflow that starts on a `release` or by hand.
+
+**A tag runs without the GitHub environment `prod`.** Only a run on the default branch gets it. So the reviewers that you set for `prod` are not asked before a tag deploys.
+
+**With `DEPLOY_REPOSITORIES`** the Worker names one branch for a repository, and the card shows it. Nothing deploys while the two name different branches. Change the card on the map, or the Worker secret in Cloudflare.
 
 ### Deploy one folder at a time
 

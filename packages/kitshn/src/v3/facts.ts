@@ -211,7 +211,11 @@ export interface CardFacts {
   } | null;
   readonly addresses: readonly string[];
   /** The GitHub repository that the card names, and the refs that deploy. null: it names none. */
-  readonly repository: { readonly name: string; readonly deploysFrom: readonly string[] } | null;
+  readonly repository: {
+    readonly name: string;
+    readonly deploysFrom: readonly string[];
+    /** Its cards say different things. */ readonly differ: boolean;
+  } | null;
   /** null: kitshn did not say it, or `hidden` names it. */
   readonly access: AccessFacts | null;
   /** The facts that the caller may not see, or only in part. */
@@ -275,7 +279,7 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
     addresses: hostsOf(card).map((host) => names + host),
     repository:
       isRecord(repo) && typeof repo["repo"] === "string"
-        ? { name: repo["repo"], deploysFrom: deployRefs(repo as JsonObject) }
+        ? { name: repo["repo"], deploysFrom: deployRefs(repo as JsonObject), differ: repo["differ"] === true }
         : null,
     access,
     hidden: [
@@ -328,6 +332,9 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
       "Repository",
       repository.name,
       `${DEPLOY_REFS}: ${refNames(repository.deploysFrom)}`,
+      ...(repository.differ
+        ? ["Its cards differ, so only what all of them allow counts until somebody sets it once"]
+        : []),
       "Change them on its card on the map, or with github.link_repo",
     ]);
   lines.push([

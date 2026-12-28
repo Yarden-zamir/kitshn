@@ -121,6 +121,29 @@ describe("card capabilities", () => {
     expect(within(other.section).queryByRole("button", { name: /^Change branches/ })).toBeNull();
   });
 
+  it("says when the cards of a repository differ, and what the Worker sets besides", () => {
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const config = {
+      repo: "a/b",
+      previewTrust: "strict",
+      trustedActors: ["bob"],
+      blockedActors: ["eve"],
+      differ: true,
+      worker: { ref: "refs/heads/live", environment: "prod" },
+    };
+    const { section } = renderCard(
+      "riffle-gh",
+      {},
+      {
+        ...card,
+        capabilities: { repo: { version: 1, config, grantedBy: null } },
+      },
+    );
+    expect(section.textContent).toContain("Previews without a question forthe owner, bob, but not eve");
+    expect(within(section).getByRole("status").textContent).toContain("Cards of this repository differ.");
+    expect(section.textContent).toContain("Set on the Worker (DEPLOY_REPOSITORIES): live, environment prod");
+  });
+
   it("starts a scheduled action without saving anything", async () => {
     const { run } = renderCard("riffle");
     await userEvent.click(screen.getByText("+ Add capability"));

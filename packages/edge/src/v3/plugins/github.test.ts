@@ -1,4 +1,5 @@
 import {
+  type CardId,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   inputLines,
@@ -31,6 +32,7 @@ import {
   runIsPreview,
   type GithubVerifyConfig,
 } from "./github.ts";
+import { linkedRepos, settingsOf } from "../kernel/repo-settings.ts";
 import { callPlugin, cardsOf, jwtSigner } from "./testkit.ts";
 
 const AUDIENCE = "https://kit.example.com";
@@ -369,6 +371,45 @@ describe("github OIDC verifier", () => {
 /** The repo of a test run: `ann/site`, with the GitHub id `repoId`. */
 const run = (repoId: string) => ({ repoId, repo: "ann/site" });
 
+describe("the one setting of a repository (settingsOf)", () => {
+  it("is that of its cards while they are equal, and also with none", () => {
+    expect(settingsOf([])).toEqual({ policy: {}, differ: false });
+    const unset = {};
+    const main = { trustedRefs: ["refs/heads/main"], trustedActors: [] };
+    expect(settingsOf([unset, main, unset]).differ).toBe(false);
+  });
+
+  it("is only what all cards allow where they differ, in any order", () => {
+    const one = {
+      previewTrust: "same-repo" as const,
+      trustedRefs: ["refs/heads/main", "refs/heads/*", "refs/tags/v1"],
+      trustedActors: ["Ann", "bob"],
+      blockedActors: ["eve"],
+    };
+    const two = {
+      previewTrust: "strict" as const,
+      trustedRefs: ["refs/heads/release/*", "refs/tags/*", "refs/notes/x"],
+      trustedActors: ["ann"],
+      blockedActors: ["Mallory"],
+    };
+    for (const cards of [
+      [one, two],
+      [two, one],
+    ]) {
+      const { policy, differ } = settingsOf(cards);
+      expect(differ).toBe(true);
+      expect([...policy.trustedRefs!].sort()).toEqual(["refs/heads/release/*", "refs/tags/v1"]);
+      expect(policy.previewTrust).toBe("strict");
+      expect(policy.trustedActors).toEqual(["ann"]);
+      expect([...policy.blockedActors!].sort()).toEqual(["eve", "mallory"]);
+    }
+    // A card that names no branch counts as `main`.
+    expect(settingsOf([{}, { trustedRefs: ["refs/heads/*"] }]).policy.trustedRefs).toEqual([
+      "refs/heads/main",
+    ]);
+  });
+});
+
 describe("github ops", () => {
   const repoCard = {
     id: "repo1",
@@ -416,6 +457,7 @@ describe("github ops", () => {
         },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
+      linked: () => linkedRepos([cardsOf(card).get(card.id as CardId)!]),
       linkRepo: async (cardId, repo) => {
         links.push({ cardId, repo });
         return "change-1";
@@ -478,7 +520,13 @@ describe("github ops", () => {
       inputLines(
         { shows: github.ops!["link_repo"]!.shows! },
         { cardId: "repo1", ...input },
-        { config: () => config } as unknown as AskNames,
+        {
+          repository: (_: string, repo: string) => ({
+            settings: repo === "ann/site" ? config : null,
+            also: [],
+            hidden: 0,
+          }),
+        } as unknown as AskNames,
         true,
       ).map(({ text }) => text);
     const { github, links } = await plugin();
@@ -494,8 +542,11 @@ describe("github ops", () => {
     expect(says({ repo: "ann/old-name" }, card)).toContain(
       refs + "the default branch that the repository has at GitHub",
     );
-    await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" });
-    expect(links.at(-1)?.repo).toEqual({ repo: "ann/site", repoId: "42", trustedRefs: ["refs/heads/trunk"] });
+    // So it must not run on what the page did not say.
+    await expect(
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" }),
+    ).rejects.toThrow("kitshn knows this repository as ann/site. Send that name, and its settings stay.");
+    expect(links).toHaveLength(1);
     // The page says that the settings stay, so the call must not carry them over to another repository.
     const moved = await plugin({ ...repoCard, capabilities: { repo: { ...card, repoId: "41" } } });
     await expect(
@@ -537,8 +588,12 @@ describe("github ops", () => {
       callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", trustedRefs: ["main"] }),
     ).rejects.toThrow();
     // A card that names no refs yet gets the default branch of the repository, as a value that people see.
+    const none = await plugin({ ...repoCard, capabilities: {} } as never);
+    await callPlugin(none.github, "github.link_repo", { cardId: "plain", repo: "ann/site" });
+    expect(none.links.at(-1)?.repo).toMatchObject({ trustedRefs: ["refs/heads/trunk"] });
+    // Another card of the same repository takes the settings that are there.
     await callPlugin(github, "github.link_repo", { cardId: "plain", repo: "ann/site" });
-    expect(links.at(-1)?.repo).toMatchObject({ trustedRefs: ["refs/heads/trunk"] });
+    expect(links.at(-1)?.repo).toMatchObject({ previewTrust: "strict", trustedRefs: ["refs/heads/main"] });
     expect(github.ops?.["link_repo"]?.requires({ cardId: "repo1", repo: "ann/site" })).toEqual([
       { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
       { targetKind: "card", targetId: "repo1", level: "control" },
@@ -705,6 +760,7 @@ describe("github ops", () => {
       cards: cardsOf({ id: "old", capabilities: { repo: { repo: "ann/old" } } }),
       app: {} as never,
       runs: { allow: () => {} },
+      linked: () => [],
       linkRepo: async () => "change",
       verifierOf: () => null,
       recordChange: () => "change",
@@ -930,6 +986,7 @@ for (const [op, extra] of [
         runs: { allow: () => {} },
         verifierOf: () => "person",
         recordChange: () => "change",
+        linked: () => [],
         linkRepo: async () => "change",
       }),
     ]);

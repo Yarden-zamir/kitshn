@@ -384,7 +384,14 @@ export function demoGraph(now: number): GraphInput {
       card("config", "sites", { capabilities: { values_meta: {} } }),
       card("riffle-gh", "sites", {
         name: "example/riffle",
-        capabilities: { repo: { repo: "example/riffle", repoId: "101", trustedRefs: ["refs/heads/main"] } },
+        capabilities: {
+          repo: {
+            repo: "example/riffle",
+            repoId: "101",
+            trustedRefs: ["refs/heads/main"],
+            previewTrust: "same-repo",
+          },
+        },
       }),
       card("pr-412", "previews", {
         placeId: PLACE_EDGE_ID,
@@ -1619,7 +1626,11 @@ export function demoRoomsSource({
               ...each,
               capabilities: {
                 ...each.capabilities,
-                repo: { version: 1, config: { repo, trustedRefs: [...trustedRefs] }, grantedBy: null },
+                repo: {
+                  version: 1,
+                  config: { repo, trustedRefs: [...trustedRefs], previewTrust: "same-repo" },
+                  grantedBy: null,
+                },
               },
             },
       );

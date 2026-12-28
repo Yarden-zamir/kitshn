@@ -29,6 +29,7 @@ import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { linkedRepos } from "../src/v3/kernel/repo-settings.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
@@ -243,6 +244,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
             return { repo, repoId: "42", private: true, defaultBranch: "main" };
           },
         } as never,
+        linked: () => linkedRepos(loadGraph(sql).cards.values()),
         linkRepo: (id, data, who) => this.linkRepo(id, data, who),
         verifierOf: () => "token",
         recordChange: () => "change",
