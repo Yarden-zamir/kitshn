@@ -136,6 +136,8 @@ export const BACKOFF_MAX_MS = 60 * MINUTE;
 // Only explicit provider refusals establish that a create did not take effect.
 const refusedStatuses = new Set([400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429]);
 const isTransient = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
+/** Cloudflare said no, and the same again would get the same answer. */
+export const isRefusal = (status: number) => refusedStatuses.has(status) && !isTransient(status);
 export const backoffMs = (status: number, attempts: number) =>
   isTransient(status) ? Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempts - 1)) : BACKOFF_MAX_MS;
 
@@ -334,7 +336,7 @@ class OutOfCalls extends Error {}
 const isTaken = (error: unknown): error is CfApiError =>
   error instanceof CfApiError && /\b11010\b|application_already_exists/.test(error.message);
 /** The lowercase addresses that a listed application guards. Cloudflare answers null for an empty list. */
-const listedHosts = ({ domain, self_hosted_domains, destinations }: AccessAppListing): string[] => [
+export const listedHosts = ({ domain, self_hosted_domains, destinations }: AccessAppListing): string[] => [
   ...new Set(
     [domain, ...(self_hosted_domains ?? []), ...(destinations ?? []).map(({ uri, type }) => uri ?? type)]
       .filter((host) => host !== "")

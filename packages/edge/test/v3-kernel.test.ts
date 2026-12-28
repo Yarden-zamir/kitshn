@@ -7517,7 +7517,22 @@ describe("deploy previews and OIDC isolation", () => {
 
     // Removing the preview deletes its Wire and its cached site metadata cleanly; /api/state (loadGraph) gives 200.
     await putSiteCache(object, "app-pr-42");
-    const removed = await op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
+    // Its last step fails once: the others are taken back, so the same call can come again.
+    const remove = () => op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
+    const rows = () =>
+      inDb(object, (sql) => [
+        sql.exec("SELECT id FROM cards WHERE id='app-pr-42'").toArray().length,
+        sql.exec("SELECT id FROM wires WHERE target_id='app-pr-42'").toArray().length,
+      ]);
+    const before = await rows();
+    expect(before[0]).toBe(1);
+    await inDb(object, (sql) =>
+      sql.exec("CREATE TRIGGER stop BEFORE DELETE ON plugin_kv BEGIN SELECT RAISE(ABORT,'stop'); END"),
+    );
+    expect((await remove()).status).not.toBe(200);
+    expect(await rows()).toEqual(before);
+    await inDb(object, (sql) => sql.exec("DROP TRIGGER stop"));
+    const removed = await remove();
     expect(removed.status).toBe(200);
     expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "app-pr-42" } });
     expect(await siteCache(object, "app-pr-42")).toEqual([null, null]);

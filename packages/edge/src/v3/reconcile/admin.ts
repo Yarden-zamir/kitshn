@@ -34,8 +34,8 @@ export interface AdminKnown {
 export interface AdminSync {
   /** What the caller stores for the next run. */
   readonly known: AdminKnown | null;
-  /** false: a Cloudflare call failed, so the caller runs again. */
-  readonly settled: boolean;
+  /** The Cloudflare call that failed. The caller runs again later (`waits.ts`). */
+  readonly error: CfApiError | null;
 }
 
 const sameList = (a: readonly string[] | null, b: readonly string[]) =>
@@ -81,12 +81,11 @@ export async function syncAdminApp(input: {
   readonly now: number;
 }): Promise<AdminSync> {
   const { host, people, client, now } = input;
-  if (host === null || people.length === 0) return { known: input.known, settled: true };
+  if (host === null || people.length === 0) return { known: input.known, error: null };
   const known = input.known?.host === host ? input.known : null;
   if (known !== null && known.appId === null && known.at + ADMIN_MISSING_MS > now)
-    return { known, settled: true };
-  if (known !== null && known.appId !== null && sameList(known.people, people))
-    return { known, settled: true };
+    return { known, error: null };
+  if (known !== null && known.appId !== null && sameList(known.people, people)) return { known, error: null };
   try {
     const app = (await client.listAccessApps()).find(
       (each) => each.domain.toLowerCase() === host && each.name.startsWith(ACCESS_NAME_PREFIX),
@@ -95,7 +94,7 @@ export async function syncAdminApp(input: {
       console.warn(
         `v3 found no kitshn Access application on ${host}; the bootstrap script makes it (K-1204)`,
       );
-      return { known: { host, at: now, appId: null, people: null }, settled: true };
+      return { known: { host, at: now, appId: null, people: null }, error: null };
     }
     const live = (await client.listAccessPolicies()).find((policy) => policy.name === ADMIN_PEOPLE_NAME);
     let peopleId = live?.id ?? null;
@@ -115,10 +114,10 @@ export async function syncAdminApp(input: {
         { kind: "access_app", key: ADMIN_APP_KEY, body: appBody(app, [...current, peopleId]) },
         app.id,
       );
-    return { known: { host, at: now, appId: app.id, people }, settled: true };
+    return { known: { host, at: now, appId: app.id, people }, error: null };
   } catch (error) {
     if (!(error instanceof CfApiError)) throw error;
     console.warn(`v3 could not write the kitshn Access application on ${host}: ${error.message}`);
-    return { known: error.status === 404 ? null : known, settled: false };
+    return { known: error.status === 404 ? null : known, error };
   }
 }

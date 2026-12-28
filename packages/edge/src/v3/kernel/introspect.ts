@@ -41,6 +41,7 @@ import {
   isGuest,
   PROBLEM_EFFECTS,
   unknownEffect,
+  type ProblemEffect,
   decides,
   details,
   said,
@@ -68,6 +69,10 @@ import type { PolicyMap } from "../sharing/map.ts";
 import { sampleSql } from "../db/cost.ts";
 import { mayPublish } from "./content.ts";
 import { siteHeads } from "./release-store.ts";
+import { ADMIN_PEOPLE_NAME } from "../reconcile/admin.ts";
+import { FRESH_PASSKEY_NAME } from "../reconcile/plan.ts";
+import type { Wait } from "../reconcile/waits.ts";
+import { cfWaits } from "./cloudflare.ts";
 import * as store from "../db/store.ts";
 import {
   CardIdSchema,
@@ -744,6 +749,50 @@ const cfView = (
   };
 };
 
+/** What waits and has no row of its own (`reconcile/waits.ts`). An old application lets people in, so it comes first. */
+function waitViews(sql: SqlStorage): (typeof CfObjectView.Type)[] {
+  const { admin, passkey, leftovers } = cfWaits(sql);
+  const view = (
+    wait: Wait | undefined,
+    of: Pick<typeof CfObjectView.Type, "kind" | "key"> & { readonly effect: ProblemEffect },
+  ): (typeof CfObjectView.Type)[] =>
+    wait === undefined
+      ? []
+      : [
+          {
+            ...of,
+            state: "error",
+            error: wait.message,
+            attempts: wait.attempts,
+            retryAt: wait.retryAt,
+            cardId: null,
+            since: wait.since,
+            quietUntil: quietUntil(
+              {
+                message: wait.message,
+                attempts: wait.attempts,
+                since: wait.since,
+                effect: of.effect,
+                ...(wait.refused ? { refused: true as const } : {}),
+              },
+              wait.retryAt,
+            ),
+            holder: null,
+            guard: null,
+            takeover: null,
+          },
+        ];
+  return [
+    ...view(leftovers, {
+      kind: "access_app",
+      key: "the applications from before the copy",
+      effect: "exposed",
+    }),
+    ...view(admin, { kind: "access_policy", key: ADMIN_PEOPLE_NAME, effect: "stale" }),
+    ...view(passkey, { kind: "access_policy", key: FRESH_PASSKEY_NAME, effect: "stale" }),
+  ];
+}
+
 const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof changeRows>[number]) => ({
   id,
   at,
@@ -909,7 +958,7 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     },
     cloudflare: {
       counts,
-      problems: failed.rows.map((row) => cfView(sql, now, row, cardOf(row))),
+      problems: [...waitViews(sql), ...failed.rows.map((row) => cfView(sql, now, row, cardOf(row)))],
       moreProblems: failed.more,
     },
     changes: changeRows(sql, shown, {
