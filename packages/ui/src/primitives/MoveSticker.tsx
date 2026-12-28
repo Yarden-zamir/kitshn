@@ -4,7 +4,12 @@ import type { HTMLAttributes } from "react";
 import { cx } from "./cx.ts";
 
 /** The words of a request at the place where it wants to go. */
-export const waitTag = (mine: boolean) => (mine ? "⏳ You asked" : "✋ Approve?");
+export const WaitTag = ({ mine }: { readonly mine: boolean }) => (
+  <>
+    <span className="wait-sign">{mine ? "⏳ " : "✋ "}</span>
+    {mine ? "You asked" : "Approve?"}
+  </>
+);
 
 export function MoveSticker({
   to,
@@ -35,7 +40,7 @@ export function MoveSticker({
           "✋"
         )
       ) : to === null ? (
-        waitTag(mine)
+        <WaitTag mine={mine} />
       ) : (
         <>
           {passkey ? "🔑" : "⏳"}
