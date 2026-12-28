@@ -259,7 +259,7 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
-import { approvedPreviews, endPreviews } from "./preview-access.ts";
+import { approvedPreviews, endOnce, endPreviews } from "./preview-access.ts";
 import { askReason, requestEnds } from "./same-computer.ts";
 import {
   approvedEntries,
@@ -2181,6 +2181,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const { says } = landingOf(start);
       const wrote = this.landStart(start);
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
+      if (brings || job.kind === "deploy") endOnce(sql, job.cardId as CardId, Date.now());
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress), says);

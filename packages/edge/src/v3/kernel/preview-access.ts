@@ -18,7 +18,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
-import type { Wire } from "../db/store.ts";
+import { getWire, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
@@ -247,6 +247,44 @@ const DEPLOYS: ReadonlySet<string> = new Set([
   "compose.stats",
   "cf-app.logs",
 ]);
+
+/** What the first deploy of an app may still do once it is live: the reads of its last steps, for a short time. */
+const LIVE_STEPS = [
+  "release.activate",
+  "release.inspect",
+  "jobs.get",
+  "jobs.list",
+  "jobs.output",
+  "compose.logs",
+  "compose.stats",
+  "cf-app.logs",
+  "service.logs",
+  "service.status",
+];
+const LIVE_MS = 15 * 60_000;
+const onceWireId = (cardId: CardId, memberId: MemberId) => `w:${cardId}:once:${safe(memberId)}`;
+/** Somebody approved a new app once: the caller may bring one deploy of it live, within a day. */
+export const onceWire = (cardId: CardId, memberId: MemberId, now: number): Wire => ({
+  id: onceWireId(cardId, memberId),
+  targetKind: "card",
+  targetId: cardId,
+  who: memberId,
+  level: "control",
+  ops: [...DEPLOYS, "service.publish", "service.apply", "service.logs", "service.status"],
+  needsPasskey: false,
+  asks: null,
+  endsAt: now + APPROVED_MS,
+});
+/** A deploy of this app went live, so "once" is used up. */
+export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
+  for (const { id } of sql
+    .exec<{ id: string }>("SELECT id FROM wires WHERE target_kind='card' AND target_id=?", cardId)
+    .toArray()) {
+    const wire = id.startsWith(`w:${cardId}:once:`) ? getWire(sql, id) : null;
+    if (wire?.ops?.includes("deploy.start"))
+      putWire(sql, { ...wire, ops: LIVE_STEPS, endsAt: Math.min(wire.endsAt ?? Infinity, now + LIVE_MS) });
+  }
+}
 
 const refuse = (message: string) => new PluginError("refused", message);
 /**

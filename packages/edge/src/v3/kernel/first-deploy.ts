@@ -369,12 +369,6 @@ export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null 
   return row === undefined || row.id === ask.id ? null : store.ask(row);
 }
 
-/**
- * Whether a repository that no share serves keeps control of the app that an owner approved. null: nobody decided that
- * yet, so it asks in the old way.
- */
-export const newApps: { keepsControl: boolean | null } = { keepsControl: null };
-
 /** What a request to an owner remembers of its app, so that their no holds for the next push. */
 export interface AskedApp {
   readonly key: string;

@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { endOnce } from "./preview-access.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
@@ -1784,6 +1785,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         row.revision,
       );
       if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
+      endOnce(sql, card.id as CardId, now);
       if (plan.combinedId) {
         // A release that an older kitshn started noted none.
         if (active) standsAlso(sql, plan.combinedId, standingEntries(after, active, plan.combinedId));

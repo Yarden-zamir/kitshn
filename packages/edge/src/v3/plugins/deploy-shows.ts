@@ -174,10 +174,13 @@ export interface SettledApp extends NewApp {
   readonly hostnames: readonly string[];
   readonly skipped: readonly string[];
   readonly lan: boolean;
-  /** Whether a deploy to the new app needs an approval. */
-  readonly asksAgain: boolean;
-  /** Who gets control of the new app with it. */
-  readonly keeps: Parameters<typeof said>[1] | null;
+  /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
+  readonly keeps: boolean | "already";
+  readonly deployer: Parameters<typeof said>[1];
+  /** The deployer is a repository, so whoever can push to it decides what runs. */
+  readonly repo: boolean;
+  readonly several: boolean;
+  readonly service: boolean;
 }
 export function settledAppLines(app: SettledApp, names: AskNames): readonly AskLine[] {
   const { opens, reaches, gets } = newAppPage(app, names);
@@ -194,19 +197,34 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
     ...opens.map(line.open),
     ...gets,
     ...app.skipped.map((what) => line.change(`Left out: ${what.replace(/\.$/, "")}.`)),
-    ...(app.keeps !== null
+    ...(app.keeps === "already"
       ? [
-          said`${app.keeps} gets control of this app: new versions, its keys, commands, sharing and removing it, without asking.`
-            .text,
+          line.change(
+            "The deployer controls the Room already, so it can deploy to the new app without asking again.",
+          ),
         ]
-      : app.asksAgain
-        ? [
-            "This makes the app without files. Its first deploy asks again, for the files.",
-            "The deployer gets no share of its own. The shares of the Room cover the new app.",
-          ]
-        : ["The deployer controls the Room already, so it can deploy to the new app without asking again."]
-    ).map(line.change),
+      : [
+          ...(app.keeps ? keepsLines(app, names) : []),
+          (app.keeps ? line.detail : line.change)(
+            `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again.`,
+          ),
+        ]),
   ];
+}
+
+/** What a yes that lasts gives whoever deploys. */
+function keepsLines({ deployer, several, service, repo, placeId }: SettledApp, names: AskNames): AskLine[] {
+  const machine = names.card(placeId);
+  return [
+    said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`,
+    ...(several ? [said`After this, ${deployer} deploys this app without asking any of you.`] : []),
+    ...(service
+      ? [
+          said`Each new version of ${repo ? said`the code of ${deployer}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`,
+        ]
+      : []),
+    said`Take it back on the card of the app, under Who has access. What runs already goes on.`,
+  ].map(({ text }) => line.change(text));
 }
 
 interface BundleCall {
