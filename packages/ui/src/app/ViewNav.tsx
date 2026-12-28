@@ -1,7 +1,7 @@
 // The tabs of the app: the Rooms, the Inbox, Activity and Health. The first one has the name of the view that shows the
 // Rooms (Map, List, and later one that a card brings), and a second press on it opens the choice. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
-import { useRef, useState } from "react";
+import { useState, type RefObject } from "react";
 import type { ViewEntry } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -15,7 +15,11 @@ interface ViewNavProps {
     readonly views: readonly ViewEntry[];
     readonly current: ViewEntry;
     readonly choose: (id: string) => void;
+    /** Somebody opened the choice, so they know that it is there. */
+    readonly onOffered: () => void;
   };
+  /** The first tab, which the hint presses. */
+  readonly home: RefObject<HTMLButtonElement | null>;
   readonly current: ViewId;
   readonly onSelect: (view: ViewId) => void;
   /** Asks that wait for the viewer. */
@@ -25,8 +29,7 @@ interface ViewNavProps {
   readonly disabled: boolean;
 }
 
-export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: ViewNavProps) {
-  const home = useRef<HTMLButtonElement>(null);
+export function ViewNav({ rooms, home, current, onSelect, inbox, health, disabled }: ViewNavProps) {
   const [choice, setChoice] = useState<MenuAnchor | null>(null);
   return (
     <nav className="view-nav" aria-label="Views">
@@ -52,7 +55,10 @@ export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: V
               onClick={() => {
                 const box = home.current!.getBoundingClientRect();
                 if (current !== "map") onSelect(id);
-                else setChoice(choice ? null : { x: box.left, y: box.bottom + 6 });
+                else {
+                  setChoice(choice ? null : { x: box.left, y: box.bottom + 6 });
+                  rooms.onOffered();
+                }
               }}
             >
               <span className="view-tab-mark">
@@ -115,18 +121,21 @@ export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: V
 export function ViewHint({
   views,
   current,
+  onOpen,
   onClose,
 }: {
   readonly views: readonly ViewEntry[];
   readonly current: ViewEntry;
+  /** Opens the choice, as a press on the first tab does. */
+  readonly onOpen: () => void;
   readonly onClose: () => void;
 }) {
   return (
     <div className="view-hint" role="note">
-      <span>
-        Your Rooms as a {current.name.toLowerCase()}. Tap “{current.name}” again for the{" "}
+      <button type="button" className="view-hint-text" onClick={onOpen}>
+        Your Rooms as a {current.name.toLowerCase()}. Tap here for the{" "}
         {views.find(({ id }) => id !== current.id)?.name}.
-      </span>
+      </button>
       <Button size="sm" icon aria-label="Close the hint" onClick={onClose}>
         ✕
       </Button>

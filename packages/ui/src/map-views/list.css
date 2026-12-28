@@ -535,24 +535,22 @@
   border-color: var(--hairline);
 }
 @media (hover: hover) {
-  /* It takes no width until it shows, so the line under the name keeps the room. */
-  .columns .btn.list-main {
-    position: absolute;
-    inset-inline-end: 8px;
+  /* It takes no width until it shows, so the line under the name keeps the room, and then it covers nothing. It stays in
+     the page, so a screen reader finds it. */
+  .columns .list-card:not(:hover, :focus-within) .btn.list-main {
+    width: 0;
+    min-width: 0;
     margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
     opacity: 0;
-  }
-  .columns .list-card:is(:hover, :focus-within) .list-main {
-    opacity: 1;
   }
   .stacked .list-row:hover {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 }
 .list-card.coming {
-  & .list-row {
-    cursor: default;
-  }
   & .list-icon {
     border-style: dashed;
     opacity: 0.6;
@@ -739,6 +737,16 @@ body:has(.list-bar) {
   border: var(--bw) solid #19191b;
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
+  & .view-hint-text {
+    min-height: 32px;
+    padding: 0;
+    font: inherit;
+    text-align: start;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
   /* It points at the first tab. */
   &::before {
     content: "";

@@ -31,6 +31,30 @@ const picked = () =>
     (el) => el.dataset["card"],
   );
 
+describe("the hint of the switch", () => {
+  const phone = async () => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "list" }));
+    vi.spyOn(window.screen, "width", "get").mockReturnValue(390);
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: /max-width|coarse/.test(query),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }) as unknown as MediaQueryList,
+    );
+    await renderApp();
+  };
+
+  it("opens the choice, and does not come back", async () => {
+    await phone();
+    await userEvent.click(screen.getByRole("button", { name: /^Your Rooms as a list/ }));
+    expect(screen.getByRole("menu", { name: "Show the Rooms as" })).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).knowsViews).toBe(true);
+  });
+});
+
 describe("the switch", () => {
   it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
     await renderApp();
@@ -79,7 +103,9 @@ describe("what a card says", () => {
     // The requests of the viewer load after the Rooms.
     const sticker = await within(await room("Games")).findByRole("button", { name: request });
     expect(sticker.textContent).toContain("Sites");
-    expect(await within(await room("Sites")).findByRole("button", { name: request })).toBeTruthy();
+    expect(
+      await within(await room("Sites")).findByRole("button", { name: /^minecraft, Moves to Sites/ }),
+    ).toBeTruthy();
     await userEvent.click(sticker);
     expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
   });
@@ -107,7 +133,7 @@ describe("Rooms", () => {
     await renderApp();
     await userEvent.click(screen.getByRole("button", { name: "Search cards" }));
     await userEvent.keyboard("games");
-    await waitFor(() => expect(screen.getByText("1 card found")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("1 Room, 1 card found")).toBeTruthy());
     expect(row("minecraft")).toBeTruthy();
   });
 });
@@ -171,6 +197,29 @@ describe("the panel of several picked cards", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("toolbar", { name: "Selection" }).textContent).toContain("2 selected");
     expect(picked()).toEqual(["pi", "studio"]);
+  });
+});
+
+describe("the keyboard", () => {
+  it.each([["{Shift>}{F10}{/Shift}"], ["{ContextMenu}"]])(
+    "opens the menu of a card and of a Room with %s",
+    async (keys) => {
+      await renderApp();
+      row("minecraft").focus();
+      await userEvent.keyboard(keys);
+      expect(await screen.findByRole("menu", { name: "minecraft actions" })).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+      document.querySelector<HTMLElement>('[data-head="games"]')!.focus();
+      await userEvent.keyboard(keys);
+      expect(await screen.findByRole("menu", { name: "Room Games actions" })).toBeTruthy();
+    },
+  );
+
+  it("opens a card with Enter", async () => {
+    await renderApp();
+    row("minecraft").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
   });
 });
 

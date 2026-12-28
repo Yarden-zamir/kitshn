@@ -313,5 +313,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
 /** What the search field finds: the same as the search of the Map. */
 export function searchOf(graph: Graph, query: string): ViewState["search"] {
   const text = query.trim();
-  return text === "" ? null : { text, cards: [...searchReach(graph, text).cards.keys()] };
+  if (text === "") return null;
+  const { cards, rooms } = searchReach(graph, text);
+  return { text, cards: [...cards.keys()], rooms: [...rooms] };
 }

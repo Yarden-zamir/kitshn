@@ -217,6 +217,10 @@
     margin-bottom: 104px;
   }
 }
+/* An open menu comes first: a new request waits until it closes, so no press meant for the menu lands on it. */
+body:has(.menu) .ask-toasts {
+  display: none;
+}
 /* It lies over the end of an open panel. With this room below it, the last button there scrolls free. */
 body:has(.ask-toasts) .overlay > .panel-body,
 body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {

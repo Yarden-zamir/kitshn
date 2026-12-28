@@ -1,10 +1,10 @@
-// How something that waits to move shows, in every view: `⏳ → Home lab` where it still is, and `⏳ Yours` or `✋ Approve?`
+// How something that waits to move shows, in every view: `⏳ → Home lab` where it still is, and `⏳ You asked` or `✋ Approve?`
 // where it will be. Blue: this viewer asked. Yellow: this viewer must answer.
 import type { HTMLAttributes } from "react";
 import { cx } from "./cx.ts";
 
 /** The words of a request at the place where it wants to go. */
-export const waitTag = (mine: boolean) => (mine ? "⏳ Yours" : "✋ Approve?");
+export const waitTag = (mine: boolean) => (mine ? "⏳ You asked" : "✋ Approve?");
 
 export function MoveSticker({
   to,

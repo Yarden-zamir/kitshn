@@ -832,6 +832,7 @@ export function App({
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
+  const homeTab = useRef<HTMLButtonElement>(null);
   const { roomsView: chosenView, knowsViews } = useUiPrefs();
   const chooseView = (id: string) => {
     toMap();
@@ -1429,7 +1430,11 @@ export function App({
               views: ROOM_VIEWS,
               current: roomsView,
               choose: chooseView,
+              onOffered: () => {
+                if (!knowsViews) writeUiPrefs({ knowsViews: true });
+              },
             }}
+            home={homeTab}
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
@@ -1522,6 +1527,7 @@ export function App({
           <ViewHint
             views={ROOM_VIEWS}
             current={roomsView}
+            onOpen={() => homeTab.current?.click()}
             onClose={() => writeUiPrefs({ knowsViews: true })}
           />
         )}

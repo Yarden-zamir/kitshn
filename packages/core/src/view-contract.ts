@@ -122,10 +122,15 @@ export interface ViewState {
   /** The card whose panel is open beside the view. */
   readonly openCard: CardId | null;
   /**
-   * The cards that the search field finds, and what stands in it. The frame searches, so every view finds the same.
+   * The cards that the search field finds, the Rooms and Folders whose own name it finds (also empty ones), and what
+   * stands in it. A Room that it finds has all its cards in `cards`. The frame searches, so every view finds the same.
    * `text` is null for the view of a card, because a person can type a name there that it may not know.
    */
-  readonly search: { readonly text: string | null; readonly cards: readonly CardId[] } | null;
+  readonly search: {
+    readonly text: string | null;
+    readonly cards: readonly CardId[];
+    readonly rooms: readonly RoomId[];
+  } | null;
   /** A place that the frame wants to show, such as the card of a link. `turn` rises each time, also for the same one. */
   readonly show: {
     readonly cardId: CardId | null;

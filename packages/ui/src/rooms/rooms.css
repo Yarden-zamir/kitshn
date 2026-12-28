@@ -2786,6 +2786,11 @@ body:has(.pick-bar) {
   min-width: 0;
   font-size: 0.82rem;
 }
+@media (pointer: coarse) {
+  .move-go {
+    min-height: 44px;
+  }
+}
 .move-summary-head {
   display: flex;
   align-items: center;
