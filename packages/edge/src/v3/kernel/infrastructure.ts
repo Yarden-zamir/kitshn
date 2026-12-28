@@ -364,7 +364,7 @@ export class InfrastructureManager {
       commit(
         sql,
         writer,
-        { memberId: caller.memberId, gives: ADD_OP },
+        { memberId: caller.memberId, gives: "domains.add" },
         `${ADD_OP} ${zone.name}`,
         now,
         null,
