@@ -95,7 +95,7 @@ export type AdapterOperations = {
           readonly people: number;
           readonly ended: {
             readonly at: number;
-            readonly why: "pause" | "share" | "end" | "copy";
+            readonly why: "pause" | "off" | "share" | "end" | "copy";
             readonly by?: string;
           } | null;
         } | null;
@@ -1334,6 +1334,7 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };
   };
@@ -1356,6 +1357,7 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };
   };
@@ -2281,7 +2283,7 @@ export type AdapterOperations = {
           readonly people: number;
           readonly ended: {
             readonly at: number;
-            readonly why: "pause" | "share" | "end" | "copy";
+            readonly why: "pause" | "off" | "share" | "end" | "copy";
             readonly by?: string;
           } | null;
         };

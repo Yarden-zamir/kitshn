@@ -77,7 +77,7 @@ export function IdentitySwitch({
           </div>
         </>
       );
-    const { state, blockers, readyAt, suspendedWires } = data;
+    const { state, blockers, readyAt, suspendedWires, offEnds } = data;
     if (state === "starting")
       return (
         <>
@@ -102,7 +102,11 @@ export function IdentitySwitch({
           ))}
           {step.status === "confirm" ? (
             <>
-              <p>Shares that need combined approvals give no access until you turn this on again.</p>
+              <ul>
+                {offEnds.map((text) => (
+                  <li key={text}>{text}</li>
+                ))}
+              </ul>
               <div className="ops-row">
                 <Button size="sm" variant="danger" onClick={() => void set(false)}>
                   Yes, turn off

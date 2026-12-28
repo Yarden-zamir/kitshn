@@ -11,7 +11,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
+const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0, offEnds: [] };
 
 function open(first: IdentityStatus, marked = false) {
   const server = { status: first };
@@ -85,10 +85,10 @@ describe("IdentitySwitch", () => {
   });
 
   it("warns before it suspends shares, and reports them while it is off", async () => {
-    const { set } = open({ ...off, state: "on" }, true);
+    const { set } = open({ ...off, state: "on", offEnds: ["Every open request ends."] }, true);
     expect(await screen.findByText("On.")).toBeTruthy();
     await userEvent.click(await button("Turn off…"));
-    expect(screen.getByText(/give no access until you turn this on again/)).toBeTruthy();
+    expect(screen.getByText("Every open request ends.")).toBeTruthy();
     await userEvent.click(await button("Yes, turn off"));
     expect(set).toHaveBeenCalledWith(false, []);
     cleanup();

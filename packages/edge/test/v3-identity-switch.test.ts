@@ -221,6 +221,8 @@ async function fixture(object: object, state: DurableObjectState) {
         {
           method: "POST",
           body: JSON.stringify(input),
+          // An owner turns it off on the map.
+          ...(name === "identity.set" ? { headers: { origin } } : {}),
         },
         age,
       )
@@ -304,11 +306,17 @@ const place = (id: string) => card(id, { capabilities: { place: {} } });
 const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
 
 scenario("starts, waits for the machine leases, and turns on by the alarm", async (f) => {
-  expect(await f.status()).toEqual({ state: "off", readyAt: null, blockers: [], suspendedWires: 0 });
+  expect(await f.status()).toEqual({
+    state: "off",
+    readyAt: null,
+    blockers: [],
+    offEnds: [],
+    suspendedWires: 0,
+  });
   const started = await f.set(true);
   expect(started).toEqual({
     ok: true,
-    data: { state: "starting", readyAt: expect.any(Number), blockers: [], suspendedWires: 0 },
+    data: { state: "starting", readyAt: expect.any(Number), blockers: [], offEnds: [], suspendedWires: 0 },
   });
   const readyAt = started.ok ? started.data.readyAt! : 0;
   // A retry keeps the deadline.
@@ -1321,10 +1329,23 @@ scenario(
     expect(on.ask.needsPasskey).toBe(true);
     expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
     const off = await change({ enabled: false });
-    const paused = "Shares that need combined approvals give no access until this is on again.";
     expect(off.ask.decision).toEqual({
       headline: "Turn off combined approvals and trusted devices",
-      lines: [line.change(paused), line.decides(says("off"))],
+      lines: [
+        line.change(
+          "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+        ),
+        line.change(
+          "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+        ),
+        line.change(
+          "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+        ),
+        line.change(
+          "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+        ),
+        line.decides(says("off")),
+      ],
       undo: "call",
       access: "none",
     });

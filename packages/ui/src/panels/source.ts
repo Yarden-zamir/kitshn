@@ -222,6 +222,8 @@ export interface IdentityStatus {
     readonly machines?: readonly string[];
   }[];
   readonly suspendedWires: number;
+  /** What turning it off ends, one sentence each. */
+  readonly offEnds: readonly string[];
 }
 
 /**
@@ -629,7 +631,8 @@ export const httpPanelsSource: PanelsSource = {
         !isRecord(data) ||
         !["off", "starting", "on"].includes(String(data.state)) ||
         !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
-        !num(data.suspendedWires)
+        !num(data.suspendedWires) ||
+        !(Array.isArray(data.offEnds) && data.offEnds.every(str))
       )
         throw new Error("identity.status: bad answer");
       listOf(data, "blockers", "identity.status", {

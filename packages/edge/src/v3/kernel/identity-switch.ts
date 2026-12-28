@@ -22,6 +22,8 @@ import {
   type AskLine,
   type CardId,
   type MemberId,
+  type RoomId,
+  type Wire,
   decides,
   leftOut,
 } from "@kitshn/core";
@@ -34,6 +36,9 @@ import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
+import { endRequests } from "./pause-end.ts";
+import { isPerson } from "./person-gate.ts";
+import { publicName } from "./shown-members.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
 export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
@@ -166,6 +171,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
+    offEnds: current.state === "on" ? whatEnds(sql) : [],
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
   };
 }
@@ -227,6 +233,8 @@ async function stop(source: IdentitySwitchSource, member: MemberId, now: number)
   const stopped = storage.transactionSync(() => {
     const { state } = stored(storage.sql);
     if (state === "off") return false;
+    // Else they would come back with their approvals when somebody turns it on again.
+    if (state === "on") endRequests(storage.sql, now, "off");
     end(
       storage.sql,
       member,
@@ -257,6 +265,36 @@ function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
   return identityEnabled(sql) ? { undo: "call", access: accessOf(sharesToResume(sql)) } : lost(ONE_WAY);
 }
 
+/** How many names stand in one line. */
+const NAMED = 10;
+/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
+function whatEnds(sql: SqlStorage): string[] {
+  const graph = loadGraph(sql);
+  const name = (wire: Wire) => {
+    // Whoever reads the status may not read the address that a Member has as their name.
+    const who = publicName(graph, wire.who);
+    const at =
+      wire.targetKind === "room"
+        ? graph.rooms.get(wire.targetId as RoomId)?.name
+        : graph.cards.has(wire.targetId as CardId) && cardTitle(graph.cards.get(wire.targetId as CardId)!);
+    return `${who} in ${at || wire.targetId}`;
+  };
+  const shares = sharesToResume(sql).map(name).sort();
+  const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
+  return [
+    ...(shares.length === 0
+      ? []
+      : [
+          said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
+            `${more}.`,
+        ]),
+    "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+    "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+    "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+    "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+  ];
+}
+
 /** What an approver of a change must know, besides the change itself. */
 function consequences(
   source: IdentitySwitchSource,
@@ -265,8 +303,7 @@ function consequences(
 ): AskLine[] {
   const { sql } = source.storage;
   const { cards } = loadGraph(sql);
-  if (!enabled)
-    return [line.change("Shares that need combined approvals give no access until this is on again.")];
+  if (!enabled) return whatEnds(sql).map(line.change);
   const resumed = sharesToResume(sql).length;
   const titles = acceptOffline.map((id) => {
     // It can go while the request waits, and then its page changed.
@@ -335,10 +372,21 @@ const Status = Schema.Struct({
   readyAt: Schema.NullOr(Schema.Int),
   /** What stops the start now. Empty: ready. */
   blockers: Schema.Array(Blocker),
+  /** What turning it off ends, one sentence each. Empty unless it is on. */
+  offEnds: Schema.Array(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
   suspendedWires: Schema.Int,
 });
 export type IdentityStatus = typeof Status.Type;
+
+/** It ends things for good, and only the page names them before. An agent never had such a page. */
+function offOnPage(sql: SqlStorage, enabled: boolean, { memberId, from }: OpContext["caller"]) {
+  if (!enabled && from !== "browser" && stored(sql).state === "on" && isPerson(loadGraph(sql), memberId))
+    throw new PluginError(
+      "refused",
+      "This ends every open request and what people approved, for good. Turn it off on the map: Settings, Combined approvals & trusted devices. That page names what ends first. Nothing changed.",
+    );
+}
 
 export function identityPlugin(source: IdentitySwitchSource): Plugin {
   const onTopRoom = (level: "view" | "control") => [{ ...roomTarget(KITSHN_ROOM_ID), level }];
@@ -384,6 +432,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,
+        ready: async ({ enabled }, caller) => offOnPage(source.storage.sql, enabled, caller),
         beforeAsk({ enabled, acceptOffline = [] }) {
           const { cards } = loadGraph(source.storage.sql);
           const unknown = acceptOffline.filter((id) => {
@@ -398,6 +447,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         },
         async run(context, { enabled, acceptOffline = [] }) {
           const { caller, now } = context;
+          offOnPage(source.storage.sql, enabled, caller);
           if (!enabled) await stop(source, caller.memberId, now);
           else await start(source, context, acceptOffline);
           return identityStatus(source, Date.now());

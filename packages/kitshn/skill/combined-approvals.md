@@ -28,16 +28,20 @@ To check it, share a Room with control and two approvals. Ask the recipient to r
 
 ## Turn it off
 
-Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Shares that only combined approvals can enforce give no access until you turn it on again. The section shows how many there are. Other shares keep working.
+Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Before you confirm, the section names what ends, and `identity.status` lists the same as `offEnds`:
+
+- Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
+- Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.
+- What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
+- A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
+Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
 
 ```sh
 kitshn op identity.status
 kitshn op identity.set '{"enabled":true}'
-kitshn op identity.set '{"enabled":false}'
 ```
 
 To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. A machine that drops later needs its own consent. After a start, read `identity.status` until `state` is `on`.

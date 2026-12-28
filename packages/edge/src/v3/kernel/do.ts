@@ -553,6 +553,7 @@ import {
   type PluginCaller,
   startGoesOn,
   ownRepoOf,
+  noAsk,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -7034,8 +7035,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ask === null ||
         memberId === EVERYONE_MEMBER_ID ||
         (ask.caller !== memberId && !readsAsk(graph, ask, memberId, now))
-      )
-        return error(404, "not-found", "No such Ask.");
+      ) {
+        const missing = noAsk(sql, askId as AskId, memberId as MemberId);
+        return missing.code === "not-found"
+          ? error(404, "not-found", "No such Ask.")
+          : error(410, missing.code, missing.message);
+      }
       const newer = newerRequest(sql, ask);
       const why = askReason(sql, graph, ask, now);
       return Response.json(
