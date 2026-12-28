@@ -32,6 +32,8 @@ interface Check {
   readonly name: string;
   /** The path below the static server, with its query. */
   readonly path: string;
+  /** The view of the Rooms. Default: the Map, also on a phone, where the List comes first. */
+  readonly rooms?: "map" | "list";
   /** Opens the view; the map paths wait for the map first. */
   readonly open: (page: Page) => Promise<unknown>;
 }
@@ -550,7 +552,11 @@ function movedByLines(): string[] {
 /** Sets "Overview mode below", as a reload of the page reads it. */
 async function overviewBelow(page: Page, zoom: number) {
   await page.evaluate(
-    (below) => localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ overviewBelow: below })),
+    (below) =>
+      localStorage.setItem(
+        "kitshn.ui.prefs",
+        JSON.stringify({ roomsView: "map", knowsViews: true, overviewBelow: below }),
+      ),
     zoom,
   );
   await page.reload();
@@ -611,6 +617,56 @@ async function readableAtEveryZoom(page: Page, also?: (zoom: number) => Promise<
   }
 }
 
+/**
+ * Runs in the page. What is wrong with the List as it shows now: a control too small for a finger, a text too small to
+ * read, a part that leaves its card, or a page that moved away under its topbar.
+ */
+function listFaults(): string[] {
+  const found: string[] = [];
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const name = (el: Element) => el.getAttribute("aria-label") ?? (el.textContent ?? "").trim().slice(0, 24);
+  const view = document.querySelector(".list-view")!;
+  for (const button of view.querySelectorAll<HTMLElement>("button")) {
+    const { width, height } = button.getBoundingClientRect();
+    if (touch && width > 0 && (width < 40 || height < 40))
+      found.push(`"${name(button)}" is ${Math.round(width)}×${Math.round(height)}, too small for a finger`);
+  }
+  for (const el of view.querySelectorAll<HTMLElement>(
+    ".list-name, .list-line, .list-count, .pending-sticker",
+  ))
+    if (Number.parseFloat(getComputedStyle(el).fontSize) < 11)
+      found.push(`"${name(el)}" is too small to read`);
+  for (const card of view.querySelectorAll<HTMLElement>(".list-card, .list-head")) {
+    const edge = card.getBoundingClientRect();
+    for (const part of card.querySelectorAll<HTMLElement>(
+      ".list-name, .list-line, .list-waits, .list-run, .list-sums",
+    )) {
+      const at = part.getBoundingClientRect();
+      if (
+        at.width > 0 &&
+        (at.right > edge.right + 1 || at.left < edge.left - 1 || at.bottom > edge.bottom + 1)
+      )
+        found.push(`"${name(part)}" leaves "${name(card.querySelector("button") ?? card)}"`);
+    }
+  }
+  if (document.querySelector(".topbar")!.getBoundingClientRect().top < 0)
+    found.push("the topbar left the screen");
+  return found.slice(0, 8);
+}
+
+/** The List in one state. `act` brings it there. */
+const list = (name: string, act: (page: Page) => Promise<unknown>, demo = "1"): Check => ({
+  name: `list-${name}`,
+  path: `?demo=${demo}`,
+  rooms: "list",
+  async open(page) {
+    await act(page);
+    await page.waitForTimeout(300);
+    const found = await page.evaluate(listFaults);
+    if (found.length > 0) throw new Error(found.join("; "));
+  },
+});
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
@@ -633,6 +689,19 @@ const CHECKS: readonly Check[] = [
       await page.waitForURL(origin + "/stop?stop=" + id);
       if (posted !== origin) throw new Error("Stop form sent Origin " + posted);
     },
+  },
+  list("1", async () => {}),
+  list("large", async () => {}, "large"),
+  list("folded", (page) => page.getByRole("button", { name: "Fold all" }).click(), "large"),
+  list("folder", (page) => page.locator('[data-stop="folder"]').first().click()),
+  list("select", async (page) => {
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.locator("[data-card]").first().click();
+  }),
+  // The card of a link stands in view, and so does a card whose panel opens.
+  {
+    ...list("link", async (page) => page.locator('[data-card="gitea"]').click({ trial: true }), "large"),
+    path: "?demo=large#card/gitea",
   },
   map("map", tilesApart),
   ...["1", "large"].flatMap((demo): Check[] => [
@@ -1358,16 +1427,26 @@ try {
             colorScheme: theme,
             ...(viewport.mobile ? { isMobile: true, hasTouch: true } : {}),
           });
-          await context.addInitScript((value) => {
-            if (window === window.top) localStorage.setItem("kitshn-theme", value);
-          }, theme);
+          await context.addInitScript(
+            ([value, rooms]) => {
+              if (window !== window.top) return;
+              localStorage.setItem("kitshn-theme", value);
+              if (localStorage.getItem("kitshn.ui.prefs") === null)
+                localStorage.setItem(
+                  "kitshn.ui.prefs",
+                  JSON.stringify({ roomsView: rooms, knowsViews: true }),
+                );
+            },
+            [theme, check.rooms ?? "map"] as const,
+          );
           const stayingHere = await offline(context);
           const page = await context.newPage();
           const label = `${viewport.name} ${theme} ${check.name}`;
           try {
             const show = async () => {
               await page.goto(`${url}${check.path}`);
-              if (check.path.startsWith("?"))
+              if (check.rooms === "list") await page.locator(".list-head").first().waitFor();
+              else if (check.path.startsWith("?"))
                 await page.getByRole("application", { name: "Rooms map" }).waitFor();
               await check.open(page);
               // Panels and pan ease in; let the last frame settle.

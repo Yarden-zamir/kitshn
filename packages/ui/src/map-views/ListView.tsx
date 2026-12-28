@@ -42,6 +42,7 @@ const TOUCH_SLOP = 8;
 const LONG_ROOM = 12;
 const FIRST_CARDS = 8;
 const NO_CARDS: readonly ViewCard[] = [];
+const NOT_COVERED = { bottom: 0 } as const;
 const NO_IDS: ReadonlySet<CardId> = new Set();
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
@@ -317,8 +318,26 @@ export function ListView({ state, ask }: ViewProps) {
       window.removeEventListener("pagehide", save);
     };
   }, [kept]);
+  /** Where the List should stand, until somebody touches it. It aims again when its size changes: the first styles can come
+   * after the first drawing, and a phone can turn. */
+  const settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
-    if (root.current) [root.current.scrollTop, root.current.scrollLeft] = [first.top, first.left];
+    const box = root.current;
+    if (!box) return;
+    const restore = () => {
+      [box.scrollTop, box.scrollLeft] = [first.top, first.left];
+    };
+    settle.current = restore;
+    restore();
+    const touched = () => (settle.current = null);
+    const events = ["wheel", "pointerdown", "keydown"] as const;
+    for (const event of events) box.addEventListener(event, touched, { capture: true, passive: true });
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => settle.current?.());
+    sizes?.observe(box);
+    return () => {
+      sizes?.disconnect();
+      for (const event of events) box.removeEventListener(event, touched, { capture: true });
+    };
   }, [first]);
 
   const [picking, setPicking] = useState<ReadonlySet<CardId> | null>(null);
@@ -546,11 +565,15 @@ export function ListView({ state, ask }: ViewProps) {
   useLayoutEffect(() => {
     const box = root.current;
     if (wanted === null || !box) return;
-    const target =
-      shownCard !== null
-        ? box.querySelector<HTMLElement>(`[data-card="${CSS.escape(shownCard)}"]`)
-        : box.querySelector<HTMLElement>(`[data-head="${CSS.escape(shownRoom ?? "")}"]`);
-    if (target) reveal(target, box, covered, shownCard !== null);
+    const aim = () => {
+      const target =
+        shownCard !== null
+          ? box.querySelector<HTMLElement>(`[data-card="${CSS.escape(shownCard)}"]`)
+          : box.querySelector<HTMLElement>(`[data-head="${CSS.escape(shownRoom ?? "")}"]`);
+      if (target) reveal(target, box, NOT_COVERED, shownCard !== null);
+    };
+    settle.current = aim;
+    aim();
   }, [wanted, shownCard, shownRoom]);
   useLayoutEffect(() => {
     const box = root.current;

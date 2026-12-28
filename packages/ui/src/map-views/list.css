@@ -655,7 +655,7 @@ span.list-waits .pending-sticker {
   .list-jump {
     min-height: 44px;
   }
-  .btn.list-more {
+  .list-head .btn.icon.list-more {
     width: 44px;
     height: 44px;
   }

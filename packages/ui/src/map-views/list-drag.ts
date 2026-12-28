@@ -50,7 +50,11 @@ export function useListDrag(
     let frame: number | null = null;
     let body: BodyDriver | null = null;
     const aim = () => {
-      const target = document.elementFromPoint(pointer.x, pointer.y)?.closest<HTMLElement>("[data-into]");
+      // Through a message that lies over the Rooms: nobody drops on that.
+      const target = document
+        .elementsFromPoint(pointer.x, pointer.y)
+        .map((element) => element.closest<HTMLElement>("[data-into]"))
+        .find((element) => element !== null);
       const roomId = (target?.dataset["into"] ?? null) as RoomId | null;
       const over = roomId === null || stays(roomId) ? null : roomId;
       if (held === null || held.over !== over) setLift((held = { cardIds, name, over }));

@@ -88,7 +88,11 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
       options.lens ?? "",
       theme,
       options.layout ?? "",
-      options.overviewBelow === undefined ? "" : JSON.stringify({ overviewBelow: options.overviewBelow }),
+      JSON.stringify({
+        roomsView: "map",
+        knowsViews: true,
+        ...(options.overviewBelow === undefined ? {} : { overviewBelow: options.overviewBelow }),
+      }),
     ] as const,
   );
   const stayingHere = await offline(context);
