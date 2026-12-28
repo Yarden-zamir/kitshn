@@ -69,3 +69,7 @@
     gap: 0;
   }
 }
+.card-view-section > p {
+  margin: 0;
+  font-size: 0.85rem;
+}

@@ -5,6 +5,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { cardFace } from "../rooms/face.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import "./card-view.css";
 import { readsNothing, viewOfCard } from "./card-view.ts";
 
 const SHOWN = 6;
@@ -37,7 +38,7 @@ export function CardViewSection({
   const more = names.length - SHOWN;
   const mine = cardViews.includes(card.id);
   return (
-    <section className="card-about" aria-label="View of kitshn">
+    <section className="card-about card-view-section" aria-label="View of kitshn">
       <h3 className="label">View of kitshn</h3>
       <p>
         <strong>{name}</strong>{" "}
