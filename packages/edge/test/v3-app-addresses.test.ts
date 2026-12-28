@@ -102,7 +102,9 @@ const wire = { targetKind: "room", ops: null, needsPasskey: false, asks: null, e
 async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   stubAccessCerts();
   const cloudflare = account();
-  let offset = 0;
+  // Noon in UTC. Else the nightly run at 03:00 can fall into a test and give the reconciler more tries.
+  const day = 24 * 60 * 60_000;
+  let offset = (day * 1.5 - (Date.now() % day)) % day;
   const clock = Date.now.bind(Date);
   vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
   const { sql } = state.storage;
