@@ -8743,7 +8743,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 identity start not completed", switchError);
       }
       try {
-        await moveByItself({ ...this.identitySwitch(), copy: () => this.copies.beforeMove() }, now);
+        const { storage } = this.ctx;
+        await moveByItself(
+          {
+            ...this.identitySwitch(),
+            copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
+            bookmark: async () => storage.getCurrentBookmark(),
+          },
+          now,
+        );
       } catch (moveError) {
         console.error("v3 move to combined approvals not started", moveError);
       }

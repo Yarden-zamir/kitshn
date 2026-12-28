@@ -1,5 +1,5 @@
 import { Copies } from "../src/v3/kernel/copies.ts";
-import { moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import { BOOKMARK_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState } from "../src/v3/kernel/identity-switch.ts";
 import { copiedRows } from "./copy.ts";
 import {
@@ -2214,7 +2214,15 @@ for (const approved of [false, true])
 
 describe("kitshn moves over by itself", () => {
   const DAY = 24 * 60 * MINUTE;
-  const copies = () => vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  const copies = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  /** The local runtime has no history. */
+  const history = (f: Awaited<ReturnType<typeof fixture>>, answer: () => Promise<string>) =>
+    Object.assign(f.storage, { getCurrentBookmark: answer });
+  const noted = (f: Awaited<ReturnType<typeof fixture>>) =>
+    JSON.parse(getMeta(f.sql, BOOKMARK_KEY) ?? "null") as { at: number; bookmark: string } | null;
   const alarm = async (f: Awaited<ReturnType<typeof fixture>>, ms = 0) => {
     f.advance(ms);
     await f.map.alarm();
@@ -2335,4 +2343,24 @@ describe("kitshn moves over by itself", () => {
       expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 0]);
     },
   );
+  scenario("without a storage it moves too, and notes the point right before the start", async (f) => {
+    const kept = copies();
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(false);
+    history(f, async () => {
+      expect(await state(f)).toBe("off");
+      return "0000-before";
+    });
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), kept.mock.calls.length, waits(f)]).toEqual(["starting", 0, null]);
+    expect(noted(f)).toEqual({ at: expect.any(Number), bookmark: "0000-before" });
+  });
+  scenario("without the history of Cloudflare it moves as well, and notes nothing", async (f) => {
+    copies();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    history(f, () => Promise.reject(new Error("internal error")));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), noted(f)]).toEqual(["starting", null]);
+  });
 });

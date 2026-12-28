@@ -16,6 +16,17 @@ import {
 } from "./identity-switch.ts";
 
 export const MOVE_KEY = "identity-move";
+/**
+ * The point in the history of Cloudflare right before the start, `{ at, bookmark }`. A last resort: nothing uses it, and
+ * a later release could, for 30 days (`onNextSessionRestoreBookmark`). Whoever builds that has to bring kitshn back
+ * closed, as `return.ts` does with a copy, because the kernel forgets everything after this point:
+ *
+ * 1. Access that somebody took away since comes back, and "sign out everywhere" is forgotten.
+ * 2. A machine refuses rules that are older than its own, so their count has to jump ahead (`machine-policy:*`).
+ * 3. Cloudflare and the machines keep what came later: Access apps, DNS records and releases of Sites.
+ * 4. It forgets that it went back, and would move again the next day (`moveNever`).
+ */
+export const BOOKMARK_KEY = "identity-move-bookmark";
 const HOUR = 60 * 60_000;
 export const MOVE_DAY_MS = 24 * HOUR;
 /** Cloudflare can be away for a while. Only after this time is it worth a word. */
@@ -63,9 +74,15 @@ export function moveWaits(sql: SqlStorage, now: number): string | null {
   return code === "passkey-policy-unknown" && now - since < SILENT_MS ? null : message;
 }
 
-/** One step of the alarm. `copy` keeps a copy, and fails when none reached the storage. */
+/**
+ * One step of the alarm. `copy` keeps a copy, and fails when none reached the storage. null: this kitshn has no storage,
+ * and moves without one. `bookmark` answers the point in the history of now.
+ */
 export async function moveByItself(
-  source: IdentitySwitchSource & { copy(): Promise<void> },
+  source: IdentitySwitchSource & {
+    readonly copy: (() => Promise<void>) | null;
+    bookmark(): Promise<string>;
+  },
   now: number,
 ): Promise<void> {
   const { sql } = source.storage;
@@ -94,16 +111,22 @@ export async function moveByItself(
   if (stops)
     return void wait(stops.code, stops.message, stops.code === "passkey-policy-unknown" ? HOUR : MOVE_DAY_MS);
   try {
-    if (!fresh) await source.copy();
+    if (!fresh) await source.copy?.();
   } catch (error) {
     console.error("v3 no copy before the move to combined approvals", error);
     return void wait("copy", "kitshn could not keep a copy of itself. Look at Settings, Copies.");
   }
   const policy = await source.passkeyPolicy();
+  // The last wait before the start, so nothing but this lies between the two. Without it kitshn moves as well.
+  const bookmark = await source.bookmark().catch((error: unknown) => {
+    console.warn("v3 no bookmark before the move to combined approvals", error);
+    return null;
+  });
   const began = source.storage.transactionSync(() => {
     if (moveDue(sql) !== due) return false;
     // A start that ends without success tries again the next day.
     write(sql, { ...kept, due: now + MOVE_DAY_MS });
+    if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
     return startNow(source, BY, policy, null);
   });
   if (began) await source.changed();

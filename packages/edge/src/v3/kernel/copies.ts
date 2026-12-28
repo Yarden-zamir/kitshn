@@ -266,6 +266,11 @@ export class Copies {
     }
   }
 
+  /** Whether this installation can keep copies. */
+  get keeps(): boolean {
+    return this.needs() !== null;
+  }
+
   /** The present state, just before kitshn moves to combined approvals. It fails when no copy reached the storage. */
   async beforeMove(): Promise<void> {
     await this.keep(this.capture(), "update", Date.now());

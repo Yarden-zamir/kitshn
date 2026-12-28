@@ -169,6 +169,7 @@ export const META_FATES = {
   "identity-switch": "never",
   "identity-off-asked": "never",
   "identity-move": "never",
+  "identity-move-bookmark": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
   "gateway-review:*": "never",
