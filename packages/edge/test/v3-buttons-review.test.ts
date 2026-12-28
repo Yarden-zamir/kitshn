@@ -171,7 +171,8 @@ for (const way of WAYS)
       const lost = await pageOf(f, askId!);
       f.advance(HOUR);
       await f.settle();
-      expect(f.sites.calls).toHaveLength(1);
+      // The nightly backup can come in this hour.
+      expect(f.sites.calls.filter((name) => name !== "backup")).toHaveLength(1);
       expect(lost.ran).toBe("unsure");
     });
     scenario("keeps no value of a variable", async (f) => {

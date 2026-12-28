@@ -456,6 +456,9 @@ inside("each request that the login of a person starts names that login", async 
     "change.undo",
     // Here it would resume, and nobody is asked for that.
     "pause.set",
+    // It has no Site with data (`v3-go-back-asks.test.ts`).
+    "site.go_back",
+    "site.undo_go_back",
     // It reads names, and asks only with a real store.
     "secrets.list",
     // It asks for a look.
@@ -857,6 +860,8 @@ const NOT_REACHED = [
   "ask.read",
   "command.status",
   "state.readiness",
+  // It needs a Site with data (`v3-go-back-asks.test.ts`).
+  "site.undo_go_back",
   ...SHOWS_WHAT_ONE_SEES,
   ...["machines", "keep_on", "returned", "list", "make", "read", "recovery_key"].map(
     (name) => "copies." + name,
@@ -875,7 +880,7 @@ for (const by of ["an agent", "a person"] as const)
     // The key is asked for once (`exec.ssh_key`), and no signature by itself. Nobody could close live logs for hours.
     expect(
       Object.keys(before)
-        .filter((name) => !Object.hasOwn(after, name))
+        .filter((name) => !Object.hasOwn(after, name) && name !== "site.undo_go_back")
         .sort(),
     ).toEqual(["cf-app.logs_live", "ssh-agent.sign"]);
     expect(on.silent.get("cf-app.logs_live")).toContain("Ask for a look at it instead.");
