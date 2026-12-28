@@ -138,6 +138,14 @@ pnpm add https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tg
 pnpm exec kitshn types --sites
 ```
 
+pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com). Then run `pnpm add ./kitshn.tgz`:
+
+```sh
+curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+gh attestation verify kitshn.tgz -R Yarden-zamir/kitshn \
+  --cert-identity https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main
+```
+
 Review the recipe first. `--sites` runs it and adds `KitshnSites` to `kitshn-env.d.ts`. Include that file in your app's TypeScript project. Run the command again after editing the recipe. Use Node 22.16 or later for SQLite column names. Plain `kitshn types` replaces the file with recipe declarations only.
 
 For a recipe that exports `defineApps({ board })`, with `live: true` and a `notes` collection shaped as `{ text: string }`, create one client outside React.

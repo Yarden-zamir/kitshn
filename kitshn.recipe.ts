@@ -5,6 +5,9 @@ import { defineApps, site, subscribe } from "kitshn";
 export default defineApps({
   site: site({
     output: "site",
+    // The installers come from the same place as the guide, so nobody has to trust a second one.
+    build:
+      "cp packages/edge/public/install site/install.sh && cp packages/edge/public/install.ps1 site/install.ps1",
     hostname: ["kitshn-site", "kitshn.com"],
     previews: true,
     visitorChoices: true,

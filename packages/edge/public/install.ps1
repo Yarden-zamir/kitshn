@@ -28,7 +28,7 @@
         Download 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' '7zr.exe' 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc'
         Download 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' 'tools.7z.exe' '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391'
         Download 'https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe' 'jq.exe' 'a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627'
-        Download 'https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh' 'install'
+        Download 'https://kitshn.com/install.sh' 'install'
         $tools = 'bash','base64','cat','cp','cut','cygpath','date','grep','head','mkdir','mktemp','rm','sleep','stty','tr' |
             ForEach-Object { "usr\bin\$_.exe" }
         $tools += 'msys-2.0','msys-intl-8','msys-iconv-2','msys-pcre2-8-0' | ForEach-Object { "usr\bin\$_.dll" }
@@ -37,6 +37,10 @@
         foreach ($tool in $tools) {
             if (![IO.File]::Exists("$root\$tool")) { throw "kitshn: missing $tool in the temporary tools." }
         }
+
+        # It checks who made the release. Its path goes over the environment, because the shell sees only its own programs.
+        $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($gh) { $env:KITSHN_GH = $gh.Source }
 
         # Use relative paths for native Windows programs, including curl multipart fields.
         # The shell and its temporary files stay inside this copy of the MSYS root.
@@ -86,6 +90,8 @@ jq() {
     ./jq.exe -b "${args[@]}"
 }
 
+if [[ ${KITSHN_GH-} ]]; then gh() { "$KITSHN_GH" "$@"; }; fi
+
 . ./install --interactive
 '@
         $utf8 = New-Object Text.UTF8Encoding($false)
@@ -95,6 +101,7 @@ jq() {
         & "$root\usr\bin\bash.exe" --noprofile --norc -p /start.sh
         if ($LASTEXITCODE -ne 0) { throw 'kitshn: setup did not finish.' }
     } finally {
+        $env:KITSHN_GH = $null
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
