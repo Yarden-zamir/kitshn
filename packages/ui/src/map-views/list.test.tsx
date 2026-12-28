@@ -230,9 +230,13 @@ describe("a press that became something else", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       fireEvent.pointerDown(row("minecraft"), pointer("touch"));
-      act(() => vi.advanceTimersByTime(500));
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
       fireEvent.pointerUp(row("minecraft"), pointer("touch"));
-      act(() => vi.advanceTimersByTime(50));
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
       fireEvent.click(row("minecraft"), { detail: 1 });
       expect(picked()).toEqual(["minecraft"]);
       fireEvent.click(row("minecraft"), { detail: 0 });
