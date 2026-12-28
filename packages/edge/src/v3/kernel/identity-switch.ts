@@ -35,7 +35,7 @@ import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/con
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
-import { dueOfMove, moveNever, movesByItself } from "./identity-move.ts";
+import { dueOfMove, moveAgain, moveFailed, moveNever, movesByItself } from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
@@ -201,7 +201,9 @@ async function start(
         "refused",
         "Your access changed while kitshn checked Cloudflare. Nothing changed.",
       );
-    return startNow(source, member, policy, acceptOffline);
+    startNow(source, member, policy, acceptOffline);
+    moveAgain(sql);
+    return true;
   });
   if (began) await source.changed();
 }
@@ -280,12 +282,13 @@ function end(sql: SqlStorage, member: MemberId, summary: string, now: number) {
 
 function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
   const { state } = stored(sql);
+  // Also before kitshn moved: whoever says off does not want it tomorrow.
+  moveNever(sql);
   if (state === "off") return false;
   // Else they would come back with their approvals when somebody turns it on again.
   if (state === "on") endRequests(sql, now, "off");
   const summary = state === "on" ? TURNED_OFF : CANCELLED;
   end(sql, member, summary, now);
-  moveNever(sql);
   return true;
 }
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
@@ -421,7 +424,10 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   if (blockers.length > 0) {
     const temporary = blockers.every((each) => each.code === "passkey-policy-unknown");
     if (temporary && now < current.readyAt + COMPLETION_GRACE_MS) return;
-    storage.transactionSync(() => end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now));
+    storage.transactionSync(() => {
+      end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now);
+      if (by === "kitshn" && blockers[0]!.code !== "paused") moveFailed(sql, blockers[0]!, now);
+    });
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {

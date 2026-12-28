@@ -1,3 +1,4 @@
+import { fateOfMeta } from "../src/v3/db/moves.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
@@ -2442,5 +2443,122 @@ describe("kitshn moves over by itself", () => {
     await alarm(f);
     await alarm(f, DAY);
     expect([await state(f), noted(f)]).toEqual(["starting", null]);
+  });
+});
+
+describe("kitshn never moves where a person said off", () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  const DAY = 24 * 60 * MINUTE;
+  const kept = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  const days = async (f: F, n = 3) => {
+    await f.map.alarm();
+    for (let day = 0; day < n; day++) {
+      f.advance(DAY);
+      await f.map.alarm();
+    }
+    return identitySwitchState(f.sql);
+  };
+  /** As a version left it that did not know of the move. */
+  const forget = (f: F) => f.sql.exec("DELETE FROM meta WHERE key IN ('identity-move','identity-stays-off')");
+  scenario("with a version from before this one", async (f) => {
+    kept();
+    await f.turnOn();
+    await f.set(false);
+    forget(f);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("as they cancelled a start with a version from before this one", async (f) => {
+    kept();
+    await f.set(true);
+    await f.set(false);
+    forget(f);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("with an older version, after this one had begun the day", async (f) => {
+    kept();
+    await f.map.alarm();
+    const begun = getMeta(f.sql, "identity-move")!;
+    await f.turnOn();
+    await f.set(false);
+    forget(f);
+    putMeta(f.sql, "identity-move", begun);
+    expect(await days(f)).toBe("off");
+    expect((await f.status()).moves).toBe(false);
+  });
+  scenario("with the installer, before kitshn moved", async (f) => {
+    kept();
+    await f.map.alarm();
+    offByInstaller(f.storage, "1", Date.now());
+    expect(await days(f)).toBe("off");
+  });
+  scenario("with a call, before kitshn moved", async (f) => {
+    kept();
+    await f.map.alarm();
+    expect(await f.set(false)).toMatchObject({ ok: true });
+    expect(await days(f)).toBe("off");
+  });
+  scenario("before kitshn came back from a copy", async (f) => {
+    kept();
+    await f.turnOn();
+    await f.set(false);
+    // What a copy leaves out (`META_FATES`).
+    for (const { key } of f.sql.exec<{ key: string }>("SELECT key FROM meta").toArray())
+      if (fateOfMeta(key) === "never") f.sql.exec("DELETE FROM meta WHERE key=?", key);
+    expect(await days(f)).toBe("off");
+  });
+  scenario("but once they turn it on by hand, that no is over", async (f) => {
+    kept();
+    await f.set(true);
+    await f.set(false);
+    await f.turnOn();
+    expect(getMeta(f.sql, "identity-stays-off")).toBeNull();
+  });
+});
+describe("what nobody expects", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const kept = () => {
+    vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+    return vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  };
+  scenario("an error after the copy makes no copy each minute", async (f) => {
+    const copies = kept();
+    await f.map.alarm();
+    f.sql.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key='identity-switch' BEGIN SELECT RAISE(ABORT, 'full'); END",
+    );
+    f.advance(DAY);
+    for (let i = 0; i < 6; i++) {
+      await f.map.alarm();
+      f.advance(MINUTE);
+    }
+    expect([identitySwitchState(f.sql), copies.mock.calls.length]).toEqual(["off", 1]);
+    f.sql.exec("DROP TRIGGER full");
+    f.advance(DAY);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  scenario("Health says why the last step did not work", async (f) => {
+    kept();
+    await f.map.alarm();
+    f.advance(DAY);
+    await f.map.alarm();
+    f.live.session = "24h";
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("off");
+    expect(moveWaits(f.sql, Date.now())).toContain("installer");
+  });
+  scenario("a new kitshn whose passkey login comes a moment later tries again in an hour", async (f) => {
+    kept();
+    moveAtOnce(f.sql, Date.now());
+    f.live.session = "24h";
+    await f.map.alarm();
+    f.live.session = "10m";
+    f.advance(60 * MINUTE);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("starting");
   });
 });
