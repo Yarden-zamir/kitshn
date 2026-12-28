@@ -1,11 +1,13 @@
 // What a yes that lasts gives a new service on its machine: each new version of this one app, and nothing else there.
 import { cardTarget, evaluateRule, type CardId, type MemberId } from "@kitshn/core";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { addMemberEdge, getCard, putCard, putMember } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { startNeed } from "../src/v3/kernel/app-rights.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { endOnce } from "../src/v3/kernel/preview-access.ts";
+import { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { type Fixture, REPO, approval, scenario } from "./two-approvals.ts";
 
 const DAY = 24 * 3_600_000;
@@ -177,6 +179,50 @@ describe("the builds of a repository", () => {
     expect(onMachine(f)).toEqual([]);
     expect((await sync(f, 3)).ok).toBe(false);
   });
+  scenario(
+    "a build runs on that machine and gets the key, and neither once the app is taken back",
+    async (f) => {
+      vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+      begin(f);
+      await f.approve("owner", (await deploy(f)).askId);
+      expect(await deploy(f)).toMatchObject({ ok: true });
+      expect(await sync(f, 1)).toMatchObject({ ok: true });
+      const key = { cardId: "signing", key: "KEY", value: "of-the-vault", preview: false };
+      expect(await f.op("owner", "values.set", key)).toMatchObject({ ok: true });
+      const { id } = f.sql.exec<{ id: string }>(ID).one();
+      f.awake.add("attic");
+      const tag = (n: number) =>
+        f.hears({
+          id: `t${n}`,
+          type: "github.tagged",
+          subject: id,
+          data: { repo: "acme/shop", repoId: "777", cardId: id, tag: `v${n}`, sha: "d".repeat(40) },
+        });
+      const attic = { verifier: "place", externalId: "attic" };
+      const claim = async () =>
+        (await f.as(attic, "deliveries.claim", { pinnedRecipes: true })).data?.delivery ?? null;
+      tag(1);
+      const first = await claim();
+      expect(first).toMatchObject({ event: { type: "github.tagged" } });
+      const read = () =>
+        f.as(attic, "deliveries.credentials", { deliveryId: first.deliveryId, attempt: first.attempt });
+      // GitHub is not here, so its token comes from this test. The keys are read as in a real run.
+      type Internal = { internalOp(caller: unknown, name: string, input: unknown): Promise<unknown> };
+      const map = ProductionKitshnV3.prototype as unknown as Internal;
+      const real = map.internalOp;
+      vi.spyOn(map, "internalOp").mockImplementation(function (this: Internal, caller, name, input) {
+        const token = { token: "t", expiresAt: "x", defaultBranch: "main", repo: "acme/shop" };
+        return name === "github.mint_token"
+          ? Promise.resolve({ result: { ok: true, data: token }, events: [] })
+          : real.call(this, caller, name, input);
+      });
+      expect(await read()).toMatchObject({ ok: true, data: { secrets: { KEY: "of-the-vault" } } });
+      await f.op("owner", "wire.delete", { wireId: `w:${id}:deploy:shop` });
+      expect((await read()).ok).toBe(false);
+      tag(2);
+      expect(await claim()).toBeNull();
+    },
+  );
   scenario("once: they do not start by themselves", async (f) => {
     begin(f);
     const { askId } = await deploy(f);
