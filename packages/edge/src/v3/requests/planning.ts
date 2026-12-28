@@ -6,8 +6,10 @@ import {
   buildGraph,
   buildWirePolicy,
   canonicalJson,
+  covers,
   effectiveAudience,
   getLeaf,
+  isApprover,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   roomTarget,
@@ -18,6 +20,7 @@ import {
   principalOf,
   requirementKey,
   supportsVerification,
+  unionRequirements,
   type MemberId,
   type PolicyCall,
   type PolicyDecision,
@@ -98,6 +101,8 @@ export type Instead = {
   /** For an owner: whom the shares ask for all but these needs, and who cannot give all of it. null: nobody can answer. */
   readonly passes?:
     { readonly who: MemberId | null; readonly needs: readonly PolicyRequirement[] } | undefined;
+  /** Its caller has a login that can verify, so their shares with a passkey count as the others do. */
+  readonly verifies?: true;
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
@@ -218,6 +223,35 @@ export function index(source: Source, trustVersion: string) {
     ),
   ];
   /**
+   * How the caller has to verify, by their own shares for these needs. An owner takes the place of whom these shares ask,
+   * and never of this. It is read anew at each look, so a share that changes meanwhile ends the request.
+   */
+  const ownProofs = (caller: MemberId, needs: readonly PolicyRequirement[], now: number) =>
+    needs.flatMap((need) => {
+      const shares = effectiveAudience(graph, need, now)
+        .grants.filter((grant) => grant.leafId === caller && covers(grant, need, true))
+        .flatMap(({ source }) => input.wires.filter(({ id }) => id === source.wireId))
+        .map((wire) => ({
+          proofs: conditions(wire).filter(({ kind }) => kind === "verification"),
+          rest: conditions(wire).filter(({ kind }) => kind !== "verification"),
+        }))
+        // Only a share that asks one person at most can lead to an owner in their place.
+        .filter(({ rest }) => rest.length <= 1);
+      // A signed check never leads there, nor a share that nobody can approve.
+      const leading = shares.filter(({ rest }) =>
+        rest.every(
+          (row) =>
+            row.kind === "approval" &&
+            [...graph.members.values()].some(
+              ({ id, kind }) => kind === "leaf" && isApprover(graph, id, row.memberId, caller, row.self),
+            ),
+        ),
+      );
+      if (leading.length === 0) return shares.flatMap(({ proofs }) => proofs);
+      // One share is enough, so what another one asks besides is not needed.
+      return leading.toSorted((a, b) => a.proofs.length - b.proofs.length)[0]!.proofs;
+    });
+  /**
    * The rule for one request that asks somebody as if a share of the caller said so (`Instead`), for the operations of
    * this request. It lives only in the answer of this function. No list, no map and no check of another call sees it.
    * null: this Member is no owner any more.
@@ -253,6 +287,7 @@ export function index(source: Source, trustVersion: string) {
     const all = instead.needs
       ? instead.needs.map((need) => ({ need, ops: need.op === null ? null : [need.op] }))
       : [{ need: { ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }, ops: whole }];
+    const proofs = instead.verifies && !instead.needs ? ownProofs(caller, needs, now) : [];
     const wires = all.map(({ need, ops }, at) => ({
       ...asTarget(need),
       id: `as-if:${request}:${at}` as WireId,
@@ -260,7 +295,7 @@ export function index(source: Source, trustVersion: string) {
       level: need.level,
       ops,
       endsAt: null,
-      requirements: [{ kind: "approval" as const, memberId: who, self }],
+      requirements: unionRequirements([...proofs, { kind: "approval" as const, memberId: who, self }]),
     }));
     return buildWirePolicy({ ...input, wires: [...input.wires, ...wires] }, settings);
   }
@@ -483,7 +518,7 @@ export function index(source: Source, trustVersion: string) {
     };
     return rule.evaluate(call, now);
   }
-  /** The logins that can say yes to all of it alone, if it asks only this one Member. */
+  /** The logins that can say yes to all of it alone, if it asks only this one Member. The caller may have to verify. */
   function givers(
     caller: MemberId,
     needs: readonly PolicyRequirement[],
@@ -493,7 +528,8 @@ export function index(source: Source, trustVersion: string) {
   ) {
     const rule = asIf("", { caller, instead, needs }, now);
     const found = rule && probed(caller, needs, now, undefined, undefined, rule, cannotVerify);
-    if (!found || found.verdict === "refuse" || !found.singleApproval) return [];
+    if (!found || found.verdict === "refuse") return [];
+    if (found.rows.filter(({ kind }) => kind !== "verification").length !== 1) return [];
     return found.eligible.get(instead.who) ?? [];
   }
   // Operation rendering and authorization must see the same snapshot. Keep the

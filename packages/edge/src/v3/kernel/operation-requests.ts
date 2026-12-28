@@ -371,18 +371,19 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
-        /** As the call looked for them (`readers` of `deployRequests`): it could not verify. */
+        /** As the call looked for them (`readers` of `deployRequests`). */
         const find = (needs: readonly Requirement[]) =>
-          scope.readers(caller, needs, s.now(), undefined, undefined, undefined, true);
+          scope.readers(caller, needs, s.now(), undefined, undefined, undefined, !instead.verifies);
         const asked = theirs.length > 0 ? find(theirs) : null;
-        // The shares ask somebody else now, or those whom they ask can give all of it.
         if (!asked) return null;
-        const people = [...new Set(asked)];
-        // Without one whom they ask alone, several can still give a part of it together.
+        // Whoever calls stands there if they have to verify.
+        const people = [...new Set(asked)].filter((id) => id !== caller);
+        // The shares ask somebody else now, or those whom they ask can give all of it. Without one whom they ask alone,
+        // several can still give a part of it together.
         if (who === null ? people.length === 1 : people.join() !== who) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
-        const ask = (needs: readonly Requirement[]) => find(needs) ?? [];
+        const ask = (needs: readonly Requirement[]) => (find(needs) ?? []).filter((id) => id !== caller);
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
@@ -481,6 +482,8 @@ type Asking = Asker &
     noAsk?: boolean;
     repeats?: boolean;
     oidcRunAttempt?: string | null;
+    /** `PluginCaller.session` */
+    session?: Authenticated["login"];
   };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
@@ -944,7 +947,7 @@ const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
     return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
   });
 
-/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
+/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate takes that of the caller. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
@@ -1014,20 +1017,28 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     },
     prepare: () => sessions.preparePlanning(),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
-      gateSeveral({ ...hooks, login: null }, caller, call, command),
-    /** Its gate knows no login, so it looks first at the shares that need no passkey. */
-    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
-      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, true),
+      gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
+    /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
+    goesOn: (caller: Pick<Asking, "session">, id: string) => mayGoOn(sessions, id, caller.session ?? null),
+    /** Without a login the call looks first at the shares that need no passkey. */
+    readers: (caller: MemberId, requirements: readonly Requirement[], session?: Authenticated["login"]) =>
+      requests().readers(caller, requirements, sessions.now(), undefined, undefined, undefined, !session),
     /**
      * Whom a new app asks alone. The shares of its caller ask `who` for all but the `gaps`: then that one, if a login of
      * theirs can give all of it. Else the first owner who can, if `orOwner`. `leaves`: the logins that can say yes. The first option
      * wins. null: nobody can.
      */
-    asksOne<Option extends Wanted>(caller: MemberId, options: readonly Option[], orOwner: boolean) {
+    asksOne<Option extends Wanted>(
+      caller: MemberId,
+      options: readonly Option[],
+      orOwner: boolean,
+      session?: Authenticated["login"],
+    ) {
       const now = sessions.now();
       const { givers, owners } = requests();
-      const able = (option: Option, instead: Instead) => {
-        const leaves = givers(caller, option.needs, instead, now, true);
+      const able = (option: Option, whom: Instead) => {
+        const instead = session ? { ...whom, verifies: true as const } : whom;
+        const leaves = givers(caller, option.needs, instead, now, !session);
         return leaves.length > 0 ? { ...option, instead, leaves } : null;
       };
       for (const option of options) {

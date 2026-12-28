@@ -26,6 +26,7 @@ import { SiteDO } from "../src/v3/site/do.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { manifestOf } from "./site.ts";
 import {
+  kimVerifies,
   RECIPE,
   type Answer,
   FILES,
@@ -6485,6 +6486,34 @@ describe("a deploy of a Site brings what runs by itself", () => {
       expect(lines.map(({ text }) => text)).not.toContain(APART);
     });
   }
+  scenario(
+    "a Site whose own share needs the passkey asks once for all, also for its functions",
+    async (f) => {
+      await ready(f);
+      kimDeploys(f, { requirements: [...TWO, VERIFY] });
+      f.shareAll([
+        { id: "share", targetId: "garden", who: "kim", requirements: [...TWO, VERIFY] },
+        { id: "keys", targetId: "attic", who: "kim", requirements: [...TWO, VERIFY] },
+      ]);
+      f.changed();
+      const config = { collections: { notes: {} } };
+      const send = async () =>
+        f.own("kim", "release.deploy", { cardId, manifest: await manifest(config), subscriptions });
+      const asked = await send();
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+      expect(lines).not.toContainEqual({ kind: "decides", text: APART });
+      await both(f, asked.askId);
+      await kimVerifies(f, asked.askId!);
+      const { revision } = (await send()).data;
+      for (const [path, text] of Object.entries(FILES))
+        await f.own("kim", "release.upload", { cardId, revision, path }, { body: text });
+      const live = { cardId, revision, manifest: await manifest(config) };
+      expect(await f.own("kim", "release.activate", live)).toMatchObject({ ok: true });
+      expect(await views(f)).toHaveProperty("welcome");
+      expect(f.requests()).toEqual(["consumed"]);
+    },
+  );
   scenario(
     "a hook that needs a passkey of the deployer names site.configure, which asks for it",
     async (f) => {

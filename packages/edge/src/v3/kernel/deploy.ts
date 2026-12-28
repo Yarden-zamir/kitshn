@@ -1022,7 +1022,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const asks =
       needs.some((need) => runs(graph, caller, need, now).verdict !== "run") &&
       !askedBefore(sql, caller.memberId, ENSURE_OP, cardId);
-    const people = (of: readonly Requirement[]) => several?.readers(caller.memberId, of) ?? null;
+    const people = (of: readonly Requirement[]) =>
+      several
+        ?.readers(caller.memberId, of, caller.session)
+        ?.filter((id) => !caller.session || id !== caller.memberId) ?? null;
     const alone = (who: readonly MemberId[] | null) => new Set(who).size === 1;
     /** What an approver of the other part can give, so nobody of another share is asked. */
     const lent = alone(people(needs))
@@ -1499,9 +1502,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               )
             );
           };
-          /** This request knows no login, so a share that also needs a passkey keeps the request from before. */
+          /** Only a login can verify in a request, for a share that also needs a passkey. */
           const asksOne = async () => {
-            const alone = ruleWith(false);
+            const plain = ruleWith(false);
+            const alone = plain.verdict === "refuse" && caller.session ? ruleWith(true) : plain;
             return (
               ruleWith(caller.passkey ?? false).verdict !== "run" &&
               alone.verdict === "ask" &&
@@ -1534,10 +1538,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let together = false;
           /** Whom it asks alone, and where the app goes then. null: the shares ask several, or nobody can give it. */
           const sole = (requests: DeployRequests) => {
-            const verdict = (need: Requirement) =>
-              runs(graph, { memberId: caller.memberId }, need, now).verdict;
+            const { memberId, session } = caller;
+            const verdict = (need: Requirement) => {
+              const plain = runs(graph, { memberId }, need, now).verdict;
+              return plain === "refuse" && session
+                ? runs(graph, { memberId, passkey: true }, need, now).verdict
+                : plain;
+            };
+            // Whoever calls stands there if they have to verify.
             const names = (needs: readonly Requirement[]) => [
-              ...new Set(needs.length > 0 ? requests.readers(caller.memberId, needs) : []),
+              ...new Set(
+                needs.length > 0
+                  ? requests.readers(memberId, needs, session)?.filter((id) => !session || id !== memberId)
+                  : [],
+              ),
             ];
             // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
             const kept = requests.askedPlace(caller.memberId, cardId);
@@ -1581,7 +1595,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // Nobody can give it, so the refusal names the machine where the caller may start nothing alone.
             const stuck = places.find((id) => runsThere(id).some((need) => verdict(need) === "refuse"));
             if (options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
-            return requests.asksOne(caller.memberId, options, !together);
+            return requests.asksOne(caller.memberId, options, !together, session);
           };
           const one = several && (await asksOne()) ? sole(several) : null;
           const combined =
@@ -1712,8 +1726,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const covered = (need: Requirement) => {
               const { verdict } = runs(graph, { memberId: caller.memberId }, need, now);
               if (verdict === "run") return true;
-              const readers = combined.readers(caller.memberId, [need]);
-              return !!readers?.length && !readers.includes(caller.memberId);
+              const readers = combined.readers(caller.memberId, [need], caller.session);
+              return !!readers?.length && (!!caller.session || !readers.includes(caller.memberId));
             };
             /** The people who must say yes to the rest can lend what the caller lacks. */
             const mayGive = (needs: readonly Requirement[]) =>
@@ -1751,6 +1765,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
               if (missing.length > 0) throw lacks(missing);
+              // Each part has somebody, and nobody can say yes to all of it.
+              if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
+                throw new PluginError("refused", refusalSentence({ reason: "approvals-missing" }));
               return { placeId, requirements, lent, may, instead: undefined };
             };
             const { placeId, requirements, lent, may, instead } = one
