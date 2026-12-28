@@ -253,6 +253,11 @@ class Authority implements RequestAuthority {
     // Requests also previews a synthetic reservation before it has collected answer proof.
     return plan.evaluate(reservations(plan, review), answerProofsForEligibility).verdict !== "refuse";
   }
+  takenBack(review: Review, { leaf, holder, at = 0, action }: Answer) {
+    // Any other yes stands until its request ends.
+    if (action !== "approve" || !this.plan(review).approversProve) return false;
+    return holder !== undefined && holder === this.s.holder(leaf) && !this.s.standsSince(leaf, at);
+  }
   valid(review: Review, row: Row, answer: Answer) {
     const plan = this.plan(review);
     if (plan.actor(answer.leaf as MemberId)?.principal !== answer.principal) return false;

@@ -26,6 +26,7 @@ import {
   type PolicyDecision,
   type PolicyGrant,
   type SignedCheckRow,
+  type VerificationRow,
   type VerificationSettings,
   type WireId,
   type Requirement as PolicyRequirement,
@@ -71,6 +72,8 @@ export type Operation = {
   requestedWire?: PolicyGrant | undefined;
   /** `PolicyCall.approversGive` */
   approversGive?: true;
+  /** `PolicyCall.approversProve` */
+  approversProve?: VerificationRow | undefined;
   /** `PolicyCall.alone` */
   alone?: boolean;
   /** `PolicyCall.cannotVerify` */
@@ -103,6 +106,8 @@ export type Instead = {
     { readonly who: MemberId | null; readonly needs: readonly PolicyRequirement[] } | undefined;
   /** Its caller has a login that can verify, so their shares with a passkey count as the others do. */
   readonly verifies?: true;
+  /** The caller could do it alone, and a person has to say yes. So no share of theirs counts here. */
+  readonly only?: true;
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
@@ -222,6 +227,15 @@ export function index(source: Source, trustVersion: string) {
         .map(({ who }) => who),
     ),
   ];
+  /** Every share but those that the caller has. What a group has with the caller in it stays for its other people. */
+  const othersOf = (caller: MemberId) =>
+    input.wires.flatMap((wire) => {
+      const leaves = leavesOf(graph, wire.who);
+      if (!leaves.has(caller)) return [wire];
+      return [...leaves]
+        .filter((leaf) => leaf !== caller)
+        .map((leaf) => ({ ...wire, id: `${wire.id}:${leaf}` as WireId, who: leaf }));
+    });
   /**
    * How the caller has to verify, by their own shares for these needs. An owner takes the place of whom these shares ask,
    * and never of this. It is read anew at each look, so a share that changes meanwhile ends the request.
@@ -297,7 +311,10 @@ export function index(source: Source, trustVersion: string) {
       endsAt: null,
       requirements: unionRequirements([...proofs, { kind: "approval" as const, memberId: who, self }]),
     }));
-    return buildWirePolicy({ ...input, wires: [...input.wires, ...wires] }, settings);
+    return buildWirePolicy(
+      { ...input, wires: [...(instead.only ? othersOf(caller) : input.wires), ...wires] },
+      settings,
+    );
   }
   /** `answers`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
   function plan(
@@ -321,6 +338,7 @@ export function index(source: Source, trustVersion: string) {
       caller,
       requirements: spec.requirements,
       alone: operation.alone,
+      approversProve: operation.approversProve,
       cannotVerify: operation.cannotVerify,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
@@ -412,6 +430,7 @@ export function index(source: Source, trustVersion: string) {
       checks,
       eligible,
       assurance,
+      ...(operation.approversProve ? [operation.approversProve] : []),
     ]);
     function label(row: WireRequirement) {
       // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".
@@ -454,7 +473,19 @@ export function index(source: Source, trustVersion: string) {
       const result = rule.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
       return result.verdict !== "refuse" && result.deniers.get(member)?.includes(denier) === true;
     };
-    return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
+    const { approversProve } = operation;
+    return {
+      ask,
+      requirements,
+      decision,
+      rows,
+      approversProve,
+      evaluate,
+      canDeny,
+      providers,
+      actor,
+      settings,
+    };
   }
   /**
    * Who may answer a request of this caller, and so reads it. null: no share of the caller covers the call. Whoever
@@ -470,10 +501,12 @@ export function index(source: Source, trustVersion: string) {
     /** Somebody whom no share names for all of it (`asIf`). */
     instead?: Instead,
     cannotVerify?: boolean,
+    /** `PolicyCall.approversProve` */
+    approversProve?: VerificationRow,
   ) {
     const rule = instead ? asIf("", { caller, instead, needs: requirements }, now) : policy;
     if (!rule) return null;
-    const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify);
+    const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify, approversProve);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -490,6 +523,7 @@ export function index(source: Source, trustVersion: string) {
     gives?: PolicyGrant,
     rule: Pick<typeof policy, "evaluate"> = policy,
     cannotVerify?: boolean,
+    approversProve?: VerificationRow,
   ) {
     const probe: Locator = {
       id: "",
@@ -509,6 +543,7 @@ export function index(source: Source, trustVersion: string) {
       requirements,
       gains,
       cannotVerify,
+      approversProve,
       ...(gives ? { requestedWire: gives, approversGive: true } : {}),
       verified: no,
       answerVerified: no,

@@ -196,7 +196,7 @@ import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
 import type { SiteBlocks } from "../plugins/site-visitors.ts";
 import { block, blockedVisitors, forgetBlocks, isBlocked, unblock } from "./visitors.ts";
-import { SiteGoBacks, lastChange, timeout, type GoBackRecord } from "./site-go-back.ts";
+import { SiteGoBacks, lastChange, noEarlierTimes, timeout, type GoBackRecord } from "./site-go-back.ts";
 import {
   claimSitePurge,
   deletedSites,
@@ -366,7 +366,6 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   type OpButtonConfig,
   activeConfigOf,
-  hasActiveFeatures,
   hasSiteSockets,
   cronPayload,
   envelopeOf,
@@ -5207,12 +5206,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected siteTime(): SiteTime {
     return {
       unable: (cardId) => {
-        const card = store.getCard(this.ctx.storage.sql, cardId);
-        if (card === null || workloadDriver(card) !== "site") return "Only a Site can go back in time.";
-        if (card.placeId !== PLACE_EDGE_ID)
-          return "This app keeps its data on a machine. kitshn has no earlier times of it.";
-        return hasActiveFeatures(activeConfigOf(card)) ? null : "This Site keeps no data.";
+        return noEarlierTimes(store.getCard(this.ctx.storage.sql, cardId));
       },
+      goesOn: (cardId, change, memberId) => this.goBacks.goesOn(cardId, change, memberId),
       closed: (cardId) => this.goBacks.closed(cardId),
       problem: (cardId, change, now) => this.goBacks.problem(cardId, change, now),
       last: (cardId, now) => {

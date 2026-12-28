@@ -472,6 +472,8 @@ interface OpBase<I extends Schema.Top> {
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
+  /** The answer while exactly this call of the same Member goes on. Then it starts nothing, and nobody is asked again. */
+  already?(input: I["Type"], memberId: MemberId): O["Type"] | null;
   readonly mode: "call";
   readonly output: O;
   run(context: OpContext, input: I["Type"]): Promise<O["Type"]>;

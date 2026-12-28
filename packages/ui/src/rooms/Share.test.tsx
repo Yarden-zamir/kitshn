@@ -745,7 +745,7 @@ it("says what a share allows before anyone saves requirements that only combined
   // The share of bob gives no control, and everything below that works.
   expect(limit()).toBeUndefined();
   await click("CTRL");
-  expect(limit()).toMatch(/going back in time/);
+  expect(limit()).toMatch(/the live logs of a Worker/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
   await click("Back");

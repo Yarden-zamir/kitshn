@@ -179,6 +179,21 @@ export class Sessions {
       throw error;
     }
   }
+  /** Whether what this person did then still counts: nobody signed everything out since, and it is the same person. */
+  standsSince(member: string, at: number): boolean {
+    const [row] = this.sql
+      .exec<{ email: string }>(
+        "SELECT external_id AS email FROM members WHERE id=? AND verifier='person'",
+        member,
+      )
+      .toArray();
+    try {
+      return !!row && this.subject(row.email, at).member === member;
+    } catch (error) {
+      if (error instanceof Refused) return false;
+      throw error;
+    }
+  }
   signedOut(hash: string) {
     return this.sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", hash).toArray().length !== 0;
   }

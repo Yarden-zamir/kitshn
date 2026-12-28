@@ -190,6 +190,8 @@ export const RequestView = Schema.Struct({
       nonce: Schema.NullOr(Schema.String),
       /** This approval leaves out the shares, so the new app gets none, whatever the others chose. */
       without: Schema.optionalKey(Schema.Literal("shares")),
+      /** Somebody said yes here, and then everybody was signed out. So it does not count, and they can say it again. */
+      again: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
 });

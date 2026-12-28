@@ -10,6 +10,7 @@ import {
   deployOperations,
   canonicalJson,
   cardTarget,
+  DEFAULT_VERIFICATION_METHODS,
   evaluateRule,
   leavesOf,
   targetKey,
@@ -81,6 +82,8 @@ import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { connectedAgain, keepReason } from "./same-computer.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { clientStands } from "./client-grants.ts";
+import { timeRests } from "./site-go-back.ts";
+import { timeChangeOf } from "../plugins/site-time.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { resolveRunOn } from "./placement.ts";
@@ -138,6 +141,12 @@ type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
   readonly gaps: readonly Requirement[];
+};
+/** For what can take data away for good, each approver verifies, and at the moment of their yes. */
+const PROVES = {
+  kind: "verification" as const,
+  methods: [...DEFAULT_VERIFICATION_METHODS],
+  maxAgeMs: ACCESS_WINDOW_MS,
 };
 const sameNeed = (a: Requirement, b: Requirement) => canonicalJson(a) === canonicalJson(b);
 /** What a deploy replaces. An app that does not exist yet has one state. */
@@ -368,6 +377,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && spec.client && !clientStands(s.sql, graph, spec.client.id, s.now())) return null;
       // It deletes files, and another version is live now.
       if (!app && versionChanged(s.sql, spec)) return null;
+      const { time } = projection.review;
+      if (!started && time) {
+        const { targetId } = spec.requirements[0]!;
+        if (timeRests(s.sql, targetId as CardId, time.change, s.now()) !== time.rests) return null;
+      }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
       if (!started && instead && op === MAKES_APP) {
@@ -387,6 +401,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
         const ask = (needs: readonly Requirement[]) => (find(needs) ?? []).filter((id) => id !== caller);
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
+      } else if (!started && instead?.only) {
+        // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
+        if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
@@ -409,6 +426,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
             : {}),
         completion: "retry",
         ...(projection.window ? { alone: true } : {}),
+        ...(time ? { approversProve: PROVES } : {}),
         revision: "one-description",
         lent,
         readers,
@@ -470,6 +488,8 @@ export type SeveralCall = Describing & {
   readonly restartsRun?: true;
   /** `Projection.recipe` */
   readonly recipe?: RecipePart | undefined;
+  /** The caller could do it alone, and a person has to say yes: one owner. */
+  readonly asksOwner?: true | undefined;
   /** Several people cannot approve it. */
   readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
@@ -607,14 +627,25 @@ export function gateSeveral(
   // Also where the caller holds it: the approvers give it.
   if (call.wireChange) call = { ...call, requestedWire: call.wireChange };
   const gives = requestedGrant(call);
+  const change = timeChangeOf(op, call.typed);
   /** A call without a login cannot verify, so it looks first at the shares that need no passkey. */
   const ask: typeof maintenance.readers = (who, needs, at, gains, given, owner) =>
-    maintenance.readers(who, needs, at, gains, given, owner, !hooks.login);
+    maintenance.readers(who, needs, at, gains, given, owner, !hooks.login, change ? PROVES : undefined);
   const people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
   let { readers } = people;
   let instead: Instead | undefined = deploys?.instead;
-  // One owner is enough, where no single person of the shares can give it.
-  if (gives && call.ownerInstead && people.asks === "an owner") {
+  if (call.asksOwner) {
+    instead = maintenance
+      .owners(s.now())
+      .map((who) => ({ who, only: true as const }))
+      .find(
+        (owner) =>
+          ask(caller.memberId, call.requirements, s.now(), undefined, undefined, owner)?.length === 1,
+      );
+    if (!instead) throw refused({ reason: "approvals-missing" });
+    readers = [instead.who];
+    // One owner is enough, where no single person of the shares can give it.
+  } else if (gives && call.ownerInstead && people.asks === "an owner") {
     instead =
       people.named ??
       maintenance
@@ -703,6 +734,9 @@ export function gateSeveral(
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };
+  const rests = change && timeRests(sql, call.requirements[0]!.targetId as CardId, change, s.now());
+  // `oneTimeReview` said already why it cannot run. Without this, nobody would have to verify for the request.
+  if (change && rests === null) throw refused({ reason: "interrupted" });
   const starts = call.run ?? call.starts;
   const lent = deploys?.lent ?? call.lent;
   const project = (finished?: Graph): Projection => ({
@@ -716,6 +750,7 @@ export function gateSeveral(
       ...(lent ? { lent } : {}),
       ...(instead ? { instead } : {}),
       ...(deploys?.place ? { place: deploys.place } : {}),
+      ...(change && rests ? { time: { change, rests } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(starts

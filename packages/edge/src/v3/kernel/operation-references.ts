@@ -7,6 +7,7 @@ import type { Identity, Instead } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
+import type { TimeChange } from "../plugins/site-time.ts";
 import type { StandingEnd } from "./standing.ts";
 
 type LocalName = (typeof mapOperations)[number];
@@ -29,6 +30,8 @@ export interface Described {
   place?: CardId;
   /** Whom it asks as if a share said so (`asIf` in requests/planning.ts). */
   instead?: Instead | undefined;
+  /** It changes the time of a Site: `timeRests` as the page was written. Each approver verifies for it. */
+  time?: { readonly change: TimeChange; readonly rests: string };
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {

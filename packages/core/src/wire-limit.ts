@@ -34,11 +34,6 @@ export const NOT_ASKED: readonly {
     why: "only an owner decides that",
     ops: ops("identity.set copies.* routes.configure"),
   },
-  {
-    what: "going back in time with the data of a Site",
-    why: "a person confirms it with a passkey on the spot",
-    ops: ops("site.go_back site.undo_go_back"),
-  },
 ];
 
 /** Whoever can hold a share asks for these with `card.look`, for an hour. Nobody else can ask for them. */

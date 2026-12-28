@@ -521,7 +521,7 @@ describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
     for (const [op, input] of [
-      ["site.go_back", { cardId, to: "2026-12-01T10:00:00Z" }],
+      ["deploy.preview_remove", { cardId, pr: 7 }],
       ["site.deliveries", { cardId }],
     ] as const) {
       const { what, why } = notAsked(op)!;
