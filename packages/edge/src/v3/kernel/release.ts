@@ -101,7 +101,6 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { type DeployRequests, lender, lends } from "./operation-requests.ts";
 import { askState, replacedBy } from "./ask-state.ts";
-import { keepsItsAddress } from "./preview-address.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
@@ -115,6 +114,7 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import {
   askableVerdict,
   cardLabel,
