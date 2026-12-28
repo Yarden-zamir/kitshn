@@ -92,6 +92,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcScopedRef?: string;
   /** K-110: `iat` of a person's Access token, in seconds; 0 when the token has none. */
   readonly issuedAt?: number;
+  /** The digest of a person's Access token: the name of this one login. A login that signed out acts as no one. */
+  readonly login?: string;
 };
 
 /** Returns null for a request that carries no valid credential of this verifier. */

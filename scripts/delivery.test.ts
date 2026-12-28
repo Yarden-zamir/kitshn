@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -133,6 +134,16 @@ function workflow(name: string) {
     >;
   };
 }
+test("each action is one commit, with its version beside it for Dependabot", () => {
+  const folder = join(root, ".github/workflows");
+  for (const file of readdirSync(folder)) {
+    const uses = readFileSync(join(folder, file), "utf8")
+      .split("\n")
+      .flatMap((line) => /^\s*(?:- )?uses: (?!\.\/)(.+)$/.exec(line)?.[1] ?? []);
+    for (const action of uses) expect(action, file).toMatch(/^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+  }
+});
+
 test("the reusable workflow forwards one app as one argument and rejects invalid selectors", () => {
   const reusable = workflow("kitshn-deploy");
   expect(reusable.on.workflow_call).toMatchObject({ inputs: { app: { type: "string", default: "*" } } });
@@ -164,7 +175,7 @@ test("the reusable workflow caches npm only on request, with a root lockfile, ou
   expect(reusable.on.workflow_call).toMatchObject({
     inputs: { "npm-cache": { type: "boolean", default: false } },
   });
-  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses === "actions/setup-node@v7")!;
+  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses?.startsWith("actions/setup-node@"))!;
   expect(setup.with?.["node-version"]).toBe(24);
   expect(setup.with?.["package-manager-cache"]).toBeUndefined();
   const condition =
@@ -1418,6 +1429,29 @@ test("the deployment and the rolling release use the verified immutable files ev
         expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
     });
   }
+});
+
+test("a release that stopped in the middle of its upload is made anew, and a published one never", () => {
+  for (const draft of [true, false])
+    sandbox(
+      `echo "$*" >> "$WORK/calls"
+      case "$*" in
+        "release view "*" --json isDraft --jq .isDraft") [[ -e "$WORK/deleted" ]] || echo ${draft} ;;
+        "release view "*) [[ ! -e "$WORK/deleted" ]] ;;
+        "release delete "*) touch "$WORK/deleted" ;;
+        "release download "*) mkdir "$5"; cp "$WORK"/release/* "$5/" ;;
+        "api "*) echo "$TAG_SHA" ;;
+      esac`,
+      (dir) => {
+        bundle(join(dir, "release"), "fixture");
+        attest(dir, join(dir, "release"));
+        const result = shell(dir, ["-c", publishStep.run!], { ...deliveryEnv, WORK: dir, TAG_SHA: sha });
+        expect(result.status, result.output).toBe(0);
+        const tag = "edge-" + sha.slice(0, 12);
+        expect(result.calls.includes(`release delete ${tag} --yes`)).toBe(draft);
+        expect(result.calls.includes(`release create ${tag} `)).toBe(draft);
+      },
+    );
 });
 
 test("an invalid immutable release stops before the deployment and before any rolling change", () => {

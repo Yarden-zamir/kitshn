@@ -3,6 +3,7 @@
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import { accessClaims } from "../access-token.ts";
 import type { Plugin, VerifiedIdentity } from "./contract.ts";
+import { digest } from "../identity/session.ts";
 import { ACCESS_JWT_HEADER, bestLogin, contentTokens, type ContentLogin } from "../shared/content-login.ts";
 
 export { ACCESS_JWT_HEADER, contentTokens, type ContentLogin };
@@ -49,6 +50,7 @@ export async function verifyAccess(
       passkeyApp,
       preview: false,
       issuedAt: payload.iat ?? 0,
+      login: digest(token),
     };
   if (clientId !== "") return { verifier: "token", externalId: clientId, passkeyApp: false, preview: false };
   return null;

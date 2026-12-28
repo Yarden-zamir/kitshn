@@ -117,6 +117,8 @@ export const ForwardedCaller = Schema.Struct({
   oidcScopedRef: Schema.optionalKey(Schema.String),
   /** K-110: `iat` of a person's Access token, in seconds. A token from before the last sign-out acts as no one. */
   issuedAt: Schema.optionalKey(Schema.Number),
+  /** The digest of that token. A login that signed out acts as no one, before its token ends too. */
+  login: Schema.optionalKey(Schema.String),
 });
 
 /** Packs a verified Worker identity into the `ForwardedCaller` header/RPC shape for the Durable Object. */
@@ -139,6 +141,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     ...(identity.oidcScopedRef === undefined ? {} : { oidcScopedRef: identity.oidcScopedRef }),
     ...(identity.oidcRef === undefined ? {} : { oidcRef: identity.oidcRef }),
     ...(identity.issuedAt === undefined ? {} : { issuedAt: identity.issuedAt }),
+    ...(identity.login === undefined ? {} : { login: identity.login }),
   };
 }
 

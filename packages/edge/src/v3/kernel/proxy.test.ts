@@ -41,6 +41,13 @@ describe("a proxy config", () => {
     expect(normalizeBaseUrl("https://kit.example.com/x", ["kit.example.com"])).toHaveProperty("problem");
     expect(normalizeBaseUrl("https://private.example.com/x", [], ["example.com"])).toHaveProperty("problem");
     expect(normalizeBaseUrl("https://example.com/x", [], ["example.com"])).toHaveProperty("problem");
+    // A dot at the end is another spelling of the same name.
+    for (const host of ["private.example.com.", "example.com.", "kit.example.com."])
+      expect(
+        normalizeBaseUrl(`https://${host}/x`, ["kit.example.com"], ["example.com"]),
+        host,
+      ).toHaveProperty("problem");
+    expect(normalizeBaseUrl("https://api.example.org./x", [], ["example.com"])).toHaveProperty("url");
   });
 
   it("takes a secret-store key and fixed headers that are no secret", () => {

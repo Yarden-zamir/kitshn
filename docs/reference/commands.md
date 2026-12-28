@@ -27,6 +27,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
 | [`publish`](#publish-npm-and-daemon) | npm and daemon | Makes a page of a file or folder, or a new version of it. Changes no access. | Open the printed address. Check who can open it and which files it left out. | Up to 500 files. No headers, navigation fallback or Active Site. |
 | [`address`](#address-npm-and-daemon) | npm and daemon | Replaces the main address of a page. The old one stops answering at once. Changes no access and no file. | Open the printed address. It can still connect for a minute, and the command says so. | Pages only. The address of an app from a recipe changes in its recipe. |
+| [`limits`](#limits-npm-and-daemon) | npm and daemon | Shows how much visitors can write to a Site. With a flag it changes that and keeps the other settings. | Read the three printed values, or `visitorLimits` in `kitshn show <site> --json`. | The next deploy of a recipe sets the values of the recipe again. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a local port. A public share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | Ports only. Use publish for files. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
 | [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
@@ -409,6 +410,23 @@ kitshn address <page|address> <hostname> [--json]
 ~~~text
 kitshn address report trip.example.com
 kitshn address old.example.com new.example.com
+~~~
+
+### `limits` (npm and daemon)
+
+~~~text
+kitshn limits <site|address> [--per-minute <n>] [--per-day <n>] [--per-visitor <n>] [--json]
+~~~
+
+**Flags**  `--per-minute <n>`, `--per-day <n>`, `--per-visitor <n>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn limits board
+kitshn limits board --per-day 10000 --per-visitor off
 ~~~
 
 ### `share` (npm and daemon)

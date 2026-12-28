@@ -38,7 +38,7 @@ jobs:
         run: '[[ -z "$PR" || "$PR" =~ ^[1-9][0-9]*$ ]]'
       # Resolve a provider PR only here. For merge groups github.sha is the combined revision.
       - id: source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
@@ -63,19 +63,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - &checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - &pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - &node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
       - &bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
           # A build of a pull request, started by hand, writes to the same cache.
@@ -141,7 +141,7 @@ jobs:
           COMPARE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.force && !inputs.pr }}
         run: node scripts/release.ts plan
       - id: worker
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-edge-${{ github.run_attempt }}
           path: |
@@ -262,22 +262,22 @@ jobs:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
           no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-daemon-${{ env.PLATFORM }}-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -306,7 +306,7 @@ jobs:
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
@@ -347,7 +347,7 @@ jobs:
           gzip -t "$out"
       - id: upload
         if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-windows-kitshn-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -374,7 +374,7 @@ jobs:
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Keep LF endings for the shared shell script and .bun-version on Git for Windows.
         env:
           GIT_CONFIG_COUNT: "1"
@@ -383,19 +383,19 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
           no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
       - id: upload
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-windows-actions-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -421,17 +421,17 @@ jobs:
     outputs:
       release: ${{ steps.assets.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
           no-cache: true
@@ -442,7 +442,7 @@ jobs:
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.worker || 'missing' }}
           merge-multiple: true
@@ -486,14 +486,14 @@ jobs:
             grep -Fxq "$sum" SHA256SUMS
           done
       # Download the winning Windows daemon by exact artifact ID so a partial upload never conflicts and reruns stay pinned.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.rebuild == 'true'
         with:
           artifact-ids: ${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/windows
       # Each matrix platform keeps its attempt in its name so a rerun of failed jobs picks the newest build of each platform.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.rebuild == 'true'
         with:
           pattern: kitshn-daemon-*
@@ -591,7 +591,7 @@ jobs:
           chmod +x packages/daemon/dist/v3/kitshn-linux-x64
       - run: node scripts/check-app-skill-package.ts
       - id: assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-release-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/
@@ -614,7 +614,7 @@ jobs:
     outputs:
       worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
@@ -670,6 +670,10 @@ jobs:
             actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
             test "$actual" = "$KITSHN_SHA"
           }
+          # `gh` uploads into a draft and publishes last. A job that somebody or GitHub stopped meanwhile leaves the draft.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
               --title "$title" --notes "$notes"
@@ -689,7 +693,7 @@ jobs:
           cp kitshn-edge.tar.gz ../kitshn-edge.tar.gz
       - id: worker
         if: ${{ !inputs.pr }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-published-worker-${{ github.run_attempt }}
           path: kitshn-edge.tar.gz
@@ -707,11 +711,11 @@ jobs:
       name: kitshn-edge
       url: ${{ vars.KITSHN_HOST && format('https://{0}', vars.KITSHN_HOST) || '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.publish.outputs.worker || 'missing' }}
           merge-multiple: true
