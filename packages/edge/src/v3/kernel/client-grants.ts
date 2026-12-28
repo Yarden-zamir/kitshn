@@ -52,6 +52,8 @@ type Connection = {
   entryPlaceId: CardId;
   expiresAt: number;
   state: "pending" | "waiting" | "approved" | "denied" | "revoked";
+  /** Who ended it on the page of this connection or through the app. */
+  endedBy?: OpOutput<"client.review">["endedBy"];
   askId: AskId | null;
   selection: null | {
     memberId: MemberId;
@@ -288,6 +290,22 @@ function closedAs(sql: SqlStorage, id: string): "denied" | "expired" | null {
     .toArray();
   if (!row) return "expired";
   return row.closed === null ? null : ["denied", "cancelled"].includes(row.closed) ? "denied" : "expired";
+}
+
+/** Who ended a denied request. Its page tells nobody else's name, so somebody else is just missing here. */
+function endedBy(sql: SqlStorage, c: Connection): Connection["endedBy"] {
+  if (c.endedBy || !c.askId) return c.endedBy;
+  const ask = store.getAsk(sql, c.askId);
+  // Only its caller can end one without an answer.
+  if (ask) return ask.state === "denied" && decodeSpec(ask.spec).answer === null ? "you" : undefined;
+  const [row] = sql
+    .exec<{ by: string | null }>(
+      `SELECT json_extract(r.projection,'$.takenBackBy') AS by FROM request_parents p
+       JOIN request_operation_refs r ON r.parent=p.id WHERE p.id=? AND p.closed='cancelled'`,
+      c.askId,
+    )
+    .toArray();
+  return row?.by === c.request.initiatorId ? "you" : undefined;
 }
 
 // The graph identity changes on Wire and Member writes. Only approved connections can enter the lease.
@@ -706,6 +724,8 @@ function disconnect(
   if (c.state === "denied" || c.state === "revoked") return { result, events: [] };
   if (c.state !== "approved" || !selected) {
     if (cardId !== null) throw refused("Cancel the entire pending request.");
+    // Somebody else can have said no a moment before.
+    const denied = stateOf(sql, graph, c, now) === "denied";
     const ask = c.askId && store.getAsk(sql, c.askId);
     if (c.askId && !ask && closedAs(sql, c.askId) === null) plugins.combined?.()?.end(c.askId);
     const events: OpOutcome["events"] =
@@ -717,6 +737,7 @@ function disconnect(
             },
           ]
         : [];
+    if (!denied) c.endedBy = caller.plugin ? "app" : "you";
     c.state = "denied";
     save(sql, c);
     return { result, events };
@@ -820,6 +841,7 @@ export function clientOperation(
     };
     return { result: { ok: true, data }, events: [] };
   }
+  const by = state === "denied" ? endedBy(sql, c) : undefined;
   const data: OpOutput<"client.review"> = {
     ...selection,
     connectionId: id,
@@ -832,7 +854,8 @@ export function clientOperation(
     expiresAt: c.expiresAt,
     askId: c.askId,
     paused,
-    returnUrl: c.expiresAt > now ? callback(sql, graph, c) : null,
+    returnUrl: c.expiresAt > now && by !== "app" ? callback(sql, graph, c) : null,
+    ...(by && { endedBy: by }),
   };
   return { result: { ok: true, data }, events: [] };
 }

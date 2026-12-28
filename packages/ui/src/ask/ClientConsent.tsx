@@ -39,8 +39,15 @@ const titles = {
 };
 const date = (time: number) => new Date(time).toLocaleString();
 
+const titleOf = ({ state, endedBy }: Review) =>
+  state !== "denied" || !endedBy
+    ? titles[state]
+    : { you: "You cancelled this request", app: "The app stopped waiting" }[endedBy];
+
+const isOpen = ({ state }: Review) => state === "pending" || state === "waiting";
+/** Only once the request ended: the app would send the browser back to an open one. */
 function returnAddress(review: Review) {
-  if (review.state !== "approved" || !review.returnUrl || review.paused) return null;
+  if (isOpen(review) || !review.returnUrl || review.paused) return null;
   const url = URL.parse(review.returnUrl, location.origin);
   return url && (url.protocol === "https:" || (url.protocol === "http:" && url.origin === location.origin))
     ? url.href
@@ -78,10 +85,10 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
       if (!(await changeAccess(current, action, resumed))) return;
       const next = await reviewAccess(connectionId);
       setReview(next);
-      if (action.kind === "grant") {
-        if (next.state === "pending") setError("Kitshn has not confirmed the grant. Check access again.");
-        else returnToEntry(next);
-      }
+      if (action.kind === "grant" && next.state === "pending")
+        setError("Kitshn has not confirmed the grant. Check access again.");
+      // To revoke access is management, and the app waits for nothing then.
+      else if (isOpen(current)) returnToEntry(next);
     } catch (e) {
       setError("Could not confirm the change. " + message(e));
     } finally {
@@ -106,7 +113,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
     return () => controller.abort();
   }, [connectionId]);
 
-  // Only an active wait or the user's grant can continue to the app. A later visit stays on management.
+  // Only the page of an open request goes back to the app, once it ended. A later visit stays here.
   const waiting = review?.state === "waiting";
   const waits = review && !busy && !error && (waiting || review.state === "pending");
   useReadAgain(review, waits ? (waiting ? 3000 : untilOver(review)) : null, async (signal) => {
@@ -125,7 +132,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
   };
   const disabled = busy || !!error;
   return (
-    <AppPage title={review ? titles[review.state] : null} busy={busy} error={error}>
+    <AppPage title={review ? titleOf(review) : null} busy={busy} error={error}>
       {review && (
         <>
           <AppFacts facts={factsOf(review)} />
@@ -319,7 +326,14 @@ function Outcome({
   revoke: (id: RevokeCard) => void;
 }) {
   const { state, op, cardIds, endsAt, expiresAt } = review;
-  if (state === "denied" || state === "expired") return <p>Start a new request in the app to try again.</p>;
+  if (state === "denied") return <p>Start a new request in the app to try again.</p>;
+  if (state === "expired")
+    return (
+      <p>
+        {expiresAt <= Date.now() ? "Its time is over." : "Something that it needs changed."} Start the sign-in
+        in the app again.
+      </p>
+    );
   if (state === "revoked") return <p>Kitshn withdrew this grant. Work that already started can continue.</p>;
   const mode = review.modes.find((m) => m.op === op);
   return (

@@ -1,7 +1,7 @@
 // An app on a machine asks for a connection (`client.propose`), and people approve it. T3 Code reads `client.status`
 // (`apps/server/src/fork/kitshn/KitshnMcp.ts`): these words and fields are its contract, and any other word is an error there.
 import { describe, expect, vi } from "vitest";
-import { getCard, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
+import { deletePluginKv, getCard, putCard, putMember, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -59,6 +59,12 @@ const begin = async (f: Fixture, requirements: readonly object[]) => {
     },
     askId: async () =>
       (await f.op("kim", "client.review", { connectionId: ref.connectionId })).data.askId as string,
+    /** What the page of the person who asked reads about the end. */
+    end: async () => {
+      const { data } = await f.op("kim", "client.review", { connectionId: ref.connectionId });
+      return [data.state, data.endedBy, data.returnUrl];
+    },
+    back: "https://studio.example.com/continue?connectionId=" + ref.connectionId,
     status: async () => {
       const { data } = await plugin(f, "client.status", ref);
       expect(WORDS).toContain(data.state);
@@ -169,6 +175,79 @@ describe("one approver", () => {
     });
 });
 
+describe.each([
+  ["combined approvals", true],
+  ["one approver for each request", false],
+] as const)("who ended it, with %s", (_, enabled) => {
+  const asked = async (f: Fixture) => {
+    f.flags.enabled = enabled;
+    const app = await begin(f, [approval("owner")]);
+    await app.grant();
+    return app;
+  };
+  const denied = async (app: Awaited<ReturnType<typeof begin>>) => {
+    const status = await app.status();
+    expect(status).toMatchObject({ state: "denied", ...NOTHING });
+    // The app tells it apart in no way.
+    expect(status).not.toHaveProperty("endedBy");
+    expect(app.grants()).toEqual([]);
+  };
+  const cancel = (f: Fixture, app: Awaited<ReturnType<typeof begin>>) =>
+    f.op("kim", "client.revoke", { connectionId: app.ref.connectionId, cardId: null });
+  scenario("the approver says no, and a cancellation after that changes nothing", async (f) => {
+    const app = await asked(f);
+    await f.op("owner", "ask.answer", { askId: await app.askId(), answer: "deny" });
+    expect(await app.end()).toEqual(["denied", undefined, app.back]);
+    expect(await cancel(f, app)).toMatchObject({ ok: true });
+    expect(await app.end()).toEqual(["denied", undefined, app.back]);
+    await denied(app);
+  });
+  scenario("the person cancels on the page of the connection, also twice", async (f) => {
+    const app = await asked(f);
+    expect(await cancel(f, app)).toMatchObject({ ok: true });
+    expect(await cancel(f, app)).toMatchObject({ ok: true });
+    expect(await app.end()).toEqual(["denied", "you", app.back]);
+    await denied(app);
+  });
+  scenario("the person cancels in their list of requests", async (f) => {
+    const app = await asked(f);
+    expect(await f.op("kim", "ask.cancel", { askId: await app.askId() })).toMatchObject({ ok: true });
+    expect(await app.end()).toEqual(["denied", "you", app.back]);
+    await denied(app);
+  });
+  scenario("the person says no before they ask anybody", async (f) => {
+    f.flags.enabled = enabled;
+    const app = await begin(f, [approval("owner")]);
+    expect(await cancel(f, app)).toMatchObject({ ok: true });
+    expect(await app.end()).toEqual(["denied", "you", app.back]);
+    await denied(app);
+  });
+  scenario("the app gives up, so nothing leads back to it", async (f) => {
+    const app = await asked(f);
+    await plugin(f, "client.disconnect", app.ref);
+    expect(await app.end()).toEqual(["denied", "app", null]);
+    await denied(app);
+  });
+  scenario("nothing leads back after its time", async (f) => {
+    const late = await asked(f);
+    await cancel(f, late);
+    f.advance(11 * 60_000);
+    expect(await late.end()).toEqual(["denied", "you", null]);
+  });
+  scenario("nothing leads back to an address that the app no longer has", async (f) => {
+    const app = await asked(f);
+    await cancel(f, app);
+    deletePluginKv(f.sql, DAEMON_EXPOSURES_KIND, "box/studio");
+    f.changed();
+    expect(await app.end()).toEqual(["denied", "you", null]);
+  });
+});
+
+scenario("a request that nobody can approve for them still ends with their no", async (f) => {
+  const app = await begin(f, TWO);
+  await f.op("kim", "client.revoke", { connectionId: app.ref.connectionId, cardId: null });
+  expect(await app.end()).toEqual(["denied", "you", app.back]);
+});
 scenario("a share that needs several approvals reaches no connection, and nobody is asked", async (f) => {
   const app = await begin(f, TWO);
   const { targets } = (await f.op("kim", "client.review", { connectionId: app.ref.connectionId })).data;
