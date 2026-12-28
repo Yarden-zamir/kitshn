@@ -1410,7 +1410,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
           const edge = onEdgeFirst && input.driver === "site";
-          const newDomains = lan ? [] : ((await config.domains?.missing(input.hostnames)) ?? []);
+          const newDomains = lan
+            ? []
+            : ((await config.domains?.missing(input.hostnames, caller.memberId)) ?? []);
           const adds = newDomains.map(({ name }) => name);
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate

@@ -768,6 +768,35 @@ describe("kitshn deploy", () => {
     expect(op("deploy.ensure_card")!.input).toMatchObject({ buttons: true, commands: ["Sync now"] });
   });
 
+  it("adds the domain of a new address and goes on, and says which domain an app brought", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"], hostname: "web.garden.example" }) });',
+    });
+    let added = false;
+    const what = "kitshn does not publish at the domain of web.garden.example yet.";
+    const call = { op: "domains.add", input: { hostname: "web.garden.example" } };
+    const needs = { what, where: "https://home.example.com/", next: "Make the same call again.", call };
+    const missing = { ok: false, error: { code: "refused", message: what, needs } };
+    expect(
+      await cli(["deploy"], ({ path }) => {
+        if (path === "/op/domains.add") {
+          added = true;
+          return run({ name: "garden.example", state: "added", until: null });
+        }
+        if (path !== "/op/deploy.ensure_card") return run({});
+        return added
+          ? run({ cardId: "placed", domains: ["orchard.example"] })
+          : { status: 403, json: missing };
+      }),
+    ).toBe(EXIT.ok);
+    expect(op("domains.add")?.input).toEqual({ hostname: "web.garden.example" });
+    expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+    const said = err.join("\n");
+    expect(said).toContain("added the domain garden.example.");
+    expect(said).toContain("web: added the domain orchard.example. kitshn did not have it before.");
+  });
+
   it("uses the placed service card on a first runsOn deploy", async () => {
     files({
       "kitshn.recipe.ts":

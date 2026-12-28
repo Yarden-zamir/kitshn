@@ -66,6 +66,8 @@ const VERIFIED_MS = 5 * 60_000;
 const LIST_MS = 60_000;
 /** Shorter, because a call that changes something relies on it. */
 const CHECK_MS = 10_000;
+/** How often all callers without a share together can make kitshn look at Cloudflare in a minute. */
+const UNSERVED_LOOKS = 10;
 /** How long whoever asked for a domain alone may use it. */
 export const DOMAIN_USE_MS = 24 * 60 * 60_000;
 export const ADD_OP = "domains.add";
@@ -201,6 +203,7 @@ export class InfrastructureManager {
     readonly at: number;
     readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
   } | null = null;
+  private looks = { since: 0, count: 0 };
   private readonly checked = new Map<string, { readonly at: number; readonly answer: Promise<void> }>();
   /** The domain of each call that looked, for its page and its run, or why kitshn cannot add it. */
   private readonly found = new Map<string, Zone | PluginError>();
@@ -257,9 +260,19 @@ export class InfrastructureManager {
     return new PluginError(why === "unavailable" ? "offline" : "refused", step.what, undefined, step);
   }
 
+  /** Whoever may add domains is never held up by somebody who tries many names. */
+  private limit(asker: MemberId): void {
+    const now = Date.now();
+    if (holdsTopRoom(loadGraph(this.sql), asker, ADD_OP, now)) return;
+    if (now - this.looks.since > LIST_MS) this.looks = { since: now, count: 0 };
+    if (++this.looks.count > UNSERVED_LOOKS)
+      throw new PluginError("refused", "Too many calls asked about domains. Try again in a minute.");
+  }
+
   /** The domain that a call means, checked at Cloudflare. It throws why kitshn cannot add it, with the next step. */
-  private async look(wanted: Wanted): Promise<Zone> {
+  private async look(wanted: Wanted, asker?: MemberId): Promise<Zone> {
     const installation = this.installation();
+    if (asker !== undefined) this.limit(asker);
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
     let domain = name;
     try {
@@ -293,14 +306,14 @@ export class InfrastructureManager {
   }
 
   /** The domains that a new app needs and kitshn does not have. It throws why one of them cannot be added. */
-  async missing(hostnames: readonly string[]): Promise<Zone[]> {
+  async missing(hostnames: readonly string[], asker: MemberId): Promise<Zone[]> {
     const installation = this.source.installation();
     if (!installation?.enabled) return [];
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
-        const zone = await this.look({ hostname: host });
+        const zone = await this.look({ hostname: host }, asker);
         found.set(zone.name, zone);
       }
     return [...found.values()];
@@ -463,7 +476,7 @@ export class InfrastructureManager {
           ready: async (input, caller) => {
             if (!this.mayAsk(caller) || this.own(input)) return;
             this.found.delete(this.key(input));
-            const zone = await this.look(input).catch((error: PluginError) => error);
+            const zone = await this.look(input, caller.memberId).catch((error: PluginError) => error);
             if (this.found.size > 50) this.found.clear();
             this.found.set(this.key(input), zone);
             if (zone instanceof PluginError) throw zone;

@@ -1121,6 +1121,8 @@ async function ensureCard(
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
   printSkipped(io, key, data["skipped"]);
+  for (const domain of Array.isArray(data["domains"]) ? data["domains"] : [])
+    io.err(`kitshn: ${key}: added the domain ${safeText(String(domain))}. kitshn did not have it before.`);
   const pending = data["pendingMove"];
   const from = isRecord(pending) ? pending["from"] : null;
   const pendingMove: PendingMove | null =

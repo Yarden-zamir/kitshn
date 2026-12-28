@@ -349,6 +349,12 @@ it("asks Cloudflare for the list once a minute, whoever calls", () =>
       await ctx.op("jo", "domains.add", { hostname: `a${index}.nothing.example` });
     }
     expect(lists).toBe(1);
+    // Many names from callers without a share end there. An owner goes on.
+    const { requests } = ctx.status;
+    const many = await ctx.op("jo", "domains.add", { name: NAME });
+    expect(many.error?.message).toContain("Too many calls asked about domains");
+    expect(ctx.status.requests).toBe(requests);
+    expect((await ctx.op("owner", "domains.add", { name: NAME })).ok).toBe(true);
   }));
 
 it("keeps a domain that something uses, and names it only to whoever reads the map", () =>
