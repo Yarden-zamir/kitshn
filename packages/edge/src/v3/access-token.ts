@@ -1,4 +1,5 @@
 import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
+import { Buffer } from "node:buffer";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
 
 /** What `jose` finds wrong with a token itself. Any other error says nothing about it, such as keys that did not load. */
@@ -22,12 +23,22 @@ export const isTokenError = (error: unknown): boolean =>
 /** kitshn could not check a login, so it knows neither that somebody is signed in nor that they are not. */
 export class LoginUnchecked extends Error {}
 
+/**
+ * Whether the signature stands there in its one plain spelling. Others decode to the same bytes, and each has a digest of
+ * its own. kitshn names a login by its digest, so it takes one spelling only.
+ */
+const isPlain = (token: string) => {
+  const signature = token.slice(token.lastIndexOf(".") + 1);
+  return Buffer.from(signature, "base64url").toString("base64url") === signature;
+};
+
 /** The claims of an Access token, or null when the token is wrong. Without the keys it throws `LoginUnchecked`. */
 export async function accessClaims(
   token: string,
   config: { readonly teamDomain: string; readonly keys: JWTVerifyGetKey },
   audience: readonly string[],
 ): Promise<JWTPayload | null> {
+  if (!isPlain(token)) return null;
   try {
     const { payload } = await jwtVerify(token, config.keys, {
       issuer: `https://${config.teamDomain}`,

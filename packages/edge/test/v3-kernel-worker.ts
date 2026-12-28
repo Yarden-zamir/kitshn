@@ -28,6 +28,7 @@ import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 import type { UsageAnalyticsConfig } from "../src/v3/kernel/usage.ts";
+import { digest } from "../src/v3/identity/session.ts";
 import { Background } from "./background.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
@@ -62,6 +63,7 @@ const verify: Verify = async (request) => {
   const header = request.headers.get(TEST_IDENTITY_HEADER);
   if (header === null) return null;
   const identity = Schema.decodeUnknownSync(TestIdentity)(header);
+  const token = request.headers.get("cf-access-jwt-assertion");
   // A person's token is fresh unless a test names its `iat` (K-110).
   return {
     ...identity,
@@ -69,6 +71,8 @@ const verify: Verify = async (request) => {
     ...(identity.verifier === "person" && identity.issuedAt === undefined
       ? { issuedAt: Math.floor(Date.now() / 1000) }
       : {}),
+    // As `verifyAccess` names the login of a token.
+    ...(identity.verifier === "person" && token !== null ? { login: digest(token) } : {}),
   };
 };
 

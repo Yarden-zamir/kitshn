@@ -2704,10 +2704,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Whether this one login signed out. Its token stays valid for Cloudflare until it ends. */
+  loginEnded(login: string | undefined): boolean {
+    const { sql } = this.ctx.storage;
+    return (
+      login !== undefined &&
+      store.identityEnabled(sql) &&
+      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", login).toArray().length > 0
+    );
+  }
+
   /**
    * The caller as the kernel trusts it, for every route and RPC that takes a verified caller. K-110: a person token
-   * from before the last "Sign out everywhere" acts as no one. H4: a GitHub run is a preview unless its event and ref
-   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_DEPLOY_REFS`). Then the PR preview actor gate.
+   * from before the last "Sign out everywhere" acts as no one, and so does a login that signed out. H4: a GitHub run is
+   * a preview unless its event and ref are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_DEPLOY_REFS`).
+   * Then the PR preview actor gate.
    */
   private admit(
     sql: SqlStorage,
@@ -2729,6 +2740,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         status: 401,
         message: "This login is older than the last sign-out everywhere. Sign in again.",
       };
+    if (this.loginEnded(caller.login)) return { ok: false, status: 401, message: "Sign in again." };
     if (caller.verifier !== "repo") return { ok: true, caller };
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
@@ -6487,14 +6499,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!store.identityEnabled(sql))
         remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
     }
-    // A login handle is optional on legacy operations. A signed-out Access
-    // assertion stays signed out even when the client omits the handle.
-    const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
-    const signedOut = () =>
-      jwt !== null &&
-      store.identityEnabled(sql) &&
-      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
-    if (signedOut()) return error(401, "refused", "Sign in again.");
+    // A login handle is optional on legacy operations. A signed-out Access assertion stays signed out even when the client
+    // omits the handle. `admit` says it too, but some answers below come before it.
+    // A Worker from before an update names no login yet, so the token says it.
+    const token = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    if (this.loginEnded(forwarded.value.login ?? (token === null ? undefined : digest(token))))
+      return error(401, "refused", "Sign in again.");
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);
@@ -6535,7 +6545,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const olderPasskey = () => {
-      if (jwt === null || !forwarded.value.passkey) return false;
+      if (forwarded.value.login === undefined || !forwarded.value.passkey) return false;
       // Without combined approvals no login of kitshn is left to come with it.
       if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
       if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
@@ -6705,7 +6715,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),
-          ...(jwt === null ? {} : { signIn: digest(jwt) }),
+          ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
           preview: false,
           passkey: false,
           plugin: null,
@@ -6885,7 +6895,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let caller: Caller = {
       memberId,
       current: () =>
-        !signedOut() &&
         !olderPasskey() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
@@ -6910,9 +6919,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       plugin,
     };
     const now = Date.now();
-    if (jwt !== null && !passive && (postOp || tool !== null)) {
+    const { login: signIn } = forwardedCaller;
+    if (signIn !== undefined && !passive && (postOp || tool !== null)) {
       const { sessions } = this.identityRuntime() ?? {};
-      const signIn = digest(jwt);
       const login = sessions?.sender(memberId, namedLogin(request.headers), signIn);
       // The passkey login has a sign-in of its own, so only the named login says which device this is.
       const unnamed =
