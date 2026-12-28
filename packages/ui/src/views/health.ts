@@ -134,6 +134,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
   client_old: "Old command line",
+  approvals_wait: "New approvals",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -212,6 +213,7 @@ export interface HealthInput extends Pick<
   readonly github?: InstallationRead["github"] | null;
   /** Who still calls with an old program. null for anyone but an owner in person. */
   readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
+  readonly approvalsWait?: InstallationRead["approvalsWait"];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1153,6 +1155,25 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
     });
   });
 
+/** kitshn changes over by itself, once this one thing is done. */
+const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
+  approvalsWait
+    ? [
+        issue({
+          id: "approvals:wait",
+          kind: "approvals_wait",
+          when: "later",
+          icon: "key",
+          name: "New approvals",
+          text: `kitshn waits with a change. ${approvalsWait}`,
+          detail: "Everything works as before until then. kitshn tries again each day.",
+          facts: [],
+          cardId: null,
+          fix: { kind: "settings" },
+        }),
+      ]
+    : [];
+
 /** The way back after a loss is missing. Nobody notices that today. */
 function copyIssues({ copies, now }: HealthInput): Issue[] {
   const failing = copies ? copiesFailing(copies, now) : null;
@@ -1252,6 +1273,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...missedFiles(input),
     ...copyIssues(input),
     ...programIssues(input),
+    ...moveIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

@@ -709,6 +709,7 @@ export function demoPanelsSource({
         copies: copies.status(),
         github: [],
         oldPrograms: [],
+        approvalsWait: null,
         oldAddress: null,
       };
     },

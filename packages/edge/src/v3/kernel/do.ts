@@ -59,7 +59,7 @@ import {
   type IdentitySwitchSource,
   identitySwitchedOn,
 } from "./identity-switch.ts";
-import { moveAtOnce, moveByItself } from "./identity-move.ts";
+import { moveAtOnce, moveByItself, moveWaits } from "./identity-move.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -7133,6 +7133,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               copies: this.copies.status(),
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
+              approvalsWait: moveWaits(sql, now),
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
