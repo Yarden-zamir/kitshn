@@ -174,6 +174,13 @@ describe("the builds of a repository", () => {
     expect(onMachine(f)).toHaveLength(3);
     // Whoever takes the app back ends the builds too.
     const { id } = f.sql.exec<{ id: string }>(ID).one();
+    const { revision } = await f.identity<{ revision: string }>("owner", "sharing/snapshot", {});
+    const wires = [{ id: `w:${id}:deploy:shop`, delete: true }];
+    const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires };
+    const review = JSON.stringify(await f.identity("owner", "sharing/review", proposal));
+    expect(review).toContain("Its code starts no more on ");
+    expect(review).toContain("Its builds get no more keys of ");
+    expect(review).toContain("What runs already goes on until somebody stops it.");
     expect(await f.op("owner", "wire.delete", { wireId: `w:${id}:deploy:shop` })).toMatchObject({ ok: true });
     await f.settle();
     expect(onMachine(f)).toEqual([]);

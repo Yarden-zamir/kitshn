@@ -84,6 +84,10 @@ export const appWires = (
     }),
   );
 
+/** What this share gives this app outside of its card, or null for any other share. */
+export const appRight = ({ ops }: { readonly ops: readonly string[] | null }, app: string) =>
+  ops?.length !== 1 ? null : ops[0] === RUN + app ? "runs" : ops[0] === KEYS + app ? "keys" : null;
+
 /** Removes what no longer counts, so that no later app with this ID finds it. Whether it removed something. */
 export function dropAppRights(sql: SqlStorage, now: number): boolean {
   if (!identityEnabled(sql)) return false;

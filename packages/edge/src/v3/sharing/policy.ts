@@ -1,3 +1,4 @@
+import { appRight } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
   ageLabel,
@@ -421,7 +422,19 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+      if (!wire) {
+        say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+        // What a yes to this app gave it on other cards counts only with this share.
+        const app = { runs: [] as string[], keys: [] as string[] };
+        for (const other of input.wires) {
+          const right =
+            other.who === old.who && old.targetKind === "card" ? appRight(other, old.targetId) : null;
+          if (right) app[right].push(on(other));
+        }
+        if (app.runs.length > 0) say(`Its code starts no more on ${app.runs.join(", ")}.`);
+        if (app.keys.length > 0) say(`Its builds get no more keys of ${app.keys.join(", ")}.`);
+        if (app.runs.length > 0) say("What runs already goes on until somebody stops it.");
+      }
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
