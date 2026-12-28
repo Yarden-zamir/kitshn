@@ -128,6 +128,7 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
 import { broughtBy, syncSubscriptions, type RecipeId } from "./subscription-sync.ts";
+import { syncViews } from "./view-sync.ts";
 import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
@@ -1754,12 +1755,13 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
         null,
       )
     : "ok";
+  const viewed = production ? await syncViews(client, io, apps, cards) : "ok";
   // After the subscriptions, because their approvals cover the recipe too. Only the GitHub repo can save it.
   if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
     await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
-  if (failed || synced === "failed") return EXIT.failed;
+  if (failed || synced === "failed" || viewed === "failed") return EXIT.failed;
   const done = [...results.values()].filter((result) => result === "done").length;
-  if (synced === "ok" && done === results.size) return EXIT.ok;
+  if (synced === "ok" && viewed === "ok" && done === results.size) return EXIT.ok;
   io.err(waitsText(done > 0));
   return EXIT.asked;
 }
@@ -2084,6 +2086,9 @@ export const OPTIONS = {
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
+  view: { type: "string" },
+  shows: { type: "string", multiple: true },
+  loads: { type: "string", multiple: true },
   new: { type: "boolean" },
   raw: { type: "boolean" },
   write: { type: "boolean" },
@@ -2521,6 +2526,10 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           room: values.room,
           public: values.public ?? false,
           fresh: values.new ?? false,
+          view:
+            values.view === undefined
+              ? undefined
+              : { name: values.view, shows: values.shows ?? [], loads: values.loads ?? [] },
           json,
         });
       case "address":

@@ -44,7 +44,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { approvals, stoppedText } from "./approval.ts";
+import { approvals, stoppedText, withApprovals } from "./approval.ts";
 import { HttpAnswerError, LostReplyError, type OpAnswer } from "./client.ts";
 import {
   EXIT,
@@ -64,6 +64,7 @@ import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
 import { uploadOne } from "./site-upload.ts";
 import { throughUpdate } from "./through-update.ts";
+import { shownBy, syncView, viewLine, viewProblem, type ViewWish } from "./view-sync.ts";
 
 export interface PublishOptions {
   readonly to: string | undefined;
@@ -72,6 +73,8 @@ export interface PublishOptions {
   readonly public: boolean;
   readonly fresh: boolean;
   readonly json: boolean;
+  /** The page becomes a view of kitshn once it is live. */
+  readonly view?: ViewWish | undefined;
 }
 
 type State = Awaited<ReturnType<typeof readState>>;
@@ -356,6 +359,12 @@ export const publish = (remote: Remote, target: string, options: PublishOptions)
 
 async function run(remote: Remote, target: string, options: PublishOptions): Promise<number> {
   const { client, io } = remote;
+  const { view } = options;
+  if (view) {
+    if (view.shows.length === 0) return usage('Say what the view may read, such as --shows "Home lab".');
+    const problem = viewProblem(view);
+    if (problem !== null) return usage(problem);
+  }
   const given = resolve(io.cwd, target);
   if (!existsSync(given)) return usage(`${target} does not exist.`);
   const path = realpathSync(given);
@@ -371,6 +380,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
   const call = async (name: string, input: unknown) => settle(name, await client.call(name, input));
 
   const state = await readState(client);
+  if (view) shownBy(state, view.shows);
   const store = workflow === null ? memory(io, client.server, state.viewerId, path) : null;
   const say = (line: string) => io.err(safeText(line));
 
@@ -664,6 +674,8 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
   const { page: live, state: phase } = release;
   if (!live)
     return fail(`Published to ${saved.cardId}, but kitshn reports no page. Check the card on the map.`);
+  // The page is live from here on, whatever its view still waits for.
+  if (view) await syncView(withApprovals(remote, { resumes: true }).client, saved.cardId!, view);
   const { name, room, address, version, viewers } = live;
   const change = same ? "none" : version === 1 ? "new" : "updated";
   if (options.json) {
@@ -677,6 +689,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
         version,
         viewers,
         leftOut: source.leftOut,
+        ...(view ? { view: view.name } : {}),
       }),
     );
   } else io.out(address ?? `The page ${nameWithId(name, saved.cardId!)} has no address. Add one on the map.`);
@@ -697,6 +710,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
     say(
       `${wanted}${new URL(address!).hostname.slice(label.length)} is taken, so the page has another address.`,
     );
+  if (view) say(viewLine(view, saved.cardId!));
   if (phase !== "confirmed" && phase !== "cleanup")
     say("kitshn still connects the address. It can take a minute.");
   const { leftOut, listed } = source;

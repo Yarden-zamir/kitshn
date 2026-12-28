@@ -23,6 +23,7 @@ import {
   SubscriptionSpecSchema,
   urlProblem,
   type SubscriptionSpec,
+  viewConfigProblem,
 } from "@kitshn/core";
 import {
   RECIPE_ACTIVE_FIELDS,
@@ -917,6 +918,22 @@ const App = Schema.Struct({
   actions: Schema.optionalKey(RecipeActions),
   /** The event subscriptions that a deploy keeps in step, by a name that is unique in the recipe. */
   subscriptions: Schema.optionalKey(Schema.Record(SubscriptionName, RecipeSubscription)),
+  /**
+   * The page of the app is a view of kitshn, which everybody can put beside Map and List. `shows`: the Rooms and cards
+   * that it may read, by name or ID. `path`: its page, `/` by default. `loads`: the websites that the page may load
+   * from. false: it is no view any more.
+   */
+  view: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        name: Text,
+        shows: Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+        path: Schema.optionalKey(Text),
+        loads: Schema.optionalKey(Schema.Array(Text)),
+      }),
+      Schema.Literal(false),
+    ]),
+  ),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
@@ -1119,6 +1136,12 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
 
   for (const [name, each] of Object.entries(app.subscriptions ?? {})) subscriptionIssues(name, each, issue);
+  const { name, path, loads } = app.view || {};
+  const problem =
+    name === undefined
+      ? null
+      : viewConfigProblem({ name, ...(path !== undefined && { path }), ...(loads && { loads }) });
+  if (problem !== null) issue("view", problem);
   if (app.service?.runsOn !== undefined && app.card !== undefined)
     issue("service.runsOn", "Choose either an existing service card or runsOn for first deployment.");
   if (app.service?.source && app.service.cwd !== undefined)

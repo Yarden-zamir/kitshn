@@ -720,6 +720,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: [
       "publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]",
       "publish <file|folder> --to <page|address>",
+      "publish <file|folder> --view <name> --shows <room|card> [--loads <website>]",
     ],
     args: ["file"],
     flags: [
@@ -739,6 +740,26 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
       { name: "room", value: "room", about: "the Room of a new page (default Private)", completes: "room" },
       { name: "public", about: "choose a Room that everyone can open already" },
+      {
+        name: "view",
+        value: "name",
+        completes: "text",
+        about: "the page is a view of kitshn with this name, beside Map and List",
+      },
+      {
+        name: "shows",
+        value: "room",
+        completes: "room",
+        multiple: true,
+        about: "a Room or card that the view may read",
+      },
+      {
+        name: "loads",
+        value: "website",
+        completes: "text",
+        multiple: true,
+        about: "a website that the view may load from",
+      },
       { name: "json", about: "print the page, its address, its version and who can open it" },
     ],
     examples: [

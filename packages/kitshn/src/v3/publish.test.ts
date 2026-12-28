@@ -54,6 +54,10 @@ let cards: {
 }[];
 let viewers: { everyone: boolean; people: number };
 let refuseNext: Record<string, string>;
+/** The view of each card, the steps of one that somebody has to approve, and those that somebody approved. */
+let views: Record<string, unknown>;
+let viewAsks: string[];
+let allowed: Set<string>;
 /** Runs before kitshn answers a call. */
 let before: (name: string) => void;
 
@@ -135,7 +139,10 @@ function answer(call: Recorded): Reply {
         rooms,
         cards: (hidden ? [] : cards).map(({ host, ...card }) => ({
           ...card,
-          capabilities: { workload: { config: { driver: "site", hostname: host } } },
+          capabilities: {
+            workload: { config: { driver: "site", hostname: host } },
+            ...(views[card.id] ? { view: { config: views[card.id] } } : {}),
+          },
         })),
       });
     case "release.inspect": {
@@ -252,6 +259,12 @@ function answer(call: Recorded): Reply {
       request.state = "cancelled";
       return run({});
     }
+    case "card.set_capability":
+    case "wire.share": {
+      if (viewAsks.includes(name) && !allowed.has(name)) return ask("ask-" + name);
+      if (name === "card.set_capability") views[input.cardId] = input.config;
+      return run({ changeId: "c" });
+    }
     default:
       return refuse("Unknown op " + name, "not-found");
   }
@@ -266,6 +279,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-publish-"));
   [out, err, lose, requests, cards] = [[], [], [], [], []];
   asks = hidden = combined = false;
+  [views, viewAsks, allowed] = [{}, [], new Set()];
   rooms = ROOMS;
   mainZone = "example.com";
   viewers = { everyone: false, people: 2 };
@@ -322,6 +336,56 @@ describe("kitshn publish", () => {
       "Left out: .env, docs/.git/, hosts, node_modules/. A page takes no hidden files, links or dependencies.",
     ]);
     expect(Object.fromEntries(requests[0]!.sent)).toEqual({ "index.html": "one", "style.css": "blue" });
+  });
+
+  it("makes the page a view, shares what it shows, and changes nothing that is so already", async () => {
+    files(REPORT);
+    const more = ["--view", "Machines", "--shows", "Team", "--loads", "cdn.example.com"];
+    expect(await publish(["./report", ...more]), err.join("\n")).toBe(EXIT.ok);
+    expect(calls("card.set_capability").map((call) => call.input)).toEqual([
+      { cardId: "card-1", capability: "view", config: { name: "Machines", loads: ["cdn.example.com"] } },
+    ]);
+    expect(calls("wire.share").map((call) => call.input)).toEqual([
+      {
+        targetKind: "room",
+        targetId: "team",
+        who: [{ memberId: "view:card-1" }],
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      },
+    ]);
+    expect(err.join("\n")).toContain('turn on "In my views"');
+    expect(await publish(["./report", ...more])).toBe(EXIT.ok);
+    expect(calls("card.set_capability")).toHaveLength(1);
+  });
+
+  it("goes on with the view after each approval, and the page is live meanwhile", async () => {
+    files(REPORT);
+    viewAsks = ["card.set_capability", "wire.share"];
+    const more = ["./report", "--view", "Machines", "--shows", "Team"];
+    for (const step of viewAsks) {
+      expect(await publish(more)).toBe(EXIT.asked);
+      expect(err.join("\n")).toContain("ask-" + step);
+      allowed.add(step);
+    }
+    expect(await publish(more), err.join("\n")).toBe(EXIT.ok);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.version).toBe(1);
+  });
+
+  it("sends nothing for a view that cannot be", async () => {
+    files(REPORT);
+    for (const more of [
+      ["--view", "Machines"],
+      ["--view", "Machines", "--shows", "Team", "--loads", "https://x.com/a"],
+    ])
+      expect(await publish(["./report", ...more])).toBe(EXIT.usage);
+    expect(server.calls).toEqual([]);
+    expect(await publish(["./report", "--view", "Machines", "--shows", "Nowhere"])).toBe(EXIT.usage);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/state.read"]);
   });
 
   it("uses the domain of the Cloudflare account when kitshn has no other", async () => {
