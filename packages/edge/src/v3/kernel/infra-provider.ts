@@ -24,7 +24,7 @@ export function reason(e: unknown): ProviderProblem {
 
 /** A page of the Cloudflare dashboard. Cloudflare fills in the account of whoever opens it. */
 const dashboard = (path: string) => "https://dash.cloudflare.com/?to=/:account/" + path;
-const AGAIN = "Then make the same call again.";
+const AGAIN = "Then try again.";
 
 /** `there`: Cloudflare knows the domain, and waits for its name servers. */
 export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({

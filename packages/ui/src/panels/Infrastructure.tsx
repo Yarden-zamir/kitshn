@@ -156,7 +156,7 @@ export function Infrastructure({
       {ended("domains")}
       <Loaded
         state={domainRead.state}
-        what="the domains"
+        what="the list of domains"
         load={domainRead}
         onRetry={domainRead.reload}
         onUnlock={domainRead.unlock}
@@ -196,7 +196,7 @@ export function Infrastructure({
       {ended("storage")}
       <Loaded
         state={storageRead.state}
-        what="the Site storage"
+        what="the state of the Site storage"
         load={storageRead}
         onRetry={storageRead.reload}
         onUnlock={storageRead.unlock}

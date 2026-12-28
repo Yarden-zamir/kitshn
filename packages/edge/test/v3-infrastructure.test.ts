@@ -311,6 +311,8 @@ it("says what a person has to do, always in the same fields", () =>
         next: expect.stringMatching(/\.$/),
       });
       expect(error!.message).toBe(error!.needs!.what);
+      // Whoever needs no approval reads the same.
+      expect((await op("owner", "domains.add", input)).error).toEqual(error);
       const checked = await op("owner", "domains.check", input);
       expect(checked.data).toMatchObject({ state: "blocked", needs: error!.needs });
     };

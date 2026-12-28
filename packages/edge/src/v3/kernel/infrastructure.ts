@@ -100,7 +100,7 @@ function dependents(
       Object.keys(card.capabilities).length !== 1 ||
       store.wireCount(sql, "card", id) > 0)
   )
-    used.push("Zone Card edits or Wires");
+    used.push("Shares or changes of its Zone Card");
   if (
     card &&
     sql
@@ -182,7 +182,7 @@ export const newDomainLines = (name: string, app?: readonly string[]): AskLine[]
       )
     : line.change(said`Until now, nothing here publishes at ${name}.`.text),
   line.change(
-    said`Adding it changes nothing at Cloudflare. Later, kitshn makes records there only for the addresses in ${name} that apps get. A record that kitshn did not make stays as it is.`
+    said`Adding the domain changes nothing at Cloudflare. Later, kitshn makes records there only for the addresses in ${name} that apps get. A record that kitshn did not make stays as it is.`
       .text,
   ),
 ];
@@ -202,8 +202,12 @@ export class InfrastructureManager {
     readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
   } | null = null;
   private readonly checked = new Map<string, { readonly at: number; readonly answer: Promise<void> }>();
-  /** The domain of each call that looked, for its page and its run. */
-  private readonly found = new Map<string, Zone>();
+  /** The domain of each call that looked, for its page and its run, or why kitshn cannot add it. */
+  private readonly found = new Map<string, Zone | PluginError>();
+  private zoneFor(wanted: Wanted): Zone | undefined {
+    const found = this.found.get(this.key(wanted));
+    return found instanceof PluginError ? undefined : found;
+  }
   constructor(private readonly source: InfrastructureSource) {}
 
   private get sql() {
@@ -459,12 +463,13 @@ export class InfrastructureManager {
           ready: async (input, caller) => {
             if (!this.mayAsk(caller) || this.own(input)) return;
             this.found.delete(this.key(input));
-            const zone = await this.look(input);
+            const zone = await this.look(input).catch((error: PluginError) => error);
             if (this.found.size > 50) this.found.clear();
             this.found.set(this.key(input), zone);
+            if (zone instanceof PluginError) throw zone;
           },
           headline: (input) =>
-            `Add the domain ${this.found.get(this.key(input))?.name ?? input.name ?? `of ${input.hostname}`}`,
+            `Add the domain ${this.zoneFor(input)?.name ?? input.name ?? `of ${input.hostname}`}`,
           ask: { text: "add a domain to this kitshn" },
           shows: {
             name: leftOut("A line of its own names the domain that kitshn found."),
@@ -473,7 +478,8 @@ export class InfrastructureManager {
           after: ({ hostname }) => ({ undo: "call", access: hostname ? { ms: DOMAIN_USE_MS } : "none" }),
           oneTimeReview: (input) => {
             const zone = this.found.get(this.key(input));
-            if (!zone) throw this.stopped(new Problem("unavailable"));
+            // The gate writes this page also for whoever needs no approval.
+            if (!zone || zone instanceof PluginError) throw zone ?? this.stopped(new Problem("unavailable"));
             return [
               ...newDomainLines(zone.name),
               ...(input.hostname === undefined
@@ -490,7 +496,7 @@ export class InfrastructureManager {
             this.alone(async () => {
               const zone = await this.look(input);
               // Another domain than the page named asks anew.
-              const seen = this.found.get(this.key(input));
+              const seen = this.zoneFor(input);
               if (seen && seen.id !== zone.id) throw new Problem("conflict");
               return {
                 name: zone.name,

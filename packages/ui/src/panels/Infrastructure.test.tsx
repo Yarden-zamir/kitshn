@@ -22,7 +22,7 @@ const busyZone = {
   dependents: [
     ...Array.from({ length: 54 }, (_, index) => `app-${String(index).padStart(2, "0")}.yarden-zamir.com`),
     "yarden-zamir.com",
-    "Zone Card edits or Wires",
+    "Shares or changes of its Zone Card",
     "Cloudflare records",
     "Site release",
   ],
@@ -125,7 +125,9 @@ it("collapses a domain with dozens of addresses and filters them on demand", asy
   expect(within(card).getByText("Installed")).toBeTruthy();
   expect(within(card).getByText("55 addresses")).toBeTruthy();
   expect(
-    within(card).getByText("Active references: Zone Card edits or Wires · Cloudflare records · Site release"),
+    within(card).getByText(
+      "Active references: Shares or changes of its Zone Card · Cloudflare records · Site release",
+    ),
   ).toBeTruthy();
   // No comma-separated wall: the hostnames and the lock reasons never share a line.
   expect(card.textContent).not.toContain("In use ·");
