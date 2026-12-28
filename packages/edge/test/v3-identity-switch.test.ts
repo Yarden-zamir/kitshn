@@ -1,3 +1,6 @@
+import { Copies } from "../src/v3/kernel/copies.ts";
+import { moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import { identitySwitchState } from "../src/v3/kernel/identity-switch.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -16,7 +19,7 @@ import {
 import { canonicalJson } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, expect, it, vi } from "vitest";
+import { describe, afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
 import { pauseModeOf } from "../src/v3/kernel/op.ts";
 import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
@@ -2208,3 +2211,115 @@ for (const approved of [false, true])
       expect(after.grants).toEqual([]);
     },
   );
+
+describe("kitshn moves over by itself", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const copies = () => vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+  const alarm = async (f: Awaited<ReturnType<typeof fixture>>, ms = 0) => {
+    f.advance(ms);
+    await f.map.alarm();
+  };
+  const state = async (f: Awaited<ReturnType<typeof fixture>>) => (await f.status()).state;
+  const waits = (f: Awaited<ReturnType<typeof fixture>>) => moveWaits(f.sql, Date.now());
+
+  scenario("a day after the update, with a copy first, and nobody is asked", async (f) => {
+    const kept = copies();
+    f.machines.set("away", null);
+    putCard(f.sql, place("away"));
+    await alarm(f);
+    await alarm(f, DAY - 60_000);
+    expect([await state(f), kept.mock.calls.length]).toEqual(["off", 0]);
+    kept.mockImplementation(async () => expect(identitySwitchState(f.sql)).toBe("off"));
+    await alarm(f, 2 * 60_000);
+    expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 1]);
+    await alarm(f, DRAIN_MS);
+    expect(await state(f)).toBe("on");
+    expect(f.history()).toEqual([
+      "Turned on combined approvals and trusted devices",
+      "Started turning on combined approvals and trusted devices",
+    ]);
+    expect(f.sql.exec("SELECT DISTINCT member FROM changes").toArray()).toEqual([{ member: "kitshn" }]);
+    expect(moveDue(f.sql)).toBeNull();
+  });
+  scenario("no copy, no move: it says so and tries the next day", async (f) => {
+    const kept = copies().mockRejectedValueOnce(new Error("no storage"));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual([
+      "off",
+      "kitshn could not keep a copy of itself. Look at Settings, Copies.",
+    ]);
+    await alarm(f, 60 * MINUTE);
+    expect(kept).toHaveBeenCalledTimes(1);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["starting", null]);
+  });
+  scenario("waits for an old machine, and names it", async (f) => {
+    copies();
+    f.machines.set("box", false);
+    putCard(f.sql, place("box"));
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual([
+      "off",
+      expect.stringContaining("Update these machines first"),
+    ]);
+    f.machines.set("box", true);
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("a silent Cloudflare is worth a word only after two days", async (f) => {
+    copies();
+    await alarm(f);
+    f.live.down = true;
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["off", null]);
+    for (let day = 0; day < 2; day++) await alarm(f, DAY);
+    expect(waits(f)).toEqual(expect.any(String));
+    f.live.down = false;
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("a Pause holds it up without a word", async (f) => {
+    copies();
+    await alarm(f);
+    await f.op("pause.set", { paused: true });
+    await alarm(f, DAY);
+    expect([await state(f), waits(f)]).toEqual(["off", null]);
+    await f.op("pause.set", { paused: false });
+    await alarm(f, 60 * MINUTE);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("never again once somebody turned it off, also in the middle of the start", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+    for (let day = 0; day < 3; day++) await alarm(f, DAY);
+    expect([await state(f), moveDue(f.sql), waits(f)]).toEqual(["off", null, null]);
+    // A person still can.
+    await f.turnOn();
+    expect(await state(f)).toBe("on");
+  });
+  scenario("somebody turns it on, and off for good, while the copy goes into the storage", async (f) => {
+    const kept = copies();
+    kept.mockImplementation(async () => {
+      await f.set(true);
+      await f.set(false);
+    });
+    await alarm(f);
+    await alarm(f, DAY);
+    expect([await state(f), moveDue(f.sql)]).toEqual(["off", null]);
+  });
+  scenario("a start that ends without success tries again the next day", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    f.live.session = "24h";
+    await alarm(f, DRAIN_MS);
+    expect(await state(f)).toBe("off");
+    f.live.session = "10m";
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+});

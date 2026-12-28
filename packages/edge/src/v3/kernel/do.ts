@@ -59,6 +59,7 @@ import {
   type IdentitySwitchSource,
   identitySwitchedOn,
 } from "./identity-switch.ts";
+import { moveByItself, moveDue } from "./identity-move.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -8411,6 +8412,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       time === null || time > now ? time : time > served ? now : late;
     const times = [
       next(switchDue),
+      next(moveDue(sql)),
       syncPending ? (due ?? late) : null,
       next(promptDue),
       next(sessionDue),
@@ -8731,6 +8733,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await completeIdentitySwitch(this.identitySwitch(), now);
       } catch (switchError) {
         console.error("v3 identity start not completed", switchError);
+      }
+      try {
+        await moveByItself({ ...this.identitySwitch(), copy: () => this.copies.beforeMove() }, now);
+      } catch (moveError) {
+        console.error("v3 move to combined approvals not started", moveError);
       }
       try {
         const identity = this.identityRuntime();

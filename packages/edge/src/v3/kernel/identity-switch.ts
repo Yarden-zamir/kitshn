@@ -35,6 +35,7 @@ import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/con
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
+import { moveNever } from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
@@ -143,9 +144,9 @@ function localBlockers(source: IdentitySwitchSource, now: number): Blocker[] {
 }
 
 /** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
-function machineBlockers(source: IdentitySwitchSource, acceptOffline: readonly string[]): Blocker[] {
+function machineBlockers(source: IdentitySwitchSource, acceptOffline: readonly string[] | null): Blocker[] {
   const { old, offline: all } = machines(source);
-  const offline = all.filter(({ id }) => !acceptOffline.includes(id));
+  const offline = acceptOffline === null ? [] : all.filter(({ id }) => !acceptOffline.includes(id));
   return [
     ...(old.length === 0
       ? []
@@ -199,26 +200,45 @@ async function start(
         "refused",
         "Your access changed while kitshn checked Cloudflare. Nothing changed.",
       );
-    // The leases end after the commit, so the time of the request would end the wait too early.
-    const now = Date.now();
-    const blockers = [
-      ...localBlockers(source, now),
-      ...(policy === null ? [] : [policy]),
-      ...machineBlockers(source, acceptOffline),
-    ];
-    if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
-    // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
-    const readyAt = beginProjectionDrain(sql, now, true);
-    if (identityEnabled(sql) && projectionReady(sql, now)) {
-      store(sql, { state: "on", since: now });
-      record(sql, member, "Turned on combined approvals and trusted devices", now);
-    } else {
-      store(sql, { state: "starting", by: member, readyAt });
-      record(sql, member, "Started turning on combined approvals and trusted devices", now);
-    }
-    return true;
+    return startNow(source, member, policy, acceptOffline);
   });
   if (began) await source.changed();
+}
+
+export const identitySwitchState = (sql: SqlStorage) => stored(sql).state;
+/** What stops a start. `acceptOffline: null`: an offline machine does not, because its rules end while kitshn waits. */
+export const moveBlockers = (
+  source: IdentitySwitchSource,
+  now: number,
+  policy: Blocker | null,
+  acceptOffline: readonly string[] | null = null,
+): Blocker[] => [
+  ...localBlockers(source, now),
+  ...(policy === null ? [] : [policy]),
+  ...machineBlockers(source, acceptOffline),
+];
+/** Starts it, in the transaction of the caller. */
+export function startNow(
+  source: IdentitySwitchSource,
+  member: MemberId,
+  policy: Blocker | null,
+  acceptOffline: readonly string[] | null,
+): true {
+  const { sql } = source.storage;
+  // The leases end after the commit, so the time of the request would end the wait too early.
+  const now = Date.now();
+  const blockers = moveBlockers(source, now, policy, acceptOffline);
+  if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+  // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
+  const readyAt = beginProjectionDrain(sql, now, true);
+  if (identityEnabled(sql) && projectionReady(sql, now)) {
+    store(sql, { state: "on", since: now });
+    record(sql, member, "Turned on combined approvals and trusted devices", now);
+  } else {
+    store(sql, { state: "starting", by: member, readyAt });
+    record(sql, member, "Started turning on combined approvals and trusted devices", now);
+  }
+  return true;
 }
 
 /** Ends a start, or turns identity off. A completed activation keeps its storage version and its machine rules. */
@@ -238,6 +258,7 @@ function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
       ? "Turned off combined approvals and trusted devices"
       : "Cancelled turning on combined approvals and trusted devices";
   end(sql, member, summary, now);
+  moveNever(sql);
   return true;
 }
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
