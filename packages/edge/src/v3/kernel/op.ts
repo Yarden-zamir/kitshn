@@ -1431,9 +1431,17 @@ async function dispatch(
     if (error instanceof AsksAnew) {
       plugins.command?.sendAgain();
       const next = await dispatch(storage, caller, name, rawInput, now, plugins);
-      if (next.result.ok || !("askId" in next.result)) return next;
+      if (next.result.ok) return next;
+      if (!("askId" in next.result)) {
+        keepOlder(storage.sql, error.older);
+        return next;
+      }
       // An open page of a request that ended leads to the new one.
-      endOlder(storage.sql, error.older, next.result.askId);
+      endOlder(
+        storage.sql,
+        error.older.map(({ id }) => id),
+        next.result.askId,
+      );
       const event = { type: "graph.changed", changeId: null } as const;
       return { ...next, events: [...next.events, { event, to: error.audience }] };
     }
@@ -3365,7 +3373,7 @@ export const PROVERS_SAY = line.detail(
  */
 class AsksAnew extends OpFailure {
   constructor(
-    readonly older: readonly string[],
+    readonly older: readonly store.Ask[],
     readonly audience: MemberId[],
   ) {
     super("approval", "This request takes the place of an older one. Send it again.");
@@ -3401,11 +3409,22 @@ export const olderOf = (
       op,
       hash,
       app ?? null,
-      isDeploy(op) || isLook(op) ? 1 : 0,
+      // The first target of a new app is its Room, where other apps ask too. Its key finds it.
+      (isDeploy(op) && op !== "deploy.ensure_card") || isLook(op) ? 1 : 0,
       targetKey(on),
     )
     .toArray()
     .map(({ id }) => id);
+export const NEWER_RUN_ASKS = "Refused: a newer run of this repository already asks to deploy this app.";
+/** The next try asked nobody, so what waited before it waits on. */
+const keepOlder = (sql: SqlStorage, older: readonly store.Ask[]) => {
+  for (const { id, state } of older)
+    sql.exec(
+      "UPDATE asks SET state=?, spec=json_remove(spec,'$.superseded','$.newer') WHERE id=? AND json_extract(spec,'$.newer')=''",
+      state,
+      id,
+    );
+};
 /** `newer`: the request that took their place, once it is there. */
 export const endOlder = (sql: SqlStorage, ids: readonly string[], newer = "") => {
   for (const id of ids)
@@ -5020,9 +5039,12 @@ export function createAsk(
         { op, hash: argsHash, app: ask.app, on: firstPending.requirement },
         now,
       );
-      const audience = older.flatMap((id) => askAudience(graph, store.getAsk(storage.sql, id)!, now));
+      if (isDeploy(op) && older.some((each) => ofNewerRun(store.getAsk(storage.sql, each)!)))
+        throw new OpFailure("refused", NEWER_RUN_ASKS);
+      const asks = older.map((id) => store.getAsk(storage.sql, id)!);
+      const audience = asks.flatMap((each) => askAudience(graph, each, now));
       endOlder(storage.sql, older);
-      if (older.length > 0) return new AsksAnew(older, [...new Set(audience)]);
+      if (older.length > 0) return new AsksAnew(asks, [...new Set(audience)]);
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);

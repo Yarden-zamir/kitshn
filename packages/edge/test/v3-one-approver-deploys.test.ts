@@ -284,6 +284,23 @@ describe("a repeated call whose older request ended with the start", () => {
       expect(open()).toBe(1);
     });
 });
+for (const approved of [false, true])
+  scenario(
+    `another new app of the same Room leaves a request alone${approved ? " that has its yes" : ""}`,
+    async (f) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      turn(f, false);
+      const { askId } = await ensure(f);
+      if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+      f.advance(1000);
+      turn(f, true);
+      const other = await ensure(f, "site", { cardId: "other", key: "other" });
+      expect(other).toMatchObject({ identityRequest: true });
+      if (!approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+      expect(await ensure(f)).toMatchObject({ ok: true, data: { created: true } });
+    },
+  );
 describe("a request from before, and a newer push", () => {
   const TWO_FILES = { "index.html": "two" };
   const worker = async (f: Fixture, id: string, files = FILES) =>
@@ -332,6 +349,23 @@ describe("a request from before, and a newer push", () => {
           expect(f.github.started).toEqual(["2"]);
         },
       );
+  for (const [what, [old, next]] of Object.entries(KINDS))
+    byRun(
+      `${what}: an older run does not end the request of a newer one from before the start`,
+      async (f) => {
+        f.unshare();
+        f.grant("garden", "shop", { asks: "owner" });
+        turn(f, false);
+        const newer = await next(f);
+        turn(f, true);
+        const late = await old(f);
+        expect(late, JSON.stringify(late)).toMatchObject({ ok: false, error: { code: "refused" } });
+        expect(await yes(f, "owner", newer.askId)).toMatchObject({ ok: true });
+        await f.settle();
+        expect(f.github.started).toEqual(["2"]);
+        expect((await next(f)).askId).toBeUndefined();
+      },
+    );
   for (const what of Object.keys(KINDS))
     byRun(`${what}: an older request goes on by itself after the start`, async (f) => {
       f.unshare();

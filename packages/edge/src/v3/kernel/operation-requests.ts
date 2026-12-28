@@ -108,6 +108,7 @@ import {
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
+  NEWER_RUN_ASKS,
   NO_ASK_HINT,
   describeAsk,
   endOlder,
@@ -757,11 +758,22 @@ export function gateSeveral(
   const asks = call.run ? undefined : repoRunOf(graph, caller);
   const deployed =
     app?.cardId ?? (SERVICE_STARTS.includes(op) && !ofApp(call) ? call.requirements[0]!.targetId : undefined);
-  if (asks && deployed && newerAsks(sql, deployed, asks))
-    throw new OpFailure(
-      "refused",
-      "Refused: a newer run of this repository already asks to deploy this app.",
-    );
+  /** The requests from before combined approvals that a deploy takes the place of. */
+  const older = (hash: string) =>
+    isDeploy(op)
+      ? olderOf(
+          sql,
+          caller.memberId,
+          { op, hash, app: (deploys?.newApp ?? call.asked)?.key, on: call.requirements[0]! },
+          s.now(),
+        )
+      : [];
+  const ofNewerRun = (id: string) => {
+    const { repoRun } = decodeSpec(getAsk(sql, id)!.spec);
+    return repoRun !== undefined && repoRun.runId !== asks!.runId && newerRun(repoRun, asks!);
+  };
+  if (asks && deployed && (newerAsks(sql, deployed, asks) || older(call.hash).some(ofNewerRun)))
+    throw new OpFailure("refused", NEWER_RUN_ASKS);
   if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
     throw new OpFailure(
       "refused",
@@ -951,10 +963,7 @@ export function gateSeveral(
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
   // So does one from before combined approvals.
-  if (isDeploy(op)) {
-    const older = { op, hash: call.hash, app: newApp?.key, on: call.requirements[0]! };
-    endOlder(sql, olderOf(sql, caller.memberId, older, s.now()), id);
-  }
+  endOlder(sql, older(call.hash), id);
   if (state === "pending")
     return {
       kind: "ask",

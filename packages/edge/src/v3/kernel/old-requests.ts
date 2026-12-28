@@ -1,5 +1,6 @@
 // What still asks one person in the old way while combined approvals are on, each with what ends it. A test that makes any
 // other old request fails (`test/old-requests.ts`). With an empty list, `createAsk` and its page can go.
+// Known limit: the older yes to a read of one pull request counts for a run of another one too, until it is used or ends.
 import { builtinOperations } from "../builtins.generated.ts";
 import type { Caller } from "./op.ts";
 

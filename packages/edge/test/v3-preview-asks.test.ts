@@ -2,7 +2,8 @@
 // "once" covers one push.
 import { describe, expect } from "vitest";
 import { evaluateRule, type CardId, type JsonObject, type MemberId } from "@kitshn/core";
-import { getCard, putCard, putValue, putWire } from "../src/v3/db/store.ts";
+import { getCard, putCard, putMeta, putValue, putWire } from "../src/v3/db/store.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -543,4 +544,24 @@ describe("other terms, by a share for this one operation", () => {
       ops: ["deploy.preview_ensure"],
     });
   });
+});
+
+scenario("a read that asks nobody after the start leaves the yes to an older one", async (f) => {
+  f.unshare();
+  f.grant("garden", "bot", { id: "asks", asks: "owner" });
+  const turn = (on: boolean) => {
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
+    f.flags.enabled = on;
+    f.changed();
+  };
+  const job = (jobId: string) => f.op("bot", "jobs.get", { cardId: "site", jobId });
+  turn(false);
+  const { askId } = await job("a");
+  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
+  f.advance(1000);
+  turn(true);
+  expect(await job("b")).toMatchObject({ ok: false, error: { code: "refused" } });
+  // It runs on its yes, and only then finds out that there is no such Job.
+  expect(await job("a")).toMatchObject({ error: { code: "not-found" } });
 });
