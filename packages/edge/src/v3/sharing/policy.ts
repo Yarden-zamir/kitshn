@@ -45,6 +45,7 @@ import { allow, Refused, wellFormed, type Sessions } from "../identity/session.t
 import { askNames, targetText } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
 import { answerable, type Approval } from "../kernel/changes.ts";
+import { previewKeyLines } from "../plugins/stores.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
@@ -490,9 +491,21 @@ export function prepare(
   // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
   const left = ordinaryGraph(after.snapshot, trust.defaultAgeMs);
   allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
+  const was = ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs);
+  lines.push(
+    ...previewKeyLines(
+      s.sql,
+      [was, left],
+      {
+        card: (id) => (map.visible.cards.some((each) => each.id === id) ? names.card(id) : null),
+        member: (id) => names.member(id),
+      },
+      now,
+    ),
+  );
   if (old) {
     // What a yes to an app gave it on other cards counts only while they control it, by this share or another one.
-    const lost = lostRights(ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs), left, input.wires, now);
+    const lost = lostRights(was, left, input.wires, now);
     for (const [app, rights] of Map.groupBy(lost, (each) => each.app)) {
       const whose =
         old.targetKind === "card" && old.targetId === app

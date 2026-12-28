@@ -171,7 +171,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 - A section has **Remove** when `card.remove_capability` may remove that capability and no other capability of the card needs it. The panel asks first before it removes a capability that Undo cannot restore, such as a workload, and before it removes a preview policy that keeps the keys of the card out of previews.
 - Changes need `control` on the card. A Wire can require an approval or a passkey.
-- A vault’s `values_meta` controls preview access per card and per key. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
+- A vault’s `values_meta` controls preview access per card and per key. When you share a vault with a repository, the page of the share says if its pull requests can read keys too. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
 - A workload keeps its driver: to turn a site into a Compose app, remove the workload, then add the new one.
 
 ### Edit capabilities from the CLI
