@@ -2,22 +2,7 @@
 // from the websites that the view names, and sends nothing elsewhere. A limit against mistakes and trackers, not against
 // a page that means harm: a browser still lets it open WebRTC, so the request for its share says that it can send away
 // what it reads.
-import { type Card, cardView } from "@kitshn/core/client";
-
-export function viewPolicy(loads: readonly string[]): string {
-  const from = ["'self'", ...loads.map((host) => `https://${host}`)].join(" ");
-  return [
-    `default-src ${from}`,
-    `script-src ${from} 'unsafe-inline'`,
-    `style-src ${from} 'unsafe-inline'`,
-    `img-src ${from} data: blob:`,
-    `font-src ${from} data:`,
-    "frame-src 'none'",
-    "object-src 'none'",
-    "form-action 'none'",
-    "base-uri 'none'",
-  ].join("; ");
-}
+import { type Card, cardView, VIEW_SCRIPT, viewPolicy } from "@kitshn/core/client";
 
 /** What a Site adds to its answers when its card brings a view: the websites of it. */
 export const viewOf = (card: Card) => {
@@ -40,3 +25,12 @@ export function framedView(
   framed.headers.set("referrer-policy", "no-referrer");
   return framed;
 }
+
+export const viewScript = (request: Request) =>
+  new Response(request.method === "HEAD" ? null : VIEW_SCRIPT, {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    },
+  });

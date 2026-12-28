@@ -46,7 +46,8 @@ import { linkedFor } from "./kernel/state.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
-import { framedView } from "./shared/view-page.ts";
+import { VIEW_SCRIPT_PATH } from "@kitshn/core/client";
+import { framedView, viewScript } from "./shared/view-page.ts";
 import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ActiveSiteAnswer, type ContentAnswer } from "./kernel/content.ts";
@@ -1306,6 +1307,9 @@ export async function serveHost(
   cache = isolateSites,
 ): Promise<Response> {
   const url = new URL(request.url);
+  // The same for everybody and nothing of anybody, so it asks nobody.
+  if (url.pathname === VIEW_SCRIPT_PATH && (request.method === "GET" || request.method === "HEAD"))
+    return viewScript(request);
   const library = env.KITSHN_ZONE
     ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
     : null;

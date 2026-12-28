@@ -222,3 +222,19 @@ export const VIEW_SENDS = "This view can send away what it reads.";
 /** The same for an app of its own (a Worker, or anything on a machine), whose page kitshn does not serve. */
 export const APP_VIEW_SENDS =
   "This view is an app of its own. It can send what it reads to any website, and kitshn cannot limit that.";
+
+/** What a page of a view may load in a frame: its own address, and `loads`. It sends nothing elsewhere over the web. */
+export function viewPolicy(loads: readonly string[]): string {
+  const from = ["'self'", ...loads.map((host) => `https://${host}`)].join(" ");
+  return [
+    `default-src ${from}`,
+    `script-src ${from} 'unsafe-inline'`,
+    `style-src ${from} 'unsafe-inline'`,
+    `img-src ${from} data: blob:`,
+    `font-src ${from} data:`,
+    "frame-src 'none'",
+    "object-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join("; ");
+}

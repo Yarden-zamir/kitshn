@@ -17,6 +17,7 @@ import { startActiveTry, startStaticTry } from "./active-try.ts";
 import { ActiveConfigSchema, hasActiveFeatures, type HookDispatch } from "@kitshn/core/active-site";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
+import { TRY_VIEW_PATH } from "./view-try.ts";
 
 /** The socket of a Compose app in `$KITSHN_SOCKET_DIR`, as the `compose` machine plugin names it (K-607). */
 export const APP_SOCKET = "default.sock";
@@ -619,10 +620,15 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       const path = siteFallback(app.site.spa);
       if (path) fallback = readFileSync(join(folder, path));
     }
-    const wranglerPort = !upstream && (active !== null || fallback) ? await nextPort() : port;
+    const view = field === "site" ? app.view : undefined;
+    const wranglerPort = !upstream && (active !== null || fallback || view) ? await nextPort() : port;
     if (interrupted()) return false;
-    if (active === null && fallback)
-      run.cleanups.push(await startStaticTry(port, new URL("http://127.0.0.1:" + wranglerPort), fallback));
+    if (active === null && (fallback || view) && !upstream)
+      run.cleanups.push(
+        await startStaticTry(port, new URL("http://127.0.0.1:" + wranglerPort), fallback, view),
+      );
+    if (view)
+      io.out(`kitshn: the view ${view.name} with demo data: http://127.0.0.1:${port}${TRY_VIEW_PATH}`);
     if (active !== null) {
       const front = await startActiveTry({
         ...(fallback ? { fallback } : {}),
@@ -636,6 +642,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         port,
         upstream: upstream?.origin ?? `http://127.0.0.1:${wranglerPort}`,
         proxyUpgrades: !!upstream,
+        ...(view === undefined ? {} : { view }),
       });
       run.cleanups.push(front.close);
       io.out(
