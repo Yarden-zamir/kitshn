@@ -3,7 +3,7 @@ import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3
 import type { RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
-import { KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { DEFAULT_VISITOR_LIMITS, KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { CLAIM_STALE_MS, SiteAction } from "../src/v3/kernel/site-actions.ts";
@@ -17,7 +17,6 @@ import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import {
   DEFAULT_PUBLIC_RATE_LIMIT,
   HOOK_TOTAL_FACTOR,
-  MAX_SIGNED_IN_WRITES_PER_DAY,
   personalScope,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
@@ -46,6 +45,8 @@ import type { JsonObject } from "@kitshn/core";
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
 
 beforeEach(() => stubAccessCerts());
+
+const PER_DAY = DEFAULT_VISITOR_LIMITS.perDay as number;
 
 /** All boards share one kitshn, and everybody in it can open a public Site, so each board has an Ana of its own. */
 const anaOf = (board: string) => `Ana of ${board}`;
@@ -1414,10 +1415,9 @@ describe("an Active Site hook", () => {
     const limited = await anonymous("submit", "203.0.113.1");
     expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
     expect((await anonymous("submit", "203.0.113.2")).status).toBe(200);
-    const counts = vi.spyOn(SiteDO.prototype, "rateLimit");
-    expect((await anonymous("free", "203.0.113.1")).status).toBe(200);
-    expect(counts).not.toHaveBeenCalled();
-    counts.mockRestore();
+    // `false` turns off the limit of the hook. The Site still has its limit for visitors, for all its hooks together.
+    expect((await anonymous("free", "203.0.113.1")).status).toBe(429);
+    expect((await anonymous("free", "203.0.113.3")).status).toBe(200);
     // One /64 is one visitor; another /64 is another.
     expect((await anonymous("one", "2001:db8:1:2::1")).status).toBe(200);
     expect((await anonymous("one", "2001:db8:1:2:ffff::9")).status).toBe(429);
@@ -4363,7 +4363,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         .one();
       // On each route two of Eve and one of Mallory.
       expect(writes).toBe(3 * 3);
-      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", MAX_SIGNED_IN_WRITES_PER_DAY);
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", PER_DAY);
     });
     const full = await add(host, mallory!);
     expect(full.status).toBe(429);
@@ -4387,7 +4387,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         return cursor;
       }) as typeof sql.exec);
       try {
-        data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY);
+        data.countVisitorWrite("ip:192.0.2.1");
         data.writeRow({
           collection: "asks",
           change: { kind: "create", id: null, data: { a: 1 } },
@@ -4405,7 +4405,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       }
     });
     expect(cost).toBeGreaterThan(1);
-    expect(cost * MAX_SIGNED_IN_WRITES_PER_DAY).toBeLessThanOrEqual(25_000);
+    expect(cost * PER_DAY).toBeLessThanOrEqual(25_000);
   });
 
   it("limits a visitor also where the Site turned its own limit off, and on each recovery step", async () => {
@@ -4525,10 +4525,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     await share(cardId);
     expect((await add(host, eve!)).status).toBe(201);
     await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
-      state.storage.sql.exec(
-        "UPDATE site_receipts_signed_in SET writes = ?",
-        MAX_SIGNED_IN_WRITES_PER_DAY - 1,
-      );
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", PER_DAY - 1);
     });
     const nope = () => write(host, "/_kitshn/nope", eve!, "POST", {});
     expect(await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, nope)).toEqual([404, 404, 429]);
@@ -4541,7 +4538,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     const { host, cardId } = await board("signed-in-uncounted", active);
     await share(cardId);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const count = vi.spyOn(SiteDO.prototype, "countSignedInWrite").mockRejectedValue(new Error("restarted"));
+    const count = vi.spyOn(SiteDO.prototype, "countVisitorWrite").mockRejectedValue(new Error("restarted"));
     try {
       expect((await add(host, eve!)).status).toBe(201);
       expect(count).toHaveBeenCalledOnce();

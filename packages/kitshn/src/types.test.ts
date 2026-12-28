@@ -278,6 +278,11 @@ describe("recipe constructors (K-801, K-804)", () => {
     expect(compile(defineApp(site({ output: "dist", contact: "ask@example.com" })))).toEqual({
       app: { site: { output: "dist", active: { contact: "ask@example.com" } } },
     });
+    // So do the limits of visitors.
+    const visitorLimits = { perMinute: 60, perDay: false } as const;
+    expect(compile(defineApp(site({ output: "dist", state: true, visitorLimits })))).toEqual({
+      app: { site: { output: "dist", active: { state: true, visitorLimits } } },
+    });
     // @ts-expect-error: a row rule is a level, author, author | control or none.
     site({ output: "d", collections: { a: { rules: { read: "everyone" } } } });
   });

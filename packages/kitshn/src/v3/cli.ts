@@ -41,7 +41,9 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
+  visitorLimitsOf,
 } from "@kitshn/core/client";
+import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type WorkerFile, sendWorkerFiles, workerFiles } from "../assets.ts";
@@ -134,6 +136,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { address } from "./address.ts";
+import { limits } from "./limits.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, withDefaults, type Scope } from "./commands.ts";
@@ -1048,8 +1051,9 @@ async function ensureCard(
       ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
-  const takes = app.site?.active?.uploads;
-  const { collections = {} } = app.site?.active ?? {};
+  const active = app.site?.active;
+  const takes = active?.uploads;
+  const { collections = {} } = active ?? {};
   // What a visitor can start: with a file, or with a row of a collection.
   const uploads = Object.values(app.subscriptions ?? {}).filter(({ on, where }) => {
     if (on === "site.uploaded") return takes?.enabled;
@@ -1085,6 +1089,9 @@ async function ensureCard(
     ...(commands.length > 0 ? { commands } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
+      : {}),
+    ...(active && hasActiveFeatures(active as ActiveConfig)
+      ? { visitorLimits: visitorLimitsOf(active) }
       : {}),
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
@@ -2062,6 +2069,9 @@ export const OPTIONS = {
   release: { type: "string" },
   rebuild: { type: "boolean" },
   ttl: { type: "string" },
+  "per-minute": { type: "string" },
+  "per-day": { type: "string" },
+  "per-visitor": { type: "string" },
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
@@ -2505,6 +2515,17 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       case "address":
         return await address(asking, rest[0] ?? "", rest[1] ?? "", { json });
+      case "limits":
+        return await limits(
+          target,
+          rest[0] ?? "",
+          {
+            perMinute: values["per-minute"],
+            perDay: values["per-day"],
+            perVisitorPerDay: values["per-visitor"],
+          },
+          { json },
+        );
       case "share": {
         const port = portOf(rest[0] ?? "") ?? usage(SHARE_FILE);
         if (values.card !== undefined)
