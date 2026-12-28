@@ -4,6 +4,7 @@ import { KERNEL_SETS } from "./auto-sets.ts";
 import { EVERYONE_MEMBER_ID, buildGraph, type Graph, type GraphInput, type Level } from "./client.ts";
 import {
   HIDDEN_RUN,
+  limitsSaid,
   machineNames,
   opensDoors,
   openUploads,
@@ -174,7 +175,7 @@ describe("a Site that strangers can fill", () => {
 
   it("is a new one with a share for strangers, or in a Room that is open to them", () => {
     const site = (who: readonly string[], onEdge = true): StartChange => ({
-      newSite: { cardId: "new", roomId: "files", onEdge, who },
+      newSite: { cardId: "new", roomId: "files", onEdge, who, unlimited: true },
     });
     const room = { targetKind: "room", targetId: "work" };
     expect(says(map(undefined), site([SIGNED_IN]))).toEqual([
@@ -419,5 +420,41 @@ describe("the sentence", () => {
     expect(says({ kind: "command", run: HIDDEN_RUN })).toBe(UNSEEN);
     expect(says(command, "secret")).toBe(UNSEEN);
     expect(says(command, ["studio", "secret"])).toBe(UNSEEN);
+  });
+});
+
+describe("how much strangers can write", () => {
+  const says = (graph: Graph, change: StartChange) =>
+    limitsSaid(graph, NOW, change, () => null).map(({ text }) => text);
+  const usual = "One visitor: 30 writes a minute and 200 a day. All visitors together: 2,000 a day.";
+
+  it("stands at the change that first lets them", () => {
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID))).toEqual([`Anyone on the internet can write. ${usual}`]);
+    expect(says(map(ON), grant(SIGNED_IN))).toEqual([`Anyone who signs in can write. ${usual}`]);
+    expect(says(map(ON, [[EVERYONE_MEMBER_ID, "use"]]), grant(SIGNED_IN))).toEqual([]);
+    for (const nothing of [grant(EVERYONE_MEMBER_ID, "view"), grant("dana")])
+      expect(says(map(ON), nothing)).toEqual([]);
+    // A plain Site takes no writes.
+    expect(says(map(undefined), grant(EVERYONE_MEMBER_ID))).toEqual([]);
+  });
+
+  it("names the values of a new Site, and what no limit for a day means", () => {
+    const limits = { perMinute: 60, perDay: false, perVisitorPerDay: 5 } as const;
+    const site = (onEdge: boolean): StartChange => ({
+      newSite: {
+        cardId: "new",
+        roomId: "files",
+        onEdge,
+        who: [EVERYONE_MEMBER_ID],
+        unlimited: false,
+        limits,
+      },
+    });
+    const text =
+      "Anyone on the internet can write. One visitor: 60 writes a minute and 5 a day. All visitors together: unlimited a day.";
+    expect(says(map(ON), site(true))).toEqual([
+      `${text} Visitors can use up the writes that Cloudflare gives all of your kitshn for a day.`,
+    ]);
+    expect(says(map(ON), site(false))).toEqual([text]);
   });
 });

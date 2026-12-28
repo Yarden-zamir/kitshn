@@ -1,3 +1,4 @@
+import { digest } from "../identity/session.ts";
 import { describe, expect, it } from "vitest";
 import { ACCESS_JWT_HEADER, cfAccessPlugin, verifyContentLogin } from "./cf-access.ts";
 import { jwtSigner } from "./testkit.ts";
@@ -23,7 +24,9 @@ async function setup() {
 describe("cf-access", () => {
   it("proves a person by email, in lower case, without a passkey on a plain app", async () => {
     const { sign, verify } = await setup();
-    expect(await verify(await sign({ email: "Ann@Example.com" }, ISSUER, "admin-aud"))).toEqual({
+    const token = await sign({ email: "Ann@Example.com" }, ISSUER, "admin-aud");
+    expect(await verify(token)).toEqual({
+      login: digest(token),
       verifier: "person",
       externalId: "ann@example.com",
       passkeyApp: false,
