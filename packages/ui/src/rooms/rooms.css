@@ -2286,6 +2286,10 @@ body:has(.pick-bar) {
 .map[data-overview] .world .tile-marks .dot {
   margin-left: max(-6px, calc((var(--tile-text) - var(--text-min)) * 0.6));
 }
+/* In a Folder tile it can get taller than the small icon, and would push it and its line over the edge. */
+.map[data-overview] .world .folder-slot .dot {
+  margin-bottom: calc((var(--tile-text) - var(--text-min)) * 0.6);
+}
 /* Far out a name can be cut, so the tile under the pointer or the keyboard focus shows all of it on a label. */
 @media (hover: hover) {
   .map[data-lod~="3"] .world {
