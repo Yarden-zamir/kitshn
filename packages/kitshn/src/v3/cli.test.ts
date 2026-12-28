@@ -655,6 +655,39 @@ export default defineApps({
     expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
   });
 
+  it("starts a service with no key of a whole store that changes how programs start, unless its env names it", async () => {
+    const apply = async (env: string) => {
+      files({
+        "kitshn.recipe.ts": recipe(`{ sync: service({ command: ["x"], stores: ["flags"], ${env} }) }`),
+      });
+      return cli(
+        ["apply", "--machine", "box"],
+        ({ path }) => {
+          if (path === "/op/state.read")
+            return run({
+              places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
+              rooms: [],
+              cards: [],
+              myAsks: [],
+              asksToAnswer: [],
+            });
+          if (path === "/op/card.create") return run({ cardId: "new-1" });
+          const values = { MODE: "fast", NODE_OPTIONS: "--no-warnings" };
+          if (path === "/op/secrets.inject") return run({ values, secretKeys: [] });
+          return run(path === "/op/stores.env" ? { values: {}, missing: [], problems: [] } : {});
+        },
+        { GITHUB_REPOSITORY: "" },
+      );
+    };
+    expect(await apply("")).toBe(EXIT.failed);
+    expect(op("service.apply")).toBeUndefined();
+    expect(err.join()).toContain("The store flags gives NODE_OPTIONS");
+    expect(await apply("env: { NODE_OPTIONS: value.string() }")).toBe(EXIT.ok);
+    expect(op("service.apply")?.input).toMatchObject({
+      env: { MODE: "fast", NODE_OPTIONS: "--no-warnings" },
+    });
+  });
+
   it("never takes over a card of another kind that shares the name of an app without card", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApps, service } from "kitshn";

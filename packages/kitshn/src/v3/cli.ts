@@ -41,6 +41,7 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
+  steersPrograms,
   visitorLimitsOf,
 } from "@kitshn/core/client";
 import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
@@ -482,6 +483,11 @@ async function storeValues(
     for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
       secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
+      // A service starts on the machine itself, so only its recipe says how.
+      if (app.service !== undefined && steersPrograms(key) && !Object.hasOwn(app.env ?? {}, key))
+        return fail(
+          `The store ${cardId} gives ${key}, which changes how programs start. If the service needs it, name it in its env. Else give the key another name.`,
+        );
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
       from.set(key, cardId);
@@ -2044,6 +2050,7 @@ export const OPTIONS = {
   intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
+  allow: { type: "string", multiple: true },
   check: { type: "boolean" },
   upstream: { type: "string" },
   sites: { type: "boolean" },
@@ -2387,6 +2394,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       cwd: values.cwd ?? null,
       env: envOf(values.env ?? []),
       secrets,
+      allowKeys: values.allow ?? [],
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
       ...(values.stdin ? {} : { stdinByDefault: io.stdinFile ? "refuse" : "drop" }),
       ...(values["stdin-file"] === undefined ? {} : { stdinFile: resolve(io.cwd, values["stdin-file"]) }),
@@ -2541,7 +2549,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       }
       case "vault":
-        return await vault(target, rest, tail, values.raw ?? false);
+        return await vault(target, rest, tail, { raw: values.raw ?? false, allow: values.allow ?? [] });
       case "clip":
       case "paste": {
         if (rest.length > 0)

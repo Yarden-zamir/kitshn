@@ -284,7 +284,9 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE, passkeyO
       origin: `https://${host}`,
       "x-kitshn-requested": "1",
       "content-type": "application/json",
-      ...(login && aud ? { cookie: `CF_Authorization=${await accessToken(aud.aud, { email })}` } : {}),
+      ...(login && aud
+        ? { cookie: `__Host-kitshn-login-token=${await accessToken(aud.aud, { email })}` }
+        : {}),
     };
     const answer = await worker.fetch(new Request(`https://${host}/${path}`, { headers, ...rest }), v3Env);
     const text = await answer.text();
@@ -1004,7 +1006,7 @@ it("writes the key of a stored file once, whatever is sent again", async () => {
         method: "POST",
         body,
         headers: {
-          cookie: "CF_Authorization=" + (await accessToken(aud, { email })),
+          cookie: "__Host-kitshn-login-token=" + (await accessToken(aud, { email })),
           origin: "https://" + host,
           "x-kitshn-requested": "1",
           "content-length": String(body.length),

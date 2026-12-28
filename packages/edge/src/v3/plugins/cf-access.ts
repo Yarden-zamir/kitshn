@@ -80,6 +80,8 @@ export async function verifyContentLogin(
     readonly keys: JWTVerifyGetKey;
     readonly audiences: ContentAudiences;
     readonly signedOutAt: number;
+    /** The token that Access put in the header of the request. */
+    readonly access: string | null;
   },
 ): Promise<ContentLogin | null> {
   const { login, passkey } = config.audiences;
@@ -102,7 +104,7 @@ export async function verifyContentLogin(
     };
     if (visitor.issuedAt * 1000 >= config.signedOutAt) logins.push(visitor);
   }
-  return bestLogin(logins);
+  return bestLogin(logins, config.access);
 }
 
 /**

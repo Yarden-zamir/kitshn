@@ -348,6 +348,10 @@ export const execOps = {
       script: Schema.optionalKey(Script),
       env: defaultTo(Env, {}),
       ...runOptions,
+      /** The keys of `secrets` that the command takes although they change how programs start (`steersPrograms`). */
+      allowKeys: Schema.optionalKey(
+        Schema.Array(Schema.String.check(Schema.isPattern(ENV_NAME))).check(Schema.isMaxLength(20)),
+      ),
     }).check(
       Schema.makeFilter(
         ({ argv, script }: { readonly argv?: unknown; readonly script?: unknown }) =>
@@ -382,6 +386,10 @@ export const execOps = {
         ),
       ),
       ...runShows,
+      allowKeys: decides(
+        "Takes these keys, which change how programs start",
+        (keys: readonly string[] | undefined) => (keys?.length ? said`${keys}` : null),
+      ),
     },
     after: COMMAND,
   }),

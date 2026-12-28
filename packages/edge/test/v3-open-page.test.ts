@@ -227,12 +227,12 @@ it("gives old files only to who may open the Site now", async () => {
   expect(await op("wire.delete", { wireId: shared })).toMatchObject({ ok: true });
   await seen();
   expect(await got(old)).toBe(403);
-  const cookie = { cookie: "CF_Authorization=" + (await accessToken("open-closed-aud", { email })) };
+  const cookie = { cookie: "__Host-kitshn-login-token=" + (await accessToken("open-closed-aud", { email })) };
   const mine = await load(old, cookie);
   expect(mine).toMatchObject({ status: 200, text: "part 1" });
   expect(mine.headers.get("cache-control")).toBe("private, no-cache");
   now += OLD_ASSET_MS;
-  const later = { cookie: "CF_Authorization=" + (await accessToken("open-closed-aud", { email })) };
+  const later = { cookie: "__Host-kitshn-login-token=" + (await accessToken("open-closed-aud", { email })) };
   expect(await got("/", later)).toBe("page 2");
   expect(await got(old, later)).toBe(404);
 });

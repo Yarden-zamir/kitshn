@@ -222,7 +222,7 @@ describe("kitshn run", () => {
     const started = { kind: "started", jobId: "j2" };
     expect(
       await cli(
-        ["run", "Pi", "--detach", "--notify", "--secrets", "a,b", "--", "make"],
+        ["run", "Pi", "--detach", "--notify", "--secrets", "a,b", "--allow", "MAKEFLAGS", "--", "make"],
         () => run(started),
         null,
       ),
@@ -231,6 +231,7 @@ describe("kitshn run", () => {
       cardId: "place-2",
       argv: ["make"],
       secrets: ["a", "b"],
+      allowKeys: ["MAKEFLAGS"],
       stdin: false,
       detach: true,
       notify: true,

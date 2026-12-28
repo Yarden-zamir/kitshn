@@ -450,11 +450,11 @@ kitshn share 3000 --ttl 30m --public
 ### `run` (npm and daemon)
 
 ~~~text
-kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])
+kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--allow <KEY>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])
 kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `--sh <line>`, `--script <file>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--sh <line>`, `--script <file>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--allow <KEY>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -612,13 +612,13 @@ kitshn jobs logs my-box j-123 --follow
 
 ~~~text
 kitshn vault list [<store>]
-kitshn vault run <store>[,<store>...] -- <command...>
+kitshn vault run <store>[,<store>...] [--allow <KEY>] -- <command...>
 kitshn vault get <store> <KEY>
 kitshn vault set <store> <KEY> [--raw]   (the value comes from stdin)
 kitshn vault delete <store> <KEY>
 ~~~
 
-**Flags**  `--raw` (set only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--raw` (set only), `--allow <KEY>...` (run only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
