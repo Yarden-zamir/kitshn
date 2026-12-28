@@ -12,6 +12,8 @@ Some approvals open something for a time, such as a terminal, or let something r
 
 Nothing that ended comes back by itself, also not with a new share or the next deploy. A run that goes on at that moment ends by itself, or with **Stop** under Jobs. Every other approval counts once.
 
+- Somebody uses **Sign out everywhere**. An approval from before does not count any more, unless the call ran already. The request stays open, and the same person can approve it again on its page.
+
 ## Look inside
 
 **Logs, Jobs and status.** The first read asks once for all of it on that card: the logs, the Jobs and what they wrote, the events and their runs, the problems, and the use of memory and processor. You can read exactly that for an hour, and nobody else can. "Who has access" of the card shows who looks inside and until when. Your own Jobs need no request. A workflow run on GitHub asks for each read by itself. A [connected app](connected-apps.md) cannot look inside.

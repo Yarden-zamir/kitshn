@@ -390,7 +390,7 @@ export class Requests {
     for (const row of review.rows) {
       const answer = row.answer;
       if (verifies(row) && session === "ended") reset.push(row.id);
-      else if (answer && this.authority.takenBack?.(review, answer)) reset.push(row.id);
+      else if (answer && this.authority.takenBack?.(answer)) reset.push(row.id);
       else if (
         answer &&
         (!(answer.validUntil > review.now) || this.authority.valid(review, row, answer) !== true)
