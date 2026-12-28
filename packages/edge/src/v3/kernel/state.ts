@@ -5,6 +5,7 @@ import { loadGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
+  viewMemberId,
   type CardHealth,
   type CardIssue,
   type SiteReleaseState,
@@ -58,6 +59,7 @@ import { siteHeads } from "./release-store.ts";
 import { openLooks } from "./looks.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
+import { viewsFor } from "./card-view.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for a reader of the whole map, else the part that the viewer reaches. It never
@@ -70,6 +72,8 @@ export interface V3State {
   readonly returned?: import("@kitshn/core/client").ReturnedState;
   /** The Sites without a file. */
   readonly emptySites: readonly CardId[];
+  /** The cards in `cards` that bring a view, with what of this map each may read. Older Workers send none. */
+  readonly views?: Readonly<Record<string, import("@kitshn/core/client").ViewReads>>;
   readonly placements: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<
     /**
@@ -209,6 +213,8 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
     if (wire.asks !== null) memberIds.add(wire.asks);
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
+  // Whoever can share something also names the views that they see.
+  if (grantsAccess) for (const { id } of cards) if (graph.members.has(viewMemberId(id))) memberIds.add(viewMemberId(id));
   return {
     rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
     cards,
@@ -476,6 +482,11 @@ export function readState(
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
     emptySites: shownCards.filter((card) => heads.get(card.id) === "").map((card) => card.id),
+    views: viewsFor(
+      graph,
+      { cards: new Set(cards.map(({ id }) => id)), rooms: new Set(rooms.map(({ id }) => id)) },
+      now,
+    ),
     siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
       [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [

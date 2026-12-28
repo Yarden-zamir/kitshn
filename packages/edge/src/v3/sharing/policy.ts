@@ -19,6 +19,7 @@ import {
   isStandardVerifier,
   isGuest,
   isSelfReportedSet,
+  viewCardOf,
   newStarts,
   KERNEL_SETS,
   LEVELS,
@@ -44,6 +45,7 @@ import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
 import { askNames, targetText } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
+import { viewLines } from "../kernel/card-view.ts";
 import { answerable, type Approval } from "../kernel/changes.ts";
 import { previewKeyLines } from "../plugins/stores.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
@@ -470,6 +472,7 @@ export function prepare(
         say(`This also covers what somebody puts into ${on(wire)} later.`);
       const isGroup = (id: MemberId) =>
         id !== KERNEL_SETS.signedIn.id &&
+        viewCardOf(id) === null &&
         input.members.some((member) => member.id === id && member.kind === "set");
       if (isGroup(wire.who)) say(`Later members of ${name(wire.who)} get this access too.`);
       for (const id of new Set(approvers.filter(isGroup)))
@@ -525,6 +528,8 @@ export function prepare(
   if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  const view = wire && viewLines(map.authority, wire.who, ({ targetId }) => map.visible.cards.some(({ id }) => id === targetId), now);
+  if (view) lines.push(...view);
   // Only the person who sends this reads it: whoever needs an approver cannot give access without any requirement.
   if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {
     const names = askNames(s.sql, map.authority, p.viewer, now, p.viewer);

@@ -22,6 +22,7 @@ import {
   SECRET_KEY_PATTERN,
 } from "./card.ts";
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
+import { viewConfigProblem } from "./card-view.ts";
 import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
 
 /** A port that a LAN door opens on every address of the machine (section 2.6). */
@@ -163,6 +164,10 @@ export interface CapabilitySpec extends CapabilityRules {
   readonly schema: Schema.Decoder<unknown>;
 }
 
+const ViewConfigSchema = CapabilityConfig.check(
+  Schema.makeFilter((config: Schema.JsonObject) => viewConfigProblem(config) ?? true),
+);
+
 const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = {
   workload: WorkloadConfig,
   place: PlaceConfig,
@@ -174,6 +179,7 @@ const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = 
   data: ActiveConfigSchema,
   hooks: CapabilityConfig,
   expose: CapabilityConfig,
+  view: ViewConfigSchema,
 };
 
 export const CAPABILITY_SPECS: ReadonlyMap<BuiltInCapability, CapabilitySpec> = new Map(

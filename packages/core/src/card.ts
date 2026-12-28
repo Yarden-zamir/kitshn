@@ -23,6 +23,7 @@ export const BUILT_IN_CAPABILITIES = [
   "data",
   "hooks",
   "expose",
+  "view",
 ] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];
 
@@ -43,7 +44,10 @@ export const externalPluginOf = (key: string): string | null =>
     : null;
 
 export const isCapabilityKey = (key: string): key is CapabilityKey =>
-  isBuiltInCapability(key) || externalPluginOf(key) !== null;
+  isBuiltInCapability(key) || (externalPluginOf(key) !== null && key !== STORED_VIEW);
+
+/** How the database names `view`: like that of a plugin, because an older kitshn reads no map with a name that it does not know. */
+export const STORED_VIEW = `${EXTERNAL_PREFIX}view`;
 
 /** One capability of a card. `version` grows on each change, so `capability_sync` can tell what is applied. */
 export interface CardCapability {

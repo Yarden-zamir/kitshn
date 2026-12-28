@@ -10,6 +10,7 @@ import {
   EVERYONE_MEMBER_ID,
   LINK_RELATIONS,
   isCapabilityKey,
+  STORED_VIEW,
   isJsonObject,
   type CapabilityKey,
   type CardCapabilities,
@@ -212,13 +213,17 @@ const jsonObject = (text: string): JsonObject => {
   return value;
 };
 
+/** How a row of `card_capabilities` names a capability (`STORED_VIEW`), and back. */
+const storedKey = (key: CapabilityKey): string => (key === "view" ? STORED_VIEW : key);
+const keyOf = (stored: string) => (stored === STORED_VIEW ? "view" : stored);
+
 function capabilities(cardId: string, rows: readonly CapabilityRow[]): CardCapabilities {
   return Object.fromEntries(
     rows.map((row) => {
-      if (!isCapabilityKey(row.capability))
-        throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
+      const key = keyOf(row.capability);
+      if (!isCapabilityKey(key)) throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
       return [
-        row.capability,
+        key,
         { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by },
       ];
     }),
@@ -237,7 +242,7 @@ export function getCapability(sql: SqlStorage, cardId: string, key: CapabilityKe
     .exec<CapabilityRow>(
       "SELECT capability, version, config, granted_by FROM card_capabilities WHERE card_id = ? AND capability = ?",
       cardId,
-      key,
+      storedKey(key),
     )
     .toArray();
   return row === undefined
@@ -315,7 +320,7 @@ export const putCapability = (
   value: CardCapability | null,
 ): void => {
   if (value === null) {
-    sql.exec("DELETE FROM card_capabilities WHERE card_id = ? AND capability = ?", cardId, key);
+    sql.exec("DELETE FROM card_capabilities WHERE card_id = ? AND capability = ?", cardId, storedKey(key));
     return;
   }
   sql.exec(
@@ -323,7 +328,7 @@ export const putCapability = (
      ON CONFLICT (card_id, capability) DO UPDATE SET version = excluded.version, config = excluded.config,
        granted_by = excluded.granted_by`,
     cardId,
-    key,
+    storedKey(key),
     value.version,
     JSON.stringify(value.config),
     value.grantedBy,

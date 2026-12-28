@@ -27,6 +27,10 @@ import {
   EXTERNAL_PREFIX,
   KERNEL_SETS,
   LINK_RELATIONS,
+  STORED_VIEW,
+  VIEW_MEMBER_PREFIX,
+  viewMemberId,
+  type CardId,
 } from "@kitshn/core/client";
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
@@ -77,7 +81,7 @@ const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${co
 const cardCapabilitiesTable = (name: string) =>
   `CREATE TABLE IF NOT EXISTS ${name} (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES.filter((key) => key !== "view"))})
       OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     ${json("config")} CHECK (json_type(config) = 'object'),
@@ -719,6 +723,32 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
   },
 ];
 
+/**
+ * The Member of a view comes, gets its name and goes with the `view` capability of its card, on every way that writes one. It
+ * is a set that holds nobody, so an older kitshn reads it too.
+ */
+const VIEW_MEMBER = `'${viewMemberId("" as CardId)}'`;
+const VIEW_ADDITIONS = [
+  ...["INSERT", "UPDATE OF config"].map(
+    (action) => `CREATE TRIGGER IF NOT EXISTS card_view_member_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+      WHEN NEW.capability = '${STORED_VIEW}'
+      BEGIN INSERT INTO members (id, kind, body, managed_by)
+        VALUES (${VIEW_MEMBER} || NEW.card_id, 'set',
+          json_object('name', '${VIEW_MEMBER_PREFIX}' || json_extract(NEW.config, '$.name')),
+          json_object('plugin', 'kernel', 'key', ${VIEW_MEMBER} || NEW.card_id))
+        ON CONFLICT (id) DO UPDATE SET body = excluded.body; END`,
+  ),
+  `CREATE TRIGGER IF NOT EXISTS card_view_member_DELETE AFTER DELETE ON card_capabilities
+    WHEN OLD.capability = '${STORED_VIEW}'
+    BEGIN DELETE FROM members WHERE id = ${VIEW_MEMBER} || OLD.card_id; END`,
+  // The Member of a view goes once its capability is gone, and no other automated set does.
+  "DROP TRIGGER IF EXISTS members_managed_delete",
+  `CREATE TRIGGER IF NOT EXISTS members_managed_stay BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
+      AND (OLD.id NOT GLOB ${VIEW_MEMBER} || '*' OR EXISTS (SELECT 1 FROM card_capabilities
+        WHERE card_id = substr(OLD.id, length(${VIEW_MEMBER}) + 1) AND capability = '${STORED_VIEW}'))
+    BEGIN ${fail("an automated set stays")}; END`,
+];
+
 const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
   `INSERT INTO members (id, kind, body, managed_by)
    VALUES ('${id}', 'set', '${JSON.stringify({ name })}', '${JSON.stringify(managedBy)}')`;
@@ -1004,6 +1034,7 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
+  ...VIEW_ADDITIONS,
   // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
   // kitshn that comes back widens the table again by itself.
   {

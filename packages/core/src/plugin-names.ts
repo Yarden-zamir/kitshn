@@ -37,6 +37,7 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "plugins",
   "state",
   "diagnostics",
+  "view",
 ];
 export const BUILT_IN_PLUGINS: readonly string[] = [
   ...new Set([...EDGE_BUILT_IN_PLUGINS, ...MACHINE_BUILT_IN_PLUGINS]),

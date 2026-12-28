@@ -15,6 +15,8 @@ import {
   isStandardVerifier,
   principalOf,
   type JsonValue,
+  viewMemberId,
+  type CardId,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
@@ -287,6 +289,8 @@ export class Writer {
       this.#seen.add(rowKey(entry));
       this.patch.push(entry);
     }
+    // Its Member goes with it, and SQLite would drop these Wires unrecorded.
+    if (key === "view" && after === null) this.dropWires("members", viewMemberId(cardId as CardId));
     if (key === "workload") {
       // Keep a detached legacy Site's id reserved. Undo restores the old unversioned content path.
       if (after?.config["driver"] === "site")

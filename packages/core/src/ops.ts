@@ -225,7 +225,7 @@ export const RunOnTargetSchema = Schema.Union([RunOnRef, RunOnRefs, Schema.Struc
 /** A capability key: a built-in one, or `external:<plugin>`. */
 export const CapabilityKeySchema = Schema.Union([
   Schema.Literals(BUILT_IN_CAPABILITIES),
-  Schema.TemplateLiteral([EXTERNAL_PREFIX, Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))]),
+  Schema.TemplateLiteral([EXTERNAL_PREFIX, Schema.String.check(Schema.isPattern(/^(?!view$)[a-z][a-z0-9-]{0,63}$/))]),
 ]);
 /** The capabilities of a new card: each key with its config. The kernel checks each config against its spec. */
 const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(

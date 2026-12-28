@@ -48,6 +48,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { viewLines } from "./card-view.ts";
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
@@ -215,6 +216,11 @@ export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: bo
       lines.push(line.change(`Check the address: ${addressNoteText(view.address!, note)}`));
     const id = holderOf(graph, share.who[index]!);
     if (id === null) continue;
+    const ofView = viewLines(graph, id, sees, Date.now());
+    if (ofView !== null) {
+      lines.push(...ofView);
+      continue;
+    }
     if (id === KERNEL_SETS.signedIn.id) {
       lines.push(SIGNED_IN_LINE);
       continue;

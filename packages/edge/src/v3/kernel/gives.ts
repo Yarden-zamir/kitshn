@@ -27,6 +27,7 @@ import {
   roomTarget,
   type Target,
   targetKey,
+  viewCardOf,
   type Wire,
 } from "@kitshn/core";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
@@ -108,11 +109,13 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
   const changed = new Set([...after.members.keys()].filter((id) => !same(id)));
   // `Anyone who signs in` holds nobody, and still opens a Site to each login that has no Member (`signedInLevel`).
   const signedIn = KERNEL_SETS.signedIn.id;
+  // The view of a card holds nobody either, and its page reads what it gets.
+  const stands = (who: MemberId) => who === signedIn || viewCardOf(who) !== null;
   const reached = (graph: Graph, who: MemberId): ReadonlySet<MemberId> =>
-    who === signedIn ? new Set([who]) : leavesOf(graph, who);
+    stands(who) ? new Set([who]) : leavesOf(graph, who);
   const receivers = (wire: Wire) =>
     [...reached(after, wire.who)].filter((id) => {
-      if (id === signedIn) return true;
+      if (stands(id)) return true;
       const leaf = after.members.get(id);
       return (
         leaf?.kind === "leaf" && !isRestrictedVerifier(leaf.verifier) && receivesWire(wire, leaf.verifier)
@@ -129,7 +132,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
         : undefined;
     if (at === undefined) return;
     const gets = to.filter(
-      (id) => !holds(changed.has(id) || id === signedIn ? EVERYONE_MEMBER_ID : id, wire, at, false),
+      (id) => !holds(changed.has(id) || stands(id) ? EVERYONE_MEMBER_ID : id, wire, at, false),
     );
     if (gets.length > 0) gifts.push({ wire, on, to: gets, at });
   };
@@ -141,7 +144,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     give(
       wire,
       asTarget(wire),
-      receivers(wire).filter((id) => !had.has(id) || (changed.has(id) && id !== signedIn)),
+      receivers(wire).filter((id) => !had.has(id) || (changed.has(id) && !stands(id))),
     );
   }
   const moved: Target[] = [

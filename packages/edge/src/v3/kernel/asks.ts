@@ -93,6 +93,7 @@ import {
   isFullGrant,
   type Inherited,
 } from "@kitshn/core";
+import { viewLines } from "./card-view.ts";
 import { oneForAll, quoted, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -1520,7 +1521,9 @@ export function requestedWireEffects(
   const recipient = graph.members.get(grant.who);
   const machine = machineLine(graph, grant.who, sees);
   if (machine !== null) lines.push(machine);
-  if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
+  const view = viewLines(graph, grant.who, sees, Date.now());
+  if (view !== null) lines.push(...view);
+  else if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
   else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
       receivesWire(grant, getLeaf(graph, id).verifier),

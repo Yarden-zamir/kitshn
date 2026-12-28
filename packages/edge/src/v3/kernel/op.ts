@@ -105,6 +105,7 @@ import {
   signedInGrantProblem,
   signedInWireProblem,
   isSelfReportedSet,
+  viewCardOf,
   KERNEL_NAMESPACES,
   KERNEL_SETS,
   externalCapability,
@@ -6560,12 +6561,15 @@ function undo(
       `Change ${changeId} cannot be undone: ${holdsTopRoom(graph, caller, READ_MAP, now) ? reason : "something that it needs is another one now. An owner can read what."}`,
     );
   const writer = new Writer(sql);
-  // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them.
+  // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them. The
+  // shares of a view come last, because its Member comes with the capability.
   const rows = [...change.patch]
     .reverse()
     .filter((entry) => entry.table !== "card_capabilities" && !createdGuest(entry));
   const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
-  for (const entry of [...rows, ...capabilities]) {
+  const ofView = (entry: (typeof rows)[number]) => entry.table === "wires" && viewCardOf(entry.before?.who ?? null) !== null;
+  const ordered = [...rows.filter((entry) => !ofView(entry)), ...capabilities, ...rows.filter(ofView)];
+  for (const entry of ordered) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(sql, loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
@@ -7428,8 +7432,8 @@ function memberSet(
   const reported = childrenOf(next).find((id) => isSelfReportedSet(graph.members.get(id)));
   if (reported !== undefined) throw invalid(`${publicName(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
   // Its Wires mean something on a Site only, so inside another set it would promise access that nobody gets.
-  if (childrenOf(next).includes(KERNEL_SETS.signedIn.id))
-    throw invalid(`${KERNEL_SETS.signedIn.name} sits in no set.`);
+  const alone = childrenOf(next).find((id) => id === KERNEL_SETS.signedIn.id || viewCardOf(id) !== null);
+  if (alone !== undefined) throw invalid(`${publicName(graph, alone)} sits in no set.`);
   if (input.kind === "leaf" && loginTaken(graph, input))
     throw invalid(
       tellsTaken
@@ -7488,7 +7492,9 @@ const managedSetRefusal = (set: SetMember) =>
   invalid(
     isSelfReportedSet(set)
       ? `${set.name} (${set.id}) is an automated set that the ${set.managedBy?.plugin} plugin keeps. Use it in runOn or runsOn; it cannot hold Wires or sit in another set.`
-      : set.id === KERNEL_SETS.signedIn.id
+      : viewCardOf(set.id) !== null
+        ? `${set.name} (${set.id}) comes and goes with the view of its card. Share with it what it may read, or change the view capability of the card.`
+        : set.id === KERNEL_SETS.signedIn.id
         ? `${set.name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
         : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );

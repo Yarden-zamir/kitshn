@@ -4,6 +4,7 @@
 import { line } from "./ask.ts";
 import { isActive } from "./audience.ts";
 import { KERNEL_SETS } from "./auto-sets.ts";
+import { viewGrantProblem } from "./card-view.ts";
 import { workloadDriver } from "./card.ts";
 import {
   PLACE_EDGE_ID,
@@ -39,14 +40,15 @@ const isEdgeSite = (card: Card | undefined): boolean =>
 
 /**
  * `access/signed-in`: why a grant that names `Anyone who signs in` is refused, whatever it targets. null for a good one
- * and for any other grant. The Worker knows nothing of such a login but its email, so it can ask it for no more.
+ * and for any other grant. The Worker knows nothing of such a login but its email, so it can ask it for no more. The view
+ * of a card holds nobody either, and has a rule of its own (`viewGrantProblem`).
  */
 export function signedInGrantProblem(
   grant: Pick<Wire, "level" | "ops" | "asks" | "needsPasskey"> & { readonly who: MemberId | null },
 ): string | null {
   const { id, name } = KERNEL_SETS.signedIn;
   if (grant.asks === id) return `${name} cannot approve requests.`;
-  if (grant.who !== id) return null;
+  if (grant.who !== id) return viewGrantProblem(grant);
   return grant.level === "control" || grant.ops !== null || grant.asks !== null || grant.needsPasskey
     ? `${name} takes full view or full use, with no passkey and no approver.`
     : null;
