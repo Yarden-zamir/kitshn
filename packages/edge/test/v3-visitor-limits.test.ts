@@ -236,7 +236,6 @@ describe("the count of a day", () => {
     expect(cost.look).toEqual({ read: 1, written: 0 });
     expect(cost.count.written).toBe(1);
     expect(cost.count.read).toBeLessThanOrEqual(2);
-    console.info(JSON.stringify(cost));
     expect(cost.key.written).toBeGreaterThanOrEqual(cost.count.written);
     // The counter costs less than the write that it protects, and a full day less than a quarter of the free plan.
     expect(cost.row.written).toBeGreaterThan(cost.count.written);
