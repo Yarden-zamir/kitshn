@@ -5,7 +5,7 @@ import { approvedOnce, endOnce } from "./preview-access.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
-import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
+import { entriesPage, forPreview, leftOutText, olderConfigs, standingEntries } from "./site-standing.ts";
 import { requestNeeds, standsAlso, standsFor } from "./standing.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import type { BroughtEvent } from "./brought-events.ts";
@@ -61,7 +61,7 @@ import {
 import {
   activeConfigOf,
   hasActiveFeatures,
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   SiteSpaSchema,
   machineDataProblem,
   MAX_EXPORT_BYTES,
@@ -166,7 +166,7 @@ const Manifest = Schema.Struct({
   files: Schema.Array(File).check(Schema.isMinLength(1)),
   hostnames: Schema.optionalKey(Schema.Array(SiteHostnameSchema).check(Schema.isMaxLength(5))),
   runsOn: Schema.optionalKey(RunOnTargetSchema),
-  active: Schema.optionalKey(ActiveConfigSchema),
+  active: Schema.optionalKey(Schema.Struct(RECIPE_ACTIVE_FIELDS)),
   spa: Schema.optionalKey(SiteSpaSchema),
   autoindex: Schema.optionalKey(Schema.Boolean),
   headers: Schema.optionalKey(
@@ -238,6 +238,8 @@ interface Plan {
   events?: readonly BroughtEvent[];
   preview: boolean;
   repoId: string | null;
+  /** The hooks, webhooks and buttons that a preview has not. */
+  leftOut?: readonly string[];
 }
 /** The zones that nobody but the approver of this page has to give. `[]`: somebody else decides about them. */
 function lentBy(
@@ -308,14 +310,19 @@ const within = <T>(work: Promise<T>, until: number): Promise<T> =>
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
 const planOf = (row: Pick<ReleaseRow, "plan">) => storedPlan(row) as unknown as Plan;
+/** The manifest as the card takes it. The digest of a release names the one that the client sends. */
+const asTheCard = (graph: Graph, card: Card, manifest: Manifest): Manifest =>
+  manifest.active && previewOf(card) !== null
+    ? { ...manifest, active: forPreview(graph, card.id, manifest.active) }
+    : manifest;
 const identity = (row: ReleaseRow) => ({
   revision: row.revision,
   manifestDigest: row.manifest,
   artifactDigest: planOf(row).artifactDigest,
 });
 const outcome = (row: ReleaseRow): SiteRelease => {
-  const { placeId, hostnames } = planOf(row);
-  return { ...identity(row), state: row.state, placeId, hostnames };
+  const { placeId, hostnames, leftOut } = planOf(row);
+  return { ...identity(row), state: row.state, placeId, hostnames, ...(leftOut && { leftOut }) };
 };
 const gate = {
   level: "control" as const,
@@ -1036,6 +1043,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const { graph, card } = getCard(caller, cardId, () => {
       throw noCard(cardId);
     });
+    manifest = asTheCard(graph, card, manifest);
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
     const controls = (passkey: boolean) =>
       evaluateRule(graph, { caller: caller.memberId, passkey, requirements: [need] }, Date.now());
@@ -1252,6 +1260,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
     const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
     const serves = servesAfter(manifest, placeId === PLACE_EDGE_ID ? null : (now?.serves ?? SERVES_NOTHING));
+    const { leftOut }: ActiveConfig = manifest.active ?? {};
     const plan: Plan = {
       ...(page
         ? {
@@ -1279,6 +1288,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       approvalId: null,
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
+      ...(leftOut ? { leftOut: leftOutText(leftOut, (id) => said`${id}`).map(({ text }) => text) } : {}),
     };
     const transition = retire &&
       retire.kind !== "site" && {
@@ -1568,6 +1578,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const row = rowOf(input);
     const { graph, card, plan } = verify(caller, row);
     if ((await jobSpecHash(manifest)) !== row.manifest) changed();
+    manifest = asTheCard(graph, card, manifest);
     const before = snapshot(graph, card);
     if ((await jobSpecHash(before)) !== plan.before) changed();
     const { placeId, hostnames } = plan;

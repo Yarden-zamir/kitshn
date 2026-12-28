@@ -2878,6 +2878,37 @@ const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller,
   return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
 };
 
+/** They follow the preview rule of each key, or only read. */
+const USED_BY_PREVIEWS: ReadonlySet<string> = new Set([
+  "stores.env",
+  "github.mint_token",
+  "github.resolve_repo",
+]);
+
+/**
+ * Why a pull request run may not use one of these cards at level `use`, or null: it uses only its own preview. The card of
+ * a domain counts only for the address of that preview. Level `view` stays as the shares of the repository say.
+ */
+function previewOnly(
+  graph: Graph,
+  caller: Caller,
+  { op, requirements }: { readonly op: string; readonly requirements: readonly Requirement[] },
+): OpFailure | null {
+  if (!caller.preview || USED_BY_PREVIEWS.has(op) || op === "deploy.preview_ensure") return null;
+  const pr = caller.oidcPr ?? null;
+  for (const { level, targetKind, targetId } of requirements) {
+    if (level !== "use") continue;
+    const card = targetKind === "card" ? graph.cards.get(targetId as CardId) : undefined;
+    if (card && (isZoneCard(card) || (pr !== null && previewLink(card)?.config["pr"] === pr))) continue;
+    const instead = op.includes(".logs") ? "Read the logs of its preview" : "Use its preview";
+    return new OpFailure(
+      "refused",
+      `A pull request run${pr === null ? "" : ` (#${pr})`} can use only its own preview card, not ${targetId}. ${instead}, or run this step on the main branch.`,
+    );
+  }
+  return null;
+}
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -3036,6 +3067,8 @@ function decideCall(
       }
     }
   }
+  const other = previewOnly(graph, caller, call);
+  if (other) throw other;
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);

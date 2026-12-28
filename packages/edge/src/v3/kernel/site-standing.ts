@@ -2,6 +2,7 @@
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
   mayFold,
+  previewLink,
   addressText,
   CARD_OPERATIONS,
   OPERATION_LEVELS,
@@ -21,6 +22,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Said,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -161,6 +163,55 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
       ] as const;
     }),
   ]);
+}
+
+/**
+ * The settings of a preview: without each hook, webhook and button that names a card outside its pull request. Another app
+ * of the recipe has a preview there too. The recipe keeps them all.
+ */
+export function forPreview(graph: Graph, cardId: CardId, active: ActiveConfig): ActiveConfig {
+  const leftOut: Record<string, { cardId: CardId; op: string }> = {};
+  const prOf = (id: string) => {
+    const card = graph.cards.get(id as CardId);
+    return card && previewLink(card)?.config["pr"];
+  };
+  const pr = prOf(cardId);
+  const outside = (id: string) => id !== cardId && (pr === undefined || prOf(id) !== pr);
+  for (const [key, { config, needs }] of siteEntries(active)) {
+    const all =
+      "op" in config
+        ? [config]
+        : (needs(graph) ?? []).map(({ targetId, op }) => ({ cardId: targetId, op: op! }));
+    const other = all.find((each) => outside(each.cardId));
+    if (other) leftOut[key] = { cardId: other.cardId as CardId, op: other.op };
+  }
+  if (Object.keys(leftOut).length === 0) return active;
+  const own = <E>(all: Readonly<Record<string, E>> = {}, nameOf: (name: string, each: E) => string) =>
+    Object.fromEntries(Object.entries(all).filter(([name, each]) => !(nameOf(name, each) in leftOut)));
+  return {
+    ...active,
+    ...(active.hooks && { hooks: own(active.hooks, hookName) }),
+    ...(active.inbound && { inbound: own(active.inbound, webhookName) }),
+    ...(active.ops && { ops: own(active.ops, buttonName) }),
+    ...(active.crons && { crons: own(active.crons, (_, { hook }) => hookName(hook)) }),
+    leftOut,
+  };
+}
+/** `the button send (starts an Action of mailer)` */
+export function leftOutText(leftOut: ActiveConfig["leftOut"], card: (id: string) => Said): Said[] {
+  return Object.entries(leftOut ?? {}).map(([key, { cardId, op }]) => {
+    const [kind, name = ""] = key.split(":");
+    const what = kind === "hook" ? said`hook` : kind === "webhook" ? said`webhook` : said`button`;
+    const does =
+      op === HOOK_TARGET_OP
+        ? said`calls`
+        : op.startsWith("action.")
+          ? said`starts an Action of`
+          : op.startsWith("secrets.read.")
+            ? said`reads a key of`
+            : said`runs ${op} on`;
+    return said`the ${what} ${name} (${does} ${card(cardId)})`;
+  });
 }
 
 /** The config as an older daemon reads it: one knows no approval of a button, and one before it none at all. */

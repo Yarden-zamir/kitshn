@@ -14,6 +14,7 @@ import {
   newStarts,
   openApp,
   parts,
+  canonicalJson,
   said,
   sizeText,
   sorted,
@@ -46,7 +47,14 @@ import {
   type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
-import { buttonName, hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
+import {
+  buttonName,
+  hookName,
+  keptOf,
+  leftOutText,
+  siteEntries,
+  webhookName,
+} from "../kernel/site-standing.ts";
 import { valuesText } from "../kernel/things.ts";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
@@ -556,6 +564,12 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
           ],
           same: [],
         },
+  leftOut: (before, after, names) => {
+    const all = leftOutText(after, (id) => names.card(id));
+    return all.length === 0 || canonicalJson(before) === canonicalJson(after)
+      ? { lines: [], same: [] }
+      : { lines: [deciding(said`Left out in previews: ${all}`)], same: [] };
+  },
 };
 
 /** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call, or as it was. */

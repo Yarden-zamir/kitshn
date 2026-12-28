@@ -1480,8 +1480,12 @@ export default defineApps({
   };
   it.each([true, false])("resolves a sibling before Site release planning (preview %s)", async (preview) => {
     const event = sibling();
-    const code = await cli(["deploy"], deploySibling, preview ? event : {});
+    const leftOut = ["the button send (starts an Action of mailer)"];
+    const deployed = (call: Recorded) =>
+      preview && call.path === "/op/release.deploy" ? run({ leftOut }) : deploySibling(call);
+    const code = await cli(["deploy"], deployed, preview ? event : {});
     expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(err.join("\n").includes(`Left out in previews: ${leftOut[0]}.`)).toBe(preview);
     expect(op("release.deploy")?.input).toMatchObject({
       cardId: preview ? "board-review-7" : "board-prod",
       manifest: {

@@ -101,6 +101,94 @@ describe("the preview of a pull request whose app needs an approval", () => {
     expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
   });
 
+  it("goes live without the hooks, webhooks and buttons that name another card", async () => {
+    const object = await seed({});
+    const key = (name: string) => ({ storeId: "mailer", key: name });
+    const active = {
+      kv: true,
+      hooks: {
+        contact: { target: { kind: "card", cardId: "mailer", path: "/send" } },
+        alert: { target: { kind: "external", urlStore: key("URL") } },
+        // Another app of the recipe, in the same pull request.
+        api: { target: { kind: "card", cardId: "api-pr-5", path: "/count" } },
+      },
+      crons: { daily: { schedule: "0 6 * * *", hook: "contact" } },
+      inbound: {
+        paid: { auth: { secretStore: key("PAY") }, target: { kind: "kv", key: "paid" } },
+        ping: { auth: "wire", target: { kind: "kv", key: "ping" } },
+      },
+      ops: {
+        send: { cardId: "mailer", op: "action.run", fixedInput: { action: "send" } },
+        mine: { cardId: id, op: "site.kv_set" },
+      },
+    };
+    await inDb(object, (sql) => {
+      const workload = { driver: "site", hostnames: ["mailer.example.com"], status: "online" };
+      putCard(sql, card("mailer", { roomId: "team", placeId: "place-edge", capabilities: { workload } }));
+      const links = [{ relation: "preview_of", toCardId: "mailer", config: { pr: 5 } }] as const;
+      putCard(
+        sql,
+        card("api-pr-5", {
+          roomId: "team",
+          placeId: "place-edge",
+          links,
+          capabilities: { workload },
+        } as never),
+      );
+      putWire(sql, wire("api-shop", { targetKind: "card", targetId: "api-pr-5", who: "shop" }));
+      putWire(sql, wire("mailer-shop", { targetKind: "card", targetId: "mailer", who: "shop" }));
+    });
+    for (const name of ["URL", "PAY"])
+      expect(
+        await op(object, ana, "secrets.set", { cardId: "mailer", key: name, value: "v", preview: false }),
+      ).toMatchObject({ ok: true });
+    const release = async (who: Identity, cardId: string, address: string) => {
+      const manifest = { ...(await manifestOf(files)), hostnames: [address], active };
+      const plan = await op(object, who, "release.deploy", { cardId, manifest });
+      expect(plan, JSON.stringify(plan)).toMatchObject({ ok: true });
+      const { revision, leftOut } = plan.data as { revision: string; leftOut?: string[] };
+      await op(object, who, "release.upload", { cardId, revision, path: "index.html" }, files["index.html"]);
+      const live = await op(object, who, "release.activate", { cardId, revision, manifest });
+      expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+      const stored = await inDb(
+        object,
+        (sql) => getCard(sql, cardId as CardId)!.capabilities.data!.config as typeof active,
+      );
+      const names = (all: object = {}) => Object.keys(all).sort();
+      return {
+        leftOut,
+        kv: stored.kv,
+        hooks: names(stored.hooks),
+        crons: names(stored.crons),
+        inbound: names(stored.inbound),
+        ops: names(stored.ops),
+      };
+    };
+    expect(await op(object, push("1"), "deploy.preview_ensure", ensure)).toMatchObject({ ok: true });
+    expect(await release(push("1"), id, hostname)).toEqual({
+      leftOut: [
+        "the hook contact (calls mailer)",
+        "the hook alert (reads a key of mailer)",
+        "the webhook paid (reads a key of mailer)",
+        "the button send (starts an Action of mailer)",
+      ],
+      kv: true,
+      hooks: ["api"],
+      crons: [],
+      inbound: ["ping"],
+      ops: ["mine"],
+    });
+    // The merge deploys the same recipe with all of them.
+    expect(await release(main, "app", "app.example.com")).toEqual({
+      leftOut: undefined,
+      kv: true,
+      hooks: ["alert", "api", "contact"],
+      crons: ["daily"],
+      inbound: ["paid", "ping"],
+      ops: ["mine", "send"],
+    });
+  });
+
   it("belongs to one run", async () => {
     const object = await seed();
     await approved(object);
