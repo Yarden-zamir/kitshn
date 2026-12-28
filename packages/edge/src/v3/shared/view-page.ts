@@ -26,7 +26,11 @@ export const viewOf = (card: Card) => {
 };
 
 /** `loads`: undefined for a Site that is no view. A page in a tab of its own keeps its own rules. */
-export function framedView(request: Request, response: Response, loads: readonly string[] | undefined): Response {
+export function framedView(
+  request: Request,
+  response: Response,
+  loads: readonly string[] | undefined,
+): Response {
   if (loads === undefined) return response;
   const framed = new Response(response.body, response);
   // A browser keeps a page from before, and the page in a tab has no such rule.

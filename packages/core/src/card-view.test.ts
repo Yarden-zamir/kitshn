@@ -101,7 +101,11 @@ describe("cutForView", () => {
     expect(JSON.stringify(cutForView(later, reads))).not.toContain(HIDDEN);
   });
   it("is empty without a share", () => {
-    expect(cutForView(state, { cards: [], rooms: [] })).toMatchObject({ rooms: [], cards: [], search: { cards: [] } });
+    expect(cutForView(state, { cards: [], rooms: [] })).toMatchObject({
+      rooms: [],
+      cards: [],
+      search: { cards: [] },
+    });
   });
 });
 
@@ -158,7 +162,9 @@ describe("the shares of a view", () => {
   });
   it("reads nothing by the shares of others, not even of Everyone, and nothing after the end", () => {
     const none = { cards: [], rooms: [] };
-    expect(reads(wire("w", onRoom("work"), "everyone", {}), wire("v", onRoom("work"), "alice", {}))).toEqual(none);
+    expect(reads(wire("w", onRoom("work"), "everyone", {}), wire("v", onRoom("work"), "alice", {}))).toEqual(
+      none,
+    );
     expect(reads(wire("w", onRoom("work"), who, { endsAt: 10 }))).toEqual(none);
   });
   it("takes full view and nothing else", () => {

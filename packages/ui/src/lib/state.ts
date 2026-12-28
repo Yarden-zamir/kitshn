@@ -39,6 +39,8 @@ export interface KernelState {
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
   readonly emptySites?: readonly string[];
+  /** The visible cards that bring a view, with what of this map each may read. Older Workers send none. */
+  readonly views?: Readonly<Record<string, import("@kitshn/core/client").ViewReads>>;
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];
@@ -162,6 +164,15 @@ export function decodeState(body: unknown): KernelState {
     !(isRecord(body.waits) && Array.isArray(body.waits.runs) && isRecord(body.waits.closed))
   )
     throw new Error(`${where}: invalid waits`);
+  const ids = (list: unknown) => Array.isArray(list) && list.every((id) => typeof id === "string");
+  if (
+    body.views !== undefined &&
+    !(
+      isRecord(body.views) &&
+      Object.values(body.views).every((each) => isRecord(each) && ids(each.cards) && ids(each.rooms))
+    )
+  )
+    throw new Error(`${where}: invalid views`);
   const { emptySites } = body;
   if (
     emptySites !== undefined &&

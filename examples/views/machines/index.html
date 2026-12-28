@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Machines</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #fbfbf9;
+      --ink: #19191b;
+      --muted: #606066;
+      --line: #19191b22;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --page: #141417;
+      --ink: #f4f4ef;
+      --muted: #a1a1aa;
+      --line: #ffffff1c;
+    }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--page);
+      color: var(--ink);
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    .scroll {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th,
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    button {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
+    li {
+      margin: 0 0 4px;
+    }
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+  </style>
+  <body>
+    <p id="note">Open this page as a view in kitshn. Here it has nothing to show.</p>
+    <div class="scroll">
+      <table id="table" hidden>
+        <thead>
+          <tr>
+            <th scope="col">Machine</th>
+            <th scope="col">State</th>
+            <th scope="col">Runs</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <script type="module">
+      import { ask, onState } from "/_kitshn/view.js";
+
+      const words = { ok: "Well", attention: "Needs a look", problem: "Problem", off: "Off", unknown: "Not known" };
+      const table = document.querySelector("#table");
+      const note = document.querySelector("#note");
+      // Names come from other people, so they go in as text and never as HTML.
+      const cell = (row, ...parts) => row.appendChild(document.createElement("td")).append(...parts);
+      const link = (card) => {
+        const button = document.createElement("button");
+        button.textContent = card.name;
+        button.onclick = () => ask({ ask: "open-card", cardId: card.id });
+        return button;
+      };
+
+      onState(({ cards }) => {
+        const used = new Set(cards.map((card) => card.on?.cardId));
+        const machines = cards.filter((card) => card.kind === "Machine" || used.has(card.id));
+        table.hidden = machines.length === 0;
+        note.hidden = machines.length > 0;
+        note.textContent = "No machine is shared with this view.";
+        table.tBodies[0].replaceChildren(
+          ...machines.map((machine) => {
+            const row = document.createElement("tr");
+            const apps = document.createElement("ul");
+            for (const card of cards.filter((each) => each.on?.cardId === machine.id))
+              apps.appendChild(document.createElement("li")).append(link(card), ` · ${words[card.health]}`);
+            cell(row, link(machine));
+            cell(row, words[machine.health]);
+            cell(row, apps.childElementCount > 0 ? apps : "Nothing that you see");
+            return row;
+          }),
+        );
+      });
+    </script>
+  </body>
+</html>

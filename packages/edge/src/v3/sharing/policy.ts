@@ -528,7 +528,14 @@ export function prepare(
   if (wire && leaves.includes(EVERYONE_MEMBER_ID) && normalizeWireRequirements(wire).length === 0)
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   if (wire?.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
-  const view = wire && viewLines(map.authority, wire.who, ({ targetId }) => map.visible.cards.some(({ id }) => id === targetId), now);
+  const view =
+    wire &&
+    viewLines(
+      map.authority,
+      wire.who,
+      ({ targetId }) => map.visible.cards.some(({ id }) => id === targetId),
+      now,
+    );
   if (view) lines.push(...view);
   // Only the person who sends this reads it: whoever needs an approver cannot give access without any requirement.
   if (wire && normalizeWireRequirements(wire).length === 0 && wire.ops === null) {

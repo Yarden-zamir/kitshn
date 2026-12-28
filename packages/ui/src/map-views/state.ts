@@ -59,7 +59,7 @@ const HEALTH: Readonly<Record<DotState, ViewHealth>> = {
   unknown: "unknown",
 };
 
-function iconOf(card: Card): ViewIcon {
+export function iconOf(card: Card): ViewIcon {
   const choice = parseCardIcon(card.icon);
   const basic = cardFace(card).icon;
   const own = basic.kind === "text" ? basic.text : null;

@@ -119,3 +119,4 @@ export { readinessOperations } from "./readiness.generated.ts";
 export * from "./readiness.ts";
 export type { RequestAction, RequestResponse, RequestState, RequestView } from "./request-contract.ts";
 export * from "./view-contract.ts";
+export * from "./view-script.ts";

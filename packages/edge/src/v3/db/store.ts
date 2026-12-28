@@ -222,10 +222,7 @@ function capabilities(cardId: string, rows: readonly CapabilityRow[]): CardCapab
     rows.map((row) => {
       const key = keyOf(row.capability);
       if (!isCapabilityKey(key)) throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
-      return [
-        key,
-        { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by },
-      ];
+      return [key, { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by }];
     }),
   );
 }

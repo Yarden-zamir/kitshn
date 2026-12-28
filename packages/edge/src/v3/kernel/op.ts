@@ -6567,7 +6567,8 @@ function undo(
     .reverse()
     .filter((entry) => entry.table !== "card_capabilities" && !createdGuest(entry));
   const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
-  const ofView = (entry: (typeof rows)[number]) => entry.table === "wires" && viewCardOf(entry.before?.who ?? null) !== null;
+  const ofView = (entry: (typeof rows)[number]) =>
+    entry.table === "wires" && viewCardOf(entry.before?.who ?? null) !== null;
   const ordered = [...rows.filter((entry) => !ofView(entry)), ...capabilities, ...rows.filter(ofView)];
   for (const entry of ordered) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
@@ -7495,8 +7496,8 @@ const managedSetRefusal = (set: SetMember) =>
       : viewCardOf(set.id) !== null
         ? `${set.name} (${set.id}) comes and goes with the view of its card. Share with it what it may read, or change the view capability of the card.`
         : set.id === KERNEL_SETS.signedIn.id
-        ? `${set.name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
-        : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
+          ? `${set.name} (${set.id}) is built in and holds nobody. Wire it to a Site on Cloudflare.`
+          : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
 const REMOVED_AGENT = "removed-agent";

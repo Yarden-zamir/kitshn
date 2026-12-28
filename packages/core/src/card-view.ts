@@ -132,36 +132,35 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
   };
   return {
     contract: state.contract,
-    rooms: rooms.map(
-      (room): ViewRoom => ({
-        id: room.id,
-        name: room.name,
-        parentId: room.parentId !== null && roomIds.has(room.parentId) ? room.parentId : null,
-        isPrivate: room.isPrivate,
-        isPublic: room.isPublic,
-        color: room.color,
-        pending: pendingFor(room.pending),
-      }),
-    ),
-    cards: cards.map(
-      (card): ViewCard => ({
-        id: card.id,
-        roomId: card.roomId,
-        name: card.name,
-        // An image has an address of kitshn, which another website cannot load.
-        icon: { symbol: card.icon.symbol, tint: card.icon.tint, text: card.icon.text, image: null },
-        kind: card.kind,
-        health: card.health,
-        on: card.on !== null && cardIds.has(card.on.cardId) ? { cardId: card.on.cardId, name: card.on.name } : null,
-        line: card.line,
-        running: card.running && { label: RUNNING[card.running.state], state: card.running.state },
-        isPublic: card.isPublic,
-        isAlone: card.isAlone,
-        // A view starts nothing, so it offers nothing to start.
-        main: card.main?.kind === "visit" ? { kind: "visit", url: card.main.url } : null,
-        pending: pendingFor(card.pending),
-      }),
-    ),
+    rooms: rooms.map((room): ViewRoom => ({
+      id: room.id,
+      name: room.name,
+      parentId: room.parentId !== null && roomIds.has(room.parentId) ? room.parentId : null,
+      isPrivate: room.isPrivate,
+      isPublic: room.isPublic,
+      color: room.color,
+      pending: pendingFor(room.pending),
+    })),
+    cards: cards.map((card): ViewCard => ({
+      id: card.id,
+      roomId: card.roomId,
+      name: card.name,
+      // An image has an address of kitshn, which another website cannot load.
+      icon: { symbol: card.icon.symbol, tint: card.icon.tint, text: card.icon.text, image: null },
+      kind: card.kind,
+      health: card.health,
+      on:
+        card.on !== null && cardIds.has(card.on.cardId)
+          ? { cardId: card.on.cardId, name: card.on.name }
+          : null,
+      line: card.line,
+      running: card.running && { label: RUNNING[card.running.state], state: card.running.state },
+      isPublic: card.isPublic,
+      isAlone: card.isAlone,
+      // A view starts nothing, so it offers nothing to start.
+      main: card.main?.kind === "visit" ? { kind: "visit", url: card.main.url } : null,
+      pending: pendingFor(card.pending),
+    })),
     selected: only(state.selected),
     openCard: state.openCard !== null && cardIds.has(state.openCard) ? state.openCard : null,
     search: search && { text: null, cards: only(search.cards) },
@@ -171,7 +170,8 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
   };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 /**
  * A request from the page of a card, or why it gets none: "unknown" for one that this kitshn does not know, "refused" for
  * one that changes something, and for a card or Room that `state` (what the view got) does not hold.
@@ -201,7 +201,8 @@ export function readViewRequest(value: unknown, state: ViewState): ViewRequest |
       return rooms.has(of["roomId"]) ? { ask, of: { roomId: of["roomId"] as RoomId }, at: spot } : "refused";
     }
     case "new":
-      return (what === "card" || what === "room" || what === "folder") && (roomId === null || rooms.has(roomId))
+      return (what === "card" || what === "room" || what === "folder") &&
+        (roomId === null || rooms.has(roomId))
         ? { ask, what, roomId: roomId as RoomId | null }
         : "refused";
     case "clear-search":

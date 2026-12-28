@@ -113,6 +113,10 @@ import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/m
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { ViewFrame, usePhone } from "../map-views/Frame.tsx";
 import { ListView } from "../map-views/ListView.tsx";
+import { addedViews } from "../map-views/card-view.ts";
+import { iconOf } from "../map-views/state.ts";
+import { CardViewContext, ShownCardView } from "../map-views/CardView.tsx";
+import { CardViewSection } from "../map-views/CardViewSection.tsx";
 import type { ViewEntry } from "@kitshn/core/client";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
@@ -797,8 +801,29 @@ export function App({
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const phone = usePhone();
-  const { roomsView: chosenView } = useUiPrefs();
-  const roomsView = ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (phone ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
+  const { roomsView: chosenView, cardViews } = useUiPrefs();
+  const own = useMemo(
+    () => (graph && !(graph instanceof GraphError) && snapshot ? addedViews(graph, snapshot, cardViews) : []),
+    [graph, snapshot, cardViews],
+  );
+  const roomViews: readonly ViewEntry[] = [
+    ...ROOM_VIEWS,
+    ...own.map(({ card, name }) => ({ id: card.id, name, icon: iconOf(card) })),
+  ];
+  const builtIn = phone ? ROOM_VIEWS[1] : ROOM_VIEWS[0];
+  const roomsView = roomViews.find(({ id }) => id === chosenView) ?? builtIn;
+  const cardView = own.find(({ card }) => card.id === roomsView.id);
+  // Whoever looks at a view that goes away reads why, because the Map or the List takes its place.
+  const [lastView, setLastView] = useState<{ readonly id: string; readonly name: string } | null>(null);
+  if (cardView !== undefined && lastView?.id !== cardView.card.id)
+    setLastView({ id: cardView.card.id, name: cardView.name });
+  else if (cardView === undefined && lastView !== null && snapshot) {
+    setLastView(null);
+    if (chosenView === lastView.id && cardViews.includes(lastView.id))
+      store.setNotice(
+        `The view ${lastView.name} is gone. Its card is not there any more, or nobody shares it with you.`,
+      );
+  }
   const selectView = (view: ViewId) => {
     if (view === "inbox") {
       if (inboxOpen) toMap();
@@ -1372,7 +1397,7 @@ export function App({
           </Tooltip>
           <ViewNav
             rooms={{
-              views: ROOM_VIEWS,
+              views: roomViews,
               current: roomsView,
               choose: (id) => writeUiPrefs({ roomsView: id }),
             }}
@@ -1547,27 +1572,39 @@ export function App({
                     </span>
                   </div>
                 )}
-              {roomsView.id === "list" ? (
-                <ViewFrame
-                  view={ListView}
-                  graph={ready}
-                  snapshot={snapshot}
-                  now={now}
-                  store={store}
-                  selection={selection}
-                  openCard={openCard}
-                  search={deferredSearch}
-                  spotlight={spotlight ?? linkedId}
-                  activity={cardActivity}
-                  asksToAnswer={asks}
-                  myAsks={myAsks}
-                  onOpenCard={openCardPanel}
-                  onSelect={selectCards}
-                  onSearch={setSearch}
-                  onHistory={openHistory}
-                  onRequest={(id) => openAsk(id, false)}
-                  onNew={(what) => (what === "room" ? setNewRoom(true) : setStarting("card"))}
-                />
+              {roomsView.id !== "map" ? (
+                <CardViewContext
+                  value={
+                    cardView
+                      ? {
+                          of: cardView,
+                          onOpenCard: openCardPanel,
+                          onLeave: () => writeUiPrefs({ roomsView: builtIn.id }),
+                        }
+                      : null
+                  }
+                >
+                  <ViewFrame
+                    view={cardView ? ShownCardView : ListView}
+                    graph={ready}
+                    snapshot={snapshot}
+                    now={now}
+                    store={store}
+                    selection={selection}
+                    openCard={openCard}
+                    search={deferredSearch}
+                    spotlight={spotlight ?? linkedId}
+                    activity={cardActivity}
+                    asksToAnswer={asks}
+                    myAsks={myAsks}
+                    onOpenCard={openCardPanel}
+                    onSelect={selectCards}
+                    onSearch={setSearch}
+                    onHistory={openHistory}
+                    onRequest={(id) => openAsk(id, false)}
+                    onNew={(what) => (what === "room" ? setNewRoom(true) : setStarting("card"))}
+                  />
+                </CardViewContext>
               ) : (
                 <RoomsMap
                   graph={ready}
@@ -2685,6 +2722,15 @@ function CardPanel({
           />
         )}
         <CardUsage cardId={card.id} admin={snapshot.admin} read={source.panels.usage} />
+        <CardViewSection
+          card={card}
+          graph={graph}
+          snapshot={snapshot}
+          onOpen={() => {
+            writeUiPrefs({ roomsView: card.id });
+            onClose();
+          }}
+        />
         <CardAbout
           card={card}
           graph={graph}

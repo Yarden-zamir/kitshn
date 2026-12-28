@@ -214,7 +214,8 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
   // Whoever can share something also names the views that they see.
-  if (grantsAccess) for (const { id } of cards) if (graph.members.has(viewMemberId(id))) memberIds.add(viewMemberId(id));
+  if (grantsAccess)
+    for (const { id } of cards) if (graph.members.has(viewMemberId(id))) memberIds.add(viewMemberId(id));
   return {
     rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
     cards,

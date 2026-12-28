@@ -41,7 +41,9 @@ for (const on of [true, false])
       expect(getCard(f.sql, "site")!.capabilities.view).toMatchObject({ config: { name: "Machines" } });
       // An older kitshn reads the row like that of a plugin.
       expect(
-        f.sql.exec("SELECT capability FROM card_capabilities WHERE card_id='site' ORDER BY capability").toArray(),
+        f.sql
+          .exec("SELECT capability FROM card_capabilities WHERE card_id='site' ORDER BY capability")
+          .toArray(),
       ).toEqual([{ capability: "external:view" }, { capability: "workload" }]);
       expect(await set(f, "owner", { name: "Table" })).toMatchObject({ ok: true });
       expect(getMember(f.sql, VIEW)).toMatchObject({ body: { name: "View: Table" } });
@@ -87,7 +89,12 @@ for (const on of [true, false])
     });
     it("a view takes full view alone, sits in no group and approves nothing", async (f) => {
       await set(f);
-      for (const more of [{ level: "use" }, { ops: ["state.read"] }, { needsPasskey: true }, { asks: "owner" }])
+      for (const more of [
+        { level: "use" },
+        { ops: ["state.read"] },
+        { needsPasskey: true },
+        { asks: "owner" },
+      ])
         expect((await share(f, "owner", more)).error?.message, JSON.stringify(more)).toContain("full view");
       expect((await share(f, "owner", { who: "kim", asks: VIEW })).ok).toBe(false);
       const group = { kind: "set", memberId: null, name: "Crew", memberIds: ["kim", VIEW] };

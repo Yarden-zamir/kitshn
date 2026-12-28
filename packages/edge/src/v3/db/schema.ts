@@ -730,7 +730,9 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
 const VIEW_MEMBER = `'${viewMemberId("" as CardId)}'`;
 const VIEW_ADDITIONS = [
   ...["INSERT", "UPDATE OF config"].map(
-    (action) => `CREATE TRIGGER IF NOT EXISTS card_view_member_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+    (
+      action,
+    ) => `CREATE TRIGGER IF NOT EXISTS card_view_member_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
       WHEN NEW.capability = '${STORED_VIEW}'
       BEGIN INSERT INTO members (id, kind, body, managed_by)
         VALUES (${VIEW_MEMBER} || NEW.card_id, 'set',

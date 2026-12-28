@@ -68,6 +68,8 @@ export interface RoomsSnapshot {
   readonly graph: GraphInput;
   /** The Sites without a file. */
   readonly emptySites?: readonly string[];
+  /** The cards that bring a view, with what of this map each may read. */
+  readonly views?: KernelState["views"] | undefined;
   readonly placements?: KernelState["placements"];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
@@ -243,6 +245,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
       }
     : {}),
   emptySites: state.emptySites ?? [],
+  views: state.views,
   placements: state.placements,
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
