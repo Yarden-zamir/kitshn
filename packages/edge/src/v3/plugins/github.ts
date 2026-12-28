@@ -20,6 +20,7 @@ import {
   addressText,
   decides,
   details,
+  joined,
   leftOut,
   pairsOf,
   said,
@@ -716,7 +717,19 @@ export function githubPlugin(config: GithubConfig): Plugin {
         ],
         shows: {
           cardId: TARGET,
-          permission: decides.line((permission: TokenPermission) => tokenText(TOKEN_PERMISSIONS[permission])),
+          permission: decides.line(
+            (permission: TokenPermission, { cardId }: { readonly cardId: string }, names) => {
+              const machines = permission === "read" ? [] : names.builds(cardId);
+              return [
+                tokenText(TOKEN_PERMISSIONS[permission]),
+                ...(machines.length === 0
+                  ? []
+                  : [
+                      said`This repository starts commands on: ${joined(machines, ", ")}. Whoever changes its code can change what runs there.`,
+                    ]),
+              ];
+            },
+          ),
         },
         after: {
           undo: { lost: "Nothing ends the token before its hour is over." },

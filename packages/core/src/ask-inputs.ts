@@ -163,6 +163,8 @@ export interface AskNames {
   hostnames(cardId: string): readonly string[];
   /** The addresses that the card holds outside of this capability. */
   hostnamesElsewhere(cardId: string, capability: string): readonly string[];
+  /** The machines where a push to the repository of the card starts a command or a function. */
+  builds(cardId: string): readonly Said[];
   /** Whether the card is the preview of a pull request, which gets less than the app itself. */
   preview(cardId: string): boolean;
   /** The proxies that the app calls outside APIs through now. */

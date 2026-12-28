@@ -10978,6 +10978,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     author: "eve",
     authorId: "99",
     headOwner: { login: "eve", id: "99" },
+    sender: { login: "eve", id: "99" },
     ...overrides,
   });
   const deleteApp = { op: "files.delete", input: { cardId: "app", path: null } };

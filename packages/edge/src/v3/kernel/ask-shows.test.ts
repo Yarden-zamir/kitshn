@@ -60,6 +60,7 @@ const NAMES: AskNames = {
   hostnames: () => [],
   preview: () => false,
   proxies: () => [],
+  builds: () => [],
   previousRelease: () => "20261221100000-abc1234",
   starts: () => [],
   machine: () => null,

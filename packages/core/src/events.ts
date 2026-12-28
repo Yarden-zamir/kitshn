@@ -133,9 +133,11 @@ export const BUILT_IN_EVENTS = {
       /** The head branch lives in another repo. */
       fork: Schema.Boolean,
       author: Text,
+      /** Who did this: pushed the commits, or opened or reopened it. Missing in an event of an older kitshn. */
+      sender: Schema.optionalKey(Text),
       /**
-       * The author passes the trust rules of the repo card (`previewTrust`, `trustedActors`, `blockedActors`): a pull
-       * request of a fork from an author whom they do not trust is `false`, and it starts nothing.
+       * The author and the sender pass the trust rules of the repo card (`previewTrust`, `trustedActors`, `blockedActors`): a pull
+       * request of somebody whom they do not trust is `false`, and it starts nothing.
        */
       trusted: Schema.Boolean,
     }),

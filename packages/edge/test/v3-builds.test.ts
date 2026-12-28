@@ -644,7 +644,7 @@ describe("its own repository", () => {
   });
 
   it("applies the trust settings of the card that is linked to the repository", async () => {
-    const trusted = async (id: string) => {
+    const trusted = async (id: string, sender = "ann") => {
       const request = {
         ...tag("777"),
         kind: "pr_synced",
@@ -654,9 +654,10 @@ describe("its own repository", () => {
         headRef: "x",
         headSha: SHA,
         fork: false,
-        author: "eve",
+        author: "ann",
         authorId: "99",
         headOwner: { login: "acme", id: "7" },
+        sender: { login: sender, id: "98" },
       } as unknown as WebhookFact;
       await stub(object).githubWebhook(id, request);
       return inDb(object, (sql) =>
@@ -675,11 +676,39 @@ describe("its own repository", () => {
     expect(await sync(object, run(2), [any])).toMatchObject({ ok: true });
     expect(await trusted("d-5")).toEqual([true]);
     await inDb(object, (sql) => {
-      const repo = { repo: "acme/shop", repoId: "777", blockedActors: ["eve"] };
+      const repo = {
+        repo: "acme/shop",
+        repoId: "777",
+        blockedActors: ["eve"],
+        previewTrust: "strict",
+        trustedActors: ["ann"],
+      };
       putCard(sql, card("code", { roomId: "team", capabilities: { repo } }));
     });
-    // One that is not trusted starts nothing.
-    expect(await trusted("d-6")).toEqual([true]);
+    // The commits of somebody whom the card does not trust start nothing, also in a pull request of ann.
+    expect(await trusted("d-6", "eve")).toEqual([true]);
+    expect(await trusted("d-7", "helper[bot]")).toEqual([true]);
+    expect(await trusted("d-8")).toEqual([true, true]);
+  });
+
+  it("says on the page of a token which machines run the code that it can change", async () => {
+    await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
+    const page = async (permission: string) => {
+      await inDb(object, (sql) =>
+        putWire(sql, wire("w-bob", { who: "bob", targetKind: "card", targetId: CARD, asks: "ana" })),
+      );
+      const { askId } = await op(object, bob, "github.mint_token", { cardId: CARD, permission });
+      return shown((await view(object, askId!))!).join("\n");
+    };
+    expect(await page("write")).not.toContain("starts commands");
+    expect(await sync(object, run(2), [build({ secrets: undefined, runOn: "m-a" })])).toMatchObject({
+      ok: true,
+    });
+    for (const permission of ["write", "release"])
+      expect(await page(permission)).toContain(
+        "This repository starts commands on: m-a. Whoever changes its code can change what runs there.",
+      );
+    expect(await page("read")).not.toContain("starts commands");
   });
 
   it("lets only a deploy say which repository an app belongs to", async () => {
