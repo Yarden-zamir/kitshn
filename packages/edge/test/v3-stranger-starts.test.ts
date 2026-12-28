@@ -132,10 +132,10 @@ const open = (object: string, who: string, extra: object = {}, caller: object = 
 const share = (object: string, who: string, extra: object = {}) =>
   op(object, agent, "wire.share", { ...grant, who: [{ memberId: who }], ...extra });
 /** What `site.configure` leaves behind. `v3-request-shows.test.ts` sends it as a request. */
-const settings = (object: string, uploads: object) =>
+const settings = (object: string, uploads: object, more: object = {}) =>
   inDb(object, (sql) => {
     const card = getCard(sql, "site")!;
-    const data = { version: 1, config: { uploads }, grantedBy: null };
+    const data = { version: 1, config: { uploads, ...more }, grantedBy: null };
     putCard(sql, { ...card, capabilities: { ...card.capabilities, data } } as never);
   });
 const sorts = { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: RUN } };
@@ -505,4 +505,21 @@ describe("the first deploy of a recipe", () => {
     const next = await deploy(object, { uploads: undefined, ofALaterVersion: { any: "thing" } });
     expect(next.askId).toBe(old.askId);
   });
+});
+
+it("says how much strangers can write in a request that opens a Site to them, with the values of the Site", async () => {
+  const object = await seed({ ...ON, maxTotalBytes: 5 });
+  const limits = async (asked: Answer) =>
+    (await page(object, asked.askId)).decision.lines.flatMap(({ text, kind }) =>
+      text.includes("writes a minute") ? [[kind, text]] : [],
+    );
+  const says = (who: string, day: string) => [
+    [
+      "public",
+      `${who} can write. One visitor: 30 writes a minute and 200 a day. All visitors together: ${day} a day.`,
+    ],
+  ];
+  expect(await limits(await open(object, ANYONE))).toEqual(says("Anyone who signs in", "2,000"));
+  await settings(object, { ...ON, maxTotalBytes: 5 }, { visitorLimits: { perDay: 500 } });
+  expect(await limits(await open(object, EVERYONE_MEMBER_ID))).toEqual(says("Anyone on the internet", "500"));
 });

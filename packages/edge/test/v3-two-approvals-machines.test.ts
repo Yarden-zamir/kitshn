@@ -1360,6 +1360,20 @@ describe("a new app under a share that needs two approvals", () => {
       f.unshare();
       f.grant("garden", "bot", { asks: "owner" });
     };
+    scenario("says how much visitors of a new Active Site can write, and not of a private one", async (f) => {
+      askOne(f);
+      const visitorLimits = { perMinute: 60, perDay: 2_000, perVisitorPerDay: 200 };
+      const says = async (asked: Answer) =>
+        f
+          .asks()
+          .find(({ id }) => id === asked.askId)!
+          .effects!.filter((text) => text.includes("writes a minute"));
+      expect(await says(await make(f, signedIn, { visitorLimits }))).toEqual([
+        "Anyone who signs in can write. One visitor: 60 writes a minute and 200 a day. All visitors together: 2,000 a day.",
+      ]);
+      expect(await says(await make(f, [], { visitorLimits }))).toEqual([]);
+    });
+
     /** Who of the strangers can fill the Site once it is live, as the map says it. */
     const open = (f: Fixture) =>
       Object.fromEntries(openUploads(loadGraph(f.sql), Date.now(), undefined, true));
