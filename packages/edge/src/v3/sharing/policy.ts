@@ -1,4 +1,4 @@
-import { appRight } from "../kernel/app-rights.ts";
+import { lostRights } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
   ageLabel,
@@ -424,16 +424,6 @@ export function prepare(
       }
       if (!wire) {
         say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
-        // What a yes to this app gave it on other cards counts only with this share.
-        const app = { runs: [] as string[], keys: [] as string[] };
-        for (const other of input.wires) {
-          const right =
-            other.who === old.who && old.targetKind === "card" ? appRight(other, old.targetId) : null;
-          if (right) app[right].push(on(other));
-        }
-        if (app.runs.length > 0) say(`Its code starts no more on ${app.runs.join(", ")}.`);
-        if (app.keys.length > 0) say(`Its builds get no more keys of ${app.keys.join(", ")}.`);
-        if (app.runs.length > 0) say("What runs already goes on until somebody stops it.");
       }
     }
     if (wire) {
@@ -497,7 +487,16 @@ export function prepare(
   const owners = after.checkK105(now);
   allow(owners.ok, { reason: "last-owner" });
   // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
-  allow(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok, { reason: "last-plain-owner" });
+  const left = ordinaryGraph(after.snapshot, trust.defaultAgeMs);
+  allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
+  if (old && !wire && old.targetKind === "card") {
+    // What a yes to this app gave it on other cards counts only while they control it, by this share or another one.
+    const lost = lostRights(left, old.who, old.targetId, input.wires, now);
+    const [runs, keys] = [lost.runs.map(on), lost.keys.map(on)];
+    if (runs.length > 0) say(`Its code starts no more on ${runs.join(", ")}.`);
+    if (keys.length > 0) say(`Its builds get no more keys of ${keys.join(", ")}.`);
+    if (runs.length > 0) say("What runs already goes on until somebody stops it.");
+  }
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now, names);

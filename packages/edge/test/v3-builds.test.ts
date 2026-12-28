@@ -740,3 +740,59 @@ describe("its own repository", () => {
       expect(ownRepoId(loadGraph(sql), "again" as MemberId, "by-name")).toBeNull();
     }));
 });
+
+it("stops for another owner on GitHub, until that repository gets the app and a yes to its builds", async () => {
+  await yes(object, await asks(object));
+  expect(await sync(object, run(2, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+  await runInDurableObject(stub(object), (instance) => {
+    instance.online.add("m-a" as CardId);
+  });
+  const given = { ...(tag("777") as object), repo: "other/shop", owner: "other" } as unknown as WebhookFact;
+  const heard = async (id: string) => {
+    await stub(object).githubWebhook(id, given);
+    // A machine asks for its work, and kitshn checks each build then.
+    const place = { verifier: "place", externalId: "m-a" };
+    for (let i = 0; i < 2; i++) await op(object, place, "deliveries.claim", { pinnedRecipes: true });
+    return inDb(object, (sql) =>
+      sql
+        .exec<{ state: string; error: string | null }>(
+          "SELECT state, error FROM deliveries WHERE event_id = ? ORDER BY state",
+          id,
+        )
+        .toArray(),
+    );
+  };
+  const stopped = {
+    state: "dead",
+    error: expect.stringContaining("another owner on GitHub now: other/shop"),
+  };
+  expect(await heard("t-1")).toEqual([stopped]);
+  const theirs = (id: number, attempt = 1) => ({
+    ...run(id, attempt),
+    externalId: "other/shop",
+    oidcOwner: "other",
+  });
+  const specs = [build({ recipe: { source: "other/shop", name: "mac" } })];
+  const resync = (who: object) =>
+    op(object, who, "subscriptions.replace", { source: "other/shop", expected: [], keep: [], specs });
+  expect(await deploy(object, theirs(3))).toEqual(refused("control"));
+  const share = {
+    targetKind: "card",
+    targetId: CARD,
+    who: "repo:other/shop",
+    level: "control",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  expect(await op(object, ana, "wire.set", { wireId: null, ...share })).toMatchObject({ ok: true });
+  expect(await deploy(object, theirs(4))).toMatchObject({ ok: true, data: { cardId: CARD } });
+  const { askId } = await resync(theirs(4));
+  await yes(object, askId!);
+  expect(await resync(theirs(4, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+  const both = await heard("t-2");
+  expect(both).toHaveLength(2);
+  expect(both).toContainEqual(stopped);
+  expect(both.filter(({ state }) => state !== "dead")).toHaveLength(1);
+});

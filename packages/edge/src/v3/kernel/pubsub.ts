@@ -338,7 +338,7 @@ function ownerProblem(graph: Graph, { owner, spec }: Subscription, repo: unknown
   const [was, is] = [member.externalId, repo].map((name) => name.split("/")[0]!.toLowerCase());
   return was === is
     ? null
-    : `${member.externalId} has another owner on GitHub now: ${repo}. Its builds stop until somebody approves them again.`;
+    : `${member.externalId} has another owner on GitHub now: ${repo}. Its builds stop. Share the app with ${repo} and deploy it from there, and it asks for them again.`;
 }
 
 /** The end of a build without its commit, for a subscriber who may not see the commits of the app (`events/unlinked-app`). */

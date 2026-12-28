@@ -1,7 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
-import { endOnce } from "./preview-access.ts";
+import { endOnce, finishesOnce } from "./preview-access.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
@@ -828,6 +828,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const actual = policy(caller.passkey ?? false);
     const needsProof = actual.verdict === "refuse" && actual.reason === "missing" && actual.passkeyHelps;
     if (needsProof && !inspectOnly) throw new PluginError("passkey", "Confirm with your passkey.");
+    // Going live used up the "once" of this app. The same call still reads how that went, and finishes it.
+    if (row.current && !plan.approvalId && finishesOnce(graph, caller.memberId, row.card_id as CardId, now))
+      return false;
     // Proof can still leave a required Ask. Only inspection may check that hypothetical policy.
     const verdict = needsProof ? policy(true) : actual;
     if (

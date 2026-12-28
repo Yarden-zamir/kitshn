@@ -68,8 +68,8 @@ scenario("the page names the machine, and the cards whose keys the pull request 
   const texts = ({ lines }: Awaited<ReturnType<typeof page>>, kind: string) =>
     lines.filter((each) => each.kind === kind).map(({ text }) => text);
   const power = texts(await page(5), "power");
-  expect(power).toContain("Its code can get all keys of: open");
-  expect(power).toContain("Its code can get some keys of: half");
+  expect(power).toContain("Its code can get all keys of these cards now: open");
+  expect(power).toContain("Its code can get some keys of these cards now: half");
   expect(power.join()).not.toMatch(/closed|private|machine/);
   f.sql.exec("UPDATE cards SET place_id='studio' WHERE id='site'");
   const moved = await page(6);
@@ -88,6 +88,29 @@ scenario("the page names the machine, and the cards whose keys the pull request 
     "Approve: for this pull request, until its preview goes.",
     "Approve once: only this push.",
   ]);
+});
+scenario("another computer that takes over the machine gets no approved preview", async (f) => {
+  start(f);
+  const is = (clientId: string) => {
+    const machine = { clientId, key: { kind: "public", publicKey: "x", fingerprint: clientId } };
+    putCard(f.sql, card("studio", { roomId: "shed", capabilities: { place: { machine } } }));
+    f.changed();
+  };
+  is("first.access");
+  putCard(f.sql, { ...getCard(f.sql, "site")!, placeId: "studio" });
+  f.changed();
+  const first = await ensure(f);
+  is("second.access");
+  const { askId } = await ensure(f);
+  expect(askId).not.toBe(first.askId);
+  await f.approve("owner", askId);
+  await f.approve("jo", askId);
+  expect(await ensure(f)).toMatchObject({ ok: true });
+  expect(await ensure(f, push(2))).toMatchObject({ ok: true });
+  expect((await inspects(f, push(2))).ok).toBe(true);
+  is("third.access");
+  expect((await inspects(f, push(2))).ok).toBe(false);
+  expect((await ensure(f, push(3))).askId).toEqual(expect.any(String));
 });
 scenario("an app that goes to a machine takes no preview there without a new yes", async (f) => {
   start(f);

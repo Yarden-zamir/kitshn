@@ -51,6 +51,7 @@ import {
   type Subscription,
 } from "./pubsub.ts";
 import { holdsNeed } from "./standing.ts";
+import { computerOf } from "./same-computer.ts";
 import { RELEASE_SAYS } from "./subscription-page.ts";
 
 const OP = "subscriptions.replace";
@@ -128,7 +129,7 @@ export const buildsThatLack = (graph: Graph, subs: readonly Subscription[], now:
     .map(({ id }) => id);
 
 /** What a build does at GitHub. */
-const releaseLines = (
+export const releaseLines = (
   builds: readonly Pick<SubscriptionSpec, "files" | "prerelease" | "fallback">[],
 ): AskLine[] =>
   [
@@ -259,7 +260,11 @@ export async function askForBuilds(
     const known = knownRepo(graph, run);
     const gated = combined.gate(caller, {
       op: OP,
-      hash: await askBinding(askKey, `${OP} builds`, { asked: askedFor, known: known.text }),
+      hash: await askBinding(askKey, `${OP} builds`, {
+        asked: askedFor,
+        known: known.text,
+        computers: machines.map((id) => computerOf(graph, id)),
+      }),
       requirements: needs,
       text: `${title}: ${[...machines, ...keys].join(", ")}`,
       headline: title,
@@ -292,7 +297,8 @@ export async function askForBuilds(
       for (const gap of gaps) {
         const app = appOfBuild(current, memberId, gap.spec);
         const more = { machines: gap.places.filter((place) => machines.includes(place)), keys: gap.keys };
-        for (const wire of app ? appWires(memberId, app, more, null) : []) writer.wire(wire.id, wire);
+        for (const wire of app ? appWires(current, memberId, app, more, null) : [])
+          writer.wire(wire.id, wire);
       }
       commit(storage.sql, writer, memberId, `${OP} ${title}`, at, null);
     });

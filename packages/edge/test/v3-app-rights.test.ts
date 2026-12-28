@@ -93,6 +93,50 @@ for (const several of [false, true])
       expect(onMachine(f)).toEqual([]);
       expect(getCard(f.sql, "web")).not.toBeNull();
     });
+    scenario("another computer that takes over the machine gets none of it", async (f) => {
+      start(f, several);
+      const is = (clientId: string) => {
+        const machine = { clientId, key: { kind: "public", publicKey: "x", fingerprint: clientId } };
+        putCard(f.sql, card("attic", { roomId: "shed", capabilities: { place: { machine } } }));
+        f.changed();
+      };
+      is("first.access");
+      const { askId } = await app(f);
+      // The open request ends too.
+      is("second.access");
+      const again = await app(f);
+      expect(again.askId).not.toBe(askId);
+      await yes(f, again.askId);
+      expect(await app(f)).toMatchObject({ ok: true });
+      expect([starts(f), onMachine(f).length]).toEqual([true, 1]);
+      is("third.access");
+      expect(starts(f)).toBe(false);
+      await f.settle();
+      expect(onMachine(f)).toEqual([]);
+      is("second.access");
+      expect(starts(f)).toBe(false);
+    });
+    scenario("the review says that its code stops only where that is true", async (f) => {
+      start(f, several);
+      await yes(f, (await app(f)).askId);
+      expect(await app(f)).toMatchObject({ ok: true });
+      const review = async () => {
+        const { revision } = await f.identity<{ revision: string }>("owner", "sharing/snapshot", {});
+        const wires = [{ id: "w:web:deploy:bot", delete: true }];
+        const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires };
+        return JSON.stringify(await f.identity("owner", "sharing/review", proposal)).includes(
+          "starts no more",
+        );
+      };
+      expect(await review()).toBe(true);
+      f.grant("attic", "bot", { id: "any", targetKind: "card", ops: ["exec.run"] });
+      f.changed();
+      expect(await review()).toBe(false);
+      f.sql.exec("DELETE FROM wires WHERE id='any'");
+      f.grant("garden", "bot", { id: "room" });
+      f.changed();
+      expect(await review()).toBe(false);
+    });
     scenario("once: one version, and then nothing stays on the machine", async (f) => {
       start(f, several);
       const { askId } = await app(f);
@@ -157,12 +201,18 @@ describe("the builds of a repository", () => {
 
   scenario("one yes to the new app covers them, and gives the repository nothing else there", async (f) => {
     begin(f);
-    const { askId } = await deploy(f);
+    const { askId } = await deploy(f, 1, [
+      build({ files: ["shop.dmg"], prerelease: false, fallback: "mac.yml" }),
+    ]);
     const page = await text(f, askId);
+    expect(page).toContain("Puts these files into the GitHub release of the tag: shop.dmg");
+    expect(page).toContain("GitHub runs the workflow mac.yml when no machine can.");
     expect(page).toContain("is built on one of these machines: attic, zoo, as the user of kitshn");
     expect(page).toContain("Its builds get all keys of: signing");
     await f.approve("owner", askId);
-    expect(await deploy(f)).toMatchObject({ ok: true });
+    expect(
+      await deploy(f, 1, [build({ files: ["shop.dmg"], prerelease: false, fallback: "mac.yml" })]),
+    ).toMatchObject({ ok: true });
     expect(await sync(f, 1)).toMatchObject({ ok: true, data: { changed: 1 } });
     // Another command of the same build is nothing new.
     const other = { handler: { kind: "command", run: "make all" } };
@@ -232,6 +282,43 @@ describe("the builds of a repository", () => {
       expect((await read()).ok).toBe(false);
       tag(2);
       expect(await claim()).toBeNull();
+    },
+  );
+  scenario(
+    "a repository with another owner gets the app by a share, and its builds by a new yes",
+    async (f) => {
+      begin(f);
+      await f.approve("owner", (await deploy(f)).askId);
+      await deploy(f);
+      expect(await sync(f, 1)).toMatchObject({ ok: true });
+      const { id } = f.sql.exec<{ id: string }>(ID).one();
+      const theirs = (n: number) => ({ ...run(n), externalId: "other/shop", oidcOwner: "other" });
+      const again = (n: number) =>
+        f.as(theirs(n), "deploy.ensure_card", { key: "app", driver: "cf-worker", hostnames: [] });
+      expect((await again(2)).ok).toBe(false);
+      putMember(f.sql, {
+        kind: "leaf",
+        id: "repo:other/shop",
+        verifier: "repo",
+        externalId: "other/shop",
+        body: { name: "other/shop", repoId: "777" },
+      } as never);
+      f.grant(id, "repo:other/shop", { id: "theirs", targetKind: "card" });
+      f.changed();
+      expect(await again(3)).toMatchObject({ ok: true, data: { cardId: id } });
+      const theirBuilds = () =>
+        f.as(theirs(3), "subscriptions.replace", {
+          source: "other/shop",
+          expected: [],
+          keep: [],
+          specs: [{ ...build(), where: { subject: id }, recipe: { source: "other/shop", name: "mac" } }],
+        });
+      const { askId } = await theirBuilds();
+      expect(await text(f, askId)).toContain(
+        "Everyone who can push to other/shop can change what runs there.",
+      );
+      await f.approve("owner", askId);
+      expect(await theirBuilds()).toMatchObject({ ok: true, data: { changed: 1 } });
     },
   );
   scenario("once: they do not start by themselves", async (f) => {

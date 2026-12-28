@@ -401,7 +401,7 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
-import { computerForAnHour, connectedAgain, keepAskReasons } from "./same-computer.ts";
+import { computerForAnHour, computerOf, connectedAgain, keepAskReasons } from "./same-computer.ts";
 import { actionRunNeeds } from "./action-needs.ts";
 import { ANOTHER_SHARE, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
@@ -2625,6 +2625,13 @@ export const withPage = (
     }
   });
 
+/** An open request for a preview ends when another computer takes over the machine that its page names. */
+function previewComputer(graph: Graph, input: unknown) {
+  const { placeId } = graph.cards.get((input as { readonly cardId: CardId }).cardId) ?? {};
+  const computer = placeId ? computerOf(graph, placeId as CardId) : undefined;
+  return computer ? { computer } : {};
+}
+
 /** Where the code of a pull request runs, unless that is Cloudflare, and the cards whose keys it can get. */
 function previewGets(sql: SqlStorage, graph: Graph, { memberId }: Caller, input: unknown, names: AskNames) {
   const app = graph.cards.get((input as { readonly cardId: CardId }).cardId);
@@ -2698,6 +2705,7 @@ export function severalOf(
                       ),
                     ]) satisfies Inputs,
                   }),
+                  ...previewComputer(graph, call.typed),
                   restartsRun: true,
                   // A newer push of the same pull request takes its place.
                   recipe: { key: previewKey(call.typed), names: ["preview"] },
@@ -3456,6 +3464,7 @@ async function runPrepared(
   const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
   // The page of a preview names the machine.
   const place = combined && name === PREVIEW_OP ? store.getCard(storage.sql, app as CardId)?.placeId : null;
+  const computer = place ? (computerOf(loadGraph(storage.sql), place as CardId)?.client ?? null) : null;
   const hash = await askBinding(
     plugins.askKey,
     text,
@@ -3463,7 +3472,7 @@ async function runPrepared(
       ? { plan: deploy.plan, live: deploy.live }
       : name === PREVIEW_OP
         ? // Each push sends the same input.
-          { input: rawInput, run: runOf(caller), ...(place ? { place } : {}) }
+          { input: rawInput, run: runOf(caller), ...(place ? { place, computer } : {}) }
         : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
   const sameCall = deploy?.plan

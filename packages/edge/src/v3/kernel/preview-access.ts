@@ -19,9 +19,10 @@ import {
   type Requirement,
   type Said,
 } from "@kitshn/core";
-import { getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
+import { appRight } from "./app-rights.ts";
+import { computerOf } from "./same-computer.ts";
+import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { appRunOp } from "./app-rights.ts";
 import { loadGraph } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import type { Basis, RunsOn } from "./passes.ts";
@@ -97,6 +98,15 @@ const madeBy = (graph: Graph, { memberId }: Asking, id: CardId) =>
 /** A run of the pull request, whose number or branch the gate checks, or a caller that is no run at all. */
 const mayRemove = (caller: Asking) => !byEvent(caller) && (runOf(caller) === null || caller.preview === true);
 
+interface Note {
+  /** One run, or `WHOLE`. */
+  readonly approvedRun?: string | null;
+  readonly approvedFor?: MemberId;
+  /** The request whose people stand by it. */
+  readonly approvedBy?: string;
+  /** The computer that the machine of the app was then. */
+  readonly approvedOn?: string;
+}
 /**
  * What the link of a preview notes unless its app is free: for which Member it is, and for which run. People who approve it
  * say yes to all pushes of the pull request, unless one of them says once.
@@ -107,12 +117,23 @@ export const approvedNote = (
   app: CardId,
   now: number,
   once: (request: string) => boolean,
-) =>
+): Note =>
   isFree(graph, caller, app, now)
     ? {}
-    : caller.basis?.kind === "request" && !once(caller.basis.id)
-      ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy: caller.basis.id }
-      : { approvedRun: runOf(caller), approvedFor: caller.memberId };
+    : {
+        ...(caller.basis?.kind === "request" && !once(caller.basis.id)
+          ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy: caller.basis.id }
+          : { approvedRun: runOf(caller), approvedFor: caller.memberId }),
+        ...(caller.basis?.kind === "request" ? computerNote(graph, app) : {}),
+      };
+const computerNote = (graph: Graph, app: CardId): Pick<Note, "approvedOn"> => {
+  const { placeId } = graph.cards.get(app) ?? {};
+  const computer = placeId ? computerOf(graph, placeId as CardId) : undefined;
+  return computer === undefined ? {} : { approvedOn: computer.client };
+};
+/** Whether another computer took over that machine since. */
+const elsewhere = (graph: Graph, { approvedOn }: { readonly [field: string]: unknown }, app: CardId) =>
+  approvedOn !== undefined && approvedOn !== computerNote(graph, app).approvedOn;
 /** In place of a run: the approval is for all runs of the pull request. */
 const WHOLE = "pull-request";
 /** What the page says about whose code runs, where, with which keys, and about the next pushes. */
@@ -144,8 +165,12 @@ export const previewSays = (
         ),
       ]
     : []),
-  ...(gets.all.length > 0 ? [line.power(said`Its code can get all keys of: ${gets.all}`.text)] : []),
-  ...(gets.some.length > 0 ? [line.power(said`Its code can get some keys of: ${gets.some}`.text)] : []),
+  ...(gets.all.length > 0
+    ? [line.power(said`Its code can get all keys of these cards now: ${gets.all}`.text)]
+    : []),
+  ...(gets.some.length > 0
+    ? [line.power(said`Its code can get some keys of these cards now: ${gets.some}`.text)]
+    : []),
   line.power(
     "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
   ),
@@ -155,7 +180,7 @@ export const previewSays = (
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
 const PREVIEW_PART = "preview";
 /** From now on the people who approved it stand by it: it ends with a Pause, with their share, or when one of them goes. */
-export const keepPreview = (sql: SqlStorage, { approvedBy }: ReturnType<typeof approvedNote>) => {
+export const keepPreview = (sql: SqlStorage, { approvedBy }: Note) => {
   const needs = approvedBy && operationReference(sql, approvedBy)?.review.spec.requirements;
   if (needs) standsFor(sql, approvedBy, [{ name: PREVIEW_PART, needs }]);
 };
@@ -194,7 +219,7 @@ export function approvedBefore(
   hostname: string,
   now: number,
   holds: (on: RunsOn) => boolean,
-): ReturnType<typeof approvedNote> | null {
+): Note | null {
   const card = graph.cards.get(id);
   const config = (card && previewLink(card)?.config) ?? {};
   const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
@@ -210,9 +235,15 @@ export function approvedBefore(
     isActive(wire, now) &&
     // The page named where it runs, and the app can be elsewhere now.
     card.placeId === graph.cards.get(previewOf(card) as CardId)?.placeId &&
+    !elsewhere(graph, config, previewOf(card) as CardId) &&
     // Another address is another preview for whoever said yes.
     cardHostnames(card).join() === hostname
-    ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy }
+    ? {
+        approvedRun: WHOLE,
+        approvedFor: caller.memberId,
+        approvedBy,
+        ...computerNote(graph, previewOf(card) as CardId),
+      }
     : null;
 }
 
@@ -221,7 +252,7 @@ export function previewWires(
   graph: Graph,
   caller: Asking,
   id: CardId,
-  note: ReturnType<typeof approvedNote>,
+  note: Note,
   now: number,
 ): readonly Wire[] {
   const { memberId } = caller;
@@ -299,7 +330,13 @@ export const onceWire = (cardId: CardId, memberId: MemberId, now: number): Wire 
 /** A deploy of this app went live, so "once" is used up. */
 export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
   // What it had for one deploy on its machine too.
-  sql.exec("DELETE FROM wires WHERE ends_at IS NOT NULL AND ops=?", JSON.stringify([appRunOp(cardId)]));
+  for (const { id, ops } of sql
+    .exec<{ id: string; ops: string }>(
+      "SELECT id, ops FROM wires WHERE ends_at IS NOT NULL AND instr(ops,?)>0",
+      cardId,
+    )
+    .toArray())
+    if (appRight({ ops: JSON.parse(ops) as string[] }, cardId) === "runs") deleteWire(sql, id);
   for (const { id } of sql
     .exec<{ id: string }>("SELECT id FROM wires WHERE target_kind='card' AND target_id=?", cardId)
     .toArray()) {
@@ -307,6 +344,12 @@ export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
     if (wire?.ops?.includes("deploy.start"))
       putWire(sql, { ...wire, ops: LIVE_STEPS, endsAt: Math.min(wire.endsAt ?? Infinity, now + LIVE_MS) });
   }
+}
+
+/** Whether the deploy that "once" was for is live, and its last steps still go on. */
+export function finishesOnce(graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean {
+  const wire = graph.wires.get(onceWireId(cardId, memberId) as never);
+  return wire !== undefined && wire.who === memberId && isActive(wire, now);
 }
 
 const refuse = (message: string) => new PluginError("refused", message);
@@ -337,6 +380,7 @@ export function previewProblem(
   const approved =
     config["approvedFor"] === caller.memberId &&
     covers(config, caller) &&
+    !elsewhere(graph, config, app) &&
     !byEvent(caller) &&
     wire !== undefined &&
     isActive(wire, now);

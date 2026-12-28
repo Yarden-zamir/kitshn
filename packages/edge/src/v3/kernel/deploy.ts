@@ -5,7 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
-import { newAppBuilds } from "./builds.ts";
+import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -138,6 +138,7 @@ import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
+import { computerOf as clientOf } from "./same-computer.ts";
 import { withEvents, type Brought, type BroughtEvent } from "./brought-events.ts";
 import { standingName } from "./pubsub.ts";
 import { startOf, type Landing, type StartRow } from "./starts.ts";
@@ -1767,6 +1768,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ];
               const keys = more?.keys ?? [];
               for (const wire of appWires(
+                current,
                 caller.memberId,
                 cardId,
                 { machines: [...new Set(machines)], keys },
@@ -1928,7 +1930,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(known ? { known: known.text } : {}),
               keeps,
               builds,
+              computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
             });
+            const computer = input.driver === "service" ? clientOf(graph, placeId) : undefined;
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
             const gated = combined.gate(caller, {
@@ -1936,6 +1940,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               hash,
               requirements,
               deploys: { cardId, lent, place: placeId, instead, newApp },
+              ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
@@ -1985,6 +1990,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   },
                   names,
                 ),
+                // Nobody asks about these again.
+                ...(builds && sent ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op")) : []),
                 ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                   ? [SIGNED_IN_LINE]
                   : []),
