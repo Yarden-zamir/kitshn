@@ -347,7 +347,6 @@ it("lets no new screen send an op below callPluginOp", () => {
     .toSorted();
   expect(users).toEqual([
     "app/App.tsx", // `pause.set`: PauseDialog retries it
-    "panels/Infrastructure.tsx", // a route with its own lock
     "panels/source.ts", // `ownerAct` and the plain login routes
     "rooms/SiteRecovery.tsx", // `command.status` answers its own caller
     "rooms/source.ts", // `RoomsSource.call`, for the store

@@ -3,7 +3,6 @@
 import { useEffect, useEffectEvent, useState, type SubmitEvent } from "react";
 import { HOSTNAME, isIncluded, type NextStep } from "@kitshn/core/client";
 import type { DomainList, StorageCheck, StorageState } from "@kitshn/edge/reads";
-import { dialogSends } from "../lib/map-requests.ts";
 import { callPluginOp, pluginData, resultNotice, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -126,7 +125,7 @@ export function Infrastructure({
     setBusy(true);
     setOutcome(null);
     try {
-      const result = await dialogSends(callPluginOp(name, input), resultNotice);
+      const result = await callPluginOp(name, input);
       const text = resultNotice(result);
       setOutcome({
         at,
