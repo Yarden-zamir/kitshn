@@ -104,7 +104,7 @@ interface DockerBuild {
   readonly context?: string;
   readonly dockerfile?: string;
   readonly dockerfile_inline?: string;
-  readonly args?: Readonly<Record<string, unknown>>;
+  readonly args?: Readonly<Record<string, string | number | boolean | null>>;
   additional_contexts?: Record<string, unknown>;
 }
 /** The images that a Dockerfile names in `FROM`, `COPY --from` and `RUN --mount`, without its own stages. */
