@@ -55,7 +55,7 @@ export const SAMPLE_STATE: ViewState = {
     card("backup", "home", "Compose app", "Stopped", { on: { cardId: "pi", name: "pi" }, health: "off" }),
     card("notes", "home", "Static site", "notes.example.com", {
       name: "Notes & <b>plans</b>, with a name that is much longer than most of them are",
-      pending: { kind: "move", toRoomId: null, waits: "approval", label: "Moves", askId: null },
+      pending: { kind: "move", toRoomId: null, waits: "approval", label: "Moves", askId: null, mayAnswer: false },
     }),
     card("draft", "private", "Static site", "Static site", { isAlone: true, health: "unknown" }),
   ],
@@ -64,7 +64,7 @@ export const SAMPLE_STATE: ViewState = {
   search: null,
   show: null,
   paused: null,
-  look: { dark: false, phone: false, touch: false, stillness: false },
+  look: { dark: false, phone: false, touch: false, stillness: false, covered: { right: 0, bottom: 0 } },
 } as ViewState;
 
 const page = (view: ViewWish) => `<!doctype html>

@@ -106,6 +106,22 @@ export interface BodyConfig {
   readonly tiltSpeed: number;
 }
 
+/**
+ * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
+ * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,
+ * its scale pops past its lifted size once, and its tilt swings with its speed and wobbles once as it levels out.
+ */
+export const LIFT_BODY: BodyConfig = {
+  follow: { stiffness: 8000, damping: 179, precision: 0.05, velocityPrecision: 2 },
+  glide: { stiffness: 900, damping: 51, precision: 0.05, velocityPrecision: 2 },
+  scale: { stiffness: 700, damping: 34, precision: 0.0005, velocityPrecision: 0.01 },
+  tilt: { stiffness: 700, damping: 29, precision: 0.02, velocityPrecision: 0.5 },
+  offset: { x: 14, y: -10 },
+  restAngle: -2,
+  maxAngle: 9,
+  tiltSpeed: 1200,
+};
+
 /** A body held by the pointer: a grip that chases the pointer, and the body's offset from that grip. */
 export interface Body {
   readonly gripX: SpringState;

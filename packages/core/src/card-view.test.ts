@@ -21,6 +21,7 @@ const pending = (kind: ViewPending["kind"]): ViewPending => ({
   waits: "approval",
   label: `Moves to ${HIDDEN}, waits for ${HIDDEN} person`,
   askId: id<AskId>("hidden-request"),
+  mayAnswer: true,
 });
 const card = (name: string, roomId: string, more: Partial<ViewCard> = {}): ViewCard => ({
   id: id<CardId>(name),
@@ -68,7 +69,7 @@ const state: ViewState = {
   search: { text: `${HIDDEN} words`, cards: [id<CardId>("hidden-card"), id<CardId>("disk")] },
   show: { cardId: id<CardId>("hidden-card"), roomId: id<RoomId>("hidden-room"), turn: 3 },
   paused: null,
-  look: { dark: true, phone: false, touch: false, stillness: true },
+  look: { dark: true, phone: false, touch: false, stillness: true, covered: { right: 10, bottom: 0 } },
 };
 const reads = {
   cards: ["nas", "disk", "wiki"].map((each) => id<CardId>(each)),
@@ -94,6 +95,7 @@ describe("cutForView", () => {
     expect(cut.selected).toEqual(["nas"]);
     expect(cut.search).toEqual({ text: null, cards: ["disk"] });
     expect([cut.openCard, cut.show]).toEqual([null, null]);
+    expect(cut.cards.map((each) => each.pending?.mayAnswer)).toEqual([false, false, false]);
     expect(cut.look).toEqual(state.look);
   });
   it("leaves out a field that nobody decided about", () => {
@@ -136,6 +138,7 @@ describe("readViewRequest", () => {
     { ask: "menu", of: { roomId: "hidden-room" }, at },
     { ask: "menu", of: { cardId: nas }, at: { x: Number.NaN, y: 0 } },
     { ask: "new", what: "card", roomId: "hidden-room" },
+    { ask: "new", what: "folder", roomId: "lab" },
     { ask: "move-cards", cardIds: [nas], roomId: "lab" },
     { ask: "move-folder", folderId: "inner", roomId: "lab" },
     { ask: "open-request", askId: "hidden-request" },

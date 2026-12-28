@@ -1,7 +1,18 @@
 // The List: every Room with its cards, under each other on a phone and side by side where there is room. It draws the
-// state of the contract and asks the frame for everything else, so it imports nothing of the map.
-import type { CardId, RoomId } from "@kitshn/core/client";
+// state of the contract and asks the frame for everything else, so it imports nothing of the Map.
+import type {
+  CardId,
+  RoomId,
+  ViewCard,
+  ViewHealth,
+  ViewIcon,
+  ViewPending,
+  ViewProps,
+  ViewRequest,
+  ViewRoom,
+} from "@kitshn/core/client";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,38 +20,112 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
+import { plural } from "../lib/format.ts";
+import { readPlace, writePlace } from "../lib/place.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
-import { readPlace, writePlace } from "../lib/place.ts";
-import type { ViewCard, ViewHealth, ViewIcon, ViewProps, ViewRoom } from "@kitshn/core/client";
+import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
+import { MoveSticker } from "../primitives/MoveSticker.tsx";
+import { useListDrag, type Lift } from "./list-drag.ts";
 import "./list.css";
 
 const PLACE = "list";
 const LONG_PRESS_MS = 450;
-const DRAG_SLOP = 5;
-const EDGE = 56;
+/** A finger that moves this far scrolls, and presses nothing. */
+const TOUCH_SLOP = 8;
+/** A Room with more cards than this shows the first few, so no Room pushes all others away. */
+const LONG_ROOM = 12;
+const FIRST_CARDS = 8;
 const NO_CARDS: readonly ViewCard[] = [];
+const NOT_COVERED = { bottom: 0 } as const;
+const NO_IDS: ReadonlySet<CardId> = new Set();
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
   ok: "well",
-  attention: "needs a look",
-  problem: "has a problem",
+  attention: "can wait",
+  problem: "fix now",
   off: "stopped",
   unknown: "",
 };
 
 const colorOf = (room: ViewRoom): CSSProperties =>
   room.color === null ? {} : ({ "--rc": `var(${ROOM_COLORS[room.color]})` } as CSSProperties);
+/** Not a Room, Folder or card that this tab makes just now: nobody can open or move that one yet. */
+const isMade = (id: string) => !id.startsWith("pending:");
+
+interface Kept {
+  readonly folded: ReadonlySet<string>;
+  /** Folders start folded, so these are the open ones. */
+  readonly opened: ReadonlySet<string>;
+  /** The long Rooms that show all their cards. */
+  readonly full: ReadonlySet<string>;
+}
+/** What this device remembers of the List. */
+function readKept(): Kept & { readonly top: number; readonly left: number } {
+  const kept = readPlace(PLACE);
+  const ids = (value: unknown) =>
+    new Set(Array.isArray(value) ? value.filter((each) => typeof each === "string") : []);
+  const px = (value: unknown) => (typeof value === "number" && value >= 0 ? value : 0);
+  return {
+    folded: ids(kept["folded"]),
+    opened: ids(kept["opened"]),
+    full: ids(kept["full"]),
+    top: px(kept["top"]),
+    left: px(kept["left"]),
+  };
+}
+const toggled = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
+  const next = new Set(set);
+  if (!next.delete(value)) next.add(value);
+  return next;
+};
+const with_ = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
+  set.has(value) ? set : new Set([...set, value]);
+const without = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
+  set.has(value) ? new Set([...set].filter((each) => each !== value)) : set;
+
+/** Scrolls `inner` into the part of its scrollers that shows. Never the page: that pushes the topbar off a phone. */
+function reveal(inner: HTMLElement, root: HTMLElement, covered: { readonly bottom: number }, center = false) {
+  const head = inner.closest(".list-section")?.querySelector<HTMLElement>(".list-head");
+  for (let box = inner.parentElement; box !== null && root.contains(box); box = box.parentElement) {
+    const style = getComputedStyle(box);
+    const at = inner.getBoundingClientRect();
+    const view = box.getBoundingClientRect();
+    if (
+      box.scrollHeight > box.clientHeight &&
+      style.overflowY !== "visible" &&
+      style.overflowY !== "hidden"
+    ) {
+      // The title of the Room stays on top of its cards, and the room for a panel is no place to show one.
+      const top = view.top + (box === root && head && !head.contains(inner) ? head.offsetHeight : 0) + 6;
+      const bottom = view.bottom - (box === root ? covered.bottom : 0) - 6;
+      // A sheet can leave less than one row: then the row stands right under the title of its Room.
+      if (bottom - top < at.height) box.scrollTop += at.top - top;
+      else if (center) box.scrollTop += at.top + at.height / 2 - (top + bottom) / 2;
+      else if (at.top < top) box.scrollTop += at.top - top;
+      else if (at.bottom > bottom) box.scrollTop += at.bottom - bottom;
+    }
+    if (box.scrollWidth > box.clientWidth && style.overflowX !== "visible" && style.overflowX !== "hidden") {
+      const column = inner.closest<HTMLElement>(".list-section")?.getBoundingClientRect() ?? at;
+      const left = view.left + Number.parseFloat(style.paddingLeft);
+      const right = view.right - Number.parseFloat(style.paddingRight);
+      if (column.left < left) box.scrollLeft += column.left - left;
+      else if (column.right > right) box.scrollLeft += column.right - right;
+    }
+  }
+}
 
 function CardIcon({ icon }: { readonly icon: ViewIcon }) {
   const [broken, setBroken] = useState<string | null>(null);
   return (
     <span className="list-icon" data-color={icon.tint ?? undefined} aria-hidden="true">
       {icon.image !== null && icon.image !== broken ? (
-        <img src={icon.image} alt="" onError={() => setBroken(icon.image)} />
+        <img src={icon.image} alt="" draggable={false} onError={() => setBroken(icon.image)} />
       ) : icon.text !== null ? (
         <span className="glyph-text">{icon.text}</span>
       ) : (
@@ -50,7 +135,7 @@ function CardIcon({ icon }: { readonly icon: ViewIcon }) {
   );
 }
 
-/** The part of a name that the search found, marked. */
+/** A name with the part that the search found marked. */
 function Name({ name, find }: { readonly name: string; readonly find: string | null }) {
   const at = find === null ? -1 : name.toLowerCase().indexOf(find.toLowerCase());
   if (find === null || at === -1) return <>{name}</>;
@@ -63,174 +148,390 @@ function Name({ name, find }: { readonly name: string; readonly find: string | n
   );
 }
 
-/** How a folded Room or Folder shows what is inside: the worst state, in words and a dot. */
-function worst(cards: readonly ViewCard[]): { readonly health: ViewHealth; readonly count: number } | null {
-  for (const health of ["problem", "attention"] as const) {
-    const count = cards.filter((card) => card.health === health).length;
-    if (count > 0) return { health, count };
-  }
-  return null;
+/** Where a waiting card or Folder goes, as the Map says it. A press opens the request behind it. */
+function Waits({
+  pending,
+  to,
+  here,
+  onOpen,
+}: {
+  readonly pending: ViewPending;
+  readonly to: string | null;
+  /** It stands where it wants to go, and not where it is. */
+  readonly here?: boolean;
+  readonly onOpen: (request: ViewRequest) => void;
+}) {
+  const { askId } = pending;
+  const sticker =
+    pending.toRoomId === null ? (
+      <span className="pending-sticker mark">
+        {pending.waits === "passkey" ? "🔑" : "⏳"} <span className="clip">{pending.label}</span>
+      </span>
+    ) : (
+      <MoveSticker
+        to={here || pending.mayAnswer ? null : to}
+        mine={!pending.mayAnswer}
+        passkey={pending.waits === "passkey"}
+      />
+    );
+  if (askId === null) return <span className="list-waits">{sticker}</span>;
+  return (
+    <button
+      type="button"
+      className="list-waits"
+      aria-label={`${pending.label}: open the request`}
+      onClick={() => onOpen({ ask: "open-request", askId })}
+    >
+      {sticker}
+    </button>
+  );
 }
 
-interface Lift {
-  readonly cardIds: readonly CardId[];
-  readonly name: string;
-  readonly over: RoomId | null;
+/** What a row does. One object for the life of the List, so a row draws again only when its card changes. */
+interface RowActs {
+  readonly down: (card: ViewCard, event: ReactPointerEvent<HTMLElement>) => void;
+  readonly move: (event: ReactPointerEvent<HTMLElement>) => void;
+  readonly end: () => void;
+  readonly click: (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => void;
+  readonly menu: (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => void;
+  readonly ask: (request: ViewRequest) => void;
 }
+
+interface RowProps {
+  readonly card: ViewCard;
+  readonly acts: RowActs;
+  readonly find: string | null;
+  readonly picked: boolean;
+  /** Presses pick cards: each row shows a check mark in place of its icon. */
+  readonly picking: boolean;
+  /** Whether a screen reader hears that the row is picked or not. */
+  readonly saysPicked: boolean;
+  readonly open: boolean;
+  readonly lifted: boolean;
+  /** The name of the Room that it waits to move to. */
+  readonly to: string | null;
+}
+
+const Row = memo(function Row(props: RowProps) {
+  const { card, acts, find, picked, picking, saysPicked, open, lifted, to } = props;
+  const { pending, main } = card;
+  const made = isMade(card.id);
+  const line = card.line === "" && card.on !== null ? `on ${card.on.name}` : card.line;
+  const withPlace =
+    card.on !== null && card.health !== "problem" && card.health !== "attention" && line === card.kind
+      ? `on ${card.on.name}`
+      : line;
+  const words = [
+    card.kind,
+    HEALTH_WORD[card.health],
+    withPlace === card.kind ? "" : withPlace,
+    pending?.label,
+    card.running?.label,
+    card.isPublic ? "public" : "",
+  ].filter(Boolean);
+  return (
+    <li
+      className={cx(
+        "list-card",
+        picked && "picked",
+        open && "open",
+        card.isAlone && "alone",
+        lifted && "lifted",
+        !made && "coming",
+      )}
+      onContextMenu={(event) => acts.menu(card, event)}
+    >
+      <button
+        type="button"
+        className="list-row"
+        data-stop="card"
+        data-card={card.id}
+        aria-label={`${card.name}, ${words.join(", ")}`}
+        aria-pressed={saysPicked ? picked : undefined}
+        aria-disabled={!made || undefined}
+        onPointerDown={(event) => acts.down(card, event)}
+        onPointerMove={acts.move}
+        onPointerUp={acts.end}
+        onPointerCancel={acts.end}
+        onClick={(event) => acts.click(card, event)}
+      >
+        {picking ? (
+          <span className={cx("list-icon", "list-check", picked && "on")} aria-hidden="true">
+            {picked && <Icon name="check" />}
+          </span>
+        ) : (
+          <CardIcon icon={card.icon} />
+        )}
+        <span className="list-text">
+          <span className="list-name" dir="auto">
+            <Name name={card.name} find={find} />
+          </span>
+          {(withPlace !== "" || card.isPublic) && (
+            <span className={cx("list-line", card.health === "problem" && "loud")}>
+              {/* While it waits, the sticker is the state that counts. */}
+              {pending === null && card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
+              {card.isPublic && <Icon name="globe" />}
+              <span className="clip" dir="auto">
+                {withPlace === "" ? "Public" : withPlace}
+              </span>
+            </span>
+          )}
+        </span>
+        {card.running && <span className={cx("list-run", card.running.state)}>{card.running.label}</span>}
+      </button>
+      {pending !== null && <Waits pending={pending} to={to} onOpen={acts.ask} />}
+      {!picking && main !== null && pending === null && (
+        <Button
+          icon
+          className="list-main"
+          aria-label={main.kind === "visit" ? `Visit ${card.name}` : `${main.title}, ${card.name}`}
+          onClick={() => acts.ask({ ask: "main", cardId: card.id })}
+        >
+          <Icon name={main.kind === "visit" ? "out" : "bolt"} />
+        </Button>
+      )}
+    </li>
+  );
+});
 
 export function ListView({ state, ask }: ViewProps) {
   const { rooms, look, search } = state;
+  const { covered } = look;
   const root = useRef<HTMLDivElement>(null);
-  const ghost = useRef<HTMLDivElement>(null);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(
-    () => new Set((readPlace(PLACE)["folded"] as string[] | undefined) ?? []),
-  );
-  const [opened, setOpened] = useState<ReadonlySet<string>>(
-    () => new Set((readPlace(PLACE)["opened"] as string[] | undefined) ?? []),
-  );
-  useEffect(() => writePlace(PLACE, { folded: [...folded], opened: [...opened] }), [folded, opened]);
-  /** On a phone, taps pick cards until Done or Cancel. */
-  const [picking, setPicking] = useState<ReadonlySet<CardId> | null>(null);
-  const [lift, setLift] = useState<Lift | null>(null);
-  const press = useRef<{ x: number; y: number; card: ViewCard; timer: number | null } | null>(null);
-  const pressed = useRef(false);
+  const [first] = useState(readKept);
+  const [kept, setKept] = useState<Kept>(first);
+  const place = useRef({ top: first.top, left: first.left });
+  const latest = useRef(kept);
+  useEffect(() => {
+    latest.current = kept;
+    const save = () =>
+      writePlace(PLACE, {
+        folded: [...latest.current.folded],
+        opened: [...latest.current.opened],
+        full: [...latest.current.full],
+        ...place.current,
+      });
+    save();
+    window.addEventListener("pagehide", save);
+    return () => {
+      save();
+      window.removeEventListener("pagehide", save);
+    };
+  }, [kept]);
+  /** Where the List should stand, until somebody touches it. It aims again when its size changes: the first styles can come
+   * after the first drawing, and a phone can turn. */
+  const settle = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const box = root.current;
+    if (!box) return;
+    const restore = () => {
+      [box.scrollTop, box.scrollLeft] = [first.top, first.left];
+    };
+    settle.current = restore;
+    restore();
+    const touched = () => (settle.current = null);
+    const events = ["wheel", "pointerdown", "keydown"] as const;
+    for (const event of events) box.addEventListener(event, touched, { capture: true, passive: true });
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => settle.current?.());
+    sizes?.observe(box);
+    return () => {
+      sizes?.disconnect();
+      for (const event of events) box.removeEventListener(event, touched, { capture: true });
+    };
+  }, [first]);
 
+  const [picking, setPicking] = useState<ReadonlySet<CardId> | null>(null);
+  const [jump, setJump] = useState<MenuAnchor | null>(null);
+
+  // --- what shows -------------------------------------------------------------------------------------------
   const found = useMemo(() => (search === null ? null : new Set(search.cards)), [search]);
+  const cardById = useMemo(() => new Map(state.cards.map((card) => [card.id, card])), [state.cards]);
+  const roomById = useMemo(() => new Map(rooms.map((room) => [room.id, room])), [rooms]);
   const inRoom = useMemo(() => {
     const map = new Map<RoomId, ViewCard[]>();
-    for (const card of state.cards)
-      if (found === null || found.has(card.id)) map.set(card.roomId, [...(map.get(card.roomId) ?? []), card]);
+    for (const card of state.cards) {
+      if (found !== null && !found.has(card.id)) continue;
+      const list = map.get(card.roomId);
+      if (list) list.push(card);
+      else map.set(card.roomId, [card]);
+    }
     return map;
   }, [state.cards, found]);
   const cardsIn = (room: ViewRoom) => inRoom.get(room.id) ?? NO_CARDS;
   const foldersIn = (room: ViewRoom) => rooms.filter((each) => each.parentId === room.id);
-  const arriving = (room: ViewRoom) => state.cards.filter((card) => card.pending?.toRoomId === room.id);
-  const top = rooms.filter((room) => room.parentId === null);
-  const shown = top.filter(
-    (room) =>
-      found === null || cardsIn(room).length > 0 || foldersIn(room).some((each) => cardsIn(each).length > 0),
-  );
+  const allIn = (room: ViewRoom) => [...foldersIn(room).flatMap(cardsIn), ...cardsIn(room)];
+  // A Folder whose Room this viewer does not see stands on its own.
+  const top = rooms.filter((room) => room.parentId === null || !roomById.has(room.parentId));
+  const shown = found === null ? top : top.filter((room) => allIn(room).length > 0);
+
+  // The frame points at a card or a Room, for example the one of a link: what holds it opens first.
+  const { show } = state;
+  const wanted = show === null ? null : `${show.cardId}|${show.roomId}|${show.turn}`;
+  const [seen, setSeen] = useState<string | null>(null);
+  if (wanted !== seen) {
+    setSeen(wanted);
+    const card = show?.cardId == null ? undefined : cardById.get(show.cardId);
+    const room = roomById.get(card?.roomId ?? show?.roomId ?? ("" as RoomId));
+    if (room)
+      setKept((current) => {
+        const outer = room.parentId ?? room.id;
+        const index = card === undefined ? -1 : cardsIn(room).indexOf(card);
+        return {
+          folded: without(current.folded, outer),
+          opened: room.parentId === null ? current.opened : with_(current.opened, room.id),
+          full: index >= FIRST_CARDS ? with_(current.full, room.id) : current.full,
+        };
+      });
+  }
   // A search opens what it finds, and changes nothing that somebody folded.
   const isFolded = (room: ViewRoom) =>
-    found === null && (room.parentId === null ? folded.has(room.id) : !opened.has(room.id));
-  const fold = (room: ViewRoom) => {
-    const set = room.parentId === null ? setFolded : setOpened;
-    set((current) => {
-      const next = new Set(current);
-      if (!next.delete(room.id)) next.add(room.id);
-      return next;
-    });
+    found === null && (top.includes(room) ? kept.folded.has(room.id) : !kept.opened.has(room.id));
+  const fold = (room: ViewRoom) =>
+    setKept((current) =>
+      top.includes(room)
+        ? { ...current, folded: toggled(current.folded, room.id) }
+        : { ...current, opened: toggled(current.opened, room.id) },
+    );
+  const allFolded = found === null && top.length > 0 && top.every((room) => kept.folded.has(room.id));
+  /** The cards of a Room that show: a long one starts with a few. The open and the picked ones always show. */
+  const shownIn = (room: ViewRoom) => {
+    const cards = cardsIn(room);
+    if (found !== null || cards.length <= LONG_ROOM || kept.full.has(room.id)) return cards;
+    return cards.filter((card, index) => index < FIRST_CARDS || card.id === state.openCard);
   };
-  const allFolded = top.every((room) => folded.has(room.id));
 
+  // --- selection --------------------------------------------------------------------------------------------
   const selected = useMemo(() => picking ?? new Set(state.selected), [picking, state.selected]);
-  /** The cards in the order of the screen, for a range with Shift. */
-  const order = shown.flatMap((room) =>
-    isFolded(room)
-      ? []
-      : [...foldersIn(room).flatMap((each) => (isFolded(each) ? [] : cardsIn(each))), ...cardsIn(room)],
-  );
   const anchor = useRef<CardId | null>(null);
-  const toggle = (id: CardId, from: ReadonlySet<CardId>) => {
-    const next = new Set(from);
-    if (!next.delete(id)) next.add(id);
-    return next;
+  /** The cards in the order of the screen, for a range with Shift. */
+  const order = () =>
+    shown.flatMap((room) =>
+      isFolded(room)
+        ? []
+        : [...foldersIn(room).flatMap((each) => (isFolded(each) ? [] : shownIn(each))), ...shownIn(room)],
+    );
+  const pick = (next: ReadonlySet<CardId>) => {
+    if (picking !== null) setPicking(next);
+    else void ask({ ask: "select", cardIds: [...next] });
   };
-  const choose = (card: ViewCard, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
-    if (picking !== null) return setPicking(toggle(card.id, picking));
+  const choose = (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => {
+    if (!isMade(card.id)) return;
     if (event.shiftKey && anchor.current !== null) {
-      const [a, b] = [anchor.current, card.id].map((id) => order.findIndex((each) => each.id === id));
-      if (a !== undefined && b !== undefined && a !== -1 && b !== -1)
-        return void ask({
-          ask: "select",
-          cardIds: order.slice(Math.min(a, b), Math.max(a, b) + 1).map((each) => each.id),
-        });
+      const list = order();
+      const [a, b] = [anchor.current, card.id].map((id) => list.findIndex((each) => each.id === id));
+      if (a !== undefined && b !== undefined && a !== -1 && b !== -1) {
+        pick(new Set(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((each) => each.id)));
+        return;
+      }
     }
     anchor.current = card.id;
-    if (event.metaKey || event.ctrlKey || event.shiftKey)
-      return void ask({ ask: "select", cardIds: [...toggle(card.id, selected)] });
-    void ask({ ask: "open-card", cardId: card.id });
+    if (picking !== null || event.metaKey || event.ctrlKey || event.shiftKey)
+      pick(toggled(selected, card.id));
+    else void ask({ ask: "open-card", cardId: card.id });
   };
 
-  // --- drag, with a mouse only: a finger scrolls, and has the menu and Select ------------------------------
-  const drop = (next: Lift | null) => {
-    if (next?.over == null) return;
-    void ask({ ask: "move-cards", cardIds: next.cardIds, roomId: next.over });
-  };
-  const liftRef = useRef<Lift | null>(null);
-  const put = (next: Lift | null) => {
-    liftRef.current = next;
-    setLift(next);
-  };
-  const onRowDown = (card: ViewCard, event: ReactPointerEvent<HTMLElement>) => {
-    pressed.current = false;
-    const start = { x: event.clientX, y: event.clientY, card, timer: null as number | null };
-    press.current = start;
-    if (event.pointerType === "touch") {
-      start.timer = window.setTimeout(() => {
-        if (press.current !== start) return;
-        pressed.current = true;
-        setPicking((current) => new Set([...(current ?? []), card.id]));
-        navigator.vibrate?.(10);
-      }, LONG_PRESS_MS);
-      return;
-    }
-    if (event.button !== 0 || state.paused !== null) return;
-    const cardIds = selected.has(card.id) && selected.size > 1 ? [...selected] : [card.id];
-    const name = cardIds.length === 1 ? card.name : `${cardIds.length} cards`;
-    const move = (at: PointerEvent) => {
-      if (liftRef.current === null && Math.hypot(at.clientX - start.x, at.clientY - start.y) < DRAG_SLOP)
-        return;
-      pressed.current = true;
-      const target = document.elementFromPoint(at.clientX, at.clientY)?.closest<HTMLElement>("[data-into]");
-      const over = (target?.dataset["into"] ?? null) as RoomId | null;
-      const stays = cardIds.length === 1 && over === card.roomId;
-      if (liftRef.current === null || liftRef.current.over !== (stays ? null : over))
-        put({ cardIds, name, over: stays ? null : over });
-      ghost.current?.style.setProperty("translate", `${at.clientX + 10}px ${at.clientY + 8}px`);
-      const box = root.current?.getBoundingClientRect();
-      if (box && at.clientX > box.right - EDGE) root.current!.scrollLeft += 14;
-      if (box && at.clientX < box.left + EDGE) root.current!.scrollLeft -= 14;
-    };
-    const end = (done: boolean) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", escape, true);
-      if (done) drop(liftRef.current);
-      put(null);
-    };
-    const up = () => end(true);
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || liftRef.current === null) return;
-      event.stopPropagation();
-      end(false);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("keydown", escape, true);
-  };
-  const cancelPress = () => {
-    if (press.current?.timer) clearTimeout(press.current.timer);
+  // --- drag with a mouse: a finger scrolls, and has the menu and Select -------------------------------------
+  const ghost = useRef<HTMLDivElement>(null);
+  const ghostStack = useRef<HTMLDivElement>(null);
+  const drag = useListDrag(
+    root,
+    ghost,
+    ghostStack,
+    (cardIds, roomId) => void ask({ ask: "move-cards", cardIds, roomId }),
+  );
+  const { lift } = drag;
+  const lifted = useMemo(() => new Set(lift?.cardIds), [lift?.cardIds]);
+
+  /** A press that became something else, so the click that ends it opens nothing. */
+  const spent = useRef(false);
+  const press = useRef<{ readonly x: number; readonly y: number; readonly timer: number } | null>(null);
+  const endPress = () => {
+    if (press.current !== null) clearTimeout(press.current.timer);
     press.current = null;
   };
+  const doing = {
+    down(card: ViewCard, event: ReactPointerEvent<HTMLElement>) {
+      spent.current = false;
+      if (!isMade(card.id)) return;
+      if (event.pointerType === "touch") {
+        const timer = window.setTimeout(() => {
+          press.current = null;
+          spent.current = true;
+          anchor.current = card.id;
+          setPicking((current) => new Set([...(current ?? NO_IDS), card.id]));
+          navigator.vibrate?.(10);
+        }, LONG_PRESS_MS);
+        press.current = { x: event.clientX, y: event.clientY, timer };
+        return;
+      }
+      if (event.button !== 0 || state.paused !== null) return;
+      const cardIds = selected.has(card.id) && selected.size > 1 ? [...selected] : [card.id];
+      drag.press(event, {
+        cardIds,
+        name: cardIds.length === 1 ? card.name : plural(cardIds.length, "card"),
+        // A drop where every card already is moves nothing.
+        stays: (roomId) => cardIds.every((id) => cardById.get(id)?.roomId === roomId),
+        onLift: () => (spent.current = true),
+      });
+    },
+    move(event: ReactPointerEvent<HTMLElement>) {
+      const start = press.current;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > TOUCH_SLOP) endPress();
+    },
+    end: endPress,
+    click(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
+      if (spent.current) spent.current = false;
+      else choose(card, event);
+    },
+    menu(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
+      event.preventDefault();
+      // Android sends it for the press that starts a selection.
+      if (press.current !== null || spent.current || picking !== null || !isMade(card.id)) return;
+      void ask({ ask: "menu", of: { cardId: card.id }, at: { x: event.clientX, y: event.clientY } });
+    },
+    ask: (request: ViewRequest) => void ask(request),
+  } satisfies RowActs;
+  const doingRef = useRef(doing);
+  useLayoutEffect(() => {
+    doingRef.current = doing;
+  });
+  const [acts] = useState<RowActs>(() => ({
+    down: (card, event) => doingRef.current.down(card, event),
+    move: (event) => doingRef.current.move(event),
+    end: () => doingRef.current.end(),
+    click: (card, event) => doingRef.current.click(card, event),
+    menu: (card, event) => doingRef.current.menu(card, event),
+    ask: (request) => doingRef.current.ask(request),
+  }));
 
-  // --- keyboard: up and down through what shows, left and right between Rooms or to fold ------------------------
+  // --- keyboard: up and down through what shows, left and right between Rooms, or to fold -------------------------
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && picking !== null) return setPicking(null);
+    if (event.key === "Escape" && picking !== null) {
+      setPicking(null);
+      return;
+    }
     const here = (event.target as HTMLElement).closest<HTMLElement>("[data-stop]");
-    if (!here || !root.current || event.altKey || event.metaKey || event.ctrlKey) return;
-    const stops = [...root.current.querySelectorAll<HTMLElement>("[data-stop]")];
+    const box = root.current;
+    if (!here || !box || event.altKey || event.metaKey || event.ctrlKey) return;
+    const stops = [...box.querySelectorAll<HTMLElement>("[data-stop]")];
     const at = stops.indexOf(here);
     const go = (to: HTMLElement | undefined) => {
       if (!to) return;
       event.preventDefault();
-      to.focus();
-      to.scrollIntoView({ block: "nearest", inline: "nearest" });
+      to.focus({ preventScroll: true });
+      reveal(to, box, covered);
     };
     const heads = stops.filter((stop) => stop.dataset["stop"] === "room");
     const room = heads.findLastIndex((head) => stops.indexOf(head) <= at);
     const isHead = here.dataset["stop"] !== "card";
     const isOpen = here.getAttribute("aria-expanded") === "true";
+    const stacked = look.phone;
+    const press = () => {
+      event.preventDefault();
+      here.click();
+    };
+    // In a script that runs from right to left, the keys follow the screen.
+    const forward = getComputedStyle(box).direction === "rtl" ? "ArrowLeft" : "ArrowRight";
     switch (event.key) {
       case "ArrowDown":
         return go(stops[at + 1]);
@@ -241,130 +542,86 @@ export function ListView({ state, ask }: ViewProps) {
       case "End":
         return go(stops.at(-1));
       case "ArrowRight":
-        if (isHead && !isOpen) return here.click();
-        return look.phone ? go(isHead ? stops[at + 1] : undefined) : go(heads[room + 1]);
       case "ArrowLeft":
-        if (look.phone && isHead && isOpen) return here.click();
+        if (event.key === forward) {
+          if (isHead && !isOpen) return press();
+          return go(stacked ? (isHead ? stops[at + 1] : undefined) : heads[room + 1]);
+        }
+        if (isHead && isOpen && (stacked || here.dataset["stop"] === "folder")) return press();
         return go(here === heads[room] ? heads[room - 1] : heads[room]);
       case " ": {
-        const card = state.cards.find((each) => each.id === here.dataset["card"]);
-        if (!card || picking !== null) return;
+        const card = cardById.get((here.dataset["card"] ?? "") as CardId);
+        if (!card || !isMade(card.id)) return;
         event.preventDefault();
-        return void ask({ ask: "select", cardIds: [...toggle(card.id, selected)] });
+        anchor.current = card.id;
+        pick(toggled(selected, card.id));
       }
     }
   };
 
-  // The frame points at a card, for example the one of a link: its Room opens, and it comes into view.
-  const show = state.show;
+  // What the frame points at comes into view, and so does the card whose panel opens.
+  const shownCard = show?.cardId ?? null;
+  const shownRoom = show?.roomId ?? null;
   useLayoutEffect(() => {
-    if (show?.cardId == null) return;
-    root.current
-      ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(show.cardId)}"]`)
-      ?.scrollIntoView({ block: "center", inline: "center" });
-  }, [show]);
+    const box = root.current;
+    if (wanted === null || !box) return;
+    const aim = () => {
+      const target =
+        shownCard !== null
+          ? box.querySelector<HTMLElement>(`[data-card="${CSS.escape(shownCard)}"]`)
+          : box.querySelector<HTMLElement>(`[data-head="${CSS.escape(shownRoom ?? "")}"]`);
+      if (target) reveal(target, box, NOT_COVERED, shownCard !== null);
+    };
+    settle.current = aim;
+    aim();
+  }, [wanted, shownCard, shownRoom]);
+  useLayoutEffect(() => {
+    const box = root.current;
+    if (state.openCard === null || !box) return;
+    const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(state.openCard)}"]`);
+    if (target) reveal(target, box, { bottom: covered.bottom });
+  }, [state.openCard, covered.right, covered.bottom]);
 
-  const row = (card: ViewCard) => {
-    const isPicked = selected.has(card.id);
-    const words = [
-      card.kind,
-      HEALTH_WORD[card.health],
-      card.pending?.label ?? card.line,
-      card.on === null ? "" : `on ${card.on.name}`,
-      card.running?.label,
-      card.isPublic ? "public" : "",
-    ].filter(Boolean);
-    return (
-      <li
-        key={card.id}
-        className={cx(
-          "list-card",
-          isPicked && "picked",
-          state.openCard === card.id && "open",
-          card.isAlone && "alone",
-          card.pending !== null && "pending",
-          lift?.cardIds.includes(card.id) === true && "lifted",
-        )}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          if (!pressed.current)
-            void ask({ ask: "menu", of: { cardId: card.id }, at: { x: event.clientX, y: event.clientY } });
-        }}
-      >
-        <button
-          type="button"
-          className="list-row"
-          data-stop="card"
-          data-card={card.id}
-          aria-label={`${card.name}, ${words.join(", ")}`}
-          aria-pressed={picking !== null || state.selected.length > 1 ? isPicked : undefined}
-          onPointerDown={(event) => onRowDown(card, event)}
-          onPointerMove={(event) => {
-            const start = press.current;
-            if (start?.timer && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8)
-              cancelPress();
-          }}
-          onPointerUp={cancelPress}
-          onPointerCancel={cancelPress}
-          onClick={(event) => {
-            if (pressed.current) {
-              pressed.current = false;
-              return;
-            }
-            choose(card, event);
-          }}
-        >
-          {picking === null ? (
-            <CardIcon icon={card.icon} />
-          ) : (
-            <span className={cx("list-icon", "list-check", isPicked && "on")} aria-hidden="true">
-              {isPicked && <Icon name="check" />}
-            </span>
-          )}
-          <span className="list-text">
-            <span className="list-name" dir="auto">
-              <Name name={card.name} find={search?.text ?? null} />
-            </span>
-            <span className={cx("list-line", card.health === "problem" && "loud")}>
-              {card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
-              <span className="clip">{card.pending ? `⏳ ${card.pending.label}` : card.line}</span>
-            </span>
-          </span>
-          {card.running && <span className={cx("list-run", card.running.state)}>{card.running.label}</span>}
-          {card.isPublic && <Icon name="globe" />}
-        </button>
-        {picking === null && card.main !== null && (
-          <Button
-            icon
-            className="list-main"
-            aria-label={
-              card.main.kind === "visit" ? `Visit ${card.name}` : `${card.main.title}, ${card.name}`
-            }
-            onClick={() => void ask({ ask: "main", cardId: card.id })}
-          >
-            <Icon name={card.main.kind === "visit" ? "out" : "bolt"} />
-          </Button>
-        )}
-      </li>
-    );
-  };
+  // --- drawing ----------------------------------------------------------------------------------------------
+  const find = search?.text ?? null;
+  const row = (card: ViewCard) => (
+    <Row
+      key={card.id}
+      card={card}
+      acts={acts}
+      find={find}
+      picked={selected.has(card.id) && (picking !== null || state.selected.length > 1)}
+      picking={picking !== null}
+      saysPicked={picking !== null || state.selected.length > 1}
+      open={state.openCard === card.id || (state.selected.length === 1 && state.selected[0] === card.id)}
+      lifted={lifted.has(card.id)}
+      to={card.pending?.toRoomId == null ? null : (roomById.get(card.pending.toRoomId)?.name ?? null)}
+    />
+  );
 
-  const head = (room: ViewRoom, all: readonly ViewCard[]) => {
+  const head = (room: ViewRoom) => {
+    const all = allIn(room);
     const closed = isFolded(room);
-    const bad = closed ? worst(all) : null;
-    const isFolder = room.parentId !== null;
+    const isFolder = !top.includes(room);
+    const made = isMade(room.id);
+    const count = (health: ViewHealth) => (closed ? all.filter((card) => card.health === health).length : 0);
+    const bad = count("problem");
+    const soon = count("attention");
+    const waiting = closed ? all.filter((card) => card.pending !== null).length : 0;
     const H = isFolder ? "h3" : "h2";
+    const menuAt = (x: number, y: number) => void ask({ ask: "menu", of: { roomId: room.id }, at: { x, y } });
     return (
-      <div className={cx("list-head", isFolder && "folder")} data-into={room.id}>
+      <div className={cx("list-head", isFolder && "folder")}>
         <H>
           <button
             type="button"
             data-stop={isFolder ? "folder" : "room"}
+            data-head={room.id}
             aria-expanded={!closed}
             onClick={() => fold(room)}
             onContextMenu={(event) => {
               event.preventDefault();
-              void ask({ ask: "menu", of: { roomId: room.id }, at: { x: event.clientX, y: event.clientY } });
+              if (made) menuAt(event.clientX, event.clientY);
             }}
           >
             <Icon name="down" />
@@ -378,131 +635,222 @@ export function ListView({ state, ask }: ViewProps) {
             <span className="list-room clip" dir="auto">
               {room.name}
             </span>
-            {room.isPublic && <Icon name="globe" />}
-            {bad && (
-              <span className="list-bad">
-                <i className={cx("list-led", bad.health)} />
-                {bad.count}
-                <span className="sr-only"> {bad.health === "problem" ? "with a problem" : "to look at"}</span>
-              </span>
+            {room.isPublic && (
+              <>
+                <Icon name="globe" />
+                <span className="sr-only">, public</span>
+              </>
             )}
-            <span className="list-count">
-              {all.length}
-              <span className="sr-only">{all.length === 1 ? " card" : " cards"}</span>
+            <span className="list-sums">
+              {waiting > 0 && (
+                <span>
+                  <span aria-hidden="true">⏳{waiting}</span>
+                  <span className="sr-only">, {plural(waiting, "waits", "wait")}</span>
+                </span>
+              )}
+              {bad > 0 && (
+                <span>
+                  <i className="list-led problem" />
+                  {bad}
+                  <span className="sr-only"> to fix now</span>
+                </span>
+              )}
+              {soon > 0 && (
+                <span>
+                  <i className="list-led attention" />
+                  {soon}
+                  <span className="sr-only"> to look at later</span>
+                </span>
+              )}
+              <span className="list-count">
+                {all.length}
+                <span className="sr-only">{all.length === 1 ? " card" : " cards"}</span>
+              </span>
             </span>
           </button>
         </H>
-        <Button
-          icon
-          size="sm"
-          className="list-more"
-          aria-label={`${room.name} actions`}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect();
-            void ask({ ask: "menu", of: { roomId: room.id }, at: { x: box.left, y: box.bottom + 4 } });
-          }}
-        >
-          ⋯
-        </Button>
+        {room.pending !== null && (
+          <Waits
+            pending={room.pending}
+            to={room.pending.toRoomId === null ? null : (roomById.get(room.pending.toRoomId)?.name ?? null)}
+            onOpen={acts.ask}
+          />
+        )}
+        {made && (
+          <Button
+            icon
+            size="sm"
+            className="list-more"
+            aria-label={`${room.name} actions`}
+            aria-haspopup="menu"
+            onClick={(event) => {
+              const at = event.currentTarget.getBoundingClientRect();
+              menuAt(at.left, at.bottom + 4);
+            }}
+          >
+            ⋯
+          </Button>
+        )}
       </div>
     );
   };
 
+  /** What waits to come here: it shows pale, with the request behind it. */
+  const coming = (key: string, icon: ViewIcon, name: string, pending: ViewPending) => (
+    <li key={key} className="list-card coming">
+      <span className="list-row">
+        <CardIcon icon={icon} />
+        <span className="list-text">
+          <span className="list-name" dir="auto">
+            {name}
+          </span>
+        </span>
+      </span>
+      <Waits pending={pending} to={null} here onOpen={acts.ask} />
+    </li>
+  );
+
   const body = (room: ViewRoom) => {
     const own = cardsIn(room);
-    const coming = found === null ? arriving(room) : NO_CARDS;
+    const rows = shownIn(room);
+    const comingCards =
+      found === null ? state.cards.filter((card) => card.pending?.toRoomId === room.id) : NO_CARDS;
+    const comingFolders = found === null ? rooms.filter((each) => each.pending?.toRoomId === room.id) : [];
     const folders = foldersIn(room).filter((each) => found === null || cardsIn(each).length > 0);
+    const waits = comingCards.length + comingFolders.length;
     return (
       <>
         {folders.map((folder) => (
           <div
             key={folder.id}
             className={cx("list-folder", lift?.over === folder.id && "over")}
-            data-into={folder.id}
+            data-into={isMade(folder.id) ? folder.id : undefined}
           >
-            {head(folder, cardsIn(folder))}
+            {head(folder)}
             {!isFolded(folder) && body(folder)}
           </div>
         ))}
-        {(own.length > 0 || coming.length > 0) && (
+        {waits + own.length > 0 && (
           <ul>
-            {coming.map((card) => (
-              <li key={`to-${card.id}`} className="list-card coming">
-                <button
-                  type="button"
-                  className="list-row"
-                  data-stop="card"
-                  onClick={() =>
-                    void (card.pending?.askId
-                      ? ask({ ask: "open-request", askId: card.pending.askId })
-                      : ask({ ask: "open-card", cardId: card.id }))
-                  }
-                >
-                  <CardIcon icon={card.icon} />
-                  <span className="list-text">
-                    <span className="list-name" dir="auto">
-                      {card.name}
-                    </span>
-                    <span className="list-line">
-                      <span className="clip">
-                        ⏳ {card.pending?.waits === "approval" ? "Comes here after a yes" : "On its way here"}
-                      </span>
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-            {own.map(row)}
+            {comingFolders.map((folder) =>
+              coming(
+                `to-${folder.id}`,
+                { symbol: "folder", tint: null, text: null, image: null },
+                folder.name,
+                folder.pending!,
+              ),
+            )}
+            {comingCards.map((card) => coming(`to-${card.id}`, card.icon, card.name, card.pending!))}
+            {rows.map(row)}
           </ul>
         )}
-        {own.length === 0 && coming.length === 0 && folders.length === 0 && (
-          <p className="list-empty">{room.parentId === null ? "Nothing here yet." : "Empty folder."}</p>
+        {found === null && own.length > LONG_ROOM && (
+          <button
+            type="button"
+            className="list-all"
+            data-stop="more"
+            onClick={() => setKept((current) => ({ ...current, full: toggled(current.full, room.id) }))}
+          >
+            {kept.full.has(room.id) ? `Show the first ${FIRST_CARDS}` : `Show all ${own.length}`}
+          </button>
+        )}
+        {waits + own.length + folders.length === 0 && (
+          <p className="list-empty">{top.includes(room) ? "Nothing here yet." : "Empty folder."}</p>
         )}
       </>
     );
   };
 
+  const nothing = state.cards.length === 0 && top.every((room) => room.isPrivate);
   const only = picking?.size === 1 ? [...picking][0] : undefined;
   return (
-    <div className={cx("list-view", look.phone ? "stacked" : "columns", lift !== null && "dragging")}>
-      <div className="list-tools" role="toolbar" aria-label="List">
-        <span className="muted">
-          {search !== null
-            ? `${search.cards.length} found`
-            : `${top.length} ${top.length === 1 ? "Room" : "Rooms"} · ${state.cards.length} ${state.cards.length === 1 ? "card" : "cards"}`}
-        </span>
-        <span className="grow" />
-        {look.touch && picking === null && state.cards.length > 0 && (
-          <Button size="sm" onClick={() => setPicking(new Set())}>
-            Select
-          </Button>
-        )}
-        {search === null && top.length > 1 && (
-          <Button
-            size="sm"
-            onClick={() => setFolded(allFolded ? new Set() : new Set(top.map(({ id }) => id)))}
-          >
-            {allFolded ? "Unfold all" : "Fold all"}
-          </Button>
-        )}
-      </div>
-      <div ref={root} className="list-rooms" onKeyDown={onKeyDown}>
-        {shown.map((room) => {
-          const all = [...cardsIn(room), ...foldersIn(room).flatMap(cardsIn)];
-          const closed = isFolded(room);
-          return (
-            <section
-              key={room.id}
-              className={cx("list-section", closed && "folded", lift?.over === room.id && "over")}
-              style={colorOf(room)}
-              aria-label={`Room ${room.name}`}
-              data-into={room.id}
+    <div
+      className={cx(
+        "list-view",
+        look.phone ? "stacked" : "columns",
+        !look.phone && allFolded && "compact",
+        lift !== null && "dragging",
+      )}
+      style={
+        {
+          "--covered-right": `${covered.right}px`,
+          "--covered-bottom": `${covered.bottom}px`,
+        } as CSSProperties
+      }
+    >
+      {!nothing && (
+        <div className="list-tools" role="toolbar" aria-label="List">
+          {search !== null ? (
+            <span className="muted" role="status">
+              {plural(search.cards.length, "card")} found
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="list-jump"
+              aria-haspopup="menu"
+              aria-expanded={jump !== null}
+              aria-label={`${plural(top.length, "Room")}, ${plural(state.cards.length, "card")}: go to a Room`}
+              onClick={(event) => {
+                const at = event.currentTarget.getBoundingClientRect();
+                setJump(jump ? null : { x: at.left, y: at.bottom + 4 });
+              }}
             >
-              {head(room, all)}
-              {!closed && <div className="list-body">{body(room)}</div>}
-            </section>
-          );
-        })}
+              {plural(top.length, "Room")} · {plural(state.cards.length, "card")} <Icon name="down" />
+            </button>
+          )}
+          <span className="grow" />
+          {picking === null && state.cards.length > 1 && (
+            <Button size="sm" onClick={() => setPicking(new Set(state.selected))}>
+              Select
+            </Button>
+          )}
+          {search === null && top.length > 1 && (
+            <Button
+              size="sm"
+              onClick={() =>
+                setKept((current) => ({
+                  ...current,
+                  folded: allFolded ? new Set() : new Set(top.map(({ id }) => id)),
+                }))
+              }
+            >
+              {allFolded ? "Unfold all" : "Fold all"}
+            </Button>
+          )}
+        </div>
+      )}
+      <div
+        ref={root}
+        className="list-rooms"
+        onKeyDown={onKeyDown}
+        onScroll={(event) => {
+          if (event.target !== event.currentTarget) return;
+          const { scrollTop, scrollLeft } = event.currentTarget;
+          place.current = { top: scrollTop, left: scrollLeft };
+        }}
+      >
+        {!nothing &&
+          shown.map((room) => {
+            const closed = isFolded(room);
+            return (
+              <section
+                key={room.id}
+                className={cx(
+                  "list-section",
+                  room.isPrivate && "private",
+                  closed && "folded",
+                  lift?.over === room.id && "over",
+                )}
+                style={colorOf(room)}
+                aria-label={`Room ${room.name}`}
+                data-into={isMade(room.id) ? room.id : undefined}
+              >
+                {head(room)}
+                {!closed && <div className="list-body">{body(room)}</div>}
+              </section>
+            );
+          })}
         {search !== null && shown.length === 0 && (
           <div className="list-none" role="status">
             <strong>{search.text === null ? "No card matches." : `No card matches “${search.text}”.`}</strong>
@@ -511,14 +859,13 @@ export function ListView({ state, ask }: ViewProps) {
             </Button>
           </div>
         )}
-        {search === null && state.cards.length === 0 && (
+        {search === null && nothing && (
           <div className="list-none">
             <strong>No cards yet.</strong>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => void ask({ ask: "new", what: "card", roomId: null })}
-            >
+            <span className="muted">
+              A card is a page, an app, a machine or anything else that you keep here.
+            </span>
+            <Button variant="primary" onClick={() => void ask({ ask: "new", what: "card", roomId: null })}>
               Make the first one
             </Button>
           </div>
@@ -527,38 +874,103 @@ export function ListView({ state, ask }: ViewProps) {
       {picking !== null && (
         <div className="list-bar" role="toolbar" aria-label="Selection">
           <Button onClick={() => setPicking(null)}>Cancel</Button>
-          <strong aria-live="polite">{picking.size === 0 ? "Tap cards" : `${picking.size} selected`}</strong>
-          {only !== undefined && (
-            <Button
-              icon
-              aria-label="Actions"
-              onClick={(event) => {
-                const box = event.currentTarget.getBoundingClientRect();
-                void ask({ ask: "menu", of: { cardId: only }, at: { x: box.left, y: box.top } });
-              }}
-            >
-              ⋯
-            </Button>
-          )}
+          <strong aria-live="polite">
+            {picking.size > 0 ? `${picking.size} selected` : look.touch ? "Tap cards" : "Press cards"}
+            {!look.touch && <small>Next time, hold ⌘, Ctrl or Shift and press a card</small>}
+          </strong>
+          <Button
+            icon
+            aria-label="More actions"
+            disabled={picking.size === 0}
+            onClick={(event) => {
+              const at = event.currentTarget.getBoundingClientRect();
+              if (only !== undefined)
+                void ask({ ask: "menu", of: { cardId: only }, at: { x: at.left, y: at.top } });
+              else {
+                void ask({ ask: "select", cardIds: [...picking] });
+                setPicking(null);
+              }
+            }}
+          >
+            ⋯
+          </Button>
           <Button
             variant="primary"
             disabled={picking.size === 0}
-            onClick={() => {
-              void ask({ ask: "choose-room", cardIds: [...picking] });
-              setPicking(null);
-            }}
+            onClick={() =>
+              // The selection stays until the cards are on their way.
+              void ask({ ask: "choose-room", cardIds: [...picking] }).then((answer) => {
+                if (answer !== "refused") setPicking(null);
+              })
+            }
           >
             Move to…
           </Button>
         </div>
       )}
-      {lift !== null && (
-        <div ref={ghost} className="list-ghost" aria-hidden="true">
-          {lift.over === null
-            ? lift.name
-            : `${lift.name} → ${rooms.find((room) => room.id === lift.over)?.name ?? ""}`}
-        </div>
+      {jump && (
+        <MenuPopover
+          label="Go to a Room"
+          anchor={jump}
+          items={top.map((room) => ({
+            id: room.id,
+            label: (
+              <span className="list-jump-item" style={colorOf(room)}>
+                {room.isPrivate ? <Icon name="lock" /> : <i className="list-color" />}
+                <span className="clip" dir="auto">
+                  {room.name}
+                </span>
+                <span className="list-count">{allIn(room).length}</span>
+              </span>
+            ),
+            onSelect: () => {
+              setKept((current) => ({ ...current, folded: without(current.folded, room.id) }));
+              // The Room opens in the next render.
+              requestAnimationFrame(() => {
+                const target = root.current?.querySelector<HTMLElement>(
+                  `[data-head="${CSS.escape(room.id)}"]`,
+                );
+                if (!target || !root.current) return;
+                target.focus({ preventScroll: true });
+                const section = target.closest<HTMLElement>(".list-section")!;
+                if (look.phone) root.current.scrollTop = section.offsetTop - root.current.offsetTop;
+                else reveal(target, root.current, covered);
+              });
+            },
+          }))}
+          onClose={() => setJump(null)}
+        />
       )}
+      <DragGhost ghostRef={ghost} stackRef={ghostStack} lift={lift} cards={cardById} rooms={roomById} />
+    </div>
+  );
+}
+
+/** The card under the pointer, as it looks in the List, with where a drop puts it. */
+function DragGhost({
+  ghostRef,
+  stackRef,
+  lift,
+  cards,
+  rooms,
+}: {
+  readonly ghostRef: RefObject<HTMLDivElement | null>;
+  readonly stackRef: RefObject<HTMLDivElement | null>;
+  readonly lift: Lift | null;
+  readonly cards: ReadonlyMap<CardId, ViewCard>;
+  readonly rooms: ReadonlyMap<RoomId, ViewRoom>;
+}) {
+  const card = lift === null ? undefined : cards.get(lift.cardIds[0]!);
+  if (lift === null || !card) return null;
+  const room = rooms.get(card.roomId);
+  const to = lift.over === null ? null : rooms.get(lift.over);
+  return (
+    <div ref={ghostRef} className="list-ghost" style={room && colorOf(room)} aria-hidden="true">
+      <div ref={stackRef} className={cx("list-ghost-card", lift.cardIds.length > 1 && "many")}>
+        <CardIcon icon={card.icon} />
+        <span className="list-name">{lift.name}</span>
+      </div>
+      <span className="ghost-pill">{to ? `${lift.name} → ${to.name}` : "Drop on a Room"}</span>
     </div>
   );
 }

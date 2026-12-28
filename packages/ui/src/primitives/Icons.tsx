@@ -145,6 +145,7 @@ const ICONS = {
   pause: <path d="M5.75 3.25v9.5M10.25 3.25v9.5" />,
   play: <path d="M4.75 2.75v10.5L12.75 8z" />,
   command: <path d="M10 4v8a2 2 0 1 0 2-2H4a2 2 0 1 0 2 2V4a2 2 0 1 0-2 2h8a2 2 0 1 0-2-2" />,
+  list: <path d="M2 4h1.5M6 4h8M2 8h1.5M6 8h8M2 12h1.5M6 12h8" />,
   fit: <path d="M2.25 6V2.25H6M10 2.25h3.75V6M13.75 10v3.75H10M6 13.75H2.25V10" />,
   x: <path d="m4 4 8 8M12 4l-8 8" />,
   down: <path d="m4 6 4 4 4-4" />,

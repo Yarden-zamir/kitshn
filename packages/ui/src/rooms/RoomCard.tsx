@@ -17,6 +17,7 @@ import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
 import { CardMark, SiteCardMark } from "./CardMark.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import type { MenuAnchor } from "../primitives/Menu.tsx";
+import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
@@ -138,12 +139,11 @@ const pendingSticker = (
   tip(
     tips,
     pendingText(move),
-    <span
-      className={cx(
-        "pending-sticker",
-        ("flight" in move || move.mine) && "mine",
-        "flight" in move && "flight",
-      )}
+    <MoveSticker
+      to={move.to.name}
+      mine={"flight" in move || move.mine}
+      passkey={"flight" in move && move.flight.passkey}
+      className={cx("flight" in move && "flight")}
       data-pending-ask={"ask" in move ? move.ask.id : undefined}
       aria-hidden="true"
       onPointerDown={(event) => event.stopPropagation()}
@@ -151,13 +151,7 @@ const pendingSticker = (
         event.stopPropagation();
         if ("ask" in move) onOpen?.(move.ask.id);
       }}
-    >
-      {"flight" in move && move.flight.passkey ? "🔑" : "⏳"}
-      <span className="pending-to">
-        {" "}
-        → <span className="clip">{move.to.name}</span>
-      </span>
-    </span>,
+    />,
   );
 
 type OpenMove = (askId: PendingMove["ask"]["id"]) => void;

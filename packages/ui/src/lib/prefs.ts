@@ -17,6 +17,8 @@ export interface UiPrefs {
   readonly roomsView: string | null;
   /** The cards whose views this person added to the switch, on this device. */
   readonly cardViews: readonly string[];
+  /** Somebody closed the hint of the switch, or used it. */
+  readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
   readonly favicons: boolean;
   /** Large card tiles show a live frame of their site. */
@@ -26,7 +28,7 @@ export interface UiPrefs {
   readonly snapRoomsToGrid: boolean;
   /** What a left drag on empty canvas does when the map opens. */
   readonly defaultPanMode: PanMode;
-  /** The names of cards turn into lines below this zoom factor (`0` = Off). Phones always show the names. */
+  /** The names of cards turn into lines below this zoom factor (`0` = Off). A phone keeps the names of the one Room that it shows. */
   readonly overviewBelow: OverviewZoom;
   /** Mount live `<iframe>` previews only at or above this zoom factor (`0` = Always). */
   readonly livePreviewsAbove: LivePreviewZoom;
@@ -40,6 +42,7 @@ export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
   roomsView: null,
   cardViews: [],
+  knowsViews: false,
   favicons: true,
   livePreviews: true,
   tooltips: true,
@@ -78,6 +81,7 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     cardViews: Array.isArray(value.cardViews)
       ? value.cardViews.filter((id): id is string => typeof id === "string")
       : [],
+    knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
     tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),

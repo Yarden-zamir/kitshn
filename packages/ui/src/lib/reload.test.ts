@@ -338,6 +338,8 @@ const NO_HOLD = {
     "primitives/Toggle.tsx",
     "rooms/Requirements.tsx",
     "viewers/ActiveSiteAutomation.tsx",
+    // The frame holds the page while a name is edited (map-views/frame.tsx).
+    "rooms/RoomsMap.tsx",
   ],
 };
 

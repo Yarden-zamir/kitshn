@@ -2,6 +2,7 @@
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
 import { useRef, useState } from "react";
 import type { ViewEntry } from "@kitshn/core/client";
+import { Button } from "../primitives/Button.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -13,6 +14,8 @@ interface ViewNavProps {
     readonly views: readonly ViewEntry[];
     readonly current: ViewEntry;
     readonly choose: (id: string) => void;
+    /** Closes the hint for good. null: it does not show. */
+    readonly closeHint: (() => void) | null;
   };
   readonly current: ViewId;
   readonly onSelect: (view: ViewId) => void;
@@ -84,6 +87,17 @@ export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: V
           </button>
         );
       })}
+      {rooms.closeHint !== null && current === "map" && choice === null && (
+        <div className="view-hint" role="note">
+          <span>
+            Your Rooms as a {rooms.current.name.toLowerCase()}. Tap here for the{" "}
+            {rooms.views.find(({ id }) => id !== rooms.current.id)?.name}.
+          </span>
+          <Button size="sm" icon aria-label="Close the hint" onClick={rooms.closeHint}>
+            ✕
+          </Button>
+        </div>
+      )}
       {choice && (
         <MenuPopover
           label="Show the Rooms as"

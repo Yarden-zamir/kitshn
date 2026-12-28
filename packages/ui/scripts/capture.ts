@@ -748,7 +748,9 @@ try {
         });
         // A sandboxed preview iframe throws on `localStorage`, so the theme goes to the top window only.
         await context.addInitScript((value) => {
-          if (window === window.top) localStorage.setItem("kitshn-theme", value);
+          if (window !== window.top) return;
+          localStorage.setItem("kitshn-theme", value);
+          localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ roomsView: "map", knowsViews: true }));
         }, theme);
         const stayingHere = await offline(context);
         const page = await context.newPage();

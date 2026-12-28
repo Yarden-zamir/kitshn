@@ -453,6 +453,7 @@ describe("Settings", () => {
     const stored = {
       roomsView: null,
       cardViews: [],
+      knowsViews: false,
       favicons: false,
       livePreviews: true,
       tooltips: true,
@@ -555,6 +556,7 @@ describe("panel menu", () => {
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "Command palette⌘K",
+      "Show as List",
       "Who",
       // History stays: a viewer reads the jobs and Asks that they reach.
       "History",

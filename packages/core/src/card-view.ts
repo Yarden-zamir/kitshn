@@ -108,6 +108,8 @@ const pendingFor = (pending: ViewPending | null): ViewPending | null =>
     waits: pending.waits,
     label: PENDING[pending.kind],
     askId: null,
+    // The view opens no request, so it has nobody to call.
+    mayAnswer: false,
   };
 const RUNNING = { active: "Something runs", done: "Done", failed: "Failed" } as const;
 
@@ -166,7 +168,13 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
     search: search && { text: null, cards: only(search.cards) },
     show: at && (at.cardId ?? at.roomId) !== null ? at : null,
     paused: state.paused,
-    look: { dark: look.dark, phone: look.phone, touch: look.touch, stillness: look.stillness },
+    look: {
+      dark: look.dark,
+      phone: look.phone,
+      touch: look.touch,
+      stillness: look.stillness,
+      covered: { right: look.covered.right, bottom: look.covered.bottom },
+    },
   };
 }
 
@@ -201,8 +209,8 @@ export function readViewRequest(value: unknown, state: ViewState): ViewRequest |
       return rooms.has(of["roomId"]) ? { ask, of: { roomId: of["roomId"] as RoomId }, at: spot } : "refused";
     }
     case "new":
-      return (what === "card" || what === "room" || what === "folder") &&
-        (roomId === null || rooms.has(roomId))
+      // A new Folder is there at once, so no view makes one. The others open a dialog first.
+      return (what === "card" || what === "room") && (roomId === null || rooms.has(roomId))
         ? { ask, what, roomId: roomId as RoomId | null }
         : "refused";
     case "clear-search":

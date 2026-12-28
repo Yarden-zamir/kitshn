@@ -25,7 +25,7 @@ describe("view nav", () => {
     const map = { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } };
     render(
       <ViewNav
-        rooms={{ views: [map], current: map, choose: vi.fn() }}
+        rooms={{ views: [map], current: map, choose: vi.fn(), closeHint: null }}
         current="map"
         onSelect={vi.fn()}
         inbox={100}
@@ -84,7 +84,7 @@ describe("view nav", () => {
     await userEvent.click(screen.getByRole("button", { name: "Kitshn map" }));
     await ready();
     expect(window.location.hash).toBe("");
-    expect(within(nav()).getByRole("button", { name: "Map" }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav()).getByRole("button", { name: /^Map/ }).getAttribute("aria-current")).toBe("page");
   });
   const openDeploys = async () => {
     await userEvent.click(await screen.findByRole("button", { name: "Deploys" }));

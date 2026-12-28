@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -21,6 +22,8 @@ import {
   type CardId,
   type RouteObservation,
   type RouteResult,
+  isMachineCard,
+  type Graph,
 } from "@kitshn/core/client";
 import { watchSessions } from "../lib/route-activity.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -74,6 +77,26 @@ export function useMachineBadge(id: CardId | null) {
   return useSyncExternalStore(
     (notify) => (id ? tiles.subscribe(id, notify) : () => {}),
     () => (id ? tiles.get(id) : undefined),
+  );
+}
+/** The same for every machine at once, for a view that gets them as data. The same map until one of them changes. */
+export function useMachineBadges(graph: Pick<Graph, "cards">): ReadonlyMap<CardId, Badge> {
+  const tiles = useContext(Tiles);
+  const ids = useMemo(() => [...graph.cards.values()].filter(isMachineCard).map((card) => card.id), [graph]);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const ends = ids.map((id) => tiles.subscribe(id, notify));
+      return () => ends.forEach((end) => end());
+    },
+    [ids, tiles],
+  );
+  const now = useSyncExternalStore(subscribe, () => JSON.stringify(ids.map((id) => [id, tiles.get(id)])));
+  return useMemo(
+    () =>
+      new Map(
+        (JSON.parse(now) as [CardId, Badge | null][]).flatMap(([id, badge]) => (badge ? [[id, badge]] : [])),
+      ),
+    [now],
   );
 }
 export const PreviewViewer = createContext<string | undefined>(undefined);

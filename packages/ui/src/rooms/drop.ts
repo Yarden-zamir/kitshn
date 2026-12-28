@@ -201,6 +201,9 @@ export const roomDrop = (roomId: RoomId) => `room|${roomId}`;
 export const cardDrop = (cardId: CardId) => `card|${cardId}`;
 export const tierDrop = (target: Target, level: Level) => `tier|${targetKey(target)}|${level}`;
 
+/** Whether a `data-drop` names a Room. */
+export const isRoomDrop = (value: string) => value.startsWith("room|");
+
 /** Reads a `data-drop` value. A value that no helper above writes is a bug, so it throws. */
 export function parseDrop(value: string): DropSpot {
   const [kind, id, level] = value.split("|");

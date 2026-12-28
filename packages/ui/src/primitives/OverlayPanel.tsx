@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -29,6 +30,10 @@ export interface OverlayPanelProps {
   readonly resizable?: boolean;
   /** Hears each press of Enlarge, for a panel whose layout changes when it is enlarged. */
   readonly onEnlarge?: (enlarged: boolean) => void;
+  /** false: the focus stays where it is, so somebody can go on to pick cards. Default true. */
+  readonly takesFocus?: boolean;
+  /** Where the focus goes when the panel closes. Default: to what opened it. */
+  readonly returnTo?: () => HTMLElement | null;
 }
 
 const STORAGE_KEY = "kitshn.panel.width";
@@ -88,6 +93,8 @@ export function OverlayPanel({
   className,
   resizable = true,
   onEnlarge,
+  takesFocus = true,
+  returnTo,
 }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
   const [width, setWidth] = useState<number | null>(() => readWidth());
@@ -96,7 +103,20 @@ export function OverlayPanel({
   const [drag, setDrag] = useState<Drag | null>(null);
   const headingId = useId();
   const ref = useRef<HTMLElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  const nextFocus = useEffectEvent((opener: Element | null) => returnTo?.() ?? opener);
+  // Before the first focus of the panel, and before its elements leave the page.
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    const opener = document.activeElement;
+    return () => {
+      if (!panel?.contains(document.activeElement)) return;
+      const next = nextFocus(opener);
+      if (next instanceof HTMLElement && next !== document.body) next.focus({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    if (takesFocus) ref.current?.focus();
+  }, [takesFocus]);
   useLayoutEffect(() => {
     const measure = () => {
       setMaxWidth(maxWidthOf(ref.current));

@@ -14,7 +14,7 @@ import { moveDiff, moveGate, tierDiff, type Gate, type TierDiff } from "./impact
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { RoomDirectory } from "./RoomDirectory.tsx";
 import { roomPath } from "../primitives/room-path.tsx";
-import { mapRooms } from "./model.ts";
+import { orderedRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
 export const roomLabel = (graph: Graph, room: Room) => roomPath(graph.rooms, room);
@@ -102,6 +102,12 @@ export function RoomPicker(props: RoomPickerProps) {
   const shown = movePreview(props, preview);
   const froms = roomsOf(graph, cards);
   const press = useTouchPress();
+  /** A finger made the preview: it stays until another tap, and a button under it moves the cards. */
+  const [tapped, setTapped] = useState(false);
+  const start = (room: Room, gate: Gate | null) => {
+    if (gate?.kind === "ask") setAsking({ to: room, gate, diff: moveDiff(graph, cards, room.id, now) });
+    else if (gate?.kind !== "deny") onMove(room.id);
+  };
   /** The move that waits for its "Why?" step. */
   const [asking, setAsking] = useState<MovePreview | null>(null);
   return (
@@ -115,7 +121,7 @@ export function RoomPicker(props: RoomPickerProps) {
           if (event.pointerType !== "touch") onPreview(null);
         }}
       >
-        <RoomDirectory key={froms[0]?.id} rooms={mapRooms(graph)} selected={froms[0]?.id ?? null}>
+        <RoomDirectory key={froms[0]?.id} rooms={orderedRooms(graph)} selected={froms[0]?.id ?? null}>
           {(room) => {
             const current = cards.every((card) => card.roomId === room.id);
             const gate = current
@@ -136,17 +142,18 @@ export function RoomPicker(props: RoomPickerProps) {
                 onFocus={(event) => {
                   if (!current && keyboardFocus(event.currentTarget)) onPreview(room.id);
                 }}
-                onBlur={() => onPreview(null)}
+                onBlur={() => {
+                  if (!tapped) onPreview(null);
+                }}
                 onClick={() => {
                   const touch = press.take();
+                  setTapped(touch);
                   if (current) return;
                   if (touch && preview !== room.id) {
                     onPreview(room.id);
                     return;
                   }
-                  if (gate?.kind === "ask")
-                    setAsking({ to: room, gate, diff: moveDiff(graph, cards, room.id, now) });
-                  else if (!blocked) onMove(room.id);
+                  start(room, gate);
                 }}
               >
                 <RoomSwatch room={room} />
@@ -177,6 +184,11 @@ export function RoomPicker(props: RoomPickerProps) {
             {shown.gate.kind === "allow" && <span className="muted move-no-gate">No gate</span>}
           </div>
           <RequiresRow graph={graph} gate={shown.gate} />
+          {tapped && shown.gate.kind !== "deny" && (
+            <Button variant="primary" className="move-go" onClick={() => start(shown.to, shown.gate)}>
+              {shown.gate.kind === "ask" ? "Ask to move to" : "Move to"} {shown.to.name}
+            </Button>
+          )}
         </div>
       )}
       {asking && (

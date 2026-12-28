@@ -62,7 +62,8 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 ```
 
 - **`onState`** gives the whole state now and after each change. Draw all of it again, and keep nothing.
-- **Names come from other people.** Put them in with `textContent`, never as HTML.
+- **Names come from other people.** Put them in with `textContent`, never as HTML, and give the element `dir="auto"`.
+- **Keep the order** of `rooms` and `cards`, so people find the same one in every view.
 - **`ask`** answers `done`, `waits`, `refused` or `unknown`. kitshn tells the person why, so the page needs no words for it.
 - **Colors:** `document.documentElement.dataset.theme` is `light` or `dark`.
 - Ignore a field that you do not know. kitshn adds some later.
@@ -74,7 +75,7 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 | `selected`, `openCard`, `search`, `show` | What the person selected, opened and searched, and the card to show |
 | `paused`, `look` | Whether kitshn takes changes now, and how the page looks |
 
-`health` is `ok`, `attention`, `problem`, `off` or `unknown`. The [types](https://github.com/Yarden-zamir/kitshn/blob/main/packages/core/src/view-contract.ts) say each field.
+`health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. The [types](https://github.com/Yarden-zamir/kitshn/blob/main/packages/core/src/view-contract.ts) say each field.
 
 | Ask for | What happens |
 | --- | --- |
@@ -82,7 +83,7 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 | `{ ask: "menu", of: { cardId }, at: { x, y } }` | Opens the menu of a card, or of a Room with `roomId`, at a place in your page |
 | `{ ask: "main", cardId }` | Opens the address of the card |
 | `{ ask: "choose-room", cardIds }` | Opens the list of Rooms, where the person can move the cards |
-| `{ ask: "new", what, roomId }` | Opens what makes a `card`, `room` or `folder` |
+| `{ ask: "new", what, roomId }` | Opens what makes a `card` or a `room` |
 | `{ ask: "select", cardIds }`, `{ ask: "clear-search" }` | Selects exactly these cards, or clears the search |
 
 What opens something needs a click of the person in your page in the last seconds. Anything that changes a card is `refused`.

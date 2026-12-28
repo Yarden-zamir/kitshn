@@ -1,0 +1,134 @@
+// The List in the page: what it shows, what it asks for, and what this device remembers of it.
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../app/App.tsx";
+import { UI_PREFS_KEY } from "../lib/prefs.ts";
+import { demoRoomsSource } from "../rooms/demo.ts";
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
+  localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "list", knowsViews: true }));
+});
+afterEach(() => vi.restoreAllMocks());
+
+const renderApp = async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const call = vi.spyOn(source, "call");
+  render(<App demo source={source} />);
+  await room("Games");
+  return { call };
+};
+const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
+const row = (id: string) => document.querySelector<HTMLElement>(`.list-view [data-card="${id}"]`)!;
+const roomOf = (id: string) => row(id).closest("section")!.getAttribute("aria-label");
+const line = (id: string) => row(id).querySelector(".list-line")?.textContent ?? "";
+const dot = (id: string) => row(id).querySelector(".list-led")?.className ?? "";
+const picked = () =>
+  [...document.querySelectorAll<HTMLElement>('.list-view [aria-pressed="true"]')].map((el) => el.dataset["card"]);
+
+describe("the switch", () => {
+  it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
+    await renderApp();
+    expect(screen.queryByRole("application", { name: "Rooms map" })).toBeNull();
+    const views = screen.getByRole("navigation", { name: "Views" });
+    await userEvent.click(within(views).getByRole("button", { name: /^List/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Map" }));
+    expect(await screen.findByRole("application", { name: "Rooms map" })).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsView).toBe("map");
+  });
+
+  it("falls back to a view of kitshn when the card of the chosen view is gone", async () => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "a-card-that-is-gone" }));
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    expect(await screen.findByRole("application", { name: "Rooms map" })).toBeTruthy();
+  });
+});
+
+describe("what a card says", () => {
+  it("takes the state and the words from Health", async () => {
+    await renderApp();
+    expect([dot("pr-88"), line("pr-88")]).toEqual(["list-led problem", "Ran out of memory and stopped"]);
+    expect(dot("riffle")).toBe("list-led attention");
+  });
+
+  it("shows no state where nothing watches the card, and never repeats the name", async () => {
+    await renderApp();
+    expect([dot("notes-page"), line("notes-page")]).toEqual(["", "File"]);
+    expect(line("place-edge")).toBe("");
+  });
+
+  it("shows a waiting move where the card is and where it goes, with the request behind both", async () => {
+    await renderApp();
+    const games = within(await room("Games"));
+    expect(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }).textContent).toContain("Sites");
+    await userEvent.click(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }));
+    expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
+  });
+});
+
+describe("Rooms", () => {
+  it("fold, and stay folded after a reload", async () => {
+    await renderApp();
+    await userEvent.click(within(await room("Games")).getByRole("button", { name: /^Games/, expanded: true }));
+    expect(row("minecraft")).toBeNull();
+    cleanup();
+    await renderApp();
+    expect(row("minecraft")).toBeNull();
+  });
+
+  it("open with their Folder for a card that a link names", async () => {
+    window.history.replaceState(null, "", "/#card/photos");
+    await renderApp();
+    await waitFor(() => expect(row("photos")).toBeTruthy());
+  });
+
+  it("are found by their name, with all their cards", async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Search cards" }));
+    await userEvent.keyboard("games");
+    await waitFor(() => expect(screen.getByText("1 card found")).toBeTruthy());
+    expect(row("minecraft")).toBeTruthy();
+  });
+});
+
+describe("cards", () => {
+  it("open with a press, and get the focus back when their panel closes", async () => {
+    await renderApp();
+    await userEvent.click(row("minecraft"));
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(row("minecraft")));
+  });
+
+  it("are picked one after the other with the keyboard, and the menu of one acts on all", async () => {
+    await renderApp();
+    row("notes-page").focus();
+    await userEvent.keyboard(" {ArrowDown} {ArrowDown} ");
+    expect(picked()).toHaveLength(3);
+    expect(document.activeElement).toBe(row(picked().at(-1)!));
+    fireEvent.contextMenu(row("notes-page"), { clientX: 5, clientY: 5 });
+    expect(screen.getByRole("menuitem", { name: "Move 3 cards to…" })).toBeTruthy();
+  });
+
+  it("move to another Room through the calls of the Map, and one Undo takes all back", async () => {
+    const { call } = await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Select" }));
+    await userEvent.click(row("pi"));
+    await userEvent.click(row("studio"));
+    await userEvent.click(screen.getByRole("button", { name: "Move to…" }));
+    // A closed list of Rooms keeps the selection.
+    await userEvent.keyboard("{Escape}");
+    expect(picked()).toEqual(["pi", "studio"]);
+    await userEvent.click(screen.getByRole("button", { name: "Move to…" }));
+    const rooms = await screen.findByRole("group", { name: "Move to" });
+    await userEvent.click(within(rooms).getByRole("button", { name: /^Stores/ }));
+    await waitFor(() => expect([roomOf("pi"), roomOf("studio")]).toEqual(["Room Stores", "Room Stores"]));
+    expect(call.mock.calls.filter(([name]) => name === "card.move")).toHaveLength(2);
+    const said = (await screen.findByText("Moved 2 cards to Stores.")).closest<HTMLElement>(".toast")!;
+    await userEvent.click(within(said).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect([roomOf("pi"), roomOf("studio")]).toEqual(["Room Machines", "Room Machines"]));
+  });
+});

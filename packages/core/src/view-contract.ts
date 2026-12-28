@@ -7,6 +7,9 @@
 // - Each field belongs to a card or Room of `cards` and `rooms`, or says nothing about any other. So the frame cuts the
 //   state for the view of a card with one function, and no name of something hidden gets through. Only `label` of
 //   something pending names others, and the frame writes it anew for the view of a card.
+// - The order of `rooms` and `cards` is part of the contract, so somebody learns one order and finds it in every view.
+// - Each text can hold any characters: any length, any script, and characters that change the direction of writing. Show
+//   it as text, never as HTML, and keep its direction to itself (`dir="auto"` or `<bdi>`).
 // - Unknown is normal. The frame adds fields and requests later. A view ignores a field that it does not know, and the
 //   frame answers "unknown" to a request that it does not know.
 import type { AskId, CardId, RoomId } from "./model.ts";
@@ -14,7 +17,10 @@ import type { AskId, CardId, RoomId } from "./model.ts";
 /** The version of these types. It rises only when a view that follows the rules above would break. */
 export const VIEW_CONTRACT = 1;
 
-/** How a card or Room shows. `ok`: well. `off`: stopped on purpose. `unknown`: nothing says how it is, as for a file. */
+/**
+ * How a card shows, in the same words as Health. `problem`: fix it now. `attention`: it can wait. `ok`: something watches
+ * the card, and it is well. `off`: it is stopped. `unknown`: nothing watches it, as for a file, so a view shows no state.
+ */
 export type ViewHealth = "ok" | "attention" | "problem" | "off" | "unknown";
 
 /** A picture for a card, best first: `image` with a fallback to `symbol`. */
@@ -53,11 +59,14 @@ export interface ViewCard {
   readonly icon: ViewIcon;
   /** What it is, in words for a person, such as "Static site". */
   readonly kind: string;
-  /** One look says whether it is well. The word for it is in `line`, so color is never the only sign. */
+  /** Whether it is well. The words for it are in `line`, so color is never the only sign. */
   readonly health: ViewHealth;
   /** The machine that runs it, or null: none does, or this viewer may not see it. */
   readonly on: { readonly cardId: CardId; readonly name: string } | null;
-  /** One short line: what is wrong, else its address, else what it is. It never names another card or a person. */
+  /**
+   * One short line: what is wrong, else its address, else what it is. Empty when that would repeat the name. It never
+   * names another card or a person.
+   */
   readonly line: string;
   /** A job or an upload that runs on the card now, or that failed and nobody looked yet. */
   readonly running: { readonly label: string; readonly state: "active" | "done" | "failed" } | null;
@@ -72,6 +81,7 @@ export interface ViewCard {
 
 /** `gate`: what stands before it for this viewer, so a view can say it before the tap. */
 export type ViewMain =
+  /** Always `https:` or `http:`. The frame opens it. */
   | { readonly kind: "visit"; readonly url: string }
   | {
       readonly kind: "action";
@@ -86,6 +96,8 @@ export interface ViewPending {
   readonly toRoomId: RoomId | null;
   /** Who or what it waits for. */
   readonly waits: "kitshn" | "passkey" | "approval";
+  /** This viewer is the one who has to answer it. */
+  readonly mayAnswer: boolean;
   /** The words for it, such as "Moves to Home lab, waits for Dana". */
   readonly label: string;
   /** The request behind it, for `open-request`. */
@@ -122,6 +134,8 @@ export interface ViewState {
     readonly phone: boolean;
     readonly touch: boolean;
     readonly stillness: boolean;
+    /** How much of the view a panel covers now, in pixels from its right and its bottom edge. */
+    readonly covered: { readonly right: number; readonly bottom: number };
   };
 }
 
@@ -141,7 +155,10 @@ export type ViewRequest =
   | { readonly ask: "main"; readonly cardId: CardId }
   /** Moves cards into a Room or Folder, as a drop does. The frame shows who gains or loses access where that matters. */
   | { readonly ask: "move-cards"; readonly cardIds: readonly CardId[]; readonly roomId: RoomId }
-  /** Opens the list of Rooms for these cards, with what each move changes. */
+  /**
+   * Opens the list of Rooms for these cards, with what each move changes. The answer comes when somebody chose a Room, or
+   * `refused` when they closed the list.
+   */
   | { readonly ask: "choose-room"; readonly cardIds: readonly CardId[] }
   /** Moves a Folder into another Room. */
   | { readonly ask: "move-folder"; readonly folderId: RoomId; readonly roomId: RoomId }

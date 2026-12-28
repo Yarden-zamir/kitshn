@@ -80,7 +80,7 @@
     <script type="module">
       import { ask, onState } from "/_kitshn/view.js";
 
-      const words = { ok: "Well", attention: "Needs a look", problem: "Problem", off: "Off", unknown: "Not known" };
+      const words = { ok: "Well", attention: "Needs a look", problem: "Problem", off: "Off", unknown: "" };
       const table = document.querySelector("#table");
       const note = document.querySelector("#note");
       // Names come from other people, so they go in as text and never as HTML.
@@ -88,6 +88,7 @@
       const link = (card) => {
         const button = document.createElement("button");
         button.textContent = card.name;
+        button.dir = "auto";
         button.onclick = () => ask({ ask: "open-card", cardId: card.id });
         return button;
       };
@@ -103,7 +104,7 @@
             const row = document.createElement("tr");
             const apps = document.createElement("ul");
             for (const card of cards.filter((each) => each.on?.cardId === machine.id))
-              apps.appendChild(document.createElement("li")).append(link(card), ` · ${words[card.health]}`);
+              apps.appendChild(document.createElement("li")).append(link(card), words[card.health] && ` · ${words[card.health]}`);
             cell(row, link(machine));
             cell(row, words[machine.health]);
             cell(row, apps.childElementCount > 0 ? apps : "Nothing that you see");
