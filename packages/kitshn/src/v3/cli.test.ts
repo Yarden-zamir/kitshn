@@ -2263,14 +2263,20 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
                   }
                 : { op: deploy, outcome: "committed", result: null },
             );
-          if (call.path === "/op/cf-app.deploy")
-            return op(deploy) === call ? ask(deploy) : run({ script: "worker" });
+          if (call.path === "/op/cf-app.deploy") {
+            if (op(deploy) === call) return ask(deploy);
+            // The kernel knows the call by its request ID.
+            return calls(deploy).length > 2
+              ? refuse("The command committed. Its private result cannot be replayed.")
+              : run({ script: "worker" });
+          }
           return answer(call);
         });
         expect(lost).toBe(true);
         expect(code, err.join("\n")).toBe(observed ? 0 : EXIT.failed);
-        expect(calls(deploy)).toHaveLength(2);
+        expect(calls(deploy)).toHaveLength(observed ? 2 : 3);
         const requestId = calls(deploy)[1]!.headers[REQUEST_HEADER];
+        expect(calls(deploy).at(-1)!.headers[REQUEST_HEADER]).toBe(requestId);
         expect(calls("command.status").map((call) => call.input)).toEqual([{ requestId }]);
         expect(calls("ask.read")).toHaveLength(1);
         if (observed) {
@@ -2280,7 +2286,8 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           expect(out.join("\n")).toContain("deployed web");
           return;
         }
-        expect(err.join("\n")).toContain("verify the target before retrying");
+        // Nobody saw which version is live, so the deploy does not say it.
+        expect(err.join("\n")).toContain("The command committed.");
         expect(out.join("\n")).not.toContain("deployed web");
       },
     );

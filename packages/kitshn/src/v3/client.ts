@@ -363,7 +363,8 @@ export function opClient(
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";
         if (!type.startsWith("application/json")) {
-          const text = personal ? "" : await response.text().catch(() => "");
+          // A page of Cloudflare says nothing that its status does not say.
+          const text = personal || type.startsWith("text/html") ? "" : await response.text().catch(() => "");
           throw new AnswerError(
             `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
             { status: response.status },

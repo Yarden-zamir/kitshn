@@ -63,6 +63,7 @@ import { readState, type CardRef, type Remote } from "./remote.ts";
 import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
 import { uploadOne } from "./site-upload.ts";
+import { throughUpdate } from "./through-update.ts";
 
 export interface PublishOptions {
   readonly to: string | undefined;
@@ -346,7 +347,7 @@ const ROUTE_CHECKS = 8;
 
 /** Every step repeats safely, so whatever cut this run off, the same command continues. */
 export const publish = (remote: Remote, target: string, options: PublishOptions): Promise<number> =>
-  run(remote, target, options).catch((caught: unknown) => {
+  run(throughUpdate(remote), target, options).catch((caught: unknown) => {
     // Its requests have an ID, so the same command finds what a lost reply left.
     const error = caught instanceof LostReplyError ? caught.cause : caught;
     if (error instanceof CliError && !(error instanceof HttpAnswerError)) throw error;
