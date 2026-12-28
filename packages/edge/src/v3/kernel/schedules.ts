@@ -283,8 +283,8 @@ export function stampActions(
   keeps: (name: string, action: RecipeAction) => boolean,
   /** The request that several people approved for this write, if it runs on one. A plain button takes none along. */
   approval?: string,
-  /** Whether they may run this one only because they deploy its service. */
-  ofApp: (action: RecipeAction) => boolean = () => false,
+  /** Whether this Member may run this one only because they deploy its service. */
+  ofApp: (action: RecipeAction, who: MemberId) => boolean = () => false,
 ): Actions {
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => {
@@ -296,7 +296,13 @@ export function stampActions(
         (before.trigger !== "webhook" || before.webhookNonce !== undefined) &&
         keeps(name, before)
       )
-        return [name, before];
+        // Whoever set it up could run any command there then, and has only the right of the service now.
+        return [
+          name,
+          before.approval === undefined && !before.ofApp && ofApp(before, before.grantedBy as MemberId)
+            ? { ...before, ofApp: true as const }
+            : before,
+        ];
       const rest = withoutStamps(action);
       const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
@@ -304,7 +310,7 @@ export function stampActions(
         {
           ...rest,
           grantedBy: memberId,
-          ...(ofApp(rest) ? { ofApp: true as const } : {}),
+          ...(ofApp(rest, memberId) ? { ofApp: true as const } : {}),
           ...(approval === undefined || !runsAlone(rest) ? {} : { approval }),
           ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
         },
@@ -352,19 +358,21 @@ export function definerHolds(graph: Graph, card: CardRef, now: number) {
     }
   };
 }
-/** For `stampActions`: the commands that this Member may run on the machine only because they deploy the service there. */
+/**
+ * For `stampActions`: the commands that a Member may run on the machine only because they deploy the service there.
+ * `started`: whose deploy began with that right. It can go while the deploy runs, and then the button has to stop too.
+ */
 export const ofItsApp =
-  (graph: Graph, card: CardRef, who: MemberId, now: number) =>
-  (action: RecipeAction): boolean => {
-    const place = placeOf(card);
-    return (
-      !isHttpAction(action) &&
-      action.service === undefined &&
-      place !== null &&
-      isOfApp(graph, who, place, { id: card.id as CardId }, now)
-    );
-  };
-
+  (graph: Graph, card: CardRef, now: number, started?: MemberId) =>
+  (action: RecipeAction, who: MemberId): boolean =>
+    !isHttpAction(action) &&
+    action.service === undefined &&
+    (who === started || ofService(graph, card, who, now));
+/** Whether what this Member sets up on this card rests on the right of its service. */
+export function ofService(graph: Graph, card: CardRef, who: MemberId, now: number): boolean {
+  const place = placeOf(card);
+  return place !== null && isOfApp(graph, who, place, { id: card.id as CardId }, now);
+}
 const holdsAlone = (
   graph: Graph,
   memberId: MemberId,
@@ -423,7 +431,13 @@ export const approvedActions = (sql: SqlStorage, graph: Graph, now: number) => {
 };
 
 /** An Action once more, as whoever set it up wrote it, with its token. It starts only on purpose. */
-export function againAction(card: CardRef, name: string, memberId: MemberId, approval?: string): Actions {
+export function againAction(
+  card: CardRef,
+  name: string,
+  memberId: MemberId,
+  approval?: string,
+  ofApp?: ReturnType<typeof ofItsApp>,
+): Actions {
   const before = actionsOf(card);
   const action = Object.hasOwn(before, name) ? before[name] : undefined;
   if (action === undefined) throw new PluginError("not-found", `Card ${card.id} has no Action ${name}.`);
@@ -432,7 +446,7 @@ export function againAction(card: CardRef, name: string, memberId: MemberId, app
       "invalid",
       `The Action ${name} has no schedule and no trigger, so it never runs by itself.`,
     );
-  return stampActions({ [name]: action }, memberId, before, () => false, approval);
+  return stampActions({ [name]: action }, memberId, before, () => false, approval, ofApp);
 }
 
 /** What the Actions of a card still do by themselves, for whoever stops its service. */

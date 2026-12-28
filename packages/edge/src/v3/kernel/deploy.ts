@@ -486,7 +486,7 @@ export const endedActions = (sql: SqlStorage, actions: Actions): string[] =>
 export function writeActions(
   sql: SqlStorage,
   start: StartRow,
-  { actions, before, ended }: Landing,
+  { actions, before, ended, ofApp }: Landing,
   now: number,
 ): boolean {
   const card = store.getCard(sql, start.card_id);
@@ -506,7 +506,7 @@ export function writeActions(
     current,
     kept,
     severalOf(sql, start.approval),
-    ofItsApp(graph, card, start.caller, now),
+    ofItsApp(graph, card, now, ofApp ? start.caller : undefined),
   );
   const config = Object.fromEntries([
     ...Object.entries(stamped).filter(([name]) => same(name)),

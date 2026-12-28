@@ -101,7 +101,7 @@ export const buttonNeed = (
     ? startNeed(graph, who, place, card.id, now)
     : ({ ...cardTarget(place), level: "control", op: "exec.run" } as const);
 };
-/** Whether whoever set this button up may run it only because they deploy its service. */
+/** Whether such a button rests on the right of its service. Where whoever sets it up has no such right, it never does. */
 export const isOfApp = (graph: Graph, who: MemberId, place: CardId, app: Pick<Card, "id">, now: number) =>
   buttonNeed(graph, who, place, app, now).op !== "exec.run";
 

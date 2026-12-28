@@ -435,6 +435,7 @@ import {
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
+  ofService,
   actionKindOf,
   BACKUP_SCHEDULE,
   hasScheduleRow,
@@ -4150,10 +4151,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 brings: {
                   begin: (start, actions, events) => {
                     const { sql } = this.ctx.storage;
-                    const before = actionsOf(store.getCard(sql, start.card_id)!);
+                    const card = store.getCard(sql, start.card_id)!;
+                    const before = actionsOf(card);
                     approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
                     const ended = endedActions(sql, before);
-                    const landing = { actions: actions && JSON.stringify(actions), before, ended, events };
+                    const landing = {
+                      actions: actions && JSON.stringify(actions),
+                      before,
+                      ended,
+                      events,
+                      ...(ofService(loadGraph(sql), card, start.caller, Date.now())
+                        ? { ofApp: true as const }
+                        : {}),
+                    };
                     beginBringing(sql, start, landing, Date.now());
                   },
                   events: (caller, events) => this.brought(caller, events),

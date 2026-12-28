@@ -238,13 +238,13 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             context.now,
             request === undefined ? undefined : [],
           );
+          const ofApp = ofItsApp(graph, card, context.now);
           if (input.again !== undefined) {
             if (stillRuns(config.sql, graph, card, input.again, context.now)) return { changeId: NO_CHANGE };
-            const next = againAction(card, input.again, memberId, request);
+            const next = againAction(card, input.again, memberId, request, ofApp);
             stands(request, card, next);
             return { changeId: await config.configure(card.id, { ...actionsOf(card), ...next }, memberId) };
           }
-          const ofApp = ofItsApp(graph, card, memberId, context.now);
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
