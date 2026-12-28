@@ -99,6 +99,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { approvalWait, withApprovals } from "./approval.ts";
+import { throughUpdate } from "./through-update.ts";
 import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
@@ -1672,7 +1673,7 @@ async function deployApp(
  * the apps that need it do not deploy.
  */
 async function deploy(asking: remote.Remote, dir: string, only: string | null): Promise<number> {
-  const direct = inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking;
+  const direct = throughUpdate(inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking);
   const { client, io } = withApprovals(direct, { resumes: true });
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);

@@ -180,7 +180,8 @@ function answer(call: Recorded): Reply {
       } else expect(request.files).toEqual(files);
       const waits = gate(request);
       if (waits) return waits;
-      if (request.cardId) return refuse("This drop changed or was already accepted. Check Activity.");
+      // The receipt of the first call answers.
+      if (request.cardId) return run({ cardId: request.cardId, changeId: "c" });
       request.cardId = "card-" + (cards.length + 1);
       cards.push({
         id: request.cardId,
@@ -255,6 +256,8 @@ function answer(call: Recorded): Reply {
       return refuse("Unknown op " + name, "not-found");
   }
 }
+/** kitshn loses this answer for longer than a command waits. */
+const away = (name: string) => Array.from({ length: 40 }, () => name);
 const decide = (state: Request["state"]) => {
   for (const request of requests) if (request.state === "asked") request.state = state;
 };
@@ -366,19 +369,27 @@ describe("kitshn publish", () => {
     "release.upload",
     "release.activate",
     "release.inspect",
-  ])("makes one page when the answer of %s is lost", async (name) => {
-    files(REPORT);
-    if (name === "release.inspect") lose.push("card.create");
-    lose.push(name);
-    let code = await publish(["report"]);
-    // A lost upload repeats at once. Every other step continues with the next run.
-    if (name !== "release.upload") expect(err.at(-1)).toContain("Run the same command again.");
-    for (let runs = 0; code !== EXIT.ok && runs < 3; runs++) code = await publish(["report"]);
-    expect(code, err.join("\n")).toBe(EXIT.ok);
-    expect(out).toEqual(["https://report.example.com"]);
-    expect(cards).toHaveLength(1);
-    expect(live("card-1").map((request) => request.version)).toEqual([1]);
-  });
+  ])(
+    "makes one page when the answer of %s is lost, once and for longer than a command waits",
+    async (name) => {
+      files(REPORT);
+      if (name !== "release.inspect") {
+        lose.push(name);
+        expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+        expect([cards.length, live("card-1").length]).toEqual([1, 1]);
+        cards.length = requests.length = 0;
+        rmSync(join(dir, "state"), { recursive: true });
+      }
+      lose = away(name === "release.inspect" ? "release.missing" : name);
+      expect(await publish(["report"])).toBe(EXIT.failed);
+      expect(err.at(-1)).toContain("Run the same command again.");
+      lose = name === "release.inspect" ? [name] : [];
+      expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+      expect(out).toEqual(["https://report.example.com"]);
+      expect(cards).toHaveLength(1);
+      expect(live("card-1").map((request) => request.version)).toEqual([1]);
+    },
+  );
 
   it("asks once for a new page, continues after the approval and asks again for a new version", async () => {
     asks = true;
@@ -774,8 +785,9 @@ describe("kitshn publish", () => {
     files(REPORT);
     expect(await publish(["report"])).toBe(EXIT.asked);
     decide("staging");
-    lose.push("release.deploy");
+    lose = away("release.deploy");
     expect(await publish(["report"])).toBe(EXIT.failed);
+    lose = [];
     expect(cards).toHaveLength(1);
     // Its publisher only lost sight of it.
     hidden = true;
@@ -794,7 +806,7 @@ describe("kitshn publish", () => {
 
   it("says that the page is gone when kitshn still answers with its Card", async () => {
     files(REPORT);
-    lose = Array.from({ length: 9 }, () => "release.missing");
+    lose = away("release.missing");
     await publish(["report"]);
     lose = [];
     requests[0]!.state = "changed";
@@ -816,7 +828,7 @@ describe("kitshn publish", () => {
 
   it("keeps an address that somebody gave the page before it was live", async () => {
     files(REPORT);
-    lose = Array.from({ length: 9 }, () => "release.missing");
+    lose = away("release.missing");
     expect(await publish(["report"])).toBe(EXIT.failed);
     lose = [];
     cards[0]!.host = "chosen.example.com";
@@ -846,8 +858,7 @@ describe("kitshn publish", () => {
     ["and its answer got lost", "card.create"],
   ])("--new starts again when the page of an interrupted publish is deleted %s", async (_, lost) => {
     files(REPORT);
-    // Three tries, as the client repeats a call whose answer got lost.
-    lose = Array.from({ length: 9 }, () => lost);
+    lose = away(lost);
     expect(await publish(["report"])).toBe(EXIT.failed);
     lose = [];
     cards.length = 0;

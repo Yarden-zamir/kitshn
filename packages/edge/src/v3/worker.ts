@@ -2083,6 +2083,34 @@ export async function githubWebhook(
   return answer(202, { ok: true, data: published });
 }
 
+/** An update replaces the object of the kernel, and every call in it ends without an answer. */
+const startsAgain = (error: unknown) => {
+  if (!(error instanceof Error)) return false;
+  const { durableObjectReset, retryable, overloaded } = error as {
+    durableObjectReset?: unknown;
+    retryable?: unknown;
+    overloaded?: unknown;
+  };
+  return durableObjectReset === true || (retryable === true && overloaded !== true);
+};
+/**
+ * Nobody knows how far the call came, so this is no op result: a client then looks for the receipt of its call. An op
+ * error would say that nothing happened.
+ */
+const updating = (request: Request) =>
+  forVisitor(
+    request,
+    new Response("kitshn starts again, perhaps for an update. Try again in a few seconds.", {
+      status: 503,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "retry-after": "5",
+        "cache-control": "no-store",
+      },
+    }),
+    pages.updating(),
+  );
+
 // The runtime takes only handlers, functions and classes from this file. One exported text stops the local server.
 export default {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
@@ -2094,9 +2122,14 @@ export default {
         if (ctx) ctx.waitUntil(noted);
         return limitResponse(request);
       }
-      if (!(error instanceof LoginUnchecked)) throw error;
-      console.error("v3 login not checked", error.cause);
-      return uncheckedResponse(request);
+      if (error instanceof LoginUnchecked) {
+        console.error("v3 login not checked", error.cause);
+        return uncheckedResponse(request);
+      }
+      // A page of a Site sends a change again after a 503, so only the addresses of kitshn itself say this.
+      if (!adminHosts(env).includes(new URL(request.url).hostname) || !startsAgain(error)) throw error;
+      console.error("v3 kernel starts again", error);
+      return updating(request);
     }
   },
   /** The daily trigger that the bootstrap makes. Cloudflare can still refuse for a moment after the reset. */

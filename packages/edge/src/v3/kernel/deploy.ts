@@ -1167,6 +1167,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     kind: DEPLOY_PLUGIN,
     ops: {
       ensure_card: callOp({
+        runsAgain: true,
         description:
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
@@ -2216,6 +2217,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       preview_ensure: callOp({
+        runsAgain: true,
         description: "Create or update the pull request preview card of an app card, on its own hostname.",
         input: Schema.Struct({
           cardId: CardIdSchema,
@@ -2502,6 +2504,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       start: callOp({
+        runsAgain: true,
         opens: true,
         description:
           'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',

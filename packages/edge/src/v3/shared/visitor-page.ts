@@ -78,6 +78,14 @@ export const pages = {
     says: "Another account does not change that. Try again later.",
     steps: [again()],
   }),
+  updating: (): VisitorPage => ({
+    kind: "updating",
+    light: "warning",
+    tag: "Starts again",
+    title: "kitshn starts again",
+    says: "This takes a few seconds, for example after an update. If you changed something, check whether it is there.",
+    steps: [again()],
+  }),
   oldLogin: (url: URL, account: string | null, how?: SignOut): VisitorPage => ({
     kind: "old-login",
     light: "warning",

@@ -811,12 +811,23 @@ describe("/connect", () => {
       expect(
         (await op("owner", "service.publish", { ...publish, env: { TOKEN: "private" } })).status,
       ).not.toBe(200);
-      expect((await op("owner", "service.publish", publish)).status).toBe(200);
+      // A repeat after a lost answer opens another Session. The machine hears of neither before somebody uses it.
+      for (const _ of [1, 2])
+        expect((await op("owner", "service.publish", publish, "publish-once")).status).toBe(200);
       // Control on the card still stops it.
       expect((await op("partner", "service.stop", { cardId: "bot" })).status).toBe(200);
       expect(forwarded()).toEqual(["service.stop"]);
       expect((await op("owner", "service.apply", apply)).status).toBe(200);
       expect(forwarded()).toEqual(["service.stop", "service.apply"]);
+      // A deploy that lost the answer sends the same call again. The machine gets it once, and the receipt says so.
+      expect((await op("owner", "service.apply", apply, "apply-once")).status).toBe(200);
+      const again = await op("owner", "service.apply", apply, "apply-once");
+      expect(JSON.stringify(again.body)).toContain("The command committed.");
+      expect(forwarded()).toHaveLength(3);
+      expect((await op("owner", "command.status", { requestId: "apply-once" })).body.data).toMatchObject({
+        op: "service.apply",
+        outcome: "committed",
+      });
     } finally {
       await runInDurableObject(object, (_, durable) => {
         durable.storage.sql.exec("DELETE FROM wires WHERE id = 'w-partner-bot'");
@@ -6806,20 +6817,25 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
     );
     const { thumbprint } = await sessionKey();
-    const deploy = async (who: Who, actions: unknown) =>
-      op(who, "deploy.start", {
-        cardId: "groceries",
-        key: thumbprint,
-        hostnames: ["groceries.example.com"],
-        bundle: {
-          file: "compose.yaml",
-          port: null,
-          environment: "production",
-          recipeKey: "groceries",
-          dump: null,
+    const deploy = async (who: Who, actions: unknown, requestId?: string) =>
+      op(
+        who,
+        "deploy.start",
+        {
+          cardId: "groceries",
+          key: thumbprint,
+          hostnames: ["groceries.example.com"],
+          bundle: {
+            file: "compose.yaml",
+            port: null,
+            environment: "production",
+            recipeKey: "groceries",
+            dump: null,
+          },
+          actions,
         },
-        actions,
-      });
+        requestId,
+      );
     const restart = {
       title: "Restart",
       level: "use",
@@ -6873,8 +6889,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.setAlarm(future),
       );
-      const last = await deploy("owner", { restart, reboot });
+      const lost = await deploy("owner", { restart, reboot }, "start-once");
+      // A repeat after a lost answer gets a Session of its own. The one that nobody opened ends.
+      const last = await deploy("owner", { restart, reboot }, "start-once");
       const { jobId } = last.body.data as { jobId: string };
+      const unopened = (lost.body.data as { jobId: string }).jobId;
+      expect([last.status, unopened === jobId]).toEqual([200, false]);
+      const stateOf = (id: string) => inObject((sql) => getJob(sql, id)?.state);
+      expect([await stateOf(unopened), await stateOf(jobId)]).toEqual(["failed", "queued"]);
       const actionsNow = () =>
         inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config ?? null);
       // Only the version that runs has its Actions on the card.
