@@ -2848,7 +2848,8 @@ describe("a detached command that waits for its machine", () => {
       await back();
       await back(HOUR / 4);
       expect([started(), open()]).toEqual([0, 0]);
-      expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
+      // Shortly before 03:00 UTC, the nightly backup comes in this time.
+      expect(f.sql.exec("SELECT 1 FROM jobs WHERE kind<>'backup'").toArray()).toEqual([]);
     });
 
   scenario("neither starts nor asks anew when somebody takes it back while kitshn starts it", async (f) => {
