@@ -65,6 +65,10 @@ function ruleOf(graph: Graph, { memberId, passkey = false }: Asking, app: CardId
     : null;
 }
 
+/** Whether the caller needs no approval for a preview of this app. */
+export const previewsAlone = (graph: Graph, caller: Asking, app: CardId, now: number) =>
+  ruleOf(graph, caller, app, now)?.verdict === "run";
+
 type Grant = ReturnType<typeof effectiveAudience>["grants"][number];
 /** Whether a share gives the caller all of this card without a question. */
 const holdsAll = (
@@ -146,6 +150,8 @@ export const previewSays = (
     readonly all: readonly Said[];
     readonly some: readonly Said[];
   },
+  /** Only the address needs a yes (`addressAsks`), whose lines say what it covers. */
+  address = false,
 ) => [
   ...(repo === null
     ? []
@@ -171,11 +177,15 @@ export const previewSays = (
   ...(gets.some.length > 0
     ? [line.power(said`Its code can get some keys of these cards now: ${gets.some}`.text)]
     : []),
-  line.power(
-    "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
-  ),
-  line.choice("Approve: for this pull request, until its preview goes."),
-  line.choice("Approve once: only this push."),
+  ...(address
+    ? []
+    : [
+        line.power(
+          "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
+        ),
+        line.choice("Approve: for this pull request, until its preview goes."),
+        line.choice("Approve once: only this push."),
+      ]),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
 const PREVIEW_PART = "preview";

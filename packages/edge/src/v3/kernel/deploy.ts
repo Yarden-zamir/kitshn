@@ -183,7 +183,9 @@ import {
   approvedNote,
   deployWireId,
   previewWires,
+  previewsAlone,
 } from "./preview-access.ts";
+import { keepAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -676,6 +678,24 @@ const ONLY_A_RUN = "Only a GitHub Actions deploy of a repo stores its recipe.";
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
 
+  /** Throws where the preview of this app may not have this address. */
+  function claimsAddress(
+    { cardId, pr, hostname }: { readonly cardId: CardId; readonly pr: number; readonly hostname: string },
+    { memberId, passkey = false }: Pick<PluginCaller, "memberId" | "passkey">,
+    now: number,
+  ) {
+    const parent = store.getCard(sql, cardId);
+    if (parent === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const claimant = {
+      memberId,
+      passkey,
+      op: `${DEPLOY_PLUGIN}.preview_ensure`,
+      now,
+      previewOf: cardId,
+    };
+    const edge = workloadDriver(parent) === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
+    config.validateHostnames?.(previewCardId(cardId, pr), [hostname], claimant, undefined, memberId, edge);
+  }
   function checkPrMatch(pr: number, caller: { readonly preview: boolean; readonly oidcPr?: number | null }) {
     if (!caller.preview) return;
     const tokenPr = caller.oidcPr ?? null;
@@ -2214,6 +2234,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        // Nobody is asked for an address that the preview cannot have.
+        beforeAsk(input, memberId, asks) {
+          if (asks) claimsAddress(input, { memberId }, Date.now());
+        },
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
           const parent = store.getCard(sql, input.cardId);
@@ -2233,16 +2257,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          const claimant = {
-            memberId: context.caller.memberId,
-            passkey: context.caller.passkey ?? false,
-            op: `${DEPLOY_PLUGIN}.preview_ensure`,
-            now: context.now,
-            previewOf: input.cardId,
-          };
-          const edge = driver === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
-          const { memberId } = claimant;
-          config.validateHostnames?.(previewId, [input.hostname], claimant, undefined, memberId, edge);
+          claimsAddress(input, context.caller, context.now);
           if (existing && existing.placeId !== parent.placeId) {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);
@@ -2341,6 +2356,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               holds,
             );
             const note = before ?? approvedNote(graph, context.caller, input.cardId, context.now, once);
+            if (previewsAlone(graph, context.caller, input.cardId, context.now))
+              keepAddress(sql, previewId, input);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,

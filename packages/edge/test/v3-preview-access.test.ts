@@ -12,7 +12,7 @@ import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { previewProblem, usesPreview } from "../src/v3/kernel/preview-access.ts";
 import { contracts } from "../scripts/operations.ts";
-import { inDb, stub, wire } from "./kernel.ts";
+import { inDb, stub, usualPreviews, wire } from "./kernel.ts";
 import { ana, manifestOf, op, type Identity } from "./site.ts";
 
 const HOUR = 3_600_000;
@@ -38,6 +38,7 @@ const agent = { verifier: "token", externalId: "agent-client" };
 async function seed(share: Partial<Wire> = { asks: "ana" }) {
   const object = crypto.randomUUID();
   await inDb(object, (sql) => {
+    usualPreviews(sql, { app: "app" });
     putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
     putMember(sql, { id: "ana", kind: "leaf", ...ana, body: {} });
     putMember(sql, { id: "shop", kind: "leaf", verifier: "repo", externalId: "acme/shop", body: {} });

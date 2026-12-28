@@ -20,7 +20,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
-import { inDb, stub, testEnv } from "./kernel.ts";
+import { inDb, stub, testEnv, usualPreviews } from "./kernel.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
@@ -121,6 +121,7 @@ async function previewOfWeb(object: string, bindings?: object) {
 async function seed() {
   const object = crypto.randomUUID();
   await inDb(object, (sql) => {
+    usualPreviews(sql, { web: "web", "app-shop-777-prod": "shop" });
     for (const [id, name] of [
       ["owner", "owner"],
       ["team", "team"],

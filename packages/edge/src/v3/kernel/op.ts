@@ -54,6 +54,7 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
+import { addressAsks } from "./preview-address.ts";
 import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
@@ -2767,6 +2768,7 @@ export function severalOf(
                         callerRepo(graph, caller.memberId),
                         caller.oidcHeadRef,
                         previewGets(sql, graph, caller, call.typed, by[0]),
+                        call.asksOwner,
                       ),
                     ]) satisfies Inputs,
                   }),
@@ -3017,6 +3019,8 @@ function decideCall(
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
+    /** An agent or a repository whose Wires cover the call asks a person, who needs no passkey for it. */
+    asksPerson?: true;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string | Headline;
@@ -3166,7 +3170,9 @@ function decideCall(
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
-    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
+    (call.personPasskey === "asks" || call.asksPerson === true) &&
+    rule.verdict === "run" &&
+    !isPerson(graph, caller.memberId);
   const asked = owner ?? (personAsks ? askPerson(graph, call.requirements, now) : rule);
   const gated =
     asked.verdict === "run" || verifies
@@ -3829,6 +3835,13 @@ async function runPrepared(
   if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const ports = portNeeds(call.requirements);
+  // Whoever needs no approval for a preview still asks a person for an address that nobody chose for the app.
+  const alone = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+  const wanted = call.input as Parameters<typeof addressAsks>[2];
+  const address =
+    name === PREVIEW_OP && !covered && evaluateRule(graph, alone, now).verdict === "run"
+      ? addressAsks(sql, previewCardId(wanted.cardId, wanted.pr), wanted)
+      : null;
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -3866,6 +3879,7 @@ async function runPrepared(
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
+            ...(address ? { asksPerson: true as const, lines: address } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
