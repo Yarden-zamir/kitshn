@@ -450,7 +450,7 @@ export class InfrastructureManager {
             return own ? { name: own, state: "already" as const, until: null } : null;
           },
           ready: async (input, caller) => {
-            if (!this.mayAsk(caller)) return;
+            if (!this.mayAsk(caller) || this.own(input)) return;
             this.found.delete(this.key(input));
             const zone = await this.look(input);
             if (this.found.size > 50) this.found.clear();

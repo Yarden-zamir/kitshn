@@ -138,14 +138,14 @@ async function setup(state: DurableObjectState) {
     later: () => vi.setSystemTime(Date.now() + 61_000),
     page: async (who: Who, id: string) => (await send(who, "/api/asks/" + id)).text(),
     approve: async (id: string, who: Who = "owner") => {
-      const { ask } = await (await send(who, "/api/asks/" + id)).json<{ ask: { review?: string } }>();
+      const { review } = await (await send(who, "/api/asks/" + id)).json<{ review?: string }>();
       return op(who, "ask.answer", {
         askId: id,
         answer: "approve",
         duration: "once",
         targetScope: "card",
         opScope: "op",
-        ...(ask?.review ? { review: ask.review } : {}),
+        ...(review ? { review } : {}),
       });
     },
     asks: () => sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks").one().n,
@@ -426,7 +426,7 @@ it("makes one bucket for two calls at once", () =>
       op("owner", "storage.create_bucket"),
       op("owner", "storage.create_bucket"),
     ]);
-    expect(both.map(({ ok }) => ok).sort()).toEqual([false, true]);
+    expect(both.filter(({ data }) => data?.state === "created")).toHaveLength(1);
     expect(status.creates).toBe(1);
   }));
 

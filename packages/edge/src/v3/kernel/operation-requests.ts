@@ -391,8 +391,12 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
-        // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
+      if (
+        !started &&
+        instead?.only &&
+        (op === MAKES_APP || op === MAKES_BUILDS || spec.unserved || ofApp(spec))
+      ) {
+        // A share of the caller names somebody now, so an owner is not in the place of anybody any more.
         if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
