@@ -106,10 +106,20 @@ for (const on of [true, false])
       await set(f, "jo");
       expect((await share(f, "jo")).ok).toBe(false);
       expect(await share(f, "jo", { targetId: "garden" })).toMatchObject({ ok: true });
-      // jo controls both Rooms of a card that moves, but not what lies on the machine of the Shed.
+      // kim may move this card and see nothing of it, so the view would read it by kim alone. jo is out of the way.
+      f.sql.exec("DELETE FROM wires WHERE id='jo'");
       putCard(f.sql, card("lamp", { roomId: "shed" }));
+      f.grant("garden", "kim", { id: "kim-room", ops: ["card.move"] });
+      f.grant("lamp", "kim", { id: "kim-lamp", targetKind: "card", ops: ["card.move"] });
       f.changed();
-      expect((await f.op("jo", "card.move", { cardId: "lamp", toRoomId: "garden" })).ok).toBe(false);
+      const moved = await f.op("kim", "card.move", { cardId: "lamp", toRoomId: "garden" });
+      expect(moved.ok, JSON.stringify(moved)).toBe(false);
+      expect(getCard(f.sql, "lamp")!.roomId).toBe("shed");
+      await f.op("owner", "card.remove_capability", { cardId: "site", capability: "view" });
+      f.changed();
+      // The nearest case that goes on: nobody and no view gets anything by the same move.
+      const alone = await f.op("kim", "card.move", { cardId: "lamp", toRoomId: "garden" });
+      expect(alone, JSON.stringify(alone)).toMatchObject({ ok: true });
     });
     it("the request says that the view can send away what it reads, and who can change it", async (f) => {
       await set(f, "owner", { name: "Machines", loads: ["cdn.example.com"] });
