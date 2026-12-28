@@ -410,6 +410,15 @@ describe("Settings", () => {
     await userEvent.click(within(asks).getByRole("button", { name: "Unmute" }));
     expect(await within(asks).findByText("On")).toBeTruthy();
 
+    const again = within(panel).getByRole("group", { name: "Ring again about the same thing" });
+    const after = (name: string) => within(again).getByRole("button", { name });
+    expect(after("After 6 hours").getAttribute("aria-pressed")).toBe("true");
+    expect(within(panel).getByText(/rings your phone once in 6 hours\./).textContent).toContain(
+      "Health and the card always show the state at once.",
+    );
+    await userEvent.click(after("Each time"));
+    expect(await within(panel).findByText(/^Your phone rings each time/)).toBeTruthy();
+
     await userEvent.click(within(panel).getByRole("button", { name: "Sign out everywhere…" }));
     await userEvent.click(within(panel).getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await within(panel).findByText("Signed out of 3 sites.")).toBeTruthy();

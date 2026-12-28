@@ -24,11 +24,12 @@ import {
   cardIssuePush,
   isViewerIssueMuted,
   issuePushPayload,
-  notifyCardIssues,
+  issuePushes,
   viewerMutes,
   writeDevices,
   type PushBatch,
 } from "../src/v3/kernel/parity.ts";
+import { Quiet } from "../src/v3/kernel/quiet.ts";
 import {
   CARD_ISSUE_KIND,
   cardIssuesOf,
@@ -386,38 +387,35 @@ describe("the push of a new issue (K-1907)", () => {
       expect(devices(cardIssuePush(sql, graph, cardId, quota, NOW))).toEqual(["alice-phone"]);
       expect(viewerMutes(sql, "carol" as MemberId, NOW)).toEqual({ "manager.quota_low": "forever" });
 
-      const sent: Array<[string, string, string[]]> = [];
-      const count = await notifyCardIssues(
-        sql,
-        graph,
-        cardId,
-        [out, quota],
-        NOW + 1,
-        async (batch, options) => {
-          sent.push([options.event, options.urgency, devices(batch)]);
-        },
-      );
-      expect(count).toBe(2);
-      expect(sent).toEqual([
-        ["issue:claude:other.logged_out", "high", ["alice-phone"]],
-        ["issue:claude:manager.quota_low", "normal", ["alice-phone"]],
+      const HOUR = 3_600_000;
+      const report = (added: readonly CardIssue[], now: number) => {
+        const quiet = new Quiet(sql, now);
+        const rings = issuePushes(sql, graph, [{ cardId, added }], quiet, now).map(({ batch, urgency }) => [
+          batch.message.title,
+          batch.message.body,
+          urgency,
+          ...devices(batch),
+        ]);
+        quiet.save();
+        return rings;
+      };
+      const title = "An issue on Claude seats needs attention";
+      const start = NOW + 1;
+      expect(report([out, quota], start)).toEqual([
+        [title, "", "high", "alice-phone"],
+        [title, "", "normal", "alice-phone"],
       ]);
+      // It comes and goes: quiet, and then one push with the count.
+      for (const hour of [1, 2, 3]) expect(report([out], start + hour * HOUR)).toEqual([]);
+      expect(report([out], start + 6 * HOUR)).toEqual([
+        ["An issue on Claude seats is back", "5 times in 6 hours", "high", "alice-phone"],
+      ]);
+      // What gets critical rings at once, and only once.
+      const worse = { ...quota, severity: "critical" as const };
+      expect(report([worse], start + HOUR)).toHaveLength(1);
+      expect(report([worse], start + 2 * HOUR)).toEqual([]);
       putMeta(sql, "notify_mutes:alice", JSON.stringify({ "other.logged_out": "forever" }));
-      const budget = { remaining: 1 };
-      expect(
-        await notifyCardIssues(
-          sql,
-          graph,
-          cardId,
-          [out, quota],
-          NOW + 1,
-          async (batch, options) => {
-            sent.push([options.event, options.urgency, devices(batch)]);
-          },
-          budget,
-        ),
-      ).toBe(1);
-      expect(budget.remaining).toBe(0);
+      expect(report([out], start + 20 * HOUR)).toEqual([]);
     });
   });
 });
