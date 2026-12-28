@@ -33,6 +33,7 @@ import {
   deletePluginKv,
   putRoom,
   putWire,
+  addMemberEdge,
   removeMemberEdge,
   type Json,
   type Card,
@@ -4538,6 +4539,40 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await inDurable((sql) => removeMemberEdge(sql, groupId, leaf1!));
     expect(await rename("thread-1", "family")).toBe(403);
     expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([leaf2]);
+
+    // Somebody deletes thread-2. Its next call makes a new Member without a place in the group.
+    await inDurable((sql) =>
+      putCard(
+        sql,
+        storeCard("group-api", {
+          roomId: "family",
+          placeId: null,
+          capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } },
+        }),
+      ),
+    );
+    /** A proxy makes no Member, so it reads the group of a subject without one. */
+    const proxied = async (subject: string) =>
+      (await send("machine", "/proxy/group-api/v1", { headers: { "x-kitshn-attest": await token(subject) } }))
+        .status;
+    const outside = vi.spyOn(globalThis, "fetch");
+    const others = outside.getMockImplementation() ?? fetch;
+    outside.mockImplementation(async (input, init) =>
+      (input instanceof Request ? input.url : String(input)).startsWith("https://api.anthropic.com")
+        ? new Response("answer")
+        : others(input as Request, init),
+    );
+    expect([await proxied("thread-2"), await proxied("thread-new")]).toEqual([200, 200]);
+    expect((await call("owner", "member.delete", { memberId: leaf2 })).status).toBe(200);
+    expect([await proxied("thread-2"), await proxied("thread-new")]).toEqual([403, 200]);
+    expect(await rename("thread-2", "family")).toBe(403);
+    const again = await subLeaf("thread-2");
+    expect([again === leaf2, again === null]).toEqual([false, false]);
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([]);
+    // An owner puts it back, and a new subject still gets its place.
+    await inDurable((sql) => addMemberEdge(sql, groupId, again!));
+    expect(await rename("thread-2", "family")).toBe(200);
+    expect(await rename("thread-3", "family")).toBe(200);
   });
 
   it("takes the tunnel exposures of a daemon that the rules allow, reconciles them, and pushes their Access app", async () => {

@@ -3,6 +3,7 @@
 import {
   STRANGERS,
   coversCard,
+  limitsSaid,
   machineNames,
   opensDoors,
   said,
@@ -48,6 +49,7 @@ export function UploadStarts({
         <Starts {...rest} change={change} source={source} />
       )}
       <UnlimitedUploads {...rest} change={change} />
+      <VisitorWrites {...rest} change={change} />
     </>
   );
 }
@@ -80,6 +82,14 @@ export const UnlimitedUploads = ({ graph, now, change, lead }: Change) => (
     texts={unlimitedSaid(graph, now, change, siteIn(graph, change)).map(({ text }) => text)}
   />
 );
+
+/** How much strangers can write to a Site that a change first opens to them. */
+const VisitorWrites = ({ graph, now, change, lead }: Change) =>
+  limitsSaid(graph, now, change, siteIn(graph, change)).map(({ text }) => (
+    <p key={text} className="matrix-note" role="note">
+      {lead} {text}
+    </p>
+  ));
 
 function Starts(props: Change & { readonly source: EventsSource }) {
   const { graph, now, change, source } = props;

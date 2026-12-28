@@ -796,6 +796,11 @@ describe("kitshn deploy", () => {
       "live: true",
     ])
       expect(await sent(other), other).not.toHaveProperty("unlimitedUploads");
+    // The same page says how much visitors can write, with the defaults filled in.
+    expect(await sent("live: true, visitorLimits: { perMinute: 60 }")).toMatchObject({
+      visitorLimits: { perMinute: 60, perDay: 2_000, perVisitorPerDay: 200 },
+    });
+    expect(await sent("")).not.toHaveProperty("visitorLimits");
   });
 
   describe("LAN ingress", () => {

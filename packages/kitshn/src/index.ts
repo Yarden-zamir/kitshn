@@ -518,6 +518,11 @@ type SiteConfig = {
     readonly [x: string]: { readonly schedule: string; readonly hook: string; readonly payload?: Json };
   };
   readonly contact?: string;
+  readonly visitorLimits?: {
+    readonly perMinute?: false | number;
+    readonly perDay?: false | number;
+    readonly perVisitorPerDay?: false | number;
+  };
 };
 
 export type RunOn = string | ReadonlyArray<string> | { readonly allOf: ReadonlyArray<string> };
@@ -553,6 +558,7 @@ const ACTIVE_KEYS = [
   "notify",
   "crons",
   "contact",
+  "visitorLimits",
 ] as const satisfies readonly (keyof ActiveSite)[];
 // END generated recipe contracts
 

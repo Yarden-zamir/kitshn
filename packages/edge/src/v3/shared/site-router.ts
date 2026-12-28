@@ -12,8 +12,6 @@ import { removePlace, type PlaceRemover } from "@kitshn/core/photo-place";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
-  MAX_SIGNED_IN_WRITES_PER_DAY,
-  MAX_SIGNED_IN_WRITES_PER_PERSON,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -93,9 +91,11 @@ import {
   depthProblem,
   nestsDeeper,
 } from "@kitshn/core/active-site";
+import { visitorLimitsOf, visitorLimitText, type VisitorLimit } from "@kitshn/core/client";
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
+import { RECEIPT_ACTOR_LIMIT } from "./site-receipts.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
 import { SDK_SOURCE } from "./site-sdk.ts";
 
@@ -128,7 +128,7 @@ export interface ActiveSiteVisit {
   readonly config: ActiveConfig;
   /** K-1504: any Pause refuses every runtime write; reads keep working. */
   readonly paused: boolean;
-  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): a Member gets the default limit on hooks with none of their own. */
   readonly everyoneUses: boolean;
   /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
   readonly everyoneLevel: Level | null;
@@ -462,7 +462,7 @@ async function hook(
   if (hop === "invalid") return fail(400, "invalid", `${HOP_HEADER} is a whole number.`);
   if (hop >= MAX_HOPS)
     return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
-  const limit = rateLimitOf(config, site.everyoneUses);
+  const limit = rateLimitOf(config, site.everyoneUses && !isVisitor(site));
   const queued = config.delivery === "queue";
   const handle = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/hook/")
     ? recoverable(request, site, url, "hook", name)
@@ -617,12 +617,12 @@ const commitLimited = (
   site: Site,
   action: string,
   name: string,
-) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), DEFAULT_PUBLIC_RATE_LIMIT);
+) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), usualLimit(site));
 const recoveryLimit = () =>
   fail(
     429,
     "recovery-limit",
-    "You saved too many recoverable actions in the last 7 days. Submit without recovery, or try again later.",
+    `You saved ${RECEIPT_ACTOR_LIMIT.toLocaleString("en-US")} recoverable actions in the last 7 days, the most for one visitor of a Site. Submit without recovery, or try again later.`,
   );
 function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
   return { id, hook, status, attempts, lastStatus, updatedAt };
@@ -693,7 +693,7 @@ async function recovery(
     backend,
     `!recovery:${init ? "init" : "status"}:${name}`,
     visitorOf(request, site),
-    DEFAULT_PUBLIC_RATE_LIMIT,
+    usualLimit(site),
   );
   if (limitedResponse) return limitedResponse;
   const context =
@@ -873,7 +873,7 @@ async function data(
         backend,
         `!recovery:create:${name}`,
         visitorOf(request, site),
-        DEFAULT_PUBLIC_RATE_LIMIT,
+        usualLimit(site),
       );
       if (refused) return refused;
     } else if (createRateLimit) {
@@ -1290,8 +1290,10 @@ async function limited(
   backend: ActiveSiteBackend,
   key: string,
   visitor: string,
-  limit: { readonly max: number; readonly windowSec: number },
+  /** null: none. */
+  limit: { readonly max: number; readonly windowSec: number } | null,
 ): Promise<Response | null> {
+  if (limit === null) return null;
   const buckets = rateBuckets(key, visitor, limit.max);
   if (await backend.rateLimit(buckets, limit.windowSec)) return null;
   return json(
@@ -1303,16 +1305,17 @@ async function limited(
 
 /** Whether the route of a write limits each caller itself. A limit that the Site turned off counts as none. */
 function limitsItself(site: Site, method: string, path: string): boolean {
-  const limits = (config: { readonly rateLimit?: unknown } | undefined) =>
-    config !== undefined && config.rateLimit !== false;
-  if (path === NOTIFY_PATH) return limits(site.config.notify);
-  const route = path.replace(/^recovery\/(?=hook\/)/, "");
-  if (route.startsWith(HOOK_ROUTE)) return limits(own(site.config.hooks, route.slice(HOOK_ROUTE.length)));
-  if (path.startsWith("recovery/create/"))
-    return own(site.config.collections, path.slice("recovery/create/".length)) !== undefined;
+  // Notify has a limit of its own also when the Site sets none.
+  if (path === NOTIFY_PATH) return site.config.notify !== undefined && site.config.notify.rateLimit !== false;
+  if (path.startsWith(HOOK_ROUTE))
+    return Boolean(own(site.config.hooks, path.slice(HOOK_ROUTE.length))?.rateLimit);
   const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
   return name !== null && Boolean(own(site.config.collections, name)?.createRateLimit);
 }
+/** Nobody signed in, or a login that no Member stands behind. `visitorLimits` hold for these. */
+const isVisitor = ({ caller }: Site) => !caller.signedIn || caller.kind === "visitor";
+/** The limit of a route that sets none: `visitorLimits` hold a visitor already. */
+const usualLimit = (site: Site) => (isVisitor(site) ? null : DEFAULT_PUBLIC_RATE_LIMIT);
 
 const WRITE_ROUTES = ["state", "kv", "data", "uploads", "hook", "op", "notify"];
 const RECOVERY_CHECKS = ["init", "status", "prepare", "check"];
@@ -1327,11 +1330,16 @@ function writeBucket(path: string): string {
   return WRITE_ROUTES.includes(head) ? head : "unknown";
 }
 
+const refuseVisitor = (which: VisitorLimit, limit: number, retryAfter: number) =>
+  json({ error: { code: "rate-limited", message: visitorLimitText(which, limit) } }, 429, {
+    "retry-after": String(retryAfter),
+  });
+
 /**
- * `access/signed-in`: the limits of a write by a caller with no Member, around every route at once, so no route can
- * miss them. Only a write that the Site accepted counts for the day, so refused calls take nothing from the others.
+ * `access/signed-in`: `visitorLimits`, around every route at once, so no route can miss them. Only a write that the Site
+ * accepted counts for the day, so refused calls take nothing from the others.
  */
-async function limitSignedIn(
+async function limitVisitor(
   request: Request,
   url: URL,
   site: Site,
@@ -1339,50 +1347,37 @@ async function limitSignedIn(
   backend: () => ActiveSiteBackend | null,
   route: () => Promise<Response>,
 ): Promise<Response> {
-  // A query reads, and a webhook takes no such caller or knows them by its secret only.
+  // A query reads, a webhook takes no such caller or knows them by its secret only, and anybody may sign out.
   if (!MUTATING.has(request.method) || path.startsWith("query/") || path.startsWith(INBOUND_ROUTE))
     return route();
+  if ([LOGIN_PATH, LOGIN_PASSKEY_PATH, LOGOUT_PATH].includes(url.pathname)) return route();
   // The route refuses these before it does anything.
   if (site.paused || !sameSiteWrite(request, url)) return route();
   const data = backend();
   if (data === null) return noBackend();
-  if (!limitsItself(site, request.method, path)) {
-    const refused = await limited(
-      data,
-      `!signed-in:${writeBucket(path)}`,
-      visitorOf(request, site),
-      DEFAULT_PUBLIC_RATE_LIMIT,
-    );
-    if (refused !== null) return refused;
+  const { perMinute, perDay, perVisitorPerDay } = visitorLimitsOf(site.config);
+  const visitor = visitorOf(request, site);
+  if (perMinute !== false && !limitsItself(site, request.method, path)) {
+    // `perDay` limits all of them together.
+    const own = { key: `!visitor:${writeBucket(path)}\n${visitor}`, max: perMinute };
+    if (!(await data.rateLimit([own], 60))) return refuseVisitor("perMinute", perMinute, 60);
   }
   // These steps change no row. The write that follows them counts.
   if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();
-  const id = site.caller.principalId as string;
-  const full = await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY, {
-    id,
-    max: MAX_SIGNED_IN_WRITES_PER_PERSON,
-  });
-  if (full !== false) {
-    const now = Date.now();
-    return json(
-      {
-        error: {
-          code: "rate-limited",
-          message:
-            full === "person"
-              ? "You made all the changes that this site takes from one person in a day. Try again tomorrow (UTC)."
-              : "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
-        },
-      },
-      429,
-      { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
-    );
+  if (perDay !== false || perVisitorPerDay !== false) {
+    const day = await data.visitorDay(visitor);
+    const nextDay = () => Math.ceil((86_400_000 - (Date.now() % 86_400_000)) / 1000);
+    if (perDay !== false && day.writes >= perDay) return refuseVisitor("perDay", perDay, nextDay());
+    if (perVisitorPerDay !== false && day.own >= perVisitorPerDay)
+      return refuseVisitor("perVisitorPerDay", perVisitorPerDay, nextDay());
   }
   const answer = await route();
+  // An upload takes its place before its bytes come, so one that breaks off wrote rows too.
+  const brokeOff = path === "recovery/upload" && [400, 409, 413, 502].includes(answer.status);
   // The write is saved by now. An error here would make the visitor send it again.
-  if (answer.ok)
+  if (answer.ok || brokeOff)
     await data
-      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY, id)
+      .countVisitorWrite(visitor)
       .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));
   return answer;
 }
@@ -1735,9 +1730,9 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       ? me(site, url, runtime.behindKitshn === true || !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
-  // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
-  if (site.caller.kind !== "visitor") return routeFeature(request, url, site, path, runtime);
-  const work = limitSignedIn(request, url, site, path, backend, () =>
+  // A Member goes on in this turn: an upload must register its cleanup before its client can go away.
+  if (!isVisitor(site)) return routeFeature(request, url, site, path, runtime);
+  const work = limitVisitor(request, url, site, path, backend, () =>
     routeFeature(request, url, site, path, runtime),
   );
   // A client that goes away after its write must not escape the count.
