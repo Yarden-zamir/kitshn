@@ -371,7 +371,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
-        const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
+        /** As the call looked for them (`readers` of `deployRequests`): it could not verify. */
+        const find = (needs: readonly Requirement[]) =>
+          scope.readers(caller, needs, s.now(), undefined, undefined, undefined, true);
+        const asked = theirs.length > 0 ? find(theirs) : null;
         // The shares ask somebody else now, or those whom they ask can give all of it.
         if (!asked) return null;
         const people = [...new Set(asked)];
@@ -379,7 +382,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (who === null ? people.length === 1 : people.join() !== who) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
-        const ask = (needs: readonly Requirement[]) => scope.readers(caller, needs, s.now()) ?? [];
+        const ask = (needs: readonly Requirement[]) => find(needs) ?? [];
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
