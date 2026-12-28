@@ -12,7 +12,7 @@
   "dependencies": {
     "@kitshn/core": "workspace:*",
     "@simplewebauthn/server": "14.2.1",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "jose": "6.3.1",
     "kitshn": "workspace:*"
   },
