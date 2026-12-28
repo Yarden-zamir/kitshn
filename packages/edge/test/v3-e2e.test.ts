@@ -824,6 +824,115 @@ describe("/connect", () => {
     }
   });
 
+  it("asks for the right on the machine for a command, a folder and a new port of a port card (K-2006)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const key = await seedWithMachine();
+    const write = (work: (sql: SqlStorage) => unknown) =>
+      runInDurableObject(object, (_, { storage }) => void work(storage.sql));
+    const config = { driver: "port", port: 25565, protocol: "udp" };
+    const share = (id: string, targetId: string, level: "use" | "control", ops: string[] | null) =>
+      write((sql) =>
+        putWire(sql, {
+          id,
+          targetKind: "card",
+          targetId,
+          who: "partner",
+          level,
+          ops,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+    await write((sql) => {
+      const card = storeCard("mc", { placeId: "vps-1", capabilities: { workload: config } });
+      putCard(sql, card);
+      putCard(sql, {
+        ...card,
+        id: "dev",
+        capabilities: { workload: { ...card.capabilities.workload!, config: { driver: "local-port" } } },
+      });
+    });
+    await share("w-mc", "mc", "control", null);
+    await share("w-dev", "dev", "control", null);
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const plugin = (name: string, workload: string, op: string) => ({
+      plugin: name,
+      version: "3.0.0",
+      external: false,
+      capability: { workload: [workload] },
+      ops: [{ name: op, mode: "call", level: "control" }],
+    });
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [plugin("ports", "port", "ports.set"), plugin("localhost", "local-port", "localhost.share")],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op") daemon.send({ type: "result", id: message["id"], ok: true, data: null });
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 2);
+    const none = { dump: null, quiesce: null, resume: null, stop: null, start: null };
+    const set = async (more: object = {}) =>
+      (
+        await op("partner", "ports.set", {
+          cardId: "mc",
+          hostname: "mc.example.com",
+          port: 25565,
+          protocol: "udp",
+          srv: null,
+          backup: null,
+          ...more,
+        })
+      ).status;
+    const local = async () =>
+      (await op("partner", "localhost.share", { cardId: "dev", hostname: "dev.example.com", port: 5173 }))
+        .status;
+    const configure = async (port: number) =>
+      (
+        await op("partner", "card.set_capability", {
+          cardId: "mc",
+          capability: "workload",
+          config: { ...config, port },
+        })
+      ).status;
+    const sent = () => daemon.messages.filter(({ type }) => type === "op").length;
+    try {
+      // The port that it has needs nothing more.
+      expect([await set(), await configure(25565)]).toEqual([200, 200]);
+      expect(sent()).toBe(1);
+      const world = { folder: "/srv/world", ...none };
+      expect([
+        await set({ backup: world }),
+        await set({ backup: { ...world, dump: ["save"] } }),
+        await set({ port: 25566 }),
+        await set({ protocol: "tcp" }),
+        // What the machine would not read.
+        await set({ backup: undefined }),
+        await configure(25566),
+        await local(),
+      ]).toEqual(Array.from({ length: 7 }, () => 403));
+      expect(sent()).toBe(1);
+
+      await share("w-forward", "vps-1", "control", ["exec.forward"]);
+      expect([await local(), await configure(25566), await set({ port: 25567 })]).toEqual([200, 200, 200]);
+      expect(await set({ port: 25567, backup: world })).toBe(403);
+      await share("w-run", "vps-1", "control", ["exec.run"]);
+      expect(await set({ port: 25567, backup: { ...world, dump: ["save"] } })).toBe(200);
+    } finally {
+      await write((sql) => {
+        sql.exec("DELETE FROM wires WHERE id IN ('w-mc','w-dev','w-forward','w-run')");
+        sql.exec("DELETE FROM cards WHERE id IN ('mc','dev')");
+      });
+      daemon.socket.close();
+    }
+  });
+
   it("deploys a service from one scoped production ref without a GitHub App or owner grant", async () => {
     const key = await seedWithMachine();
     const object = v3Env.KITSHN.getByName("kitshn");

@@ -1874,11 +1874,13 @@ async function run(
         ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
           undefined
         : changeInputs(call, { shows: shows ?? {}, ask });
+  const ports = portNeeds(requirements);
   const request = {
     op: call.op,
     text,
     hash,
     requirements,
+    ...askablePorts(graph, caller, requirements, ports, now),
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
@@ -2132,7 +2134,13 @@ async function run(
           paused,
           now,
           plugins.command,
-          asks ? pageOfSeveral(severalOf(sql, call.op, graph, caller, plugins), pageShare) : null,
+          asks
+            ? pageOfSeveral(
+                severalOf(sql, call.op, graph, caller, plugins),
+                pageShare ??
+                  (ports.length > 0 ? lentToPage(graph, caller, requirements, ports, now, plugins) : null),
+              )
+            : null,
         );
   if (gated.kind === "ask") {
     const { result: asked } = gated.outcome;
@@ -2766,6 +2774,28 @@ function lentToPage(
   const requirements = [...page, ...askable.filter((need) => !lent.includes(need))];
   return { requirements: readers(requirements) ? requirements : null, lent };
 }
+/**
+ * K-2006: the right to open a port on a machine, where a card needs it. Whoever approves the port lends it, as for the
+ * zone of a page. Nobody lends the right to run a command there.
+ */
+const portNeeds = (requirements: readonly Requirement[]) =>
+  requirements.length > 1 ? requirements.filter(({ op }) => op === "exec.forward") : [];
+/** Those of `ports` that a request of one person may name: that person has to hold them. */
+const askablePorts = (
+  graph: Graph,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  requirements: readonly Requirement[],
+  ports: readonly Requirement[],
+  now: number,
+) => {
+  if (ports.length === 0) return {};
+  const rest = requirements.filter((need) => !ports.includes(need));
+  const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: rest }, now);
+  const holds = (caller: MemberId) =>
+    evaluateRule(graph, { caller, passkey: true, requirements: ports }, now).verdict === "run";
+  const asked = rule.verdict === "ask" ? rule.pending.flatMap(({ approvers }) => approvers) : [];
+  return asked.some((approver) => [...leavesOf(graph, approver)].some(holds)) ? { askable: ports } : {};
+};
 /** The gate names the zones apart (`askable`), and a request of several people says who lends them. */
 const pageOfSeveral = (
   several: Several | null,
@@ -3649,6 +3679,7 @@ async function runPrepared(
   const already = call.op.already?.(call.input, caller.memberId);
   if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
+  const ports = portNeeds(call.requirements);
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -3664,6 +3695,7 @@ async function runPrepared(
             ...(reviewText === text ? { named } : {}),
             hash,
             requirements: call.requirements,
+            ...askablePorts(graph, caller, call.requirements, ports, now),
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
@@ -3705,7 +3737,12 @@ async function runPrepared(
                   : signsWithKey(caller, rawInput, plugins)
             : !call.op.starts || deploy?.plan
               ? withPage(
-                  severalOf(sql, name, graph, caller, plugins),
+                  pageOfSeveral(
+                    severalOf(sql, name, graph, caller, plugins),
+                    ports.length > 0
+                      ? lentToPage(graph, caller, call.requirements, ports, now, plugins)
+                      : null,
+                  ),
                   combined?.page ?? forCaller,
                   graph,
                   caller,

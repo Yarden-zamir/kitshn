@@ -3274,6 +3274,27 @@ describe("one exact thing on a machine", () => {
       return asked.askId!;
     };
 
+    scenario("asks for a port only somebody who may open one on that machine (K-2006)", async (f) => {
+      ready(f);
+      // jo reaches the card and not its machine. The owner reaches both.
+      putCard(f.sql, card("box", { roomId: "shed", capabilities: { place: {} } }));
+      const onCard = { targetKind: "card", targetId: "dev" };
+      f.share(
+        TWO.filter((each) => "memberId" in each && each.memberId === "jo"),
+        onCard,
+      );
+      f.changed();
+      expect(await call(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+      f.share(TWO, onCard);
+      f.changed();
+      await open(f);
+      const config = { driver: "local-port", hostname: at.hostname, port: 5174 };
+      const settings = { cardId: "dev", capability: "workload", config };
+      const asked = await f.op("bot", "card.set_capability", settings);
+      expect(await page(f, asked.askId)).toContain("Port of the machine: 5174");
+    });
+
     scenario("says what it opens, and the machine gets the end with it", async (f) => {
       ready(f);
       const asked = await call(f);

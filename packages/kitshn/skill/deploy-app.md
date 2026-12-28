@@ -35,6 +35,8 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 | A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
 | A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
 
+A `ports` app needs more than control of its card. A new port needs `exec.forward` on the machine, and a `backup` needs `exec.run` there, because its commands and its folder are on the machine itself. `kitshn ready` shows whether you have them.
+
 ## Deploy a service with a recurring command
 
 ```ts

@@ -17,7 +17,12 @@ import {
 //    one of another major, gets no rights, plugin state or ops until it has its update (`UpgradeDaemonMessage`, K-724).
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
-import { machineOps, READ_CALLS, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import {
+  machineOps,
+  onHostOf,
+  READ_CALLS,
+  RELEASE_CALLS,
+} from "../../../../daemon/src/v3/driver-contracts.ts";
 import { withoutButtons } from "./preview-access.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
 import {
@@ -54,6 +59,8 @@ import {
   cardTarget,
   daemonGrants,
   DOOR_REFUSAL,
+  cardPort,
+  portRequires,
   atLeast,
   evaluateRule,
   externalPluginOf,
@@ -856,11 +863,6 @@ export interface SessionHooks {
   readonly sshCaPublicKey: () => Promise<string | null>;
 }
 
-/**
- * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
- * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
- */
-export const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
@@ -2969,6 +2971,28 @@ export class ConnectBridge {
     // Somebody can have given this app its machine again just now (`askForComputer`).
     const startsHere = (memberId: MemberId) =>
       startNeed(loadGraph(this.ctx.storage.sql), memberId, placeId, cardId, Date.now());
+    /**
+     * A1: what the call needs on the machine for what it does there itself, as its contract says. `control` on the card
+     * is not enough for a command of the caller's choice, as for a host Action (`actionGrants`), nor for a new port.
+     */
+    const onHost = onHostOf(name, rawInput);
+    const hostNeeds = (memberId: MemberId): Requirement[] => {
+      if (onHost === null) return [];
+      const all = onHost === "anything";
+      const now = loadGraph(this.ctx.storage.sql);
+      const open = daemonTunnels(this.ctx.storage.sql, now).find(
+        (each) => each.cardId === cardId && each.approved === undefined,
+      )?.service;
+      return [
+        ...(all || onHost.command ? [startsHere(memberId)] : []),
+        ...(all
+          ? [{ ...cardTarget(placeId), level: "control", op: "exec.forward" } as const]
+          : portRequires(placeId, onHost.port ?? null, [
+              cardPort(now.cards.get(cardId)),
+              open?.kind === "port" ? { port: open.port, protocol: "tcp" } : null,
+            ])),
+      ];
+    };
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
     const who = publicName(graph, caller.memberId);
     /** Why the machine would refuse it, or why nobody could give it. */
@@ -3000,7 +3024,7 @@ export class ConnectBridge {
       level: spec.level,
       requires: (): Need[] => [
         { ...cardTarget(cardId), level: spec.level },
-        ...(HOST_COMMAND_OPS.has(name) ? [startsHere(caller.memberId)] : []),
+        ...hostNeeds(caller.memberId),
         ...zoneNeeds.map((need) => {
           const { op: _, ...target } = need;
           return target;
@@ -3019,7 +3043,7 @@ export class ConnectBridge {
             reserved(),
           );
       },
-      ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run", "app.run"] } : {}),
+      ...(onHost === null ? {} : { requirementOps: ["exec.run", "app.run", "exec.forward"] }),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
@@ -3215,7 +3239,7 @@ export class ConnectBridge {
                     passkey: context.caller.passkey ?? false,
                     requirements: [
                       { ...cardTarget(cardId), level: spec.level, op: name },
-                      ...(HOST_COMMAND_OPS.has(name) ? [startsHere(context.caller.memberId)] : []),
+                      ...hostNeeds(context.caller.memberId),
                       ...zoneNeeds,
                     ],
                     spec: { kind: "op", ...message(context.caller.memberId) },
