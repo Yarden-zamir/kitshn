@@ -124,6 +124,15 @@ const readersOf = (f: Fixture) => {
     ...new Set(readers("bot" as never, needs as never, Date.now(), gains as never, gives as never) ?? []),
   ];
 };
+/** Whether a share of the caller covers the start of a service on any machine. Nobody lends that, so without it nobody is asked. */
+const mayStart = (f: Fixture) => {
+  const { sessions } = (f.site() as unknown as { identityRuntime(): { sessions: never } }).identityRuntime();
+  const { readers } = index(operationSource({ sessions } as never), "");
+  return ["attic", "zoo"].some((targetId) => {
+    const need = { targetKind: "card", targetId, level: "control", op: "exec.run" };
+    return readers("bot" as never, [need] as never, Date.now()) !== null;
+  });
+};
 const specOf = (f: Fixture, id: string) =>
   JSON.parse(
     f.sql.exec<{ p: string }>("SELECT projection p FROM request_operation_refs WHERE parent=?", id).one().p,
@@ -176,7 +185,7 @@ async function round(
     if (
       old.askId !== undefined &&
       !now.ok &&
-      !now.error?.message.startsWith("Refused: needs control on card:")
+      (!now.error?.message.startsWith("Refused: needs control on card:") || mayStart(f))
     )
       tell("NOBODY NOW, SOMEBODY TODAY", now.error);
     if (old.ok !== now.ok) tell("OTHER RESULT", [old, now]);
