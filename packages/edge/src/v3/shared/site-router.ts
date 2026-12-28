@@ -95,6 +95,7 @@ import { visitorLimitsOf, visitorLimitText, type VisitorLimit } from "@kitshn/co
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
+import { RECEIPT_ACTOR_LIMIT } from "./site-receipts.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
 import { SDK_SOURCE } from "./site-sdk.ts";
 
@@ -615,7 +616,7 @@ const recoveryLimit = () =>
   fail(
     429,
     "recovery-limit",
-    "You saved too many recoverable actions in the last 7 days. Submit without recovery, or try again later.",
+    `You saved ${RECEIPT_ACTOR_LIMIT.toLocaleString("en-US")} recoverable actions in the last 7 days, the most for one visitor of a Site. Submit without recovery, or try again later.`,
   );
 function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
   return { id, hook, status, attempts, lastStatus, updatedAt };
@@ -1365,8 +1366,10 @@ async function limitVisitor(
       return refuseVisitor("perVisitorPerDay", perVisitorPerDay, nextDay());
   }
   const answer = await route();
+  // An upload takes its place before its bytes come, so one that breaks off wrote rows too.
+  const brokeOff = path === "recovery/upload" && [400, 409, 413, 502].includes(answer.status);
   // The write is saved by now. An error here would make the visitor send it again.
-  if (answer.ok)
+  if (answer.ok || brokeOff)
     await data
       .countVisitorWrite(visitor)
       .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));

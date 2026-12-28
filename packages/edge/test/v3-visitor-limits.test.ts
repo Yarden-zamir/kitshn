@@ -244,3 +244,86 @@ describe("the count of a day", () => {
     expect(day).toBeLessThanOrEqual(25_000);
   });
 });
+
+describe("the day of a Site", () => {
+  it("counts an upload that breaks off, because it writes rows", async () => {
+    const { host, cardId } = await open("visitors-uploads", {
+      uploads: { enabled: true, rules: { create: "use" } } as never,
+      visitorLimits: { perMinute: false, perVisitorPerDay: 5 },
+    });
+    const base = { origin: `https://${host}`, "x-kitshn-requested": "1", "cf-connecting-ip": HERE };
+    const prepared = await worker.fetch(
+      new Request(`https://${host}/_kitshn/recovery/prepare`, {
+        method: "POST",
+        headers: { ...base, "content-type": "application/json" },
+        body: JSON.stringify({ action: "upload", name: "" }),
+      }),
+      v3Env,
+    );
+    const { id } = (await prepared.json()) as { id: string };
+    const cookie = prepared.headers.get("set-cookie")!.split(";")[0]!;
+    const written = async (work: () => Promise<unknown>) => {
+      let cursors: { rowsWritten: number }[] = [];
+      await runInDurableObject(object(cardId), (_: SiteDO, state) => {
+        const { sql } = state.storage;
+        const exec = sql.exec.bind(sql);
+        vi.spyOn(sql, "exec").mockImplementation(((q: string, ...v: SqlStorageValue[]) => {
+          const cursor = exec(q, ...v);
+          cursors.push(cursor);
+          return cursor;
+        }) as typeof sql.exec);
+      });
+      await work();
+      return runInDurableObject(object(cardId), () => cursors.reduce((n, c) => n + c.rowsWritten, 0));
+    };
+    const seen: number[] = [];
+    const rows = await written(async () => {
+      for (let i = 0; i < 12; i++) {
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new Uint8Array(3));
+            c.close();
+          },
+        });
+        const answer = await worker.fetch(
+          new Request(`https://${host}/_kitshn/recovery/upload`, {
+            method: "POST",
+            headers: {
+              ...base,
+              cookie,
+              "x-kitshn-request-id": id,
+              "content-type": "text/plain",
+              "content-length": "10",
+            },
+            body,
+          }),
+          v3Env,
+        );
+        seen.push(answer.status);
+      }
+    });
+    // Two for each attempt, and one for its count.
+    expect(rows).toBeLessThanOrEqual(5 * 3 + 1);
+    expect(seen).toEqual([...Array.from({ length: 5 }, () => 400), ...Array.from({ length: 7 }, () => 429)]);
+  });
+
+  it("goes on with the row of the day from before", async () => {
+    const { add, day, cardId } = await open("visitors-day", { visitorLimits: { perDay: 9 } });
+    const today = new Date().toISOString().slice(0, 10);
+    await add(HERE);
+    await sqlOf(cardId, (sql) =>
+      sql
+        .exec(
+          "UPDATE site_receipts_signed_in SET day=?, writes=8, secret=NULL, people=?",
+          today,
+          JSON.stringify({ [`visitor-${"a".repeat(40)}`]: 8 }),
+        )
+        .toArray(),
+    );
+    expect((await add(HERE)).status).toBe(201);
+    expect((await add(THERE)).status).toBe(429);
+    const now = await day();
+    expect(now.writes).toBe(9);
+    expect(Object.keys(JSON.parse(now.people))).toHaveLength(2);
+  });
+});
