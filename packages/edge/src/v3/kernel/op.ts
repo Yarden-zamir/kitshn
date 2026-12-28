@@ -6,7 +6,7 @@ import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
-import { siteEntries } from "./site-standing.ts";
+import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
@@ -2878,32 +2878,32 @@ const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller,
   return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
 };
 
-/** They follow the preview rule of each key, or only read. */
-const USED_BY_PREVIEWS: ReadonlySet<string> = new Set([
-  "stores.env",
-  "github.mint_token",
-  "github.resolve_repo",
-]);
-
 /**
- * Why a pull request run may not use one of these cards at level `use`, or null: it uses only its own preview. The card of
- * a domain counts only for the address of that preview. Level `view` stays as the shares of the repository say.
+ * Why a run that is not of the default branch may not use one of these cards at level `use`, or null: one of a pull
+ * request uses only its own preview, and any other none. The card of a domain counts only for the address of that preview,
+ * and a repository card for reading its code. Level `view` stays as the shares of the repository say.
  */
 function previewOnly(
   graph: Graph,
   caller: Caller,
   { op, requirements }: { readonly op: string; readonly requirements: readonly Requirement[] },
 ): OpFailure | null {
-  if (!caller.preview || USED_BY_PREVIEWS.has(op) || op === "deploy.preview_ensure") return null;
+  if (!caller.preview || op === "github.mint_token" || op === "deploy.preview_ensure") return null;
   const pr = caller.oidcPr ?? null;
   for (const { level, targetKind, targetId } of requirements) {
     if (level !== "use") continue;
     const card = targetKind === "card" ? graph.cards.get(targetId as CardId) : undefined;
-    if (card && (isZoneCard(card) || (pr !== null && previewLink(card)?.config["pr"] === pr))) continue;
+    if (
+      card &&
+      (isZoneCard(card) || (pr !== null && isPreviewOf(graph, card, pr, caller.oidcRepoId ?? null)))
+    )
+      continue;
     const instead = op.includes(".logs") ? "Read the logs of its preview" : "Use its preview";
     return new OpFailure(
       "refused",
-      `A pull request run${pr === null ? "" : ` (#${pr})`} can use only its own preview card, not ${targetId}. ${instead}, or run this step on the main branch.`,
+      pr === null
+        ? `Only a run of the main branch can use ${targetId}. A push to another branch, a comment and another workflow start a run that cannot. Run this step on the main branch.`
+        : `A pull request run (#${pr}) can use only its own preview card, not ${targetId}. ${instead}, or run this step on the main branch.`,
     );
   }
   return null;
@@ -3057,7 +3057,8 @@ function decideCall(
           if (need.targetKind !== "card")
             throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
           const target = graph.cards.get(need.targetId);
-          const isOwnPreview = target !== undefined && previewLink(target)?.config["pr"] === caller.oidcPr;
+          const isOwnPreview =
+            target !== undefined && isPreviewOf(graph, target, caller.oidcPr, caller.oidcRepoId ?? null);
           if (!isOwnPreview)
             throw new OpFailure(
               "refused",

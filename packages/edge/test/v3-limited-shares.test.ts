@@ -367,8 +367,6 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
 });
 
-/** What a pull request run still uses on other cards: each key has a preview rule, and the two of GitHub only read. */
-const PREVIEWS_USE = ["stores.env", "github.mint_token", "github.resolve_repo"];
 inside("a pull request run uses only its own preview, with every operation", async (storage) => {
   setup(storage);
   const { sql } = storage;
@@ -399,17 +397,25 @@ inside("a pull request run uses only its own preview, with every operation", asy
     const other = await refused(name, "c1", 42);
     if (!other.includes(only)) open.push(name);
     else {
-      expect(other).toContain(`A pull request run (#42) ${only}c1.`);
+      // It looks at all repositories of kitshn, and at no card.
+      const all = name === "github.resolve_repo";
+      expect(other).toContain(`A pull request run (#42) ${only}${all ? "kitshn" : "c1"}.`);
+      if (all) continue;
       expect(other).toContain(
         name.includes(".logs") ? "Read the logs of its preview, or" : "Use its preview, or",
       );
-      for (const pr of [99, null]) expect(await refused(name, "mine", pr), name).toContain(only);
+      expect(await refused(name, "mine", 99), name).toContain(only);
+      // A push to another branch, or a run that a comment started.
+      expect(await refused(name, "mine", null), name).toContain(
+        "Only a run of the main branch can use mine.",
+      );
     }
     // Its own preview, and a run of the main branch.
     expect(await refused(name, "mine", 42), name).not.toContain(only);
     expect(await refused(name, "c1"), name).not.toContain(only);
   }
-  expect(open.sort()).toEqual([...PREVIEWS_USE].sort());
+  // It only reads the code, and refuses anything more itself.
+  expect(open).toEqual(["github.mint_token"]);
   // Level `view` stays as the shares of the repository say.
   const views = Object.keys(contracts(storage).all).filter((name) => OPERATION_LEVELS[name] === "view");
   for (const name of views) expect(await refused(name, "c1", 42), name).not.toContain(only);

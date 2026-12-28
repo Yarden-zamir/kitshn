@@ -2,6 +2,7 @@
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
   mayFold,
+  deployingRepo,
   previewLink,
   addressText,
   CARD_OPERATIONS,
@@ -165,18 +166,32 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
   ]);
 }
 
+/** The number of the repository that deploys the app of this preview, or null where its app does not say it. */
+export const repoOfPreview = (graph: Graph, card: Card): string | null => {
+  const app = graph.cards.get(previewLink(card)?.toCardId as CardId);
+  return app ? deployingRepo(app) : null;
+};
+/** Whether this is the preview of that pull request. Two repositories can both have a pull request with its number. */
+export const isPreviewOf = (graph: Graph, card: Card, pr: unknown, repoId: string | null): boolean => {
+  const link = previewLink(card);
+  if (link === null || pr === undefined || link.config["pr"] !== pr) return false;
+  const own = repoOfPreview(graph, card);
+  return own === null || repoId === null || own === repoId;
+};
+
 /**
  * The settings of a preview: without each hook, webhook and button that names a card outside its pull request. Another app
  * of the recipe has a preview there too. The recipe keeps them all.
  */
 export function forPreview(graph: Graph, cardId: CardId, active: ActiveConfig): ActiveConfig {
   const leftOut: Record<string, { cardId: CardId; op: string }> = {};
-  const prOf = (id: string) => {
+  const site = graph.cards.get(cardId);
+  const pr = site && previewLink(site)?.config["pr"];
+  const repoId = site ? repoOfPreview(graph, site) : null;
+  const outside = (id: string) => {
     const card = graph.cards.get(id as CardId);
-    return card && previewLink(card)?.config["pr"];
+    return id !== cardId && !(card && isPreviewOf(graph, card, pr, repoId));
   };
-  const pr = prOf(cardId);
-  const outside = (id: string) => id !== cardId && (pr === undefined || prOf(id) !== pr);
   for (const [key, { config, needs }] of siteEntries(active)) {
     const all =
       "op" in config
@@ -224,7 +239,8 @@ export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
       }),
     ) as unknown as Record<string, E>;
   const plainButtons = { ...active, ...(active.ops && { ops: strip(active.ops) }) };
-  return [
+  const all = [
+    active,
     plainButtons,
     {
       ...plainButtons,
@@ -232,6 +248,10 @@ export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
       ...(active.inbound && { inbound: strip(active.inbound) }),
     },
   ];
+  // One from before `leftOut` drops it.
+  return active.leftOut === undefined
+    ? all.slice(1)
+    : [...all.slice(1), ...all.map(({ leftOut: _leftOut, ...older }) => older)];
 }
 
 const NONE: ReadonlySet<string> = new Set();

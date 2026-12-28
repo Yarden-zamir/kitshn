@@ -8,6 +8,7 @@ import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src
 import { card } from "../src/v3/db/testkit.ts";
 import { actionGrants } from "../src/v3/kernel/schedules.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { previewProblem, usesPreview } from "../src/v3/kernel/preview-access.ts";
 import { contracts } from "../scripts/operations.ts";
@@ -187,6 +188,47 @@ describe("the preview of a pull request whose app needs an approval", () => {
       inbound: ["paid", "ping"],
       ops: ["mine", "send"],
     });
+  });
+
+  it("is not the preview of another repository whose pull request has the same number", async () => {
+    const object = await seed({});
+    await inDb(object, (sql) => {
+      const site = (id: string, repoId: string, more: object = {}) => {
+        const workload = { driver: "site", hostnames: [`${id}.example.com`], status: "online", repoId };
+        putCard(
+          sql,
+          card(id, { roomId: "team", placeId: "place-edge", capabilities: { workload }, ...more } as never),
+        );
+      };
+      const links = [{ relation: "preview_of", toCardId: "other", config: { pr: 5 } }];
+      site("app", "777");
+      site("other", "999");
+      site("other-pr-5", "", { links });
+      putWire(sql, wire("team-shop", { targetId: "team", who: "shop" }));
+    });
+    expect(await op(object, push("1"), "deploy.preview_ensure", ensure)).toMatchObject({ ok: true });
+    const hooks = { a: { target: { kind: "card", cardId: "other-pr-5", path: "/x" } } };
+    const manifest = { ...(await manifestOf(files)), hostnames: [hostname], active: { kv: true, hooks } };
+    const plan = await op(object, push("1"), "release.deploy", { cardId: id, manifest });
+    expect(plan.data, JSON.stringify(plan)).toMatchObject({ leftOut: ["the hook a (calls other-pr-5)"] });
+    expect(
+      text(await op(object, push("1"), "card.set_data", { cardId: "other-pr-5", notes: "x" })),
+    ).toContain("can control only its own preview card, not other-pr-5");
+    expect(text(await op(object, push("1"), "card.set_data", { cardId: id, notes: "x" }))).toBe("ran");
+  });
+
+  it("goes live on a machine from before it could leave something out", async () => {
+    const leftOut = { "hook:a": { cardId: "mailer" as CardId, op: "site.hook" } };
+    const ops = { b: { cardId: id as CardId, op: "site.kv_set", approval: "r1", grantedBy: "shop" } };
+    const { approval: _approval, ...button } = ops.b;
+    // That machine reads the same settings without the field that it does not know.
+    expect(olderConfigs({ kv: true, ops, leftOut })).toEqual(
+      expect.arrayContaining([
+        { kv: true, ops },
+        { kv: true, ops: { b: button } },
+      ]),
+    );
+    expect(olderConfigs({ kv: true })).toEqual([{ kv: true }, { kv: true }]);
   });
 
   it("belongs to one run", async () => {

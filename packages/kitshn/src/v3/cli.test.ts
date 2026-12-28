@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { OPERATION_LEVELS } from "@kitshn/core";
 import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
@@ -2489,6 +2490,36 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     );
     expect(err.join("\n")).not.toContain("#card/");
     expect(op("deploy.start")).toBeUndefined();
+  });
+
+  it("uses no card but the preview of each app when it deploys a pull request", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", previews: true, stores: ["flags"], env: { A: secret.string() } }), api: cfApp({ card: "api", main: "api.js", hostname: "api", compatibilityDate: "2026-10-20", previews: true, stores: ["flags"], env: { B: secret.string() } }), docs: site({ card: "docs", output: "dist", hostname: "docs", previews: true, kv: true }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+      "api.js": "export default { fetch: () => new Response('hi') };",
+      "dist/index.html": "<h1>hi</h1>",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: (call.input as { cardId: string }).cardId + "-pr-42", skipped: [] })
+          : call.path === "/op/stores.env"
+            ? run({ values: { A: "1", B: "2" }, missing: [], reasons: {}, problems: [] })
+            : run({ values: {}, secretKeys: [] }),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+    );
+    const used = server.calls.flatMap(({ path, input }) =>
+      OPERATION_LEVELS[path.slice("/op/".length)] === "use"
+        ? [`${path} ${(input as { cardId?: string }).cardId}`]
+        : [],
+    );
+    expect(used.sort()).toEqual(["/op/stores.env api-pr-42", "/op/stores.env web-pr-42"]);
+    expect(op("release.deploy")?.input, err.join("\n")).toMatchObject({ cardId: "docs-pr-42" });
   });
 
   it("tells the server which keys the params and the bags give, so the card of the app gives only the rest", async () => {
