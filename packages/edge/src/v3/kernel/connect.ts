@@ -267,6 +267,8 @@ export interface ConnectConfig {
   readonly hosts: readonly string[];
   /** K-627: the release that a daemon on another release updates to. */
   readonly release: string;
+  /** The SHA-256 of each daemon file of that release. A machine installs only the file that it names. */
+  readonly sums?: Readonly<Record<string, string>>;
   /** A Worker update can change policy even when the daemon stays on the same release. */
   readonly workerVersion?: string;
   /** The id that Cloudflare gave this version of the Worker (`Deployment.id`). */
@@ -2063,7 +2065,7 @@ export class ConnectBridge {
     if (attachment === null || socket.readyState !== WebSocket.OPEN) return;
     const { phase, version, placeId } = attachment;
     if (phase !== "v3" && phase !== "legacy") return;
-    const { release } = this.config;
+    const { release, sums = {} } = this.config;
     if (this.config.upgradeLegacy === false || !isRelease(release)) return;
     if (version === null || version === "dev" || version === release) return;
     if (attachment.updateSent === release) return;
@@ -2077,7 +2079,9 @@ export class ConnectBridge {
       this.updateReceived(placeId, release, id);
     const { updateFailed: _failed, ...rest } = attachment;
     keep(socket, { ...rest, updateSent: release });
-    send(socket, { type: "job", id, command: { kind: "update", version: release } });
+    // A daemon of another major decodes only the old shape, and checks the file as it always did.
+    const named = phase === "v3" && Object.keys(sums).length > 0 ? { sums } : {};
+    send(socket, { type: "job", id, command: { kind: "update", version: release, ...named } });
   }
 
   /** From here on the machine ends the update by itself, so no new connection gets it again. */

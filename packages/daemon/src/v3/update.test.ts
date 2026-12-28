@@ -21,19 +21,27 @@ const NEW_BINARY = new TextEncoder().encode("new daemon");
 
 /** A folder of files by path, with renames that can fail, and the calls of the update job. */
 function machine(
-  options: { binary?: string; asset?: string; failRename?: string; sums?: string; startCheck?: string } = {},
+  options: {
+    binary?: string;
+    asset?: string;
+    failRename?: string;
+    /** SHA256SUMS of the release. null: the daemon must not ask for it. */
+    sums?: string | null;
+    startCheck?: string;
+  } = {},
 ) {
   const asset = options.asset ?? ASSET;
   const files = new Map<string, string>([[options.binary ?? "/k/kitshn", "old daemon"]]);
   const markers: Array<UpdateMarker | null> = [];
   let restarts = 0;
   const packed = gzipSync(NEW_BINARY);
-  const sums = options.sums ?? `${createHash("sha256").update(packed).digest("hex")}  ${asset}\n`;
+  const digest = createHash("sha256").update(packed).digest("hex");
+  const sums = options.sums === undefined ? `${digest}  ${asset}\n` : options.sums;
   const io: UpdateIo = {
     download: async (version, names) => {
       expect(version).toBe(TO);
-      expect(names).toEqual(["SHA256SUMS", asset]);
-      return { ok: true, files: [new TextEncoder().encode(sums), packed] };
+      expect(names).toEqual(sums === null ? [asset] : ["SHA256SUMS", asset]);
+      return { ok: true, files: sums === null ? [packed] : [new TextEncoder().encode(sums), packed] };
     },
     writeBinary: (path, bytes) => void files.set(path, new TextDecoder().decode(bytes)),
     files: {
@@ -57,7 +65,7 @@ function machine(
     restart: () => void restarts++,
     log: () => {},
   };
-  return { files, markers, io, restarts: () => restarts };
+  return { files, markers, io, digest, restarts: () => restarts };
 }
 
 const linux: UpdateTarget = { binary: "/k/kitshn", version: FROM, os: "linux", arch: "x64" };
@@ -82,6 +90,25 @@ describe("the update job of daemon v3 (K-612, K-617, K-629)", () => {
     expect([...m.files]).toEqual([["/k/kitshn", "old daemon"]]);
     expect(m.markers).toEqual([]);
     expect(m.restarts()).toBe(0);
+  });
+
+  it("installs only the file that kitshn names, whatever the release says of itself", async () => {
+    const m = machine({ sums: null });
+    const update = selfUpdater(m.io, linux, idle);
+    // The release agrees with itself here, so its own checksum would let it in.
+    const other = "0".repeat(64);
+    expect(await update(TO, undefined, { [ASSET]: other })).toEqual({
+      ok: false,
+      output: `${ASSET} of edge-${TO} at GitHub is not the file that kitshn names (SHA-256 ${other}), so nothing was installed. This machine goes on with edge-${FROM}. Look who changed that release, then release kitshn again.`,
+    });
+    expect(await update(TO, undefined, { "kitshn-darwin-arm64.gz": m.digest })).toEqual({
+      ok: false,
+      output: `kitshn names no checksum of ${ASSET} of edge-${TO}, so nothing was installed.`,
+    });
+    expect([...m.files]).toEqual([["/k/kitshn", "old daemon"]]);
+    expect(m.restarts()).toBe(0);
+    expect((await update(TO, undefined, { [ASSET]: m.digest })).ok).toBe(true);
+    expect(m.files.get("/k/kitshn")).toBe("new daemon");
   });
 
   it("keeps the running binary and drops the marker when the rename fails, so a later update can run", async () => {
