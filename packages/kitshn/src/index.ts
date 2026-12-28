@@ -675,7 +675,7 @@ export interface SubscriptionOptions<E extends EventType> {
   /**
    * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
    * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`. A build of a
-   * commit ends as failed instead, or goes to its `fallback`.
+   * commit ends without a result instead, or goes to its `fallback`.
    */
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
