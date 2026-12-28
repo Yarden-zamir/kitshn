@@ -1,6 +1,6 @@
 // The one request for the builds of a repository (`events/builds-ask-once`). A deploy brings the subscriptions of its
 // recipe. What they need besides the repository itself, a person gives once: machines that may run them, and keys.
-import { buildLines, FOR_GOOD } from "../plugins/deploy-shows.ts";
+import { buildLines, forGood, pushersSay } from "../plugins/deploy-shows.ts";
 import {
   EVENTS_RUN,
   askBinding,
@@ -276,9 +276,9 @@ export async function askForBuilds(
         known,
         ...builds.map((spec) => line.decides(said`Starts when ${startOf(spec, run.repo, names)}.`.text)),
         ...buildLines({ machines, keys }, names).map(({ text }) => line.power(text)),
-        line.power(said`Everyone who can push to ${run.repo} can change what runs there.`.text),
+        pushersSay(said`${run.repo}`, said`change what runs there`),
         ...releaseLines(builds),
-        FOR_GOOD,
+        forGood,
       ],
     });
     if (!gated) throw new OpFailure("refused", newAppRefusal("nobody", { what: title }));

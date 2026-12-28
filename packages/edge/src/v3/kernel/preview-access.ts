@@ -346,8 +346,8 @@ export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
   }
 }
 
-/** Whether the deploy that "once" was for is live, and its last steps still go on. */
-export function finishesOnce(graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean {
+/** Whether this caller may make one deploy of a new app go live, or finishes it just now. */
+export function approvedOnce(graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean {
   const wire = graph.wires.get(onceWireId(cardId, memberId) as never);
   return wire !== undefined && wire.who === memberId && isActive(wire, now);
 }

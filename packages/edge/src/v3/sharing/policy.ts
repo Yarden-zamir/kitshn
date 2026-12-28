@@ -7,6 +7,7 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
+  cardTarget,
   cardHostnames,
   checkK105,
   COMBINED_LIMIT,
@@ -489,13 +490,21 @@ export function prepare(
   // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
   const left = ordinaryGraph(after.snapshot, trust.defaultAgeMs);
   allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
-  if (old && !wire && old.targetKind === "card") {
-    // What a yes to this app gave it on other cards counts only while they control it, by this share or another one.
-    const lost = lostRights(left, old.who, old.targetId, input.wires, now);
-    const [runs, keys] = [lost.runs.map(on), lost.keys.map(on)];
-    if (runs.length > 0) say(`Its code starts no more on ${runs.join(", ")}.`);
-    if (keys.length > 0) say(`Its builds get no more keys of ${keys.join(", ")}.`);
-    if (runs.length > 0) say("What runs already goes on until somebody stops it.");
+  if (old) {
+    // What a yes to an app gave it on other cards counts only while they control it, by this share or another one.
+    const lost = lostRights(ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs), left, input.wires, now);
+    for (const [app, rights] of Map.groupBy(lost, (each) => each.app)) {
+      const whose =
+        old.targetKind === "card" && old.targetId === app
+          ? "Its"
+          : `For ${targetText(names, targetKey(cardTarget(app)))}: its`;
+      const of = (right: "runs" | "keys") =>
+        rights.flatMap((each) => (each.right === right ? [on(each.wire)] : []));
+      const [runs, keys] = [of("runs"), of("keys")];
+      if (runs.length > 0) say(`${whose} code starts no more on ${runs.join(", ")}.`);
+      if (keys.length > 0) say(`${whose} builds get no more keys of ${keys.join(", ")}.`);
+      if (runs.length > 0) say("What runs already goes on until somebody stops it.");
+    }
   }
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.

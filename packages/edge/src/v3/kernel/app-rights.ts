@@ -11,12 +11,14 @@ import {
   type Requirement,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { deleteWire, identityEnabled, type Wire } from "../db/store.ts";
+import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { ownRepoId } from "./placement.ts";
 import { clientOf } from "./machine-client.ts";
 
 const RUN = "app.run.";
+/** It had the right there, on the computer that the machine was then. It gives nothing. */
+const BEFORE = "app.before.";
 const KEYS = "app.keys.";
 /**
  * The right of one app to run its code on a machine names the computer that the machine was then, so another one that
@@ -50,6 +52,26 @@ const has = (graph: Graph, who: MemberId, right: Right, on: CardId, app: CardId,
     [need(graph, right, on, app), { ...cardTarget(app), level: "control", op: "app.deploy" }],
     now,
   );
+
+/**
+ * The right that this app had on this machine for good, before somebody connected the machine again. Only this lets its
+ * deployer ask for it: nobody else may ask an owner for a machine. null: it has it, or never had it.
+ */
+export function lostComputer(graph: Graph, who: MemberId, place: CardId, app: CardId, now: number) {
+  const wire = graph.wires.get(wireId(RUN, place, app) as never);
+  const right = need(graph, RUN, place, app);
+  const control = { ...cardTarget(app), level: "control", op: "app.deploy" } as const;
+  const any = { ...cardTarget(place), level: "control", op: "exec.run" } as const;
+  return wire?.who === who &&
+    wire.endsAt === null &&
+    wire.ops?.length === 1 &&
+    wire.ops[0] !== right.op &&
+    runs(graph, who, [control], now) &&
+    !runs(graph, who, [any], now) &&
+    !has(graph, who, RUN, place, app, now)
+    ? right
+    : null;
+}
 
 /** What the start of a service needs on its machine: the right of this one app, or to run any command there. */
 export function startNeed(graph: Graph, who: MemberId, place: CardId, app: CardId, now: number): Requirement {
@@ -91,7 +113,8 @@ export const appWires = (
 ): readonly Wire[] =>
   ([...machines.map((on) => [RUN, on] as const), ...keys.map((on) => [KEYS, on] as const)] as const).map(
     ([right, on]) => ({
-      id: wireId(right, on, app),
+      // One for a single deploy stands beside the one that says what this app had before.
+      id: wireId(right, on, app) + (endsAt === null ? "" : ":once"),
       targetKind: "card",
       targetId: on,
       who,
@@ -114,37 +137,47 @@ export function dropAppRights(sql: SqlStorage, now: number): boolean {
   let dropped = false;
   for (const { id, who, ops, targetId } of graph.wires.values()) {
     const [op = ""] = ops ?? [];
-    const right = ops?.length === 1 && ([RUN, KEYS] as const).find((each) => op.startsWith(each));
+    const right = ops?.length === 1 && ([RUN, BEFORE, KEYS] as const).find((each) => op.startsWith(each));
     if (!right) continue;
     const app = op.slice(right.length).split(AT)[0] as CardId;
     const deploys = { ...cardTarget(app), level: "control", op: "app.deploy" } as const;
-    const same = op === need(graph, right, targetId as CardId, app).op;
-    if (same && graph.cards.has(app) && runs(graph, who, [deploys], now)) continue;
+    const same = right === BEFORE || op === need(graph, right, targetId as CardId, app).op;
+    if (graph.cards.has(app) && runs(graph, who, [deploys], now)) {
+      if (same) continue;
+      const wire = getWire(sql, id);
+      if (wire?.endsAt === null) {
+        putWire(sql, { ...wire, ops: [BEFORE + app] });
+        dropped = true;
+        continue;
+      }
+    }
     deleteWire(sql, id);
     dropped = true;
   }
   return dropped;
 }
 
-/** The shares of this app outside of its card that `left`, the map without one of its shares, makes useless. */
+/** What apps lose outside of their cards between two maps, because whoever deploys them controls them no more. */
 export function lostRights<W extends Pick<Wire, "who" | "ops" | "targetKind" | "targetId">>(
+  had: Graph,
   left: Graph,
-  who: MemberId,
-  app: CardId,
   wires: readonly W[],
   now: number,
-): Readonly<Record<"runs" | "keys", readonly W[]>> {
-  const may = (on: CardId, op: string) =>
-    left.cards.has(on) && runs(left, who, [{ ...cardTarget(on), level: "control", op }], now);
-  const lost = (right: "runs" | "keys", other: readonly string[]) =>
-    may(app, "app.deploy")
-      ? []
-      : wires.filter(
-          (wire) =>
-            wire.who === who &&
-            appRight(wire, app) === right &&
-            // They can do it there without the app too.
-            !other.some((op) => may(wire.targetId as CardId, op)),
-        );
-  return { runs: lost("runs", ["exec.run", "events.run"]), keys: lost("keys", ["secrets.read.*"]) };
+): readonly { readonly app: CardId; readonly right: "runs" | "keys"; readonly wire: W }[] {
+  return wires.flatMap((wire) => {
+    const [op = ""] = wire.ops?.length === 1 ? wire.ops : [];
+    const right = ([RUN, KEYS] as const).find((each) => op.startsWith(each));
+    if (!right) return [];
+    const on = wire.targetId as CardId;
+    const app = op.slice(right.length).split(AT)[0] as CardId;
+    if (op !== need(had, right, on, app).op) return [];
+    const may = (graph: Graph, target: CardId, name: string) =>
+      graph.cards.has(target) &&
+      runs(graph, wire.who as MemberId, [{ ...cardTarget(target), level: "control", op: name }], now);
+    if (!may(had, app, "app.deploy") || may(left, app, "app.deploy")) return [];
+    // They can do it there without the app too.
+    const other = right === RUN ? ["exec.run", "events.run"] : ["secrets.read.*"];
+    if (other.some((name) => may(left, on, name))) return [];
+    return [{ app, right: right === RUN ? "runs" : "keys", wire }];
+  });
 }

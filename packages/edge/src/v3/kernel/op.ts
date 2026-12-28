@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
@@ -3245,6 +3246,7 @@ async function runPlugin(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
   const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;

@@ -183,6 +183,8 @@ export interface SettledApp extends NewApp {
   readonly repo: boolean;
   readonly several: boolean;
   readonly service: boolean;
+  /** Its recipe has Actions. */
+  readonly buttons: boolean;
   /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
   readonly builds: {
     readonly machines: readonly CardId[];
@@ -213,17 +215,30 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         ]
       : [
           ...(app.keeps ? keepsLines(app, names) : []),
-          line.choice(
-            `Approve once: makes the app and lets one deploy go live within a day. It gives no shares${app.builds ? " and starts no builds" : ""}.`,
+          onceSays(
+            `makes the app and lets one deploy go live within a day. It gives ${app.buttons ? "no shares and no buttons" : "no shares"}${app.builds ? ", and starts no builds" : ""}`,
           ),
         ]),
   ];
 }
 
 /** How somebody takes a yes that lasts back. */
-export const FOR_GOOD = line.choice(
+export const forGood = line.choice(
   "Approve: for good. Take it back on the card of the app, under Who has access. What runs already goes on.",
 );
+
+/** What "Approve once" does. */
+export const onceSays = (does: string) => line.choice(`Approve once: ${does}.`);
+/** The code of a service on its machine. `repo`: whose code it is. */
+export const runsSay = (repo: Said | null, machine: Said) =>
+  line.power(
+    said`Each new version of ${repo ? said`the code of ${repo}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`
+      .text,
+  );
+export const pushersSay = (repo: Said, can: Said) =>
+  line.power(said`Everyone who can push to ${repo} can ${can}.`.text);
+export const severalSay = (deployer: Said) =>
+  line.power(said`After this, ${deployer} deploys this app without asking any of you.`.text);
 
 /** The code of an app on a machine, and the keys that its builds get, in the words of each page. */
 export function buildLines(
@@ -250,28 +265,26 @@ function keepsLines(
   { deployer, several, service, repo, placeId, builds }: SettledApp,
   names: AskNames,
 ): AskLine[] {
-  const machine = names.card(placeId);
   return [
-    ...[
-      said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`,
-      ...(repo ? [said`Everyone who can push to ${deployer} can do all of this.`] : []),
-      ...(several ? [said`After this, ${deployer} deploys this app without asking any of you.`] : []),
-      ...(service
-        ? [
-            said`Each new version of ${repo ? said`the code of ${deployer}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`,
-          ]
-        : []),
-      ...(builds ? buildLines(builds, names) : []),
-      ...(builds && builds.left.length > 0
-        ? [
+    line.power(
+      said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`
+        .text,
+    ),
+    ...(repo ? [pushersSay(deployer, said`do all of this`)] : []),
+    ...(several ? [severalSay(deployer)] : []),
+    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId))] : []),
+    ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
+    ...(builds && builds.left.length > 0
+      ? [
+          line.power(
             said`Its builds ask for these later, because whoever says yes here cannot give them: ${joined(
               builds.left.map((id) => names.card(id)),
               ", ",
-            )}`,
-          ]
-        : []),
-    ].map(({ text }) => line.power(text)),
-    FOR_GOOD,
+            )}`.text,
+          ),
+        ]
+      : []),
+    forGood,
   ];
 }
 

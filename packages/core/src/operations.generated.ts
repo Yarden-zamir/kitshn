@@ -592,6 +592,7 @@ export type AdapterOperations = {
               readonly input: { readonly [x: string]: Schema.Json };
             };
       }>;
+      readonly buttons?: boolean;
       readonly unlimitedUploads?: boolean;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
@@ -821,6 +822,7 @@ export type AdapterOperations = {
           };
           readonly machine: string;
           readonly stopped?: globalThis.ReadonlyArray<string>;
+          readonly leftOut?: "once";
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
   };

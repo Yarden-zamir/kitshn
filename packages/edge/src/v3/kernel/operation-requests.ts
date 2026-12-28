@@ -140,6 +140,9 @@ export interface OperationRequest extends OperationHooks {
 
 const MAKES_APP = "deploy.ensure_card";
 const MAKES_BUILDS = "subscriptions.replace";
+/** It gives one app its right on a machine again (`connected-again.ts`), and starts no version of it. */
+const ofApp = ({ requirements }: { readonly requirements: readonly Requirement[] }) =>
+  requirements.some(({ op }) => op?.startsWith("app.run."));
 type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
@@ -387,7 +390,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS)) {
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
         // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
         if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
       } else if (!started && instead && op === MAKES_APP) {
@@ -701,7 +704,8 @@ export function gateSeveral(
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
   const asks = call.run ? undefined : repoRunOf(graph, caller);
-  const deployed = app?.cardId ?? (SERVICE_STARTS.includes(op) ? call.requirements[0]!.targetId : undefined);
+  const deployed =
+    app?.cardId ?? (SERVICE_STARTS.includes(op) && !ofApp(call) ? call.requirements[0]!.targetId : undefined);
   if (asks && deployed && newerAsks(sql, deployed, asks))
     throw new OpFailure(
       "refused",

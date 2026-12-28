@@ -18,6 +18,7 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, READ_CALLS, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { approvedOnce } from "./preview-access.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
 import {
   CONFIGURE_OP,
@@ -2930,8 +2931,11 @@ export class ConnectBridge {
     const storedEnv = ({ memberId, passkey = false }: PluginCaller) =>
       this.appEnv(cardId, { memberId, passkey });
     const service = plugin.external ? null : serviceCall(name, rawInput);
+    /** "Once" gives no buttons, so they stay out and nothing checks them. */
+    const leftOut =
+      brought !== undefined && !plugin.external && approvedOnce(graph, caller.memberId, cardId, Date.now());
     const actions =
-      brought === undefined || plugin.external ? null : Option.getOrNull(decodeActions(brought));
+      brought === undefined || plugin.external || leftOut ? null : Option.getOrNull(decodeActions(brought));
     const recipeEvents =
       sentEvents === undefined || plugin.external ? null : Option.getOrNull(decodeEvents(sentEvents));
     const eventsOf = (memberId: MemberId) =>
@@ -2955,17 +2959,23 @@ export class ConnectBridge {
     };
     /** Tells the caller that `actions.configure` has nothing left to do. */
     const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
-      if (!brings?.actions || !isRecord(answer)) return answer;
+      if (!isRecord(answer)) return answer;
+      if (!brings?.actions)
+        // "Once" gives no buttons, so nobody has to set them up afterwards.
+        return leftOut ? { ...answer, leftOut: "once" } : answer;
       const stopped = stoppedActions(this.ctx.storage.sql, card, actions!);
       return { ...answer, bringsActions: true, ...(stopped.length > 0 ? { stopped } : {}) };
     };
+    // Somebody can have given this app its machine again just now (`askForComputer`).
+    const startsHere = (memberId: MemberId) =>
+      startNeed(loadGraph(this.ctx.storage.sql), memberId, placeId, cardId, Date.now());
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
     const who = publicName(graph, caller.memberId);
     /** Why the machine would refuse it, or why nobody could give it. */
     const ready = (memberId: MemberId, asks: boolean) => {
       if (sentEvents !== undefined && recipeEvents === null)
         throw new PluginError("invalid", "The subscriptions of this service do not fit their schema.");
-      if (brought !== undefined && actions === null)
+      if (brought !== undefined && actions === null && !leftOut)
         throw new PluginError("invalid", "The Actions of this service do not fit their schema.");
       if (configIssues.length > 0)
         throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
@@ -2990,9 +3000,7 @@ export class ConnectBridge {
       level: spec.level,
       requires: (): Need[] => [
         { ...cardTarget(cardId), level: spec.level },
-        ...(HOST_COMMAND_OPS.has(name)
-          ? [startNeed(graph, caller.memberId, placeId, cardId, Date.now())]
-          : []),
+        ...(HOST_COMMAND_OPS.has(name) ? [startsHere(caller.memberId)] : []),
         ...zoneNeeds.map((need) => {
           const { op: _, ...target } = need;
           return target;
@@ -3199,9 +3207,7 @@ export class ConnectBridge {
                     passkey: context.caller.passkey ?? false,
                     requirements: [
                       { ...cardTarget(cardId), level: spec.level, op: name },
-                      ...(HOST_COMMAND_OPS.has(name)
-                        ? [startNeed(graph, context.caller.memberId, placeId, cardId, Date.now())]
-                        : []),
+                      ...(HOST_COMMAND_OPS.has(name) ? [startsHere(context.caller.memberId)] : []),
                       ...zoneNeeds,
                     ],
                     spec: { kind: "op", ...message(context.caller.memberId) },

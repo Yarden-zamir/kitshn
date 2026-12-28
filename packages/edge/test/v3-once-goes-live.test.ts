@@ -1,9 +1,9 @@
 // "Approve once" for a new app of each kind, the whole way: the app is made, one deploy of it goes live, and another
 // version asks again.
 import { describe, expect, vi } from "vitest";
-import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putMember } from "../src/v3/db/store.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { type Fixture, machineOf, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, REPO, approval, machineOf, scenario } from "./two-approvals.ts";
 
 const HOST = "new.example.com";
 const start = (f: Fixture, kind: string) => {
@@ -84,7 +84,8 @@ describe("once", () => {
   });
   scenario("a Compose app", async (f) => {
     await begin(f, "compose");
-    const send = (digest: string) => f.deployApp(digest, {}, { cardId: "new", hostnames: [HOST] });
+    const actions = { hello: { title: "Hello", level: "use", run: ["echo", "hi"], service: "web" } };
+    const send = (digest: string) => f.deployApp(digest, {}, { cardId: "new", hostnames: [HOST], actions });
     const first = await send("a");
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
     // A build that fails uses nothing up.
@@ -93,7 +94,7 @@ describe("once", () => {
     f.report(first.data.jobId, { kind: "exit", code: 1, signal: null });
     await f.done();
     const second = await send("a");
-    expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
+    expect(second, JSON.stringify(second)).toMatchObject({ ok: true, data: { leftOut: "once" } });
     const deploy = { releaseTag: "r-1", previousReleaseTag: null, commit: null, imageDigest: null };
     await lives(f, second.data, { ...deploy, strategy: "recreate", slot: null, retainedReleases: ["r-1"] });
     // The command line reads how that went.
@@ -101,6 +102,7 @@ describe("once", () => {
       JSON.stringify(await f.op("bot", "jobs.get", { cardId: "new", jobId: second.data.jobId })),
     ).toContain("succeeded");
     expect(asked(f)).toBe(1);
+    expect(getCard(f.sql, "new")!.capabilities.actions).toBeUndefined();
     expect((await send("b")).askId).toEqual(expect.any(String));
   });
   scenario("a service", async (f) => {
@@ -112,15 +114,114 @@ describe("once", () => {
         command: ["./run"],
         files: { count: 2, digest: digest.repeat(64) },
         envNames: [],
+        actions: { hello: { title: "Hello", level: "use", run: ["echo", "hi"] } },
       });
     const first = await send("a");
-    expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, data: { leftOut: "once" } });
     await lives(f, first.data);
     expect(
       JSON.stringify(await f.op("bot", "jobs.get", { cardId: "new", jobId: first.data.jobId })),
     ).toContain("succeeded");
     expect(asked(f)).toBe(1);
+    expect(getCard(f.sql, "new")!.capabilities.actions).toBeUndefined();
     expect((await send("b")).ok).toBe(false);
     expect(f.sql.exec("SELECT 1 FROM wires WHERE instr(ops,'app.run')>0").toArray()).toEqual([]);
   });
+});
+
+describe("a machine that was connected again", () => {
+  const run = (id: number) => ({ ...REPO, oidcRunId: String(id) });
+  for (const who of ["an agent", "a repository"] as const)
+    for (const several of [false, true])
+      scenario(
+        `${who}, ${several ? "two approvers" : "one approver"}: the next deploy asks once`,
+        async (f) => {
+          start(f, "service");
+          const repo = who === "a repository";
+          if (several) {
+            f.sql.exec("DELETE FROM wires WHERE id='asks'");
+            f.grant("kitshn", "jo", { id: "jo-all" });
+            const requirements = [approval("jo"), approval("owner")];
+            const to = { who: repo ? "shop" : "bot", requirements };
+            f.shareAll([
+              { id: "both", targetKind: "room", targetId: "garden", ...to },
+              { id: "both2", targetKind: "card", targetId: "box", ...to },
+            ] as never);
+          }
+          f.changed();
+          let push = 1;
+          const call = (name: string, input: object): Promise<Answer> =>
+            repo ? f.as(run(push), name, input) : f.op("bot", name, input);
+          const ensure = () =>
+            call("deploy.ensure_card", {
+              ...(repo ? {} : { cardId: "new" }),
+              key: "new",
+              driver: "service",
+              hostnames: [],
+              suggest: { room: "Garden" },
+            });
+          const yes = async (askId: string | undefined, once = false) => {
+            if (several) await f.approve("jo", askId);
+            if (once) await f.approveOnce("owner", askId!);
+            else await f.approve("owner", askId);
+          };
+          await yes((await ensure()).askId);
+          const made = await ensure();
+          expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+          const cardId = made.data.cardId as string;
+          const publish = (digest: string, fresh = true) => {
+            if (fresh) push += 1;
+            return call("service.publish", {
+              cardId,
+              key: f.thumbprint,
+              command: ["./run"],
+              files: { count: 2, digest: digest.repeat(64) },
+              envNames: [],
+            });
+          };
+          /** `fresh`: another push. Else kitshn started the run that asked again. */
+          const goes = async (digest: string, fresh = true) => {
+            const done = await publish(digest, fresh);
+            expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+            await lives(f, done.data);
+          };
+          await goes("a");
+          const before = asked(f);
+          const again = (client: string) => {
+            machineOf(f, client);
+            f.changed();
+            f.restart();
+          };
+          again("second.access");
+          await f.settle();
+          const first = await publish("b");
+          expect(first.askId, JSON.stringify(first)).toEqual(expect.any(String));
+          const page = (await f.view("owner", first.askId!))!;
+          const text = page.effects.join("\n");
+          expect(text).toContain("The machine box was connected again since somebody approved this.");
+          expect(text).toContain(
+            "runs on the machine box as the user of kitshn, and can do what that user can.",
+          );
+          expect(text.includes("Everyone who can push to acme/shop can change what runs there.")).toBe(repo);
+          expect(text.includes("without asking any of you")).toBe(several);
+          await yes(first.askId);
+          await goes("b", false);
+          await goes("c");
+          expect(asked(f)).toBe(before + 1);
+          // Once: this deploy goes, and the next one asks.
+          again("third.access");
+          await yes((await publish("d")).askId, true);
+          await goes("d", false);
+          const next = await publish("e");
+          expect(next.askId, JSON.stringify(next)).toEqual(expect.any(String));
+          // A no holds for the next push of the repository.
+          await f.op("owner", "ask.answer", { askId: next.askId, answer: "deny" });
+          if (repo) expect((await publish("e")).error?.message).toContain("the owner said no to this");
+          // Whoever lost the app asks nobody.
+          f.sql.exec("DELETE FROM wires WHERE id=?", `w:${cardId}:deploy:${repo ? "shop" : "bot"}`);
+          f.sql.exec("DELETE FROM wires WHERE id LIKE 'both%' OR id='asks'");
+          f.changed();
+          expect((await publish("f")).askId).toBeUndefined();
+        },
+      );
 });

@@ -148,13 +148,13 @@ export function waitsFor({ rows, state, login, originDevice }: RequestView) {
 
 /** The same as text. A new app has no name on the map yet, so its sentence names it. */
 export const titleOf = (request: RequestView) =>
-  (request.op === NEW_APP && request.decision?.headline) ||
+  ((request.op === NEW_APP || canSayOnce(request)) && request.decision?.headline) ||
   `${requestWords(request)} ${namesOf(request).target}`;
 const NEW_APP = "deploy.ensure_card";
 
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
-  if (request.op === NEW_APP) return <RequestText value={titleOf(request)} />;
+  if (request.op === NEW_APP || canSayOnce(request)) return <RequestText value={titleOf(request)} />;
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />

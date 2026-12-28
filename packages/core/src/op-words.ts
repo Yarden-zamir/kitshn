@@ -251,6 +251,8 @@ const OTHER: OpWords = ["change", "changed"];
 /** What a yes to a new app gives it outside of its own card, `app.run.<card>` and `app.keys.<card>` (kernel/app-rights.ts). */
 const APP_RIGHTS: Readonly<Record<string, OpWords>> = {
   "app.run.": ["run the code of one app on", "ran the code of one app on"],
+  // The machine was connected again since, so its next version asks.
+  "app.before.": ["ask to run the code of one app on", "asked to run the code of one app on"],
   "app.keys.": ["give the builds of one app all keys of", "gave the builds of one app all keys of"],
 };
 /** Each Action is an operation of its own, `action.<name>`. */

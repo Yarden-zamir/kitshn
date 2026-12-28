@@ -175,6 +175,7 @@ import { callerRepo, repoRunOf } from "./asks.ts";
 import type { RunsOn } from "./passes.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import {
+  approvedOnce,
   keepPreview,
   onceWire,
   approvedBefore,
@@ -768,6 +769,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     }
   }
 
+  /** "Once" gives no buttons, so such a deploy leaves the Actions of its recipe out. */
+  const withoutButtons = (input: StartInput, { memberId }: PluginCaller): StartInput => {
+    if (!input.actions || !approvedOnce(loadGraph(sql), memberId, input.cardId, Date.now())) return input;
+    const { actions: _actions, ...rest } = input;
+    return rest;
+  };
+
   /** The Actions that a deploy changes, and what they need besides the deploy: what the caller lacks, and to set them up. */
   function actionsOfStart(input: StartInput, { memberId, passkey = false, preview }: PluginCaller) {
     const graph = loadGraph(sql);
@@ -811,7 +819,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
-  async function startable(input: StartInput, caller: PluginCaller) {
+  async function startable(sent: StartInput, caller: PluginCaller) {
+    const input = withoutButtons(sent, caller);
     const now = Date.now();
     const card = store.getCard(sql, input.cardId);
     if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
@@ -1162,6 +1171,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           builds: Schema.optionalKey(
             Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
           ),
+          /** Its recipe has Actions. Only the page of a first deploy reads it, because "once" gives none. */
+          buttons: Schema.optionalKey(Schema.Boolean),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
@@ -1986,6 +1997,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     repo: repoRun !== undefined,
                     several: one === null,
                     service: input.driver === "service",
+                    buttons: input.buttons === true,
                     builds,
                   },
                   names,
@@ -2440,6 +2452,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             machine: Schema.String,
             /** As for `actions.configure`. */
             stopped: Schema.optionalKey(Schema.Array(Schema.String)),
+            /** The app was approved once, so its Actions were left out. */
+            leftOut: Schema.optionalKey(Schema.Literal("once")),
           }),
           /** The machine works on a deploy of the app now, so nothing started. `jobId`: it is this same deploy. */
           Schema.Struct({
@@ -2508,9 +2522,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
-        async run(context, input) {
+        async run(context, sent) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
           const { caller } = context;
+          const input = withoutButtons(sent, caller);
           const start = context.start!;
           const { card, placeId } = await startable(input, caller);
           const requirements = startNeeds(input);
@@ -2606,6 +2621,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...grant,
             machine: placeCard ? cardTitle(placeCard) : placeId,
             ...(stopped.length === 0 ? {} : { stopped }),
+            ...(input === sent ? {} : { leftOut: "once" as const }),
           };
         },
       }),

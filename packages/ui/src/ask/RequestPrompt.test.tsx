@@ -674,6 +674,11 @@ it("says what each answer does below the warnings, until somebody approved it on
   const once = newApp({ answered: true, without: "shares" });
   expect(boxes({ ...once, decision })).toEqual([["More than it seems", undefined]]);
   expect(titleOf({ ...made, decision })).toBe("New app from acme/shop");
+  const again = { ...decision, headline: "Let shop run on studio again" };
+  expect(titleOf({ ...made, op: "service.publish", decision: again })).toBe("Let shop run on studio again");
+  expect(titleOf({ ...made, op: "service.publish", decision: { ...again, access: "none" } })).toMatch(
+    /^Start a new version of /,
+  );
 });
 it("says how long the yes to a preview lasts", () => {
   const view = { ...newApp({}, "none"), op: "deploy.preview_ensure" };

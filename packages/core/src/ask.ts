@@ -497,10 +497,11 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     : "verify";
 }
 
-/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, or a preview. */
+/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
+ * was connected again, or of a preview. */
 export const canSayOnce = (request: {
   readonly op: string;
   readonly decision?: { readonly access: unknown } | undefined;
 }): boolean =>
   request.op === "deploy.preview_ensure" ||
-  (request.op === "deploy.ensure_card" && request.decision?.access === "forever");
+  (["deploy.ensure_card", "service.publish"].includes(request.op) && request.decision?.access === "forever");

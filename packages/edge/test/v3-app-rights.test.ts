@@ -112,7 +112,8 @@ for (const several of [false, true])
       is("third.access");
       expect(starts(f)).toBe(false);
       await f.settle();
-      expect(onMachine(f)).toEqual([]);
+      // Only that it had the right, so that its next deploy may ask.
+      expect(onMachine(f)).toEqual(['["app.before.web"]']);
       is("second.access");
       expect(starts(f)).toBe(false);
     });
@@ -137,6 +138,40 @@ for (const several of [false, true])
       f.changed();
       expect(await review()).toBe(false);
     });
+    scenario(
+      "the review says so too when a share only gives less, or when it is one of the Room",
+      async (f) => {
+        start(f, several);
+        await yes(f, (await app(f)).askId);
+        expect(await app(f)).toMatchObject({ ok: true });
+        const review = async (wire: object): Promise<boolean> => {
+          const { revision } = await f.identity<{ revision: string }>("owner", "sharing/snapshot", {});
+          const proposal = { viewer: "owner", revision, requestId: crypto.randomUUID(), wires: [wire] };
+          const said = JSON.stringify(await f.identity("owner", "sharing/review", proposal));
+          expect(said).toContain("effects");
+          return said.includes("code starts no more on attic");
+        };
+        const own = {
+          id: "w:web:deploy:bot",
+          targetKind: "card",
+          targetId: "web",
+          who: "bot",
+          level: "control",
+          ops: null,
+          endsAt: null,
+          requirements: [],
+        };
+        expect(await review({ ...own, level: "view" })).toBe(true);
+        expect(await review({ ...own, ops: ["compose.logs"] })).toBe(true);
+        expect(await review({ ...own, requirements: [approval("owner")] })).toBe(true);
+        expect(await review({ ...own, endsAt: Date.now() + DAY })).toBe(false);
+        f.grant("garden", "bot", { id: "room" });
+        f.changed();
+        expect(await review({ ...own, level: "view" })).toBe(false);
+        expect(await f.op("owner", "wire.delete", { wireId: own.id })).toMatchObject({ ok: true });
+        expect(await review({ id: "room", delete: true })).toBe(true);
+      },
+    );
     scenario("once: one version, and then nothing stays on the machine", async (f) => {
       start(f, several);
       const { askId } = await app(f);
@@ -324,7 +359,7 @@ describe("the builds of a repository", () => {
   scenario("once: they do not start by themselves", async (f) => {
     begin(f);
     const { askId } = await deploy(f);
-    expect(await text(f, askId)).toContain("It gives no shares and starts no builds.");
+    expect(await text(f, askId)).toContain("It gives no shares, and starts no builds.");
     await f.approveOnce("owner", askId!);
     expect(await deploy(f)).toMatchObject({ ok: true });
     expect(onMachine(f)).toEqual([]);
