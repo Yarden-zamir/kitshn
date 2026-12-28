@@ -872,7 +872,7 @@ it("holds the page of a view to its own address and the websites that it names, 
   };
   // A Site that is no view keeps its answers as they are.
   expect(await policy(frame)).toBeNull();
-  const view = (config: object | null) => {
+  const view = (config: object) => {
     advance(5001);
     return change((sql) =>
       putCard(
@@ -880,8 +880,8 @@ it("holds the page of a view to its own address and the websites that it names, 
         card(id, {
           roomId: "family",
           capabilities: {
-            ...getCard(sql, id)!.capabilities,
-            view: config === null ? undefined : { version: 1, config, grantedBy: null },
+            workload: getCard(sql, id)!.capabilities.workload!.config,
+            view: config,
           } as never,
         }),
       ),
