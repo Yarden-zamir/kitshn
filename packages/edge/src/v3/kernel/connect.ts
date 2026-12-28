@@ -3233,6 +3233,7 @@ export class ConnectBridge {
             // a Job and a Pass, so it waits for Resume like any op that is no read. Each call sends its own key.
             ...sessionBase,
             opens: true,
+            ...(name === SERVICE_PUBLISH_OP && !plugin.external ? { runsAgain: true as const } : {}),
             unbound: ["key"],
             output: Schema.Unknown,
             run: async (context) => {

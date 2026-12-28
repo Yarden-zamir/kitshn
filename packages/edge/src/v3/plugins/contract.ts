@@ -379,6 +379,11 @@ interface OpBase<I extends Schema.Top> {
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
   /**
+   * Twice is the same as once: it finds what it would make, or only opens a Session, and nothing runs before somebody
+   * uses that. The receipt holds no answer, so a repeat with the same request ID passes every check again and runs.
+   */
+  readonly runsAgain?: true;
+  /**
    * It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). It asks nobody: `input`
    * is the part that people approved, or null, and `kept` names what stays as it was.
    */

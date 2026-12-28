@@ -592,6 +592,8 @@ type ReleaseTakes = (
 
 /** How long the alarm waits for the storage of one Site. */
 const SET_UP_MS = 10_000;
+/** How long a repeat of a call waits for the first one, which can still work on. */
+const REPEAT_WAIT_MS = 20_000;
 
 const STARTED = "site_releases INDEXED BY site_visible";
 const UNTIL = `state IN ('staging','activating') AND current=0
@@ -2101,7 +2103,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     return passes(() => verify(caller, row, inspectOnly));
   }
 
-  const inFlight = new Set<CardId>();
+  /** Who activates which release of a Card now, and the end of that. */
+  const inFlight = new Map<CardId, { readonly call: string; readonly end: Promise<unknown> }>();
   /** The data that the alarm sets up now. A deploy of the same app waits for it, so the older one never comes last. */
   const settingUp = new Map<CardId, Promise<unknown>>();
   return {
@@ -2382,10 +2385,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         output: Schema.Unknown,
         async run({ caller }, input) {
           await settingUp.get(input.cardId);
+          const { memberId, machineClient, signIn, login, passkey, preview, oidcRunId, oidcRunAttempt } =
+            caller;
+          const call = canonicalJson([
+            input,
+            { memberId, machineClient, signIn, login, passkey, preview, oidcRunId, oidcRunAttempt },
+          ]);
+          const first = inFlight.get(input.cardId);
+          // The same call by the same login, after its answer got lost. It then goes through every check of its own.
+          if (first?.call === call) await timeout(first.end, REPEAT_WAIT_MS).catch(() => {});
           if (inFlight.has(input.cardId))
             throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
           const task = resume(caller, input, input.manifest);
-          inFlight.add(input.cardId);
+          inFlight.set(input.cardId, { call, end: task });
           try {
             const { copying } = await task;
             return { ...report(caller, rowOf(input)), ...(copying ? { copying } : {}) };
