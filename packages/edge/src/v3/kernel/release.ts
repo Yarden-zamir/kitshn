@@ -693,6 +693,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const graph = loadGraph(sql);
     const card = graph.cards.get(id);
     if (!card) return missing();
+    if (caller.wrongRef !== undefined) throw new PluginError("refused", caller.wrongRef);
     if (
       caller.memberId === EVERYONE_MEMBER_ID ||
       (caller.preview && (!caller.oidcPr || previewLink(card)?.config["pr"] !== caller.oidcPr))

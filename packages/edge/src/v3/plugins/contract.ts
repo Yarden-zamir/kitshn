@@ -206,6 +206,10 @@ export interface PluginCaller {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** `Caller.deploysFrom` */
+  readonly deploysFrom?: readonly string[];
+  /** `Caller.wrongRef` */
+  readonly wrongRef?: string;
   /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
   readonly cause?: { readonly deliveryId: string; readonly depth: number };
   /** A subscription of a repository calls about its own card: the GitHub number of that repository (`ownRepoId`). */

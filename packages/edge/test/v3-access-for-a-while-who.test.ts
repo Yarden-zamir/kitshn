@@ -101,7 +101,7 @@ describe("a repository", () => {
           cardId: "app",
           name: "n" + oidcRef,
         }),
-      ).toMatchObject({ ok: oidcRef !== "refs/heads/topic" && oidcEvent !== "workflow_run" });
+      ).toMatchObject({ ok: oidcEvent === "push" && oidcRef === "refs/heads/main" });
   });
   scenario("a later run", async (f) => {
     f.shareAll([{ id: "shops", targetKind: "room", targetId: "garden", who: "shop", requirements: TWO }]);
@@ -117,6 +117,16 @@ describe("a repository", () => {
     const offered = await offerOf(f, askId);
     expect(offered.offer).toMatchObject({ count: 3 });
     await give(f, offered);
+    // Its card names more than `main`.
+    const trustedRefs = ["refs/heads/main", "refs/heads/master", "refs/tags/*"];
+    putCard(
+      f.sql,
+      card("shop-repo", {
+        roomId: "garden",
+        capabilities: { repo: { repo: "acme/shop", repoId: "777", trustedRefs } },
+      }),
+    );
+    f.changed();
     const from = {
       verifier: "repo",
       externalId: "acme/shop",

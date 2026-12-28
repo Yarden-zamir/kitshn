@@ -84,6 +84,7 @@ import {
   refusalSentence,
   said,
   withHostnames,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -1361,7 +1362,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (caller.preview)
             throw new PluginError(
               "refused",
-              "Deploy the main branch first to create the app card before opening previews.",
+              caller.wrongRef ??
+                "Deploy the main branch first to create the app card before opening previews.",
             );
           // Before the gate, so a retry during a pause never uses up a one-time approval.
           const refusePaused = () => {
@@ -2017,7 +2019,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     lan,
                     keeps,
                     deployer: names.member(caller.memberId),
-                    repo: repoRun !== undefined,
+                    repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
                     several: one === null,
                     service: input.driver === "service",
                     buttons: input.buttons === true,

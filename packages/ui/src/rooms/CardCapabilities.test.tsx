@@ -94,6 +94,78 @@ describe("card capabilities", () => {
     link.mockRestore();
   });
 
+  it("shows the branches and tags that deploy, also when nobody set them, and changes them", async () => {
+    const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const old = {
+      ...card,
+      capabilities: { repo: { version: 1, config: { repo: "a/b", repoId: "9" }, grantedBy: null } },
+    };
+    const { section } = renderCard("riffle-gh", {}, old);
+    expect(within(section).getByText("main")).toBeTruthy();
+    await userEvent.click(within(section).getByRole("button", { name: /^Change branches and tags/ }));
+    const box = screen.getByRole("textbox", { name: "One name on each line" });
+    expect((box as HTMLTextAreaElement).value).toBe("main");
+    await userEvent.type(box, "{Enter}not a name");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert").textContent).toContain("holds a space");
+    expect(link).not.toHaveBeenCalled();
+    await userEvent.clear(box);
+    await userEvent.type(box, "main{Enter}tag v*");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", ["refs/heads/main", "refs/tags/v*"], "9");
+    link.mockRestore();
+    cleanup();
+    // Whoever cannot change it still sees it.
+    const rooms = new Map(graph.rooms);
+    rooms.delete("kitshn" as Parameters<typeof rooms.delete>[0]);
+    const other = renderCard("riffle-gh", {}, old, { ...graph, rooms });
+    expect(within(other.section).getByText("main")).toBeTruthy();
+    expect(within(other.section).queryByRole("button", { name: /^Change branches/ })).toBeNull();
+  });
+
+  it("offers to link a card again whose link has no number, in place of a value that counts for nothing", async () => {
+    const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const config = { repo: "a/b", trustedRefs: ["refs/heads/live"] };
+    const { section } = renderCard(
+      "riffle-gh",
+      {},
+      {
+        ...card,
+        capabilities: { repo: { version: 1, config, grantedBy: null } },
+      },
+    );
+    expect(section.textContent).not.toMatch(/live|that deploy/);
+    await userEvent.click(within(section).getByRole("button", { name: "Link it again" }));
+    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", undefined, undefined);
+    link.mockRestore();
+  });
+
+  it("says when the cards of a repository differ, and what the Worker sets besides", () => {
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const config = {
+      repo: "a/b",
+      repoId: "9",
+      previewTrust: "strict",
+      trustedActors: ["bob"],
+      blockedActors: ["eve"],
+      differ: true,
+      worker: { ref: "refs/heads/live", environment: "prod" },
+    };
+    const { section } = renderCard(
+      "riffle-gh",
+      {},
+      {
+        ...card,
+        capabilities: { repo: { version: 1, config, grantedBy: null } },
+      },
+    );
+    expect(section.textContent).toContain("Previews without a question forthe owner, bob, but not eve");
+    expect(within(section).getByRole("status").textContent).toContain("Cards of this repository differ.");
+    expect(section.textContent).toContain("Set on the Worker (DEPLOY_REPOSITORIES): live, environment prod");
+  });
+
   it("starts a scheduled action without saving anything", async () => {
     const { run } = renderCard("riffle");
     await userEvent.click(screen.getByText("+ Add capability"));

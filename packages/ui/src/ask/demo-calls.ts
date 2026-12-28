@@ -144,9 +144,12 @@ const CALLS: readonly Call[] = [
       headline: null,
       lines: [
         line.decides("Workflows of this repository can deploy the app: example/shop"),
+        line.decides(
+          "If kitshn knows this repository under an older name, the settings that it has there stay.",
+        ),
         line.decides("Previews deploy without a question for: everyone who can push to the repository"),
         line.decides("Previews also deploy without a question for: dana-example, sam-example"),
-        line.decides('The app itself is deployed only from: refs/heads/main, "refs/tags/v*"'),
+        line.decides('Branches and tags that deploy: main, "tag v*"'),
       ],
       undo: "call",
       access: "forever",

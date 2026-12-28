@@ -27,6 +27,7 @@ import {
   type Place,
   type Said,
   type Shows,
+  refNames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { bundleShows } from "../../../../daemon/src/v3/driver-contracts.ts";
@@ -179,8 +180,8 @@ export interface SettledApp extends NewApp {
   /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
   readonly keeps: boolean | "already";
   readonly deployer: Said;
-  /** The deployer is a repository, so whoever can push to it decides what runs. */
-  readonly repo: boolean;
+  /** The deployer is a repository: its branches and tags that deploy. Whoever can push to them decides what runs. */
+  readonly repo: readonly string[] | null;
   readonly several: boolean;
   readonly service: boolean;
   /** Its recipe has Actions. */
@@ -245,8 +246,11 @@ export const buttonsSay = (titles: readonly string[]) =>
       : said`Its buttons run there too: ${titles}. Also buttons that later versions bring.`
     ).text,
   );
-export const pushersSay = (repo: Said, can: Said) =>
-  line.power(said`Everyone who can push to ${repo} can ${can}.`.text);
+/** `refs`: only these branches and tags count. Missing: each push counts, as for a build or a preview. */
+export const pushersSay = (repo: Said, can: Said, refs?: readonly string[]) =>
+  line.power(
+    said`Everyone who can push to ${refs ? said`${refNames(refs)} of ${repo}` : repo} can ${can}.`.text,
+  );
 export const severalSay = (deployer: Said) =>
   line.power(said`After this, ${deployer} deploys this app without asking any of you.`.text);
 
@@ -280,10 +284,11 @@ function keepsLines(
       said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`
         .text,
     ),
-    ...(repo ? [pushersSay(deployer, said`do all of this`)] : []),
+    ...(repo ? [pushersSay(deployer, said`do all of this`, repo)] : []),
     ...(several ? [severalSay(deployer)] : []),
     ...(service ? [runsSay(repo ? deployer : null, names.card(placeId)), buttonsSay(commands)] : []),
     ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
+    ...(repo && builds ? [pushersSay(deployer, said`change what its builds run`)] : []),
     ...(builds && builds.left.length > 0
       ? [
           line.power(

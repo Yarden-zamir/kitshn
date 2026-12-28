@@ -39,6 +39,7 @@ import {
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { DeployRefs } from "./DeployRefs.tsx";
 import { CapabilityPicker, type Setup } from "./CapabilityPicker.tsx";
 import { NOT_HERE } from "./placement.ts";
 import type { RoomsSource } from "./source.ts";
@@ -365,6 +366,7 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                     {reason && <p className="capability-sum">{reason}</p>}
                   </>
                 )}
+                {key === "repo" && <DeployRefs {...props} />}
                 {key === "place" && machine && (
                   <div className="capability-head">
                     <span className="muted">Ingress</span>
