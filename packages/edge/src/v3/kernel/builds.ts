@@ -14,7 +14,6 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
-  type Said,
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { readAllNeed } from "../plugins/stores.ts";

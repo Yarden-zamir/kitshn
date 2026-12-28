@@ -213,7 +213,7 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         ]
       : [
           ...(app.keeps ? keepsLines(app, names) : []),
-          (app.keeps ? line.detail : line.change)(
+          line.change(
             `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again${app.builds ? ", and builds do not start by themselves" : ""}.`,
           ),
         ]),

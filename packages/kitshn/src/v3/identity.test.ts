@@ -707,7 +707,9 @@ it("says that another approver left out the shares, and then no access", async (
     }),
   );
   expect(await f.run(["requests", "read", "req"])).toBe(0);
-  expect(f.out.join("\n")).toContain("Ann leaves out the shares, so the app comes without them");
+  expect(f.out.join("\n")).toContain(
+    "Ann approved this once: one deploy goes live and no share comes from it",
+  );
   expect(f.out.join("\n")).not.toContain("Access forever");
 });
 it("keeps text of the caller apart from the words of kitshn", async () => {

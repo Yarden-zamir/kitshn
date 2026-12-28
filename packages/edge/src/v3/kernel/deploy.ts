@@ -1993,7 +1993,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
               const bare = combined.once(gated.id);
-              if (bare) skipped.push("the shares: an approver left them out");
+              if (bare && made.wires.length > 0) skipped.push("the shares: an approver approved this once");
               return create(
                 graph,
                 {

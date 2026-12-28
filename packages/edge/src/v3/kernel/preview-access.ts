@@ -127,7 +127,7 @@ export const previewSays = (repo: string | null, branch: string | null | undefin
   line.change(
     "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
   ),
-  line.detail("Approve once: only this push goes live. The next one asks again."),
+  line.change("Approve once: only this push goes live. The next one asks again."),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
 const PREVIEW_PART = "preview";

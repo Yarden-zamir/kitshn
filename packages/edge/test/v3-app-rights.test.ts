@@ -191,12 +191,12 @@ describe("the builds of a repository", () => {
       expect(await f.op("owner", "values.set", key)).toMatchObject({ ok: true });
       const { id } = f.sql.exec<{ id: string }>(ID).one();
       f.awake.add("attic");
-      const tag = (n: number) =>
+      const tag = (n: number, repo = "acme/shop") =>
         f.hears({
           id: `t${n}`,
           type: "github.tagged",
           subject: id,
-          data: { repo: "acme/shop", repoId: "777", cardId: id, tag: `v${n}`, sha: "d".repeat(40) },
+          data: { repo, repoId: "777", cardId: id, tag: `v${n}`, sha: "d".repeat(40) },
         });
       const attic = { verifier: "place", externalId: "attic" };
       const claim = async () =>
@@ -217,6 +217,12 @@ describe("the builds of a repository", () => {
           : real.call(this, caller, name, input);
       });
       expect(await read()).toMatchObject({ ok: true, data: { secrets: { KEY: "of-the-vault" } } });
+      // Somebody gave the repository away. Its number stays, and its new owner has no yes of anybody.
+      tag(3, "other/shop");
+      expect(await claim()).toBeNull();
+      expect(f.sql.exec("SELECT error FROM deliveries WHERE event_id='t3'").one().error).toContain(
+        "has another owner on GitHub now: other/shop",
+      );
       await f.op("owner", "wire.delete", { wireId: `w:${id}:deploy:shop` });
       expect((await read()).ok).toBe(false);
       tag(2);

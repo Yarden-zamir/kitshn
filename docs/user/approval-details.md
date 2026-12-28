@@ -47,7 +47,20 @@ A new key in a store, or another version of the app, asks again. A new value of 
 
 A deploy can finish within a day without asking again. A newer deploy of the same app ends the older request. Somebody can share the app in the meantime: that does not stop a deploy that started.
 
-**A new app** asks twice, once in its life: first for the app, then for its files. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. If the share asks one person or one group, one yes must cover everything: kitshn asks those of them who can give all of it, or else one owner, and whoever asks reads only "an owner". The deployer gets no share of the new app, so each later deploy asks again, unless they control the Room without approvals. A Room that does not exist is not made. If the recipe suggests shares, one approver who presses **Make it, without the shares** is enough: then the app gets none of them, and you can share it later.
+**A new app** asks once. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. If the share asks one person or one group, one yes must cover everything: kitshn asks those of them who can give all of it, or else one owner, and whoever asks reads only "an owner". A Room that does not exist is not made. There are two ways to say yes:
+
+- **Approve** gives whoever deploys control of this one app, for good. They deploy new versions, run commands in it, read its keys, share it and remove it without asking, also where several people approved. The page names it if the code also runs on a machine: each new version of a service, and the builds of the repository. It then runs as the user of kitshn there, and the builds get all keys of the cards that the page names. None of this covers another app, another machine or any other command there.
+- **Approve once** makes the app and lets one deploy of it go live, within a day. No share comes from it, also none that the recipe suggests. The next deploy asks again, and builds do not start by themselves.
+
+If several people approve, one **Approve once** is enough to make it once. **Approve** shows only if each of them could share the app like this. To take it back, open the app, choose **Who has access** and remove the deployer. That also ends the right of a service and of builds on their machines, and the keys of the builds. What runs already goes on until somebody stops it.
+
+If kitshn knows the needs of the builds only later, for example from an older command line, it asks for them on a page of their own. If the repository gets another name on GitHub, its next deploy asks again, because kitshn knows who deploys by the name and the number together. If it gets another owner, its builds stop too.
+
+**A preview of a pull request** asks once for the pull request. **Approve** covers its later pushes too, until its preview goes. Everyone who can push to the repository can then change what runs there, so the page says which repository and branch it is. **Approve once** covers only this push. Another pull request asks for itself, and a stranger's fork still starts nothing. The approval also ends with a Pause, when combined approvals go off, and when the repository loses its share of the app. If you want other terms, use a share of the app for the repository, limited to the operation `deploy.preview_ensure`:
+
+- **Ask at each push:** keep the share that asks, and choose **Approve once** each time.
+- **Not for a while:** give the repository that operation without an approver, with an end. When the same request came three times in a week, its page offers this as **Give access for a while…**.
+- **Never ask:** the same without an end.
 
 **A page that you drop on the map** asks once, for the page and its first files. Other files ask again. A page that has no files after a day goes away again. If you ask for an address that only an approver may give, it stays reserved for this page.
 

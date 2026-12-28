@@ -85,7 +85,7 @@ import { sampleSql } from "../db/cost.ts";
 import { NEWEST_FIRST, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { buildRuns } from "./app-rights.ts";
+import { appOfBuild, buildRuns } from "./app-rights.ts";
 import { planOf } from "./cloudflare-plan.ts";
 import {
   commitOf,
@@ -324,7 +324,21 @@ function rowProblem(
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
-    : privateProblem(graph, sub.owner, event, now, approved);
+    : (ownerProblem(graph, sub, repo) ?? privateProblem(graph, sub.owner, event, now, approved));
+}
+
+/**
+ * Whoever said yes to the builds of a repository said it to its owner on GitHub. The number of a repository stays when
+ * somebody gives it away, and its new owner decides what the code is.
+ */
+function ownerProblem(graph: Graph, { owner, spec }: Subscription, repo: unknown): string | null {
+  const member = graph.members.get(owner);
+  if (typeof repo !== "string" || member?.kind !== "leaf" || appOfBuild(graph, owner, spec) === null)
+    return null;
+  const [was, is] = [member.externalId, repo].map((name) => name.split("/")[0]!.toLowerCase());
+  return was === is
+    ? null
+    : `${member.externalId} has another owner on GitHub now: ${repo}. Its builds stop until somebody approves them again.`;
 }
 
 /** The end of a build without its commit, for a subscriber who may not see the commits of the app (`events/unlinked-app`). */

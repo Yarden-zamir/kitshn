@@ -5,7 +5,7 @@ import {
   DATA_WORDS,
   endsIn,
   lastsAnHour,
-  leftOutShares,
+  saidOnce,
   localTimeZone,
   lookMs,
   programName,
@@ -258,7 +258,7 @@ function Review(props: RequestPromptProps) {
       : {}),
   };
   const bare = request.rows.find((row) => row.without === "shares");
-  const leftOut = leftOutShares(request, ended !== null);
+  const leftOut = saidOnce(request, ended !== null);
   // kitshn leaves it out for a caller who may not see all of the request. It warns only those who decide.
   const access =
     props.onTakeBack && decision.access === null
@@ -279,6 +279,8 @@ function Review(props: RequestPromptProps) {
   const stands = hasRows(decision)
     ? decision.things!.some(({ group }) => group === "runs")
     : differsOf(decision).lines.length > 0;
+  /** A yes can last, or be for once. Once one approver said once, it is that for everybody. */
+  const lasts = canSayOnce(request) && !bare;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -375,7 +377,7 @@ function Review(props: RequestPromptProps) {
           ? []
           : [
               {
-                title: "Without the shares",
+                title: "Only once",
                 icon: "lock" as const,
                 tone: "plain" as const,
                 lines: [plain(leftOut)],
@@ -497,7 +499,7 @@ function Review(props: RequestPromptProps) {
       actions={rows.flatMap((row) => [
         ...row.choices.map((action) => ({
           label:
-            action === "approve" && stands
+            action === "approve" && (stands || lasts)
               ? "Approve"
               : action === "approve" && minutes !== null
                 ? `Approve for ${time}`
@@ -507,10 +509,10 @@ function Review(props: RequestPromptProps) {
           disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
-        ...(row.choices.includes("approve") && canSayOnce(request) && !bare
+        ...(row.choices.includes("approve") && lasts
           ? [
               {
-                label: "Make it, without the shares",
+                label: labels.approve,
                 needsReading: true,
                 disabled: disowning,
                 run: () =>
