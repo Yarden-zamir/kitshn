@@ -84,7 +84,7 @@ const OWN_TEXT: ReadonlySet<string> = new Set([
 ]);
 const SHORT_TEXT: Readonly<Record<string, string>> = {
   machine_offline: "Offline",
-  machine_disk: "Its disk is nearly full",
+  machine_disk: "Disk nearly full",
   app_drift: "Runs with old settings",
   wire_expiring: "A share ends soon",
   wire_public: "Strangers can do more than look",

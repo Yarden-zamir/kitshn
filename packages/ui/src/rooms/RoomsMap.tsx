@@ -6,11 +6,8 @@ import {
   cardTarget,
   roomTarget,
   targetKey,
-  type AskId,
   type Card,
   type CardId,
-  type Graph,
-  type KernelCall,
   type Level,
   type MemberId,
   type Room,
@@ -19,7 +16,6 @@ import {
   isMachineCard,
   type ViewProps,
 } from "@kitshn/core/client";
-import type { MovingRequest } from "../ask/use-identity.ts";
 import {
   useCallback,
   useEffect,
@@ -29,9 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
-  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -42,19 +36,14 @@ import { useLater } from "../lib/hooks.ts";
 import { readUiPrefs, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
-import { Dialog } from "../primitives/Dialog.tsx";
-import { Field } from "../primitives/Field.tsx";
 import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
-import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
+import { Menu, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { kernelCall, newWireCall } from "./apply.ts";
+import { newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
-import { AppDeleteDialog } from "./AppOps.tsx";
 import { useEnvAnswers, useEnvRound } from "./use-env-checks.ts";
-import type { StoresSource } from "../viewers/stores.ts";
 import {
   BASE_LENS_IDS,
   baseLens,
@@ -101,7 +90,6 @@ import {
 } from "../map-views/frame.tsx";
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
-import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { lodStep, lodText, lodWords, phoneOverviewBelow, resolveLiveZoom } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
@@ -113,12 +101,10 @@ import {
   type BodyDriver,
   type Pose,
 } from "./physics.ts";
-import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
 import { gateOptionsOf, folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
-import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
   CELL_W,
@@ -126,7 +112,6 @@ import {
   HEAD,
   MAX_COLS,
   MIN_COLS,
-  MOBILE_BREAKPOINT,
   PAD,
   cellOrigin,
   clampView,
@@ -157,7 +142,6 @@ import {
 import {
   DEFAULT_WINDOW,
   PRIVATE_ROOM_ID,
-  cardDeleteBlock,
   foldersOf,
   directPublicTargetKeys,
   lanDoors,
@@ -173,7 +157,6 @@ import {
   reachedRooms,
   roomInHighlight,
   savedSpan,
-  searchReach,
   sumWires,
   type GhostNeed,
   type GridItem,
@@ -182,13 +165,9 @@ import {
 } from "./model.ts";
 import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
-import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace, cardTitle } from "./face.ts";
-import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
-import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, undoable, type MoveOptions, type useRooms } from "./store.ts";
-import type { NewShare } from "./WireEditor.tsx";
+import { undoable } from "./store.ts";
 import {
   accessPending,
   markText,
@@ -198,26 +177,9 @@ import {
   type PendingMark,
 } from "./pending-actions.ts";
 import { PendingActionLayer, flowLinks, pendingActionPlan } from "./PendingActions.tsx";
-import {
-  FlightMoveLayer,
-  PendingMoveDialog,
-  PendingMoveLayer,
-  answerMove as answerMoveAsk,
-  placeMoves,
-} from "./PendingMoves.tsx";
-import {
-  flightMoves,
-  ghostCounts,
-  pendingMoves,
-  subjectName,
-  type FlightMove,
-  type PendingMove,
-  requestedMoves,
-} from "./pending-moves.ts";
-import type { AskAnswer, AskView } from "../ask/model.ts";
+import { FlightMoveLayer, PendingMoveLayer, placeMoves } from "./PendingMoves.tsx";
+import { flightMoves, ghostCounts, type FlightMove, type PendingMove } from "./pending-moves.ts";
 import { alertsOf, healthOf } from "./health.ts";
-import type { AskSource } from "../ask/source.ts";
-import { useHold } from "../lib/reload.ts";
 
 type Point = { readonly x: number; readonly y: number };
 interface Press {
@@ -384,7 +346,6 @@ type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_MOVES: readonly PendingMove[] = [];
-const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */

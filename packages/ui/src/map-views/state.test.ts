@@ -13,7 +13,6 @@ const drawn = async (
 ) => {
   const snapshot = await demoRoomsSource({ latencyMs: 0, live: false }).load();
   const graph = buildGraph(snapshot.graph);
-  if ("message" in graph) throw new Error(graph.message);
   const none = new Map<never, never>();
   return roomsAndCards({
     graph,

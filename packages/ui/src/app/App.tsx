@@ -128,7 +128,7 @@ import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { gateOptionsOf, asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
-import { RoomsMap, type Arranged, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
+import type { Arranged, RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -427,7 +427,13 @@ export function App({
   const [picked, setSelection] = useState<ReadonlySet<CardId>>(() => new Set(left.cards));
   const [newRoom, setNewRoom] = useState(false);
   /** The open dialog of `+` that makes a card: from a page, from an app, or from a preset. */
-  const [starting, setStarting] = useState<Start | "card" | { readonly cardIn: RoomId } | null>(null);
+  const [starting, setStarting] = useState<Start | "card" | null>(null);
+  /** The Room whose menu asked for a new card. null: the dialog proposes one. */
+  const [newCardIn, setNewCardIn] = useState<RoomId | null>(null);
+  const startCard = (roomId: RoomId | null) => {
+    setNewCardIn(roomId);
+    setStarting("card");
+  };
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
   /** `new`, or the machine that connects again. */
   const [joining, setJoining] = useState<"new" | CardId | null>(null);
@@ -1232,7 +1238,7 @@ export function App({
       label: "Something else",
       icon: "plus",
       keywords: "new add card secret value vault store proxy file",
-      run: () => setStarting("card"),
+      run: () => startCard(null),
     },
   ] as const satisfies readonly {
     id: string;
@@ -1671,7 +1677,7 @@ export function App({
                 onNewRoom={() => setNewRoom(true)}
                 checkMany={source.stores.checkMany}
                 issues={issues}
-                onNewCard={(roomId) => setStarting(roomId === null ? "card" : { cardIn: roomId })}
+                onNewCard={startCard}
                 onClearSearch={() => setSearch("")}
                 onOpenHistory={openHistory}
                 onInspectMember={inspectMember}
@@ -1968,29 +1974,27 @@ export function App({
             onClose={() => setStarting(null)}
           />
         )}
-        {ready &&
-          snapshot &&
-          (starting === "card" || (starting !== null && typeof starting === "object")) && (
-            <NewCardDialog
-              inRoom={typeof starting === "object" ? starting.cardIn : null}
-              graph={ready}
-              snapshot={snapshot}
-              now={now}
-              run={store.run}
-              onCreated={(cardId, roomId) => {
-                focusRoom(roomId);
-                openCardPanel(cardId);
-              }}
-              onPick={(file, roomId, title, onError) =>
-                dropOn(
-                  roomId,
-                  { looseFiles: [file], entries: [], plain: "", uriList: "" },
-                  { heading: "New Card", title, onError },
-                )
-              }
-              onClose={() => setStarting(null)}
-            />
-          )}
+        {ready && snapshot && starting === "card" && (
+          <NewCardDialog
+            inRoom={newCardIn}
+            graph={ready}
+            snapshot={snapshot}
+            now={now}
+            run={store.run}
+            onCreated={(cardId, roomId) => {
+              focusRoom(roomId);
+              openCardPanel(cardId);
+            }}
+            onPick={(file, roomId, title, onError) =>
+              dropOn(
+                roomId,
+                { looseFiles: [file], entries: [], plain: "", uriList: "" },
+                { heading: "New Card", title, onError },
+              )
+            }
+            onClose={() => setStarting(null)}
+          />
+        )}
         {ready && snapshot && joining && (
           <JoinDialog
             again={joining === "new" ? undefined : ready.cards.get(joining)}

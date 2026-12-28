@@ -14,8 +14,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const renderApp = async () => {
-  const source = demoRoomsSource({ latencyMs: 0, live: false });
+const renderApp = async ({ moves = false } = {}) => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false, moves });
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   await room("Games");
@@ -63,12 +63,13 @@ describe("what a card says", () => {
   });
 
   it("shows a waiting move where the card is and where it goes, with the request behind both", async () => {
-    await renderApp();
-    const games = within(await room("Games"));
-    expect(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }).textContent).toContain(
-      "Sites",
-    );
-    await userEvent.click(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }));
+    await renderApp({ moves: true });
+    const request = /^Moves to Sites.*: open the request$/;
+    // The requests of the viewer load after the Rooms.
+    const sticker = await within(await room("Games")).findByRole("button", { name: request });
+    expect(sticker.textContent).toContain("Sites");
+    expect(await within(await room("Sites")).findByRole("button", { name: request })).toBeTruthy();
+    await userEvent.click(sticker);
     expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
   });
 });
@@ -100,7 +101,60 @@ describe("Rooms", () => {
   });
 });
 
+/** What the frame hands on from the page. Both views go through it, so a path that gets lost there is lost in both. */
+describe.each(["map", "list"])("the frame around the view %s", (view) => {
+  const menu = async (item: string, id = "minecraft") => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: view, knowsViews: true }));
+    const { call } = await renderApp();
+    fireEvent.contextMenu(document.querySelector(`.map-host [data-card="${id}"]`)!, {
+      clientX: 5,
+      clientY: 5,
+    });
+    await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+    return { call };
+  };
+
+  it("opens the wizard for somebody new from the access of a card", async () => {
+    await menu("Access Matrix");
+    const matrix = within(await screen.findByRole("dialog", { name: "Access for minecraft" }));
+    await userEvent.click(matrix.getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.click(await screen.findByRole("button", { name: "+ Someone new…" }));
+    expect(await screen.findByRole("dialog", { name: /^Add someone/ })).toBeTruthy();
+  });
+
+  it("opens the history of a card", async () => {
+    await menu("View history");
+    expect(await screen.findByRole("dialog", { name: "History" })).toBeTruthy();
+  });
+
+  it("opens the icons of a card", async () => {
+    await menu("Change icon…");
+    expect(await screen.findByRole("dialog", { name: "Card icon" })).toBeTruthy();
+  });
+
+  it("deletes a card", async () => {
+    const { call } = await menu("Delete card");
+    await waitFor(() => expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" }));
+  });
+
+  it("asks before it deletes a card whose app still runs", async () => {
+    const { call } = await menu("Delete card", "riffle");
+    expect(await screen.findByRole("dialog", { name: /riffle/ })).toBeTruthy();
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.delete");
+  });
+});
+
 describe("cards", () => {
+  it("start in the Room whose menu asks for one, in one dialog", async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Games actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New card here" }));
+    const dialogs = await screen.findAllByRole("dialog");
+    expect(dialogs).toHaveLength(1);
+    const where = within(dialogs[0]!).getByRole("group", { name: "Room" });
+    expect(within(where).getByRole("button", { name: "Games" })).toBeTruthy();
+  });
+
   it("open with a press, and get the focus back when their panel closes", async () => {
     await renderApp();
     await userEvent.click(row("minecraft"));
