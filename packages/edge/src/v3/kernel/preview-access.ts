@@ -20,7 +20,7 @@ import {
   type Said,
 } from "@kitshn/core";
 import { appRight } from "./app-rights.ts";
-import { computerOf } from "./same-computer.ts";
+import { clientOf } from "./machine-client.ts";
 import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
@@ -128,8 +128,8 @@ export const approvedNote = (
       };
 const computerNote = (graph: Graph, app: CardId): Pick<Note, "approvedOn"> => {
   const { placeId } = graph.cards.get(app) ?? {};
-  const computer = placeId ? computerOf(graph, placeId as CardId) : undefined;
-  return computer === undefined ? {} : { approvedOn: computer.client };
+  const client = placeId ? clientOf(graph, placeId as CardId) : undefined;
+  return client === undefined ? {} : { approvedOn: client };
 };
 /** Whether another computer took over that machine since. */
 const elsewhere = (graph: Graph, { approvedOn }: { readonly [field: string]: unknown }, app: CardId) =>

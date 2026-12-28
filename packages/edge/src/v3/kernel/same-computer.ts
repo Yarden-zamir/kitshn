@@ -5,14 +5,14 @@ import { lastsAnHour, machinePlace, type CardId, type Graph, type MemberId } fro
 import * as store from "../db/store.ts";
 import { endOf } from "./ask-state.ts";
 import { decodeSpec, encodeSpec, type AskSpec } from "./asks.ts";
-import { placeMachines } from "./connect.ts";
+import { clientOf } from "./machine-client.ts";
 import { cardTitle } from "./graph.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { isPress } from "./run-restarts.ts";
 
 /** The computer that is this machine now, for a request. undefined: none is, as after Cut off. */
 export function computerOf(graph: Graph, placeId: CardId): AskSpec["computer"] {
-  const client = placeMachines(graph).get(placeId)?.clientId;
+  const client = clientOf(graph, placeId);
   return client === undefined ? undefined : { placeId, client };
 }
 /** The same for what opens for an hour, on the machine of its card. A command names its machine itself. */

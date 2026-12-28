@@ -14,7 +14,7 @@ import {
 import { deleteWire, identityEnabled, type Wire } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { ownRepoId } from "./placement.ts";
-import { computerOf } from "./same-computer.ts";
+import { clientOf } from "./machine-client.ts";
 
 const RUN = "app.run.";
 const KEYS = "app.keys.";
@@ -23,7 +23,7 @@ const KEYS = "app.keys.";
  * takes over the card gets none of it (`same-computer.ts`).
  */
 const runOp = (graph: Graph, on: CardId, app: CardId) => {
-  const client = computerOf(graph, on)?.client;
+  const client = clientOf(graph, on);
   // A dot would start another part of the operation.
   return RUN + app + (client === undefined ? "" : AT + client.replaceAll(".", "_"));
 };
