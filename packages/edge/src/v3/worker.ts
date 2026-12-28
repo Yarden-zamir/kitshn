@@ -853,7 +853,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
     else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);
-      if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
+      if (emails.length > 0) {
+        seedOwners(this.ctx.storage, emails, Date.now());
+        this.firstOwner = true;
+      }
     }
   }
 }

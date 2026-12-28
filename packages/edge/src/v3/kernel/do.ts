@@ -59,7 +59,7 @@ import {
   type IdentitySwitchSource,
   identitySwitchedOn,
 } from "./identity-switch.ts";
-import { moveByItself, moveDue } from "./identity-move.ts";
+import { moveAtOnce, moveByItself } from "./identity-move.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -6138,6 +6138,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Only ordinary requests may bootstrap a fresh installation. */
+  /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
+  protected firstOwner = false;
+  private freshOwner(): void {
+    if (!this.firstOwner) return;
+    this.firstOwner = false;
+    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
+    this.planInBackground(null);
+  }
   protected bootstrap(_request: Request): Promise<void> | undefined {
     return undefined;
   }
@@ -6602,6 +6610,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (seed) {
         await seed;
         this.startPages();
+        this.freshOwner();
       }
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
@@ -8412,7 +8421,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       time === null || time > now ? time : time > served ? now : late;
     const times = [
       next(switchDue),
-      next(moveDue(sql)),
       syncPending ? (due ?? late) : null,
       next(promptDue),
       next(sessionDue),

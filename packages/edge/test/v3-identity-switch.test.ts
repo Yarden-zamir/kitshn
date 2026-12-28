@@ -1,5 +1,5 @@
 import { Copies } from "../src/v3/kernel/copies.ts";
-import { moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import { moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState } from "../src/v3/kernel/identity-switch.ts";
 import { copiedRows } from "./copy.ts";
 import {
@@ -2322,4 +2322,17 @@ describe("kitshn moves over by itself", () => {
     await alarm(f, DAY);
     expect(await state(f)).toBe("starting");
   });
+  scenario(
+    "a new kitshn starts at once, without a copy, and tries again the next day if it cannot",
+    async (f) => {
+      const kept = copies();
+      moveAtOnce(f.sql, Date.now());
+      f.live.session = "24h";
+      await alarm(f);
+      expect([await state(f), waits(f)]).toEqual(["off", expect.any(String)]);
+      f.live.session = "10m";
+      await alarm(f, DAY);
+      expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 0]);
+    },
+  );
 });

@@ -35,7 +35,7 @@ import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/con
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
-import { moveNever } from "./identity-move.ts";
+import { dueOfMove, moveNever } from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
@@ -72,10 +72,10 @@ export function switchedOnAt(sql: SqlStorage): number {
   return (now.state === "on" && now.since) || Number.MAX_SAFE_INTEGER;
 }
 
-/** When a started activation can complete, for the alarm. */
+/** When a started activation can complete, or the next step of the move is due, for the alarm. */
 export function identitySwitchDue(sql: SqlStorage): number | null {
   const now = stored(sql);
-  return now.state === "starting" ? now.readyAt : null;
+  return now.state === "starting" ? now.readyAt : now.state === "off" ? dueOfMove(sql) : null;
 }
 
 const BLOCKER_CODES = [

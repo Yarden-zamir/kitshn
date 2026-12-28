@@ -3,7 +3,8 @@
 // turns them on again.
 //
 //   first alarm ──a day──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
-//                            └── something is missing: the next day again, and it says what
+//   new kitshn ───────────▶   │
+//                             └── something is missing: the next day again, and it says what
 import { isRecord, type MemberId } from "@kitshn/core";
 import { getMeta, putMeta } from "../db/store.ts";
 import {
@@ -22,9 +23,11 @@ const SILENT_MS = 2 * MOVE_DAY_MS;
 const BY = "kitshn" as MemberId;
 
 type Missing = { readonly code: Blocker["code"] | "copy"; readonly message: string; readonly since: number };
-type Move = { readonly due: number; readonly missing?: Missing } | { readonly never: true };
+type Move =
+  /** `fresh`: a new kitshn, which has nothing to lose yet, so it needs no copy. */
+  { readonly due: number; readonly missing?: Missing; readonly fresh?: true } | { readonly never: true };
 
-/** null: it never ran here, or this version cannot read it. Then the day begins again. */
+/** null: this version runs here for the first time, or cannot read it. Then the next alarm begins the day, whatever it came for. */
 function read(sql: SqlStorage): Move | null {
   try {
     const value: unknown = JSON.parse(getMeta(sql, MOVE_KEY) ?? "null");
@@ -40,11 +43,16 @@ const write = (sql: SqlStorage, move: Move) => putMeta(sql, MOVE_KEY, JSON.strin
 /** Somebody turned them off, so kitshn does not turn them on again. Runs in the transaction of that. */
 export const moveNever = (sql: SqlStorage) => write(sql, { never: true });
 
-/** When the next step is due, for the alarm. null: there is none. */
-export function moveDue(sql: SqlStorage): number | null {
-  if (identitySwitchState(sql) !== "off") return null;
+/** A new kitshn got its first owner, so it does not wait a day. */
+export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: now, fresh: true });
+
+/** When the next step is due. null: there is none. */
+export const moveDue = (sql: SqlStorage): number | null =>
+  identitySwitchState(sql) === "off" ? dueOfMove(sql) : null;
+/** The same while combined approvals are off. */
+export function dueOfMove(sql: SqlStorage): number | null {
   const move = read(sql);
-  return move === null ? 0 : "never" in move ? null : move.due;
+  return move === null || "never" in move ? null : move.due;
 }
 
 /** What an owner can do so that kitshn moves, or null. */
@@ -61,26 +69,32 @@ export async function moveByItself(
   now: number,
 ): Promise<void> {
   const { sql } = source.storage;
-  const due = moveDue(sql);
-  if (due === null || due > now) return;
+  if (identitySwitchState(sql) !== "off") return;
   const before = read(sql);
   if (before === null) return write(sql, { due: now + MOVE_DAY_MS });
-  const had = "missing" in before ? before.missing : undefined;
+  if ("never" in before || before.due > now) return;
+  const { due } = before;
+  const { missing: had, fresh } = before;
+  const kept = fresh ? { fresh } : {};
   const wait = (code: Missing["code"], message: string, ms = MOVE_DAY_MS) =>
     // Somebody can turn it on, or off for good, while Cloudflare or the storage answers.
     moveDue(sql) === due &&
-    write(sql, { due: now + ms, missing: { code, message, since: had?.code === code ? had.since : now } });
+    write(sql, {
+      ...kept,
+      due: now + ms,
+      missing: { code, message, since: had?.code === code ? had.since : now },
+    });
 
   const [stops] = moveBlockers(source, now, await source.passkeyPolicy());
   // A Pause ends soon, and says enough about itself.
   if (stops?.code === "paused") {
-    if (moveDue(sql) === due) write(sql, { due: now + HOUR, ...(had && { missing: had }) });
+    if (moveDue(sql) === due) write(sql, { ...kept, due: now + HOUR, ...(had && { missing: had }) });
     return;
   }
   if (stops)
     return void wait(stops.code, stops.message, stops.code === "passkey-policy-unknown" ? HOUR : MOVE_DAY_MS);
   try {
-    await source.copy();
+    if (!fresh) await source.copy();
   } catch (error) {
     console.error("v3 no copy before the move to combined approvals", error);
     return void wait("copy", "kitshn could not keep a copy of itself. Look at Settings, Copies.");
@@ -89,7 +103,7 @@ export async function moveByItself(
   const began = source.storage.transactionSync(() => {
     if (moveDue(sql) !== due) return false;
     // A start that ends without success tries again the next day.
-    write(sql, { due: now + MOVE_DAY_MS });
+    write(sql, { ...kept, due: now + MOVE_DAY_MS });
     return startNow(source, BY, policy, null);
   });
   if (began) await source.changed();
