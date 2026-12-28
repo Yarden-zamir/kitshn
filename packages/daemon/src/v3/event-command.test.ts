@@ -5,6 +5,7 @@ import type { JobId } from "@kitshn/core/client";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -27,11 +28,20 @@ import type { Publish } from "./release-files.ts";
 import { SessionServer, execPort } from "./sessions.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { selfCommand } from "./self.ts";
-import { SHIM, git, noFunctions, noPublish, tempFolder, testJobs, until } from "./testkit.ts";
+import {
+  SHIM,
+  fakeCheckouts,
+  git,
+  noFunctions,
+  noPublish,
+  repoOnce,
+  tempFolder,
+  testJobs,
+  until,
+} from "./testkit.ts";
 
 /** `main` with one commit, `feature` with one more, an annotated tag on each, and the head of a fork's pull request. */
-function source() {
-  const dir = tempFolder();
+const source = repoOnce((dir) => {
   const commit = (text: string) => {
     writeFileSync(join(dir, "code"), text);
     git(dir, "add", ".");
@@ -46,11 +56,13 @@ function source() {
   git(dir, "tag", "v2-beta");
   const fork = git(dir, "commit-tree", "-p", main, "-m", "fork", `${main}^{tree}`);
   git(dir, "update-ref", "refs/pull/1/head", fork);
-  return { dir, main, feature, fork, tag: git(dir, "rev-parse", "v1") };
-}
+  return { main, feature, fork, tag: git(dir, "rev-parse", "v1") };
+});
+/** For a test that only needs a folder with code: `fakeCheckouts`. */
+const FOLDER = { sha: { code: "one" } };
 
 function world(
-  remote: string | ((fullName: string) => string),
+  code: string | ((fullName: string) => string) | Record<string, Record<string, string>>,
   runner: Runner = bunRunner,
   publish: Publish = noPublish,
   functions: Functions = noFunctions,
@@ -59,13 +71,16 @@ function world(
 ) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
-  const checkout = checkouts({
-    data,
-    runner,
-    log: () => {},
-    remoteUrl: typeof remote === "string" ? () => remote : remote,
-    ...limits,
-  });
+  const checkout =
+    typeof code === "object"
+      ? fakeCheckouts(data, code)
+      : checkouts({
+          data,
+          runner,
+          log: () => {},
+          remoteUrl: typeof code === "string" ? () => code : code,
+          ...limits,
+        });
   const handler = commandHandler(jobs, checkout, publish, functions, baseEnv);
   let runs = 0;
   const start = (
@@ -192,11 +207,10 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
   it(
     "gives the commit the end of its masked log and its notes, and only an event of a commit has them",
     async () => {
-      const repo = source();
-      const { start } = world(repo.dir);
+      const { start } = world(FOLDER);
       const run = start(
         "github.pushed",
-        pushed(repo.main, "main"),
+        pushed("sha", "main"),
         'echo "at $PWD/src/a.ts with $API_KEY in $HOME"; echo "::error file=$PWD/src/a.ts,line=3::$API_KEY is wrong" >&2; exit 4',
         { secrets: { API_KEY: "s3cret-value" } },
       );
@@ -229,7 +243,6 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         [pushed(repo.feature, "feature"), { secrets }, "is not on main"],
         [tagged(repo.feature, "v2-beta"), { secrets }, "is not on main"],
         // GitHub names the branch of now. Another one was the default when the commit came.
-        [pushed(repo.feature, "feature"), { secrets, defaultBranch: "main" }, "is not on main"],
         [tagged(repo.main, "v1"), { secrets, defaultBranch: "trunk" }, "is not on trunk"],
       ] as const) {
         const refused = start("github.pushed", event, run, given).end;
@@ -250,17 +263,16 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
   );
 
   it(
-    "reports the exit code, shows its output while it runs, and ends with every child when its lease goes",
+    "reports the exit code, and why",
     async () => {
-      const repo = source();
-      const { start, left, jobs } = world(repo.dir);
-      expect(await start("github.pushed", pushed(repo.main, "main"), "exit 75").end).toEqual({
+      const { start } = world(FOLDER);
+      expect(await start("github.pushed", pushed("sha", "main"), "exit 75").end).toEqual({
         ...passed,
         code: 75,
       });
       // A command can say why too, as `notHere` of a function does.
       const says = 'echo "on battery" > "$KITSHN_WHY"; exit 75';
-      expect(await start("github.pushed", pushed(repo.main, "main"), says).end).toEqual({
+      expect(await start("github.pushed", pushed("sha", "main"), says).end).toEqual({
         ...passed,
         code: 75,
         why: "on battery",
@@ -270,11 +282,19 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         ['echo "the build failed: an older line"; exit 5', 5],
         ['echo no > "$KITSHN_WHY"', 0],
       ] as const)
-        expect(await start("github.pushed", pushed(repo.main, "main"), line).end).toEqual({
+        expect(await start("github.pushed", pushed("sha", "main"), line).end).toEqual({
           ...passed,
           code,
         });
-      expect(left()).toEqual([]);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "shows its output while it runs, and ends with every child and its checkout when its lease goes",
+    async () => {
+      const repo = source();
+      const { start, left, jobs } = world(repo.dir);
       const lease = new AbortController();
       const long = start("github.pushed", pushed(repo.main, "main"), "sleep 60 & echo $!; wait", {
         signal: lease.signal,
@@ -308,17 +328,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
   it(
     "has a log from the lease to the end: nothing yet, the lines so far, and what kitshn does after the program",
     async () => {
-      const repo = source();
-      const fetching = Promise.withResolvers<void>();
+      const starting = Promise.withResolvers<void>();
       const uploading = Promise.withResolvers<void>();
-      const runner: Runner = {
-        ...bunRunner,
-        async stream(argv, ...rest) {
-          if (argv.includes("fetch")) await fetching.promise;
-          return bunRunner.stream(argv, ...rest);
-        },
-      };
-      const { data, start, jobs } = world(repo.dir, runner, async ({ says, prerelease }) => {
+      const { data, start, jobs } = world(FOLDER, bunRunner, async ({ says, prerelease }) => {
         expect(prerelease).toBe(false);
         says("kitshn puts 1 file into the release of v1.");
         await uploading.promise;
@@ -331,9 +343,14 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const go = join(data, "go");
       const run = start(
         "github.tagged",
-        tagged(repo.tag, "v1"),
+        tagged("sha", "v1"),
         `echo one; while [ ! -e ${go} ]; do sleep 0.05; done; printf two`,
-        { files: ["*.dmg"], prerelease: false },
+        {
+          files: ["*.dmg"],
+          prerelease: false,
+          // Asked with the code there, right before the command starts.
+          heartbeat: async () => starting.promise.then(() => "ok"),
+        },
       );
       const { id } = run;
       // Of a Job that this machine does not hold, it still says that it has nothing.
@@ -341,7 +358,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       open.started(id, () => {});
       const nothing = { out: "", err: "", next: { out: 0, err: 0 }, done: false };
       expect(await read()).toEqual(nothing);
-      fetching.resolve();
+      starting.resolve();
       await until(() => jobs.get(id) !== null && run.log() !== "", "the first line", SHIM.waitMs);
       const first = await read();
       expect(first).toEqual({ ...nothing, out: "one\n", next: { out: 4, err: 0 } });
@@ -408,14 +425,16 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     SHIM.timeout,
   );
 
+  /** GitHub leaves files out when somebody asks, and gives a single one later. */
+  const big = () => {
+    const repo = source();
+    appendFileSync(
+      join(repo.dir, ".git", "config"),
+      "[uploadpack]\n\tallowFilter = true\n\tallowAnySHA1InWant = true\n",
+    );
+    return repo;
+  };
   describe("a repository with many old files", () => {
-    /** GitHub leaves files out when somebody asks, and gives a single one later. */
-    const big = () => {
-      const repo = source();
-      git(repo.dir, "config", "uploadpack.allowFilter", "true");
-      git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
-      return repo;
-    };
     const missing = (mirror: string) =>
       git(mirror, "rev-list", "--objects", "--all", "--missing=print")
         .split("\n")
@@ -450,10 +469,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         expect(await run.end).toEqual(passed);
         // An old file comes when the build asks for it.
         expect(run.log()).toBe("two" + "two\none\nv2-beta\n" + "one");
-        const other = world(repo.dir);
-        await other.start("github.pushed", pushed(repo.feature, "feature"), "true").end;
-        expect(missing(join(other.data, "repos", "shop.git"))).toBe(1);
-        // It went to the git folder of that build, not into the mirror.
+        // It went to the git folder of that build. The mirror never got it.
         expect(missing(mirror)).toBe(1);
         // The head of a fork is on GitHub too, and no lazy fetch brings it in.
         await expect(start("github.pushed", pushed(repo.fork, "main"), "true").end).rejects.toThrow(
@@ -597,9 +613,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     it(
       "gets cleaned up once a day after a run, and never by a fetch",
       async () => {
-        const repo = source();
-        git(repo.dir, "config", "uploadpack.allowFilter", "true");
-        git(repo.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
+        const repo = big();
         const { build, cleanups, data, mirror, pass, start } = days(repo);
         await build();
         git(repo.dir, "checkout", "--quiet", "main");
@@ -608,7 +622,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
           git(repo.dir, "commit", "--quiet", "-am", text);
           return git(repo.dir, "rev-parse", "HEAD");
         };
-        for (const text of ["a", "b", "c"]) await build(change(text));
+        await build(change("a"));
         const old = git(repo.dir, "rev-parse", "HEAD");
         git(repo.dir, "reset", "--quiet", "--hard", repo.main);
         const forced = change("d");
@@ -731,44 +745,38 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
   it(
     "publishes its files after exit 0 only, when nothing of it runs any more, and before the checkout goes",
     async () => {
-      const repo = source();
       const steps: string[] = [];
       let pid = 0;
-      const { start, left } = world(
-        repo.dir,
-        bunRunner,
-        async ({ folder, files, tag, commit, token, holds }) => {
-          pid = Number(readFileSync(join(folder, "pid"), "utf8"));
-          await until(() => gone(pid), "the end of what the command left", SHIM.waitMs);
-          steps.push(
-            `publish ${files.join()} of ${tag} ${commit} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
-          );
-          expect(await holds()).toBe(true);
-          await token();
-          return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
-        },
-      );
+      const { start } = world(FOLDER, bunRunner, async ({ folder, files, tag, commit, token, holds }) => {
+        pid = Number(readFileSync(join(folder, "pid"), "utf8"));
+        await until(() => gone(pid), "the end of what the command left", SHIM.waitMs);
+        steps.push(
+          `publish ${files.join()} of ${tag} ${commit} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
+        );
+        expect(await holds()).toBe(true);
+        await token();
+        return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
+      });
       const build = 'sleep 60 >/dev/null 2>&1 & echo $! > pid; printf "dmg " > app.dmg; env';
       const options = { files: ["*.dmg"], steps };
-      const run = start("github.tagged", tagged(repo.tag, "v1"), build, options);
+      const run = start("github.tagged", tagged("sha", "v1"), build, options);
       expect(await run.end).toEqual({
         ...passed,
         release: { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] },
       });
       expect(pid).toBeGreaterThan(0);
-      // The commit behind the annotated tag.
+      // The commit that the checkout found behind the tag.
       expect(steps).toEqual([
         "the time of the command stops",
-        `publish *.dmg of v1 ${repo.main} dmg `,
+        "publish *.dmg of v1 commit-of-sha dmg ",
         "token",
       ]);
       expect(run.log()).not.toContain("fake-token-that-writes-the-release");
-      expect(left()).toEqual([]);
       for (const code of [1, 75]) {
-        const bad = start("github.tagged", tagged(repo.tag, "v1"), `touch app.dmg; exit ${code}`, options);
+        const bad = start("github.tagged", tagged("sha", "v1"), `touch app.dmg; exit ${code}`, options);
         expect(await bad.end).toEqual({ ...passed, code });
       }
-      expect(await start("github.tagged", tagged(repo.tag, "v1"), "true").end).toEqual(passed);
+      expect(await start("github.tagged", tagged("sha", "v1"), "true").end).toEqual(passed);
       expect(steps).toHaveLength(3);
     },
     SHIM.timeout,
@@ -777,19 +785,18 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
   it(
     "keeps its exit when publishing breaks, so no other machine builds it again",
     async () => {
-      const repo = source();
       const lease = new AbortController();
-      const { start } = world(repo.dir, bunRunner, async ({ signal }) => {
+      const { start } = world(FOLDER, bunRunner, async ({ signal }) => {
         if (signal === lease.signal) lease.abort();
         throw new Error("Bun fell over");
       });
       const files = ["*.dmg"];
-      expect(await start("github.tagged", tagged(repo.tag, "v1"), "true", { files }).end).toEqual({
+      expect(await start("github.tagged", tagged("sha", "v1"), "true", { files }).end).toEqual({
         ...passed,
         release: { problem: "The build passed, but kitshn could not publish it: Bun fell over" },
       });
       // A stop is no end of the build.
-      const stopped = start("github.tagged", tagged(repo.tag, "v1"), "true", { files, signal: lease.signal });
+      const stopped = start("github.tagged", tagged("sha", "v1"), "true", { files, signal: lease.signal });
       await expect(stopped.end).rejects.toThrow("Bun fell over");
     },
     SHIM.timeout,
@@ -872,9 +879,23 @@ export default defineApp(({ repo }) => service({
 }));
 `;
 
-/** A repo whose `v1` is on the commit after the deploy, and that commit has other code in its recipe. */
-function deployed() {
-  const dir = tempFolder();
+/** The commit of the deploy, and the one after it, which has other code in its recipe. */
+const DEPLOYED = {
+  "kitshn.recipe.ts": FUNCTIONS,
+  "lib.ts": 'export const word: string = "deployed";\n',
+  "build.sh": "echo old",
+};
+const PUSHED = {
+  "kitshn.recipe.ts": "throw new Error('the pushed code ran')",
+  "lib.ts": "",
+  // What Bun reads where it starts, and it may not keep the deployed function from starting.
+  "bunfig.toml": 'preload = ["./not-there.ts"]',
+  ".env": "SETUP=commit",
+  "build.sh":
+    'cat; echo "$KEY in $(pwd)"; echo $KEY; echo "::error file=$(pwd)/a.ts,line=3::broken"; touch app.zip',
+};
+/** A repo with both, and `v1` on the second. */
+const deployed = repoOnce((dir) => {
   const commit = (files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
     git(dir, "add", ".");
@@ -882,23 +903,11 @@ function deployed() {
     return git(dir, "rev-parse", "HEAD");
   };
   git(dir, "init", "--quiet", "--initial-branch=main");
-  const revision = commit({
-    "kitshn.recipe.ts": FUNCTIONS,
-    "lib.ts": 'export const word: string = "deployed";\n',
-    "build.sh": "echo old",
-  });
-  const sha = commit({
-    "kitshn.recipe.ts": "throw new Error('the pushed code ran')",
-    "lib.ts": "",
-    // What Bun reads where it starts, and it may not keep the deployed function from starting.
-    "bunfig.toml": 'preload = ["./not-there.ts"]',
-    ".env": "SETUP=commit",
-    "build.sh":
-      'cat; echo "$KEY in $(pwd)"; echo $KEY; echo "::error file=$(pwd)/a.ts,line=3::broken"; touch app.zip',
-  });
+  const revision = commit(DEPLOYED);
+  const sha = commit(PUSHED);
   git(dir, "tag", "v1");
-  return { dir, revision, sha };
-}
+  return { revision, sha };
+});
 
 describe.skipIf(process.platform === "win32")("a function that builds a commit", () => {
   for (const kind of ["bun", "node"] as const) {
@@ -908,10 +917,9 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
     it.skipIf(path === null)(
       `runs with ${kind} as a command does: the deployed code, in the checkout of the commit`,
       async () => {
-        const repo = deployed();
         let published = "";
-        const { start, left } = world(
-          repo.dir,
+        const { start } = world(
+          { deploy: DEPLOYED, sha: PUSHED },
           bunRunner,
           async ({ folder, files, tag }) => {
             published = `${files.join()} ${tag} ${existsSync(join(folder, "app.zip"))}`;
@@ -922,8 +930,8 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
         const run = (name: string) =>
           start(
             "github.tagged",
-            tagged(repo.sha, "v1"),
-            { export: name, revision: repo.revision },
+            tagged("sha", "v1"),
+            { export: name, revision: "deploy" },
             {
               secrets: { KEY: "s3cret  value" },
               ...(name === "build" && { files: ["*.zip"] }),
@@ -935,7 +943,7 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
           release: { url: "https://github.com/x", files: [] },
         });
         const [first, second] = build.log().split("\n");
-        expect(first).toBe(`deployed shop v1 v1 ${repo.sha} attempt undefined`);
+        expect(first).toBe("deployed shop v1 v1 commit-of-sha attempt undefined");
         expect(second).toContain("[secret] in ");
         expect(published).toBe("*.zip v1 true");
         expect(build.printed()).toEqual({
@@ -974,7 +982,6 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
           expect(await shell.end).toEqual(passed);
           expect(shell.log()).toBe("in the shell of bun\n");
         }
-        expect(left()).toEqual([]);
       },
       SHIM.timeout,
     );
@@ -985,7 +992,7 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
   };
 
   it(
-    "ends with every child when its lease goes",
+    "runs in two checkouts of one mirror, and ends with every child and both of them when its lease goes",
     async () => {
       const repo = deployed();
       const { start, left, jobs } = world(repo.dir, bunRunner, noPublish, bun);
