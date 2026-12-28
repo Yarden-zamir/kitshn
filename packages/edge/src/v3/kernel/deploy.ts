@@ -1766,6 +1766,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
               if (missing.length > 0) throw lacks(missing);
+              // Each part has somebody, and nobody can say yes to all of it.
+              if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
+                throw new PluginError("refused", refusalSentence({ reason: "approvals-missing" }));
               return { placeId, requirements, lent, may, instead: undefined };
             };
             const { placeId, requirements, lent, may, instead } = one

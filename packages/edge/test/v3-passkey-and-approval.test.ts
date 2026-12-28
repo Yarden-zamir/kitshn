@@ -190,6 +190,92 @@ describe("somebody with a login, who has a share that asks jo beside one that ne
     );
 });
 
+describe("an owner in the place of jo takes no passkey away", () => {
+  const input = {
+    cardId: "web",
+    key: "app",
+    driver: "site",
+    hostnames: ["web.example.com"],
+    suggest: { room: "Garden" },
+  };
+  const send = (f: Fixture) => f.own("kim", "deploy.ensure_card", input);
+  const rows = (f: Fixture, id: string | undefined) =>
+    f.sql
+      .exec<{ row: string }>("SELECT requirement row FROM request_rows WHERE parent=?", id ?? "")
+      .toArray()
+      .map(({ row }) => JSON.parse(row) as { kind: string; label: string })
+      .map(({ kind, label }) => (kind === "approval" ? label : kind))
+      .sort();
+  const only = (f: Fixture, share: object) => {
+    f.sql.exec("DELETE FROM wires WHERE id='both'");
+    f.grant("garden", "kim", { id: "both", asks: "jo", ...share });
+    f.changed();
+  };
+  scenario("the owner says yes, and nothing goes on before the passkey", async (f) => {
+    f.unshare();
+    only(f, { needsPasskey: true });
+    const { askId } = await send(f);
+    expect(rows(f, askId)).toEqual(["an owner", "verification"]);
+    expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+    expect(await send(f)).toMatchObject({ ok: false, askId });
+    await kimVerifies(f, askId!);
+    expect(await send(f)).toMatchObject({ ok: true });
+  });
+  scenario("nor where the one whom the shares ask can give the address and not the Room", async (f) => {
+    f.unshare();
+    const zone = { id: "zone", targetKind: "card" };
+    f.grant("zone-example_com", "kim", { ...zone, asks: "jo" });
+    f.grant("zone-example_com", "jo", { ...zone, id: "jos" });
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    only(f, { needsPasskey: true });
+    expect(rows(f, (await send(f)).askId)).toEqual(["an owner", "verification"]);
+  });
+  scenario("where nobody can say yes to all of it, the answer says so", async (f) => {
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.share(TWO, { who: "kim" });
+    f.changed();
+    const answer = await send(f);
+    expect(answer.askId).toBeUndefined();
+    expect(answer.error!.message).not.toContain("Something changed");
+  });
+  scenario("a second share that asks two people without a passkey takes none away either", async (f) => {
+    f.share(TWO, { who: "kim" });
+    only(f, { needsPasskey: true });
+    expect(rows(f, (await send(f)).askId)).toEqual(["an owner", "verification"]);
+  });
+  scenario("without a passkey in the share, the owner is enough", async (f) => {
+    f.unshare();
+    only(f, {});
+    expect(rows(f, (await send(f)).askId)).toEqual(["an owner"]);
+  });
+  scenario("the age that the share says stays, and not the one that kitshn takes by default", async (f) => {
+    const hour = { ...VERIFY, maxAgeMs: 60 * MINUTE };
+    f.share([approval("jo"), hour], { who: "kim" });
+    const { askId } = await send(f);
+    expect(rows(f, askId)).toEqual(["an owner", "verification"]);
+    const view = await f.view("kim", askId!);
+    const label = view!.rows.find(({ kind }) => kind === "verification")!.label;
+    f.share([approval("jo"), VERIFY], { who: "kim" });
+    const other = await f.view("kim", (await send(f)).askId!);
+    expect(other!.rows.find(({ kind }) => kind === "verification")!.label).not.toBe(label);
+  });
+  for (const [what, before, after, asks] of [
+    ["comes to", {}, { needsPasskey: true }, ["an owner", "verification"]],
+    ["leaves", { needsPasskey: true }, {}, ["an owner"]],
+  ] as const)
+    scenario(`a passkey that ${what} the share meanwhile ends the request, also after the yes`, async (f) => {
+      f.unshare();
+      only(f, before);
+      const { askId } = await send(f);
+      expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+      only(f, after);
+      const next = await send(f);
+      expect(next).toMatchObject({ ok: false, identityRequest: true });
+      expect(next.askId).not.toBe(askId);
+      expect(rows(f, next.askId)).toEqual(asks);
+    });
+});
+
 describe("somebody without a login", () => {
   for (const share of Object.keys(SHARES))
     byRun(`a repository, ${share}: hears at once that it does not go, and no request opens`, async (f) => {

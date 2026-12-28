@@ -989,6 +989,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         return work();
       } finally {
+        // It empties the list, so nobody after it knows that a request has a new due time.
+        if (this.changedRequests.size > 0) this.planInBackground(null);
         this.announceRequests(runtime);
       }
     };
@@ -7644,7 +7646,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     request: Request,
     caller: Caller,
     name: string,
+    input: unknown,
   ): Promise<OperationRequest | undefined> {
+    // It asks nobody, so it needs no login.
+    if (requestsPassive(input, name)) return undefined;
     const { headers } = request;
     const machine = [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => headers.has(h));
     if (machine || caller.plugin || caller.preview || !hasLoginCookie(headers)) return undefined;
@@ -7667,7 +7672,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     body: ReadableStream<Uint8Array> | null = null,
     requestId?: string,
   ): Promise<OpOutcome> {
-    const page = await this.pageLogin(request, caller, name);
+    const page = await this.pageLogin(request, caller, name, input);
     const outcome = await this.runOperation(caller, name, input, body, requestId, page);
     // Most changes on the map open no request and change none.
     if (page && this.changedRequests.size > 0) {
